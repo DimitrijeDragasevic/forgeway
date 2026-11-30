@@ -13,157 +13,13 @@
       "failed": 0,
       "failures": [],
       "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 196,
-      "distinctConsoleOrders": 5,
-      "largestGroup": 196
-    },
-    {
-      "recording": "r1",
-      "build": "full",
-      "gapMs": 1,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "r1",
-      "build": "full",
-      "gapMs": 2,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "r1",
-      "build": "full",
-      "gapMs": 5,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "r1",
-      "build": "full",
-      "gapMs": 10,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "r1",
-      "build": "full",
-      "gapMs": 20,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "made-up",
-      "build": "full",
-      "gapMs": 0,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 188,
-      "distinctConsoleOrders": 12,
-      "largestGroup": 188
-    },
-    {
-      "recording": "made-up",
-      "build": "full",
-      "gapMs": 1,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
       "consumedInReleaseOrder": 197,
-      "distinctConsoleOrders": 4,
+      "distinctConsoleOrders": 3,
       "largestGroup": 197
     },
     {
-      "recording": "made-up",
-      "build": "full",
-      "gapMs": 2,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "made-up",
-      "build": "full",
-      "gapMs": 5,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "made-up",
-      "build": "full",
-      "gapMs": 10,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
-      "recording": "made-up",
-      "build": "full",
-      "gapMs": 20,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 200,
-      "distinctConsoleOrders": 1,
-      "largestGroup": 200
-    },
-    {
       "recording": "r1",
-      "build": "shell",
-      "gapMs": 0,
-      "runs": 200,
-      "failed": 0,
-      "failures": [],
-      "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 198,
-      "distinctConsoleOrders": 3,
-      "largestGroup": 198
-    },
-    {
-      "recording": "r1",
-      "build": "shell",
+      "build": "full",
       "gapMs": 1,
       "runs": 200,
       "failed": 0,
@@ -175,7 +31,7 @@
     },
     {
       "recording": "r1",
-      "build": "shell",
+      "build": "full",
       "gapMs": 2,
       "runs": 200,
       "failed": 0,
@@ -187,6 +43,150 @@
     },
     {
       "recording": "r1",
+      "build": "full",
+      "gapMs": 5,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 10,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "full",
+      "gapMs": 20,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 0,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 187,
+      "distinctConsoleOrders": 12,
+      "largestGroup": 187
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 1,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 199,
+      "distinctConsoleOrders": 2,
+      "largestGroup": 199
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 2,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 5,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 10,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "made-up",
+      "build": "full",
+      "gapMs": 20,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 0,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 1,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
+      "build": "shell",
+      "gapMs": 2,
+      "runs": 200,
+      "failed": 0,
+      "failures": [],
+      "releasedInRecordedOrder": 200,
+      "consumedInReleaseOrder": 200,
+      "distinctConsoleOrders": 1,
+      "largestGroup": 200
+    },
+    {
+      "recording": "r1",
       "build": "shell",
       "gapMs": 5,
       "runs": 200,
@@ -229,9 +229,9 @@
       "failed": 0,
       "failures": [],
       "releasedInRecordedOrder": 200,
-      "consumedInReleaseOrder": 186,
-      "distinctConsoleOrders": 14,
-      "largestGroup": 186
+      "consumedInReleaseOrder": 187,
+      "distinctConsoleOrders": 12,
+      "largestGroup": 187
     },
     {
       "recording": "made-up",
@@ -298,7 +298,7 @@
     {
       "build": "chromium (full, new headless)",
       "control": "page.clock install(T) then pauseAt(T+100) at once: performance.now() at load, 5 launches",
-      "result": "1, 0, 1, 1, 1"
+      "result": "0, 2, 1, 1, 1"
     },
     {
       "build": "chromium (full, new headless)",
@@ -328,7 +328,7 @@
     {
       "build": "chromium (full, new headless)",
       "control": "ordered replay on slow, r1 recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "196 / 200 / 5 / 196 / 0"
+      "result": "197 / 200 / 3 / 197 / 0"
     },
     {
       "build": "chromium (full, new headless)",
@@ -338,7 +338,7 @@
     {
       "build": "chromium (full, new headless)",
       "control": "ordered replay on slow, r1 recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "200 / 200 / 1 / 200 / 0"
+      "result": "199 / 200 / 2 / 199 / 0"
     },
     {
       "build": "chromium (full, new headless)",
@@ -358,12 +358,12 @@
     {
       "build": "chromium (full, new headless)",
       "control": "ordered replay on slow, made-up recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "188 / 200 / 12 / 188 / 0"
+      "result": "187 / 200 / 12 / 187 / 0"
     },
     {
       "build": "chromium (full, new headless)",
       "control": "ordered replay on slow, made-up recording, release gap 1 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "197 / 200 / 4 / 197 / 0"
+      "result": "199 / 200 / 2 / 199 / 0"
     },
     {
       "build": "chromium (full, new headless)",
@@ -468,17 +468,17 @@
     {
       "build": "chromium (full, new headless)",
       "control": "--js-flags=--random-seed=42: crypto.getRandomValues(4 bytes) in 3 launches",
-      "result": "228.72.235.210, 238.160.182.74, 116.57.122.21"
+      "result": "67.77.58.247, 176.227.69.155, 255.6.42.50"
     },
     {
       "build": "chrome-headless-shell",
       "control": "page.clock install(T) then pauseAt(T+100) at once: performance.now() at load, 5 launches",
-      "result": "3, 1, 0, 1, 1"
+      "result": "1, 0, 0, 1, 0"
     },
     {
       "build": "chrome-headless-shell",
       "control": "page.clock install(T), 50 ms of host time, pauseAt(T+100): performance.now() at load",
-      "result": "55"
+      "result": "60"
     },
     {
       "build": "chrome-headless-shell",
@@ -503,7 +503,7 @@
     {
       "build": "chrome-headless-shell",
       "control": "ordered replay on slow, r1 recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "198 / 200 / 3 / 198 / 0"
+      "result": "200 / 200 / 1 / 200 / 0"
     },
     {
       "build": "chrome-headless-shell",
@@ -513,7 +513,7 @@
     {
       "build": "chrome-headless-shell",
       "control": "ordered replay on slow, r1 recording, release gap 2 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "199 / 200 / 2 / 199 / 0"
+      "result": "200 / 200 / 1 / 200 / 0"
     },
     {
       "build": "chrome-headless-shell",
@@ -533,7 +533,7 @@
     {
       "build": "chrome-headless-shell",
       "control": "ordered replay on slow, made-up recording, release gap 0 ms, 200 runs: consumed in release order / released in recorded order / distinct console orders / largest group / failed",
-      "result": "186 / 200 / 14 / 186 / 0"
+      "result": "187 / 200 / 12 / 187 / 0"
     },
     {
       "build": "chrome-headless-shell",
@@ -562,27 +562,27 @@
     },
     {
       "build": "chrome-headless-shell",
-      "control": "app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 20 of 40 visits, and the whole order occurred in 2 of 40 visits), one total order (mode 2ot's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome",
+      "control": "app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 22 of 40 visits, and the whole order occurred in 1 of 40 visits), one total order (mode 2ot's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome",
       "result": "stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/bower_components/todomvc-common/bg.png (image), next in recorded order, was not requested within 5000 ms while 8 answer(s) waited for it"
     },
     {
       "build": "chrome-headless-shell",
-      "control": "app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 20 of 40 visits, and the whole order occurred in 2 of 40 visits), the separate orders (mode 4's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome",
+      "control": "app, made-up order with bg.png answered third of 12 (in the recorded live series (har/recordings.json) bg.png was answered third in 22 of 40 visits, and the whole order occurred in 1 of 40 visits), the separate orders (mode 4's replay), virtual time with frame control, 10 runs: runs stalled, and each outcome",
       "result": "stalled 0 of 10; 10 x no stall"
     },
     {
       "build": "chrome-headless-shell",
-      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 2os's replay and time, 10 runs: runs stalled, and each outcome",
+      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 3 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 2os's replay and time, 10 runs: runs stalled, and each outcome",
       "result": "stalled 0 of 10; 10 x no stall"
     },
     {
       "build": "chrome-headless-shell",
-      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4v's replay and time, 10 runs: runs stalled, and each outcome",
+      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 3 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4v's replay and time, 10 runs: runs stalled, and each outcome",
       "result": "stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 7 answer(s) waited for it"
     },
     {
       "build": "chrome-headless-shell",
-      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 1 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4's replay and time, 10 runs: runs stalled, and each outcome",
+      "control": "app, made-up order with learn.json (an XHR made by base.js) answered right after base.js and before the seven later scripts (in the recorded live series (har/recordings.json) a fetch or XHR answer came before a script answer (class X or R+X) in 3 of 40 visits, and the whole order occurred in 0 of 40 visits), mode 4's replay and time, 10 runs: runs stalled, and each outcome",
       "result": "stalled 10 of 10; 10 x replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 7 answer(s) waited for it"
     },
     {
@@ -673,7 +673,7 @@
     {
       "build": "chrome-headless-shell",
       "control": "--js-flags=--random-seed=42: crypto.getRandomValues(4 bytes) in 3 launches",
-      "result": "78.222.177.255, 244.211.219.205, 28.104.173.79"
+      "result": "82.45.165.174, 213.19.8.128, 118.168.110.191"
     }
   ]
 }

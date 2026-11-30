@@ -252,22 +252,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=6",
       "fetch /api/slow?id=1",
-      "fetch /api/slow?id=5",
       "fetch /api/slow?id=4",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=4",
       "fetch /api/slow?id=8",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=4",
       "fetch /api/detail?id=3",
       "fetch /api/detail?id=8",
-      "fetch /api/detail?id=7"
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5"
      ],
      "count": 1,
      "visits": [
@@ -280,22 +280,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=7",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=5",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=8",
       "fetch /api/detail?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=5",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=5"
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -308,22 +308,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=5",
       "fetch /api/slow?id=3",
       "fetch /api/slow?id=2",
+      "fetch /api/slow?id=4",
       "fetch /api/slow?id=7",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=6",
       "fetch /api/detail?id=4",
-      "fetch /api/detail?id=2"
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -336,22 +336,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=2",
       "fetch /api/slow?id=5",
-      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
       "fetch /api/slow?id=6",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=2",
       "fetch /api/slow?id=8",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=8"
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1"
      ],
      "count": 1,
      "visits": [
@@ -364,22 +364,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=1",
       "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=4",
       "fetch /api/slow?id=8",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=4",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=5",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=2",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=5"
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -392,22 +392,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=2",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=7",
-      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=5",
       "fetch /api/detail?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8",
       "fetch /api/detail?id=4",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=6"
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -420,22 +420,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
       "fetch /api/slow?id=2",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=7",
       "fetch /api/slow?id=6",
-      "fetch /api/detail?id=4",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=5",
       "fetch /api/detail?id=6",
-      "fetch /api/detail?id=1"
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -448,22 +448,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=1",
-      "fetch /api/slow?id=5",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=1",
-      "fetch /api/slow?id=4",
       "fetch /api/slow?id=3",
       "fetch /api/slow?id=2",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=7",
       "fetch /api/detail?id=4",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=1",
       "fetch /api/slow?id=8",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=2"
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -476,22 +476,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=4",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=2",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=3",
       "fetch /api/slow?id=1",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=1",
       "fetch /api/detail?id=6",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=5",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=1"
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -504,22 +504,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=2",
       "fetch /api/slow?id=3",
-      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=5",
       "fetch /api/slow?id=8",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=8",
       "fetch /api/detail?id=3",
       "fetch /api/slow?id=6",
-      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=4",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=6"
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -533,20 +533,20 @@
      "order": [
       "document /slow.html",
       "fetch /api/slow?id=4",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=1",
       "fetch /api/slow?id=2",
-      "fetch /api/slow?id=5",
       "fetch /api/slow?id=8",
-      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
       "fetch /api/detail?id=4",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=5",
       "fetch /api/detail?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6",
       "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8",
       "fetch /api/detail?id=7"
      ],
      "count": 1,
@@ -560,22 +560,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=6",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=8",
       "fetch /api/slow?id=1",
       "fetch /api/slow?id=4",
-      "fetch /api/slow?id=2",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=6",
       "fetch /api/slow?id=5",
+      "fetch /api/detail?id=6",
       "fetch /api/slow?id=7",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=4",
       "fetch /api/detail?id=2",
-      "fetch /api/detail?id=7",
       "fetch /api/detail?id=5",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=8"
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -588,22 +588,22 @@
     {
      "order": [
       "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
       "fetch /api/slow?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=5",
       "fetch /api/slow?id=1",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=4",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=2",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=6",
       "fetch /api/slow?id=8",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=7"
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -616,22 +616,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=4",
       "fetch /api/slow?id=2",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=7",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=5",
       "fetch /api/detail?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=5",
       "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=7",
       "fetch /api/detail?id=8",
-      "fetch /api/detail?id=5"
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -644,22 +644,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=2",
       "fetch /api/slow?id=4",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=4",
       "fetch /api/slow?id=5",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
       "fetch /api/detail?id=1",
+      "fetch /api/detail?id=5",
       "fetch /api/slow?id=6",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=3",
       "fetch /api/detail?id=6",
+      "fetch /api/slow?id=8",
       "fetch /api/detail?id=8",
-      "fetch /api/detail?id=5"
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -672,22 +672,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
       "fetch /api/slow?id=5",
       "fetch /api/slow?id=3",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=8",
       "fetch /api/slow?id=7",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=5",
       "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=5",
       "fetch /api/detail?id=7",
       "fetch /api/detail?id=2",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=6"
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -701,21 +701,21 @@
      "order": [
       "document /slow.html",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=8",
       "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=6",
       "fetch /api/slow?id=7",
-      "fetch /api/detail?id=2",
       "fetch /api/detail?id=8",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=4",
-      "fetch /api/detail?id=7",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=4"
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1"
      ],
      "count": 1,
      "visits": [
@@ -728,20 +728,20 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=1",
-      "fetch /api/slow?id=2",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=7",
       "fetch /api/slow?id=6",
-      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=1",
       "fetch /api/slow?id=5",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=2",
       "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=7",
       "fetch /api/slow?id=8",
       "fetch /api/detail?id=8"
      ],
@@ -758,20 +758,20 @@
       "document /slow.html",
       "fetch /api/slow?id=5",
       "fetch /api/slow?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=1",
       "fetch /api/slow?id=6",
       "fetch /api/slow?id=4",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=4",
       "fetch /api/detail?id=7",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=8"
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -785,21 +785,21 @@
      "order": [
       "document /slow.html",
       "fetch /api/slow?id=5",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=4",
       "fetch /api/slow?id=3",
-      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=6",
       "fetch /api/detail?id=4",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=1",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=7",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8"
+      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=6"
      ],
      "count": 1,
      "visits": [
@@ -812,22 +812,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=2",
       "fetch /api/slow?id=3",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=2",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=4",
       "fetch /api/slow?id=5",
       "fetch /api/slow?id=6",
+      "fetch /api/detail?id=3",
       "fetch /api/slow?id=7",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=4"
+      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -840,22 +840,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=2",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=4",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
       "fetch /api/detail?id=2",
-      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=4",
       "fetch /api/detail?id=8",
-      "fetch /api/detail?id=1"
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -868,22 +868,22 @@
     {
      "order": [
       "document /slow.html",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=3",
       "fetch /api/slow?id=2",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=2",
       "fetch /api/slow?id=4",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=6",
       "fetch /api/slow?id=5",
-      "fetch /api/detail?id=4",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=6",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=7"
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -896,22 +896,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
       "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=8",
       "fetch /api/slow?id=7",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=1",
       "fetch /api/slow?id=2",
+      "fetch /api/slow?id=6",
       "fetch /api/detail?id=7",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=2"
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6"
      ],
      "count": 1,
      "visits": [
@@ -924,22 +924,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=5",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=6",
-      "fetch /api/detail?id=6",
-      "fetch /api/slow?id=7",
       "fetch /api/slow?id=1",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=5",
       "fetch /api/detail?id=1",
-      "fetch /api/detail?id=7"
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -952,22 +952,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=1",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=4",
-      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=5",
       "fetch /api/slow?id=2",
       "fetch /api/slow?id=3",
-      "fetch /api/slow?id=5",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=1",
       "fetch /api/detail?id=6",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=4",
       "fetch /api/detail?id=1",
       "fetch /api/detail?id=2",
-      "fetch /api/detail?id=5"
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -981,21 +981,21 @@
      "order": [
       "document /slow.html",
       "fetch /api/slow?id=5",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=2",
-      "fetch /api/detail?id=5",
       "fetch /api/slow?id=3",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=6",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=2",
       "fetch /api/slow?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=8",
       "fetch /api/detail?id=1",
       "fetch /api/detail?id=4",
+      "fetch /api/slow?id=6",
       "fetch /api/detail?id=6",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8"
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -1008,22 +1008,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=1",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=2",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=6",
       "fetch /api/slow?id=4",
       "fetch /api/slow?id=5",
-      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=6",
       "fetch /api/detail?id=2",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=8",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=4"
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -1036,22 +1036,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=2",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=5",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=1",
-      "fetch /api/slow?id=4",
-      "fetch /api/detail?id=2",
       "fetch /api/slow?id=7",
-      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=1",
       "fetch /api/slow?id=8",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=8"
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=4"
      ],
      "count": 1,
      "visits": [
@@ -1064,21 +1064,21 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=6",
       "fetch /api/slow?id=5",
-      "fetch /api/slow?id=1",
-      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
       "fetch /api/slow?id=8",
-      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=4",
       "fetch /api/detail?id=6",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=1",
-      "fetch /api/slow?id=4",
-      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3",
       "fetch /api/detail?id=8",
-      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=1",
       "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/slow?id=7",
       "fetch /api/detail?id=7"
      ],
      "count": 1,
@@ -1092,22 +1092,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=1",
       "fetch /api/slow?id=5",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=1",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=3",
       "fetch /api/slow?id=2",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=2",
       "fetch /api/slow?id=6",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=1",
       "fetch /api/detail?id=6",
-      "fetch /api/detail?id=2"
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -1120,22 +1120,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=1",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=2",
       "fetch /api/slow?id=5",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=1",
       "fetch /api/slow?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/slow?id=2",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/slow?id=4",
       "fetch /api/detail?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=3",
       "fetch /api/detail?id=6",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=7"
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2"
      ],
      "count": 1,
      "visits": [
@@ -1148,22 +1148,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=3",
-      "fetch /api/slow?id=8",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=2",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=5",
       "fetch /api/slow?id=4",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=8",
-      "fetch /api/slow?id=7",
       "fetch /api/detail?id=1",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=3",
+      "fetch /api/detail?id=5",
+      "fetch /api/slow?id=8",
       "fetch /api/detail?id=7",
-      "fetch /api/detail?id=2"
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=3"
      ],
      "count": 1,
      "visits": [
@@ -1176,22 +1176,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=3",
       "fetch /api/slow?id=1",
-      "fetch /api/slow?id=5",
       "fetch /api/slow?id=2",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=3",
       "fetch /api/slow?id=6",
-      "fetch /api/slow?id=4",
-      "fetch /api/detail?id=6",
-      "fetch /api/detail?id=7",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=3",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=7",
       "fetch /api/detail?id=2",
-      "fetch /api/detail?id=4"
+      "fetch /api/slow?id=4",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -1204,22 +1204,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=2",
       "fetch /api/slow?id=3",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=2",
       "fetch /api/slow?id=4",
-      "fetch /api/slow?id=6",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=8",
+      "fetch /api/slow?id=2",
       "fetch /api/slow?id=5",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=6",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2",
       "fetch /api/slow?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=5",
       "fetch /api/slow?id=7",
-      "fetch /api/detail?id=1",
-      "fetch /api/detail?id=7"
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=1"
      ],
      "count": 1,
      "visits": [
@@ -1232,22 +1232,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=1",
+      "fetch /api/slow?id=2",
       "fetch /api/slow?id=4",
       "fetch /api/slow?id=3",
-      "fetch /api/slow?id=1",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=7",
+      "fetch /api/detail?id=4",
       "fetch /api/detail?id=3",
       "fetch /api/detail?id=1",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=6",
-      "fetch /api/detail?id=2",
       "fetch /api/detail?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=5",
       "fetch /api/slow?id=8",
-      "fetch /api/detail?id=8",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=6"
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=8"
      ],
      "count": 1,
      "visits": [
@@ -1260,22 +1260,22 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=5",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=6",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=5",
       "fetch /api/slow?id=1",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=4",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=3",
       "fetch /api/detail?id=7",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=5",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=2",
       "fetch /api/detail?id=6",
+      "fetch /api/slow?id=4",
       "fetch /api/detail?id=8",
-      "fetch /api/detail?id=1"
+      "fetch /api/detail?id=5",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2"
      ],
      "count": 1,
      "visits": [
@@ -1288,21 +1288,21 @@
     {
      "order": [
       "document /slow.html",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=7",
-      "fetch /api/slow?id=5",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=6",
-      "fetch /api/detail?id=5",
-      "fetch /api/detail?id=7",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=8",
-      "fetch /api/detail?id=6",
       "fetch /api/slow?id=3",
       "fetch /api/slow?id=1",
+      "fetch /api/slow?id=7",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=5",
+      "fetch /api/slow?id=4",
       "fetch /api/detail?id=3",
-      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=5",
       "fetch /api/detail?id=1",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=8",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=2",
+      "fetch /api/detail?id=6",
       "fetch /api/detail?id=8"
      ],
      "count": 1,
@@ -1316,22 +1316,22 @@
     {
      "order": [
       "document /slow.html",
+      "fetch /api/slow?id=2",
+      "fetch /api/slow?id=6",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=7",
       "fetch /api/slow?id=3",
       "fetch /api/slow?id=1",
-      "fetch /api/slow?id=2",
-      "fetch /api/slow?id=4",
-      "fetch /api/slow?id=6",
-      "fetch /api/detail?id=3",
-      "fetch /api/slow?id=7",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=6",
       "fetch /api/detail?id=2",
-      "fetch /api/slow?id=5",
-      "fetch /api/detail?id=1",
       "fetch /api/slow?id=8",
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=6",
+      "fetch /api/detail?id=3",
+      "fetch /api/slow?id=5",
       "fetch /api/detail?id=5",
-      "fetch /api/detail?id=7",
-      "fetch /api/detail?id=8"
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7"
      ],
      "count": 1,
      "visits": [
@@ -1344,22 +1344,22 @@
     {
      "order": [
       "document /slow.html",
+      "fetch /api/slow?id=4",
+      "fetch /api/slow?id=3",
       "fetch /api/slow?id=2",
-      "fetch /api/slow?id=1",
+      "fetch /api/detail?id=4",
+      "fetch /api/detail?id=3",
+      "fetch /api/detail?id=2",
       "fetch /api/slow?id=6",
       "fetch /api/slow?id=8",
       "fetch /api/slow?id=5",
-      "fetch /api/detail?id=2",
-      "fetch /api/slow?id=4",
-      "fetch /api/detail?id=5",
-      "fetch /api/slow?id=3",
-      "fetch /api/detail?id=1",
+      "fetch /api/slow?id=1",
       "fetch /api/detail?id=6",
-      "fetch /api/detail?id=3",
-      "fetch /api/detail?id=8",
       "fetch /api/slow?id=7",
-      "fetch /api/detail?id=4",
-      "fetch /api/detail?id=7"
+      "fetch /api/detail?id=1",
+      "fetch /api/detail?id=8",
+      "fetch /api/detail?id=7",
+      "fetch /api/detail?id=5"
      ],
      "count": 1,
      "visits": [
@@ -1437,10 +1437,10 @@
   "app": {
    "visits": 40,
    "classes": {
-    "none": 6,
-    "R": 33,
-    "X": 0,
-    "R+X": 1
+    "none": 5,
+    "R": 32,
+    "X": 1,
+    "R+X": 2
    },
    "orders": [
     {
@@ -1449,19 +1449,18 @@
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/helpers.js",
+      "script /app/js/template.js",
       "script /app/js/store.js",
       "script /app/js/model.js",
-      "script /app/js/template.js",
       "script /app/js/controller.js",
-      "script /app/js/app.js",
       "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/helpers.js",
       "xhr /app/learn.json"
      ],
-     "count": 2,
+     "count": 1,
      "visits": [
-      5,
-      35
+      0
      ],
      "features": [
       "R"
@@ -1475,44 +1474,18 @@
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/helpers.js",
-      "script /app/js/store.js",
-      "script /app/js/model.js",
-      "script /app/js/template.js",
-      "script /app/js/view.js",
-      "script /app/js/controller.js",
-      "script /app/js/app.js",
-      "xhr /app/learn.json"
-     ],
-     "count": 2,
-     "visits": [
-      19,
-      30
-     ],
-     "features": [
-      "R"
-     ],
-     "class": "R",
-     "rec": "r4"
-    },
-    {
-     "order": [
-      "document /app/",
-      "stylesheet /app/bower_components/todomvc-common/base.css",
-      "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/helpers.js",
       "script /app/js/store.js",
       "script /app/js/template.js",
       "script /app/js/model.js",
-      "script /app/js/controller.js",
-      "script /app/js/app.js",
+      "script /app/js/helpers.js",
       "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      0
+      1
      ],
      "features": [
       "R"
@@ -1528,16 +1501,16 @@
       "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
       "script /app/js/store.js",
-      "script /app/js/model.js",
-      "script /app/js/view.js",
       "script /app/js/app.js",
+      "script /app/js/model.js",
       "script /app/js/controller.js",
       "script /app/js/template.js",
+      "script /app/js/view.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      1
+      2
      ],
      "features": [
       "R"
@@ -1549,20 +1522,43 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/model.js",
       "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
-      "script /app/js/store.js",
       "script /app/js/template.js",
-      "script /app/js/model.js",
+      "script /app/js/store.js",
+      "script /app/js/app.js",
       "script /app/js/view.js",
       "script /app/js/controller.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      3
+     ],
+     "features": [],
+     "class": "none",
+     "rec": "r2"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/store.js",
+      "script /app/js/controller.js",
+      "script /app/js/model.js",
       "script /app/js/app.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      2
+      4
      ],
      "features": [
       "R"
@@ -1574,12 +1570,12 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
-      "script /app/js/model.js",
       "script /app/js/store.js",
+      "script /app/js/model.js",
       "script /app/js/template.js",
-      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/view.js",
       "script /app/js/app.js",
       "script /app/js/controller.js",
@@ -1587,7 +1583,7 @@
      ],
      "count": 1,
      "visits": [
-      3
+      5
      ],
      "features": [
       "R"
@@ -1599,36 +1595,13 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/js/model.js",
-      "script /app/js/store.js",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/helpers.js",
-      "script /app/js/template.js",
-      "script /app/js/view.js",
-      "script /app/js/controller.js",
-      "script /app/js/app.js",
-      "xhr /app/learn.json",
-      "image /app/bower_components/todomvc-common/bg.png"
-     ],
-     "count": 1,
-     "visits": [
-      4
-     ],
-     "features": [],
-     "class": "none",
-     "rec": "r2"
-    },
-    {
-     "order": [
-      "document /app/",
-      "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/model.js",
-      "script /app/js/store.js",
       "script /app/js/view.js",
+      "script /app/js/model.js",
       "script /app/js/template.js",
+      "script /app/js/store.js",
       "script /app/js/app.js",
       "script /app/js/controller.js",
       "xhr /app/learn.json"
@@ -1647,14 +1620,14 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/store.js",
-      "script /app/js/model.js",
-      "script /app/js/template.js",
-      "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/view.js",
-      "script /app/js/controller.js",
       "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
       "script /app/js/app.js",
       "xhr /app/learn.json"
      ],
@@ -1672,23 +1645,25 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
       "script /app/js/model.js",
       "script /app/js/helpers.js",
       "script /app/js/template.js",
-      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/view.js",
-      "script /app/js/controller.js",
       "script /app/js/app.js",
-      "xhr /app/learn.json",
-      "image /app/bower_components/todomvc-common/bg.png"
+      "script /app/js/controller.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
       8
      ],
-     "features": [],
-     "class": "none",
+     "features": [
+      "R"
+     ],
+     "class": "R",
      "rec": "r11"
     },
     {
@@ -1696,14 +1671,14 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "script /app/js/helpers.js",
-      "script /app/js/store.js",
-      "script /app/js/template.js",
-      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/model.js",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/app.js",
-      "script /app/js/controller.js",
+      "script /app/js/store.js",
       "script /app/js/view.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/template.js",
+      "script /app/js/controller.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/app.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
@@ -1720,15 +1695,15 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/js/helpers.js",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/store.js",
       "script /app/js/model.js",
-      "script /app/js/view.js",
+      "script /app/js/store.js",
+      "script /app/js/helpers.js",
       "script /app/js/template.js",
-      "script /app/js/controller.js",
-      "script /app/js/app.js",
       "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
@@ -1747,13 +1722,13 @@
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/store.js",
       "script /app/js/template.js",
-      "script /app/js/helpers.js",
       "script /app/js/model.js",
+      "script /app/js/store.js",
       "script /app/js/view.js",
-      "script /app/js/controller.js",
       "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "script /app/js/helpers.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
@@ -1770,25 +1745,23 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
+      "script /app/js/model.js",
       "script /app/js/store.js",
       "script /app/js/template.js",
-      "script /app/js/model.js",
-      "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/view.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
-      "xhr /app/learn.json"
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
      ],
      "count": 1,
      "visits": [
       12
      ],
-     "features": [
-      "R"
-     ],
-     "class": "R",
+     "features": [],
+     "class": "none",
      "rec": "r15"
     },
     {
@@ -1798,12 +1771,12 @@
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
       "script /app/js/store.js",
-      "script /app/js/model.js",
-      "script /app/js/template.js",
       "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
       "script /app/js/view.js",
-      "script /app/js/app.js",
+      "script /app/js/template.js",
       "script /app/js/controller.js",
+      "script /app/js/app.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
@@ -1821,14 +1794,14 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/store.js",
       "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/model.js",
-      "script /app/js/view.js",
       "script /app/js/template.js",
-      "script /app/js/controller.js",
+      "script /app/js/store.js",
       "script /app/js/app.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
@@ -1845,23 +1818,25 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/store.js",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
+      "script /app/js/store.js",
       "script /app/js/model.js",
-      "script /app/js/view.js",
       "script /app/js/template.js",
-      "script /app/js/app.js",
+      "script /app/js/view.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/controller.js",
-      "xhr /app/learn.json",
-      "image /app/bower_components/todomvc-common/bg.png"
+      "script /app/js/app.js",
+      "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
       15
      ],
-     "features": [],
-     "class": "none",
+     "features": [
+      "R"
+     ],
+     "class": "R",
      "rec": "r18"
     },
     {
@@ -1869,44 +1844,93 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "script /app/bower_components/todomvc-common/base.js",
-      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
       "script /app/js/store.js",
       "script /app/js/model.js",
       "script /app/js/template.js",
-      "script /app/js/app.js",
       "script /app/js/controller.js",
       "script /app/js/view.js",
-      "xhr /app/learn.json"
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
      ],
      "count": 1,
      "visits": [
       16
      ],
-     "features": [
-      "R"
-     ],
-     "class": "R",
+     "features": [],
+     "class": "none",
      "rec": "r19"
     },
     {
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/store.js",
       "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "xhr /app/learn.json",
+      "script /app/js/app.js"
+     ],
+     "count": 1,
+     "visits": [
+      17
+     ],
+     "features": [
+      "R",
+      "X"
+     ],
+     "class": "R+X",
+     "rec": "r4"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
       "script /app/js/model.js",
       "script /app/js/template.js",
       "script /app/js/view.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "script /app/js/controller.js",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      18
+     ],
+     "features": [
+      "X"
+     ],
+     "class": "X",
+     "rec": "r3"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      17
+      19
      ],
      "features": [
       "R"
@@ -1918,20 +1942,20 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/js/helpers.js",
-      "script /app/js/store.js",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/template.js",
-      "script /app/js/view.js",
+      "script /app/js/store.js",
       "script /app/js/model.js",
       "script /app/js/app.js",
       "script /app/js/controller.js",
-      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      18
+      20
      ],
      "features": [
       "R"
@@ -1943,23 +1967,25 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
       "script /app/js/store.js",
-      "script /app/js/model.js",
       "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/controller.js",
       "script /app/js/view.js",
       "script /app/js/app.js",
-      "script /app/js/controller.js",
-      "xhr /app/learn.json",
-      "image /app/bower_components/todomvc-common/bg.png"
+      "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      20
+      21
      ],
-     "features": [],
-     "class": "none",
+     "features": [
+      "R"
+     ],
+     "class": "R",
      "rec": "r22"
     },
     {
@@ -1967,19 +1993,19 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
-      "script /app/js/model.js",
       "script /app/js/template.js",
-      "script /app/js/controller.js",
-      "script /app/js/app.js",
       "script /app/js/view.js",
+      "script /app/js/model.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      21
+      22
      ],
      "features": [
       "R"
@@ -1991,20 +2017,20 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/store.js",
-      "script /app/js/model.js",
+      "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/template.js",
       "script /app/js/view.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
+      "script /app/js/model.js",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/helpers.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      22
+      23
      ],
      "features": [
       "R"
@@ -2017,19 +2043,19 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/helpers.js",
-      "script /app/js/store.js",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/helpers.js",
+      "script /app/js/controller.js",
+      "script /app/js/store.js",
       "script /app/js/template.js",
       "script /app/js/app.js",
-      "script /app/js/view.js",
-      "script /app/js/controller.js",
+      "script /app/js/model.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      23
+      24
      ],
      "features": [
       "R"
@@ -2041,38 +2067,13 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
-      "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/helpers.js",
       "script /app/js/store.js",
       "script /app/js/model.js",
-      "script /app/js/controller.js",
-      "script /app/js/app.js",
       "script /app/js/template.js",
-      "script /app/js/view.js",
-      "xhr /app/learn.json"
-     ],
-     "count": 1,
-     "visits": [
-      24
-     ],
-     "features": [
-      "R"
-     ],
-     "class": "R",
-     "rec": "r26"
-    },
-    {
-     "order": [
-      "document /app/",
-      "stylesheet /app/bower_components/todomvc-common/base.css",
-      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
-      "script /app/js/template.js",
-      "script /app/js/store.js",
-      "script /app/js/model.js",
       "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/view.js",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/controller.js",
       "script /app/js/app.js",
       "xhr /app/learn.json"
@@ -2085,6 +2086,29 @@
       "R"
      ],
      "class": "R",
+     "rec": "r26"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/store.js",
+      "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/controller.js",
+      "script /app/js/app.js",
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
+     ],
+     "count": 1,
+     "visits": [
+      26
+     ],
+     "features": [],
+     "class": "none",
      "rec": "r27"
     },
     {
@@ -2093,10 +2117,10 @@
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/store.js",
-      "script /app/js/model.js",
       "script /app/js/helpers.js",
+      "script /app/js/store.js",
       "script /app/js/template.js",
+      "script /app/js/model.js",
       "script /app/js/view.js",
       "script /app/js/app.js",
       "script /app/js/controller.js",
@@ -2104,7 +2128,7 @@
      ],
      "count": 1,
      "visits": [
-      26
+      27
      ],
      "features": [
       "R"
@@ -2124,15 +2148,17 @@
       "script /app/js/view.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
-      "xhr /app/learn.json",
-      "image /app/bower_components/todomvc-common/bg.png"
+      "image /app/bower_components/todomvc-common/bg.png",
+      "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      27
+      28
      ],
-     "features": [],
-     "class": "none",
+     "features": [
+      "R"
+     ],
+     "class": "R",
      "rec": "r29"
     },
     {
@@ -2141,18 +2167,18 @@
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
-      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/store.js",
-      "script /app/js/template.js",
       "script /app/js/model.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/view.js",
-      "script /app/js/app.js",
+      "script /app/js/template.js",
       "script /app/js/controller.js",
+      "script /app/js/app.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      28
+      29
      ],
      "features": [
       "R"
@@ -2164,20 +2190,20 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/helpers.js",
-      "script /app/js/store.js",
-      "script /app/js/model.js",
-      "script /app/js/view.js",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/template.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/model.js",
+      "script /app/js/helpers.js",
+      "script /app/js/view.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
-      "image /app/bower_components/todomvc-common/bg.png",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      29
+      30
      ],
      "features": [
       "R"
@@ -2189,13 +2215,13 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/helpers.js",
-      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/store.js",
-      "script /app/js/view.js",
-      "script /app/js/template.js",
+      "script /app/js/helpers.js",
       "script /app/js/model.js",
+      "script /app/js/template.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/view.js",
       "script /app/js/app.js",
       "script /app/js/controller.js",
       "xhr /app/learn.json"
@@ -2214,25 +2240,23 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/js/helpers.js",
-      "script /app/js/model.js",
-      "script /app/js/template.js",
-      "script /app/js/view.js",
       "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/helpers.js",
       "script /app/js/store.js",
-      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
-      "xhr /app/learn.json"
+      "xhr /app/learn.json",
+      "image /app/bower_components/todomvc-common/bg.png"
      ],
      "count": 1,
      "visits": [
       32
      ],
-     "features": [
-      "R"
-     ],
-     "class": "R",
+     "features": [],
+     "class": "none",
      "rec": "r33"
     },
     {
@@ -2240,8 +2264,8 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/store.js",
       "script /app/js/model.js",
       "script /app/js/template.js",
@@ -2265,14 +2289,14 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/store.js",
       "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/helpers.js",
-      "script /app/js/store.js",
-      "script /app/js/model.js",
       "script /app/js/view.js",
       "script /app/js/template.js",
-      "script /app/js/controller.js",
+      "script /app/js/model.js",
       "script /app/js/app.js",
+      "script /app/js/controller.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
@@ -2289,43 +2313,45 @@
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/template.js",
       "script /app/js/helpers.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/store.js",
-      "script /app/js/model.js",
       "script /app/js/view.js",
-      "script /app/js/controller.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
       "script /app/js/app.js",
-      "xhr /app/learn.json",
-      "image /app/bower_components/todomvc-common/bg.png"
+      "script /app/js/controller.js",
+      "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      36
+      35
      ],
-     "features": [],
-     "class": "none",
+     "features": [
+      "R"
+     ],
+     "class": "R",
      "rec": "r36"
     },
     {
      "order": [
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
-      "script /app/js/store.js",
       "script /app/bower_components/todomvc-common/base.js",
       "script /app/js/model.js",
-      "script /app/js/view.js",
       "script /app/js/template.js",
+      "script /app/js/view.js",
+      "script /app/js/store.js",
       "script /app/js/controller.js",
       "script /app/js/app.js",
-      "image /app/bower_components/todomvc-common/bg.png",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      37
+      36
      ],
      "features": [
       "R"
@@ -2338,114 +2364,137 @@
       "document /app/",
       "stylesheet /app/bower_components/todomvc-common/base.css",
       "script /app/bower_components/todomvc-common/base.js",
-      "image /app/bower_components/todomvc-common/bg.png",
       "script /app/js/helpers.js",
-      "xhr /app/learn.json",
-      "script /app/js/store.js",
       "script /app/js/model.js",
       "script /app/js/template.js",
-      "script /app/js/view.js",
       "script /app/js/controller.js",
-      "script /app/js/app.js"
-     ],
-     "count": 1,
-     "visits": [
-      38
-     ],
-     "features": [
-      "R",
-      "X"
-     ],
-     "class": "R+X",
-     "rec": "r3"
-    },
-    {
-     "order": [
-      "document /app/",
-      "stylesheet /app/bower_components/todomvc-common/base.css",
-      "script /app/bower_components/todomvc-common/base.js",
-      "script /app/js/model.js",
-      "script /app/js/store.js",
-      "script /app/js/template.js",
-      "script /app/js/view.js",
-      "image /app/bower_components/todomvc-common/bg.png",
-      "script /app/js/controller.js",
-      "script /app/js/helpers.js",
       "script /app/js/app.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/view.js",
+      "script /app/js/store.js",
       "xhr /app/learn.json"
      ],
      "count": 1,
      "visits": [
-      39
+      37
      ],
      "features": [
       "R"
      ],
      "class": "R",
      "rec": "r38"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/app.js",
+      "script /app/js/controller.js",
+      "script /app/js/view.js",
+      "xhr /app/learn.json"
+     ],
+     "count": 1,
+     "visits": [
+      38
+     ],
+     "features": [
+      "R"
+     ],
+     "class": "R",
+     "rec": "r39"
+    },
+    {
+     "order": [
+      "document /app/",
+      "stylesheet /app/bower_components/todomvc-common/base.css",
+      "script /app/js/helpers.js",
+      "script /app/js/store.js",
+      "script /app/bower_components/todomvc-common/base.js",
+      "script /app/js/template.js",
+      "script /app/js/model.js",
+      "script /app/js/view.js",
+      "script /app/js/app.js",
+      "image /app/bower_components/todomvc-common/bg.png",
+      "xhr /app/learn.json",
+      "script /app/js/controller.js"
+     ],
+     "count": 1,
+     "visits": [
+      39
+     ],
+     "features": [
+      "R",
+      "X"
+     ],
+     "class": "R+X",
+     "rec": "r40"
     }
    ],
    "chosen": [
     {
      "rec": "r1",
-     "visit": 5,
+     "visit": 0,
      "class": "R",
-     "orderCount": 2,
+     "orderCount": 1,
      "why": "most frequent order"
     },
     {
      "rec": "r2",
-     "visit": 4,
+     "visit": 3,
      "class": "none",
      "orderCount": 1,
      "why": "most frequent order of class none"
     },
     {
      "rec": "r3",
-     "visit": 38,
+     "visit": 18,
+     "class": "X",
+     "orderCount": 1,
+     "why": "most frequent order of class X"
+    },
+    {
+     "rec": "r4",
+     "visit": 17,
      "class": "R+X",
      "orderCount": 1,
      "why": "most frequent order of class R+X"
     },
     {
-     "rec": "r4",
-     "visit": 19,
-     "class": "R",
-     "orderCount": 2,
-     "why": "next most frequent order"
-    },
-    {
      "rec": "r5",
-     "visit": 0,
-     "class": "R",
-     "orderCount": 1,
-     "why": "next most frequent order"
-    },
-    {
-     "rec": "r6",
      "visit": 1,
      "class": "R",
      "orderCount": 1,
      "why": "next most frequent order"
     },
     {
-     "rec": "r7",
+     "rec": "r6",
      "visit": 2,
      "class": "R",
      "orderCount": 1,
      "why": "next most frequent order"
     },
     {
+     "rec": "r7",
+     "visit": 4,
+     "class": "R",
+     "orderCount": 1,
+     "why": "next most frequent order"
+    },
+    {
      "rec": "r8",
-     "visit": 3,
+     "visit": 5,
      "class": "R",
      "orderCount": 1,
      "why": "next most frequent order"
     }
    ],
-   "missing": [
-    "X"
-   ]
+   "missing": []
   }
  }
 }

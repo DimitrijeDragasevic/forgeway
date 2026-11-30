@@ -457,7 +457,9 @@ class NetOpen(unittest.TestCase):
                 f.write(f"import json, sys\njson.dump(sys.argv[1:], open({called!r}, 'w'))\n"
                         f"print('appdata databases 2')\nprint('a line that is not a count')\nsys.exit({rc})\n")
             body = "\n".join(lines[start:end]).replace("/opt/mf/appdata.py", fake)
-            script = "case $1 in\n" + body + "\n    echo opened ;;\nesac\n"
+            # net.sh's data (the data disk's mount, which test_stage_cd's NetOpen runs on the
+            # whole script) finds no disk here
+            script = "data() { :; }\ncase $1 in\n" + body + "\n    echo opened ;;\nesac\n"
             r = subprocess.run(["bash", "-c", script, "net.sh", "open", *args], capture_output=True, text=True)
             with contextlib.suppress(FileNotFoundError), open(called) as f:
                 return r.returncode, r.stdout, r.stderr, json.load(f)

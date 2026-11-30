@@ -18,13 +18,16 @@ while IFS= read -r u; do UNITS+=("$u"); done < <(python3 -I ~/rc/code/vm/analysi
 [ "${#UNITS[@]}" -gt 0 ] || { echo "no upgrade units from vm/analysis.py" >&2; exit 1; }
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service
 sudo systemctl stop unattended-upgrades.service
-sudo systemctl mask "${UNITS[@]}" 2>/dev/null
+sudo systemctl mask "${UNITS[@]}"
 audit=$(sudo dpkg --audit || true)
 sudo DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null
 if [ -n "$audit" ]; then
   echo "$(date -u '+%Y-%m-%d %H:%M:%S') UTC: provision.sh ran dpkg --configure -a; dpkg --audit had listed: $(awk '/^ [^ ]/ {printf "%s ", $1}' <<<"$audit")" >> ~/rc/provision-notes.txt
 fi
-states=$(systemctl is-enabled "${UNITS[@]}" || true)
+# One unit at a time, one line each: for a unit it does not know,
+# systemctl is-enabled prints no state line, which would shift every later
+# unit's state onto the wrong unit; an empty line reads as "no state".
+states=$(for u in "${UNITS[@]}"; do printf '%s\n' "$(systemctl is-enabled "$u" || true)"; done)
 python3 -I ~/rc/code/vm/analysis.py --check-masked <<<"$states"
 left=$(sudo dpkg --audit || true)
 [ -z "$left" ] || { echo "dpkg --audit still lists packages after dpkg --configure -a" >&2; exit 1; }

@@ -1,7 +1,7 @@
-date: 2026-11-25T00:27:20Z
-uname: Linux 6.8.0-149-generic aarch64
+date: 2026-11-29T20:30:39Z
+uname: Linux 6.8.0-151-generic aarch64
 os: Ubuntu 24.04.5 LTS
-cpus: 4  memory_mb: 3904  system timezone: Europe/Belgrade (every browser context sets UTC)
+cpus: 4  memory_mb: 3904
 node: v22.11.0
 playwright: 1.65.1
 pngjs: 7.0.0
@@ -27,27 +27,28 @@ mode 5 (base 4, flags: --deterministic-mode): injected random sources (the clock
 mode 5h (base 5, flags: --deterministic-mode): Playwright's HAR replay instead of the ordered replay
 browser chromium (full, new headless): 159.0.8154.6
 browser chrome-headless-shell: 159.0.8154.6
-release gap series, full build, r1 recording, gap 0 ms, 200 runs of slow: consumed in release order 199, distinct console orders 2, largest group 199, failed 0
+release gap series, full build, r1 recording, gap 0 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, r1 recording, gap 1 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, r1 recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, r1 recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, r1 recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, r1 recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
-release gap series, full build, made-up recording, gap 0 ms, 200 runs of slow: consumed in release order 186, distinct console orders 12, largest group 186, failed 0
-release gap series, full build, made-up recording, gap 1 ms, 200 runs of slow: consumed in release order 197, distinct console orders 4, largest group 197, failed 0
-release gap series, full build, made-up recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, made-up recording, gap 0 ms, 200 runs of slow: consumed in release order 190, distinct console orders 9, largest group 190, failed 0
+release gap series, full build, made-up recording, gap 1 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+release gap series, full build, made-up recording, gap 2 ms, 200 runs of slow: consumed in release order 199, distinct console orders 2, largest group 199, failed 0
 release gap series, full build, made-up recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, made-up recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, full build, made-up recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
-release gap series, shell build, r1 recording, gap 0 ms, 200 runs of slow: consumed in release order 198, distinct console orders 3, largest group 198, failed 0
+release gap series, shell build, r1 recording, gap 0 ms, 200 runs of slow: consumed in release order 199, distinct console orders 2, largest group 199, failed 0
 release gap series, shell build, r1 recording, gap 1 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, r1 recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, r1 recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, r1 recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, r1 recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
-release gap series, shell build, made-up recording, gap 0 ms, 200 runs of slow: consumed in release order 195, distinct console orders 6, largest group 195, failed 0
-release gap series, shell build, made-up recording, gap 1 ms, 200 runs of slow: consumed in release order 199, distinct console orders 2, largest group 199, failed 0
+release gap series, shell build, made-up recording, gap 0 ms, 200 runs of slow: consumed in release order 193, distinct console orders 6, largest group 193, failed 0
+release gap series, shell build, made-up recording, gap 1 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, made-up recording, gap 2 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, made-up recording, gap 5 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, made-up recording, gap 10 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
 release gap series, shell build, made-up recording, gap 20 ms, 200 runs of slow: consumed in release order 200, distinct console orders 1, largest group 200, failed 0
+guest UTC offset: +0100; guest time zone against the host's: same (every browser context sets UTC)

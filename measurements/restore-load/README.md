@@ -14,7 +14,9 @@ The results are in `results/summary.md`, with `results/summary.json` and the raw
 
 The run used the harness and the census helper `../lib/vm-census.sh` as they are at d29bd69, which are the versions those two hashes record.
 
-The results come from the harness at the final's commit `d29bd69`, whose sources hash `results/versions.txt` records as `213d35f9…db5f`. Later commits changed no measured behaviour. Among them, `ff68310` changed only how `run.sh` starts the machine sampler and the step's `top` watcher (through `perl`, so that a TERM ignored when `run.sh` started does not stop them from being ended), and, in `vm/test_run_sim.py`, added the test of that and its `term_ignored` parameter and fixed the spacing in `rc = int(`; `454f8cf` changed only the locale the privacy scan's greps run in (`LC_ALL=C`, so the scan finds the user name or the battery's id after a byte that is not UTF-8), and added its test and a `lang` parameter and `errors="replace"` to `vm/test_run_sim.py`'s `run_sh`; others edited only `results/` and this README. `git log d29bd69..HEAD -- measurements/restore-load` lists every commit since the final. The current sources hash therefore differs from the recorded one.
+The results come from the harness at the final's commit `d29bd69`, whose sources hash `results/versions.txt` records as `213d35f9…db5f`. Later commits changed no measured behaviour. Among them, `ff68310` changed only how `run.sh` starts the machine sampler and the step's `top` watcher (through `perl`, so that a TERM ignored when `run.sh` started does not stop them from being ended), and, in `vm/test_run_sim.py`, added the test of that and its `term_ignored` parameter and fixed the spacing in `rc = int(`; `454f8cf` changed only the locale the privacy scan's greps run in (`LC_ALL=C`, so the scan finds the user name or the battery's id after a byte that is not UTF-8), and added its test and a `lang` parameter and `errors="replace"` to `vm/test_run_sim.py`'s `run_sh`; one widened that scan to the host name, home paths, the host's time zone and its city, which changes only which output is rejected, and added its tests and a `readlink` stand-in; one widened it to every part of the zone after its region, which also changes only which output is rejected, and added its tests and the `id`, `scutil` and `grep` stand-ins; others edited only `results/` and this README. `git log d29bd69..HEAD -- measurements/restore-load` lists every commit since the final. The current sources hash therefore differs from the recorded one.
+
+The final ran before Ubuntu's automatic package jobs were masked in the VMs. An audit of the restore VM's and the three load VMs' apt and unattended-upgrades logs and journals found no package job and no package change in its measuring window, so the results stand as clean.
 
 The run ended with 0 failed checks, 0 failed copies, 0 slow copies, 0 off-target load readings, 0 missing readings and 0 lost pins (`summary.md`, *Checks*). It made 600 copies: 50 per step, in 5 series of 10.
 
@@ -235,7 +237,9 @@ It takes a sample:
 - with each 30 s machine sample;
 - once at the end.
 
-`run.sh` holds a lock from the sample before a start or stop to the sample after it, and the 30 s sampler skips its census sample while the lock is held. No sample is read while one of this run's machines is half up or half down. The census interval that spans a start or stop is therefore averaged over that start or stop, and no longer. Every other interval from the sampler's first sample to the end must be at most 45 s: the 30 s period and 15 s for a slow sample. A longer one would average another VM's burst over more time, so that 0.5 core for 30 s (over the limit across 30 or 45 s) could pass. The intervals before the measurement, while the restore VM is set up, are not bounded: nothing is timed then. When `run.sh` is to start or stop a machine and the lock has been held for more than 20 s (a sample took 0.5 to 0.8 s on the host, so about 4.4 s at most with its two retries), the run stops there as a failed step. The samples hold process ids, so they stay in a file outside the output, deleted at exit; `versions.txt` gets their anonymous report.
+`run.sh` holds a lock from the sample before a start or stop to the sample after it, and the 30 s sampler skips its census sample while the lock is held. No sample is read while one of this run's machines is half up or half down. The census interval that spans a start or stop is therefore averaged over that start or stop, and no longer. Every other interval from the sampler's first sample to the end must be at most 45 s: the 30 s period and 15 s for a slow sample. A longer one would average another VM's burst over more time, so that 0.5 core for 30 s (over the limit across 30 or 45 s) could pass. The intervals before the measurement, while the restore VM is set up, are not bounded: nothing is timed then. When `run.sh` is to start or stop a machine and the lock has been held for more than 20 s (a whole sample, its memory read included, took 0.2 to 0.8 s on the host, so under 5 s with the census's two retries 1 s apart), the run stops there as a failed step. The samples hold process ids, so they stay in a file outside the output, deleted at exit; `versions.txt` gets their anonymous report.
+
+**Ubuntu's automatic package jobs.** An `apt-daily`, `apt-daily-upgrade` or `unattended-upgrades` job inside a VM would compete with the measurement and could change its packages under it. `run.sh` masks the three units, with their timers, in the restore VM before `setup.sh` and in each load VM as it starts, before it is used (`../lib/guest-quiet.sh`, described in `../lib/README.md`). It takes each VM's package state just before its part of the measurement, the restore VM's before `measure.sh prepare` and a load VM's before its first `load.py` call, and compares it at the end: the load VMs' before they stop, the restore VM's after `measure.sh finish`. In any run, a quick one too, a VM whose units cannot be masked or that is not quiet then stops the run as a failed step before that VM is used. A VM whose dpkg status, apt, dpkg or unattended-upgrades logs, apt periodic stamps or apt journal changed, or could not be read, rejects the run, with the reasons printed after the VM's name. `versions.txt` records the verdict.
 
 **When a full run is refused.** A full run is refused before it starts when:
 
@@ -244,16 +248,17 @@ It takes a sample:
 - the machine list cannot be read;
 - any Lima machine other than `mf-restore-load` is Running: another measurement's, the owner's, or one of this slice's own load VMs;
 - the census's first sample fails (the message gives the sample's reason, then any other line the census helper printed, such as a usage error);
-- this directory or `../lib/vm-census.sh` has uncommitted changes;
+- this directory, `../lib/vm-census.sh`, `../lib/guest-quiet.sh` or `../lib/guest-quiet.py` has uncommitted changes;
 - `versions.sh` fails.
 
 **When a run is rejected.** A rejected run leaves the output directory as it was and prints where its output stays. A run is rejected when:
 
 - a step fails;
+- a VM's package state changed during the measurement or could not be read;
 - `measure.sh` or `summarize.py` exits non-zero (a failed check);
 - `pmset -g log` shows a host sleep, or cannot be read;
 - an output is missing;
-- the output names the local user or the battery (the scan runs in the C locale, so a byte that is not UTF-8 before the name does not hide it).
+- the output names the host or its place: the local user, the host's `LocalHostName`, a path under `/Users/` or `/home/`, the host's time zone or any part of it after the region (the city, and a three-part zone's middle part) as a whole word (written with its underscore or a space; a zone without a place, such as UTC or one under `Etc/`, gives none), or the battery's name or id. Matches are listed by file and pattern number, never by the text found. A name that cannot be read rejects the run too. The scan runs in the C locale, so a byte that is not UTF-8 before a name does not hide it.
 
 A full run is also rejected when any of the following happens; a quick run only notes it:
 
@@ -278,7 +283,7 @@ The counts are printed last.
 - `first-answer-vs-load.svg`: the time to first answer against the achieved load. Each copy is a dot, and each step's median a diamond. The y axis is logarithmic, with the 1,000 ms line. A copy with no answer is a cross above the plot.
 - `vcpu-wait-vs-load.svg`: the vCPU wait against the achieved load, drawn the same way. A copy without a wait reading is left out, and a wait under 0.01 ms is drawn at 0.01 ms. Every mark in both plots has a tooltip.
 - `measure.log`;
-- `versions.txt`: the commit, source hash, the census helper's SHA-256, times, power, host cores, sleeps, machine lists, the census report with the other VMs unnamed, and tool versions;
+- `versions.txt`: the commit, source hash, the census helper's SHA-256, the guest-quiet helper's two SHA-256s, times, power, host cores, sleeps, machine lists, the census report with the other VMs unnamed, the VMs' package-state verdict, and tool versions;
 - `lima-machines-during-run.txt`: every 30 s, the host's load averages, its CPU busy share and the machine list;
 - `timesync-journal.txt`.
 
@@ -291,9 +296,9 @@ To recompute the summary and the plots without measuring again, run `python3 vm/
 - `load.py` on a made-up `/proc`, and the residency check's decisions on made-up page counts and file owners;
 - the step-order shuffle: consecutive seeds give unrelated orders;
 - `lib.sh`;
-- `run.sh` under stand-ins for Lima, the `ps`, `lsof` and `footprint` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl` and the VM scripts: the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup, and that a run started with `TERM` ignored still ends its machine sampler and `top` watcher. The simulation starts `run.sh` with `INT`, `TERM` and `HUP` at their defaults, so its interrupts land however the suite itself was started; the two tests of the ignored `TERM`, one for the sampler and one for the watcher, start it with `TERM` ignored.
+- `run.sh` under stand-ins for Lima, the `ps`, `lsof` and `footprint` the census reads and its clock (`perl`), `top`, `pmset`, `caffeinate`, `sleep`, `date`, `sysctl`, `readlink` (the host's time zone, so no test depends on this machine's), `id`, `scutil` and `grep` (the user name and host name the privacy scan reads, and its search, each failing on demand), each VM's `systemctl`, `journalctl` and `dpkg` (`../lib/guest-quiet-standins`) and the VM scripts: the guest-quiet masks and checks of each VM, the refusals, the rejections, the census's verdicts, when it samples and the gaps between its samples, and which machines and loads are stopped, including on a second interrupt during the cleanup, and that a run started with `TERM` ignored still ends its machine sampler and `top` watcher. The simulation starts `run.sh` with `INT`, `TERM` and `HUP` at their defaults, so its interrupts land however the suite itself was started; the two tests of the ignored `TERM`, one for the sampler and one for the watcher, start it with `TERM` ignored.
 
-It also runs the census helper's tests (`../lib/test-vm-census.sh`). When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
+It also runs the census helper's tests (`../lib/test-vm-census.sh`) and the guest-quiet helper's (`../lib/test-guest-quiet.py`). When Go is installed, it also runs `gofmt`, `go vet` and `go test` of the two Go modules, including the probe's reading at the first answer. It starts no VM, Firecracker or load.
 
 ## What this does not cover
 

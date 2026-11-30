@@ -7,7 +7,8 @@
 #
 # The Python tests (checks, summary, lib.sh, run.sh under stand-ins), the
 # static guard against a pipe into an early-exiting reader (vm/pipe-guard.sh), the tests of
-# the census helper run.sh uses (../lib/test-vm-census.sh), then,
+# the census and guest-quiet helpers run.sh uses (../lib/test-vm-census.sh,
+# ../lib/test-guest-quiet.py), then,
 # when Go is installed, gofmt, go vet (for this OS and for linux/arm64, where
 # the code runs) and go test of each Go module. test_run_sim.py needs the
 # slice's files tracked by git (it copies them as run.sh does).
@@ -22,6 +23,8 @@ echo "== vm/pipe-guard.sh"
 nice -n 10 bash "$HERE/vm/pipe-guard.sh" || rc=1
 echo "== ../lib/test-vm-census.sh"
 nice -n 10 bash "$HERE/../lib/test-vm-census.sh" || rc=1
+echo "== ../lib/test-guest-quiet.py"
+nice -n 10 python3 -I "$HERE/../lib/test-guest-quiet.py" || rc=1
 if command -v go >/dev/null; then
   export GOTOOLCHAIN=local
   for m in "$HERE"/src/*/; do

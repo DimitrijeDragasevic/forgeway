@@ -36,6 +36,9 @@ echo stub > "$REPO/record-replay/src/go/main.go"; echo stub > "$REPO/record-repl
 echo stub > "$REPO/browser-determinism/harness/run.js"
 # Stage B runs the measurements lib's census helper from beside the slice.
 mkdir -p "$REPO/lib"; cp "$SRC/../lib/vm-census.sh" "$REPO/lib/vm-census.sh"
+# Every stage runs the shared guest-quiet helper from beside the slice; tests/fake-host.sh
+# runs it against its stand-in guest.
+cp -R "$SRC/../lib/guest-quiet.sh" "$SRC/../lib/guest-quiet.py" "$SRC/../lib/guest-quiet-standins" "$REPO/lib/"
 # Stage B's fc and fc_both copies, and the restore diagnostic, need the uffd handler: a
 # stand-in whose sha256 the fixture's commit records in place of the real one, and
 # another whose sha256 it does not.
@@ -254,19 +257,21 @@ first=$(awk '/^census / { n++ } n == 1' "$PRIVATE/vm-census.txt" 2>/dev/null)
 result "$([[ $oks == $(($(grep -c . "$PRIVATE/machine-samples.txt") + 1)) && $(grep -c '^census ' "$PRIVATE/vm-census.txt") == "$oks" \
   && $first != *" own"* && $(grep -c '^vm 101 .* own$' "$PRIVATE/vm-census.txt") -ge 2 ]] && echo 1 || echo 0)" \
   "stage-b-created: a census sample before the VM starts, one with every machine sample and one at the end, its own VM found by its disk"
-# The helper's line and host.txt without its hashes are read outside the check: inside it, the
+# The helpers' lines and host.txt without its hashes are read outside the check: inside it, the
 # quote in "slice's" would leave the sed's {16,} to brace expansion, which split the check in two.
 helper_line="census helper ../lib/vm-census.sh (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/vm-census.sh" | cut -c1-64)"
+gq_line="shared helper for the guest packages (not in the slice's sha256): SHA-256 $(shasum -a 256 "$REPO/lib/guest-quiet.sh" | cut -c1-64), SHA-256 $(shasum -a 256 "$REPO/lib/guest-quiet.py" | cut -c1-64)"
 unhashed=$(sed -E 's/[0-9a-f]{16,}//g' "$host" 2>/dev/null)
 # The memory is each VM's footprint (200 MiB), not ps's resident memory (600 MiB).
 result "$(grep -qx "$helper_line" "$host" \
-  && grep -qx 'slice files and ../lib/vm-census.sh changed, added or untracked: 0 at start, 0 at end' "$host" \
+  && grep -qx 'slice files, ../lib/vm-census.sh and the shared helper changed, added or untracked: 0 at start, 0 at end' "$host" \
+  && grep -qx "$gq_line" "$host" \
   && grep -q '^  at the start: other VM 1 started 2026-11-13 15:51:42, other VM 2 started 2026-11-13 15:51:43$' "$host" \
   && grep -qx '  new since the start (not the own VM): none' "$host" \
   && grep -q '; other VM 1 0\.000 core 200 MiB; other VM 2 0\.000 core 200 MiB; mf-real-app-b 0\.033 core 200 MiB$' "$host" \
   && grep -qx '  census verdict: pass' "$host" && [[ -n $unhashed ]] \
   && ! grep -qE '(^|[^0-9A-Za-z.:-])10[1-4]([^0-9A-Za-z.:]|$)' <<<"$unhashed" && echo 1 || echo 0)" \
-  "stage-b-created: host.txt records the census helper's SHA-256, the helper in the clean-tree count, and its report (each VM's footprint), which names no process"
+  "stage-b-created: host.txt records the census and guest-quiet helpers' SHA-256s, both in the clean-tree count, and the census report (each VM's footprint), which names no process"
 rm -rf "$S/results/sample/stage-b"
 BVM=$WORK/fake/stage-b-created/vm
 KEY1=$(cat "$FAKE/state/setup-neon" 2>/dev/null)
@@ -504,6 +509,16 @@ rm -rf "$S/results/sample/stage-b"
 # opens, and that a failed scrub, a refused open or a failed manifest stops the run.
 # at_line LABEL REGEX: the number of the first call in LABEL's calls.log that matches, or 0.
 at_line() { local n; n=$(grep -nE -m1 -- "$2" "$WORK/fake/$1/calls.log" | cut -d: -f1); echo "${n:-0}"; }
+# guard_order LABEL: in the run's VM calls, each net.sh data comes right after a net.sh
+# state (which read the guard loaded) or close (which loaded it), and each scrub right
+# after a net.sh data; there is at least one scrub.
+guard_order() {
+  grep -E 'net\.sh (state|close|data)|py scrub' "$WORK/fake/$1/calls.log" | awk '
+    /net\.sh data/ { if (prev != "state" && prev != "close") bad = 1 }
+    /py scrub/ { if (prev != "data") bad = 1; n++ }
+    { prev = /net\.sh state/ ? "state" : /net\.sh close/ ? "close" : /net\.sh data/ ? "data" : "scrub" }
+    END { exit (bad || n == 0) }'
+}
 for label in created stage-b-created; do
   plain=$(grep -cE "net\.sh open run $label$" "$WORK/fake/$label/calls.log")
   if [[ $label == created ]]; then want=1; else want=3; fi
@@ -515,6 +530,8 @@ for label in created stage-b-created; do
   result "$([[ $(grep -cE "py scrub $label$" <<<"$scrubs") -ge 2 && $(tail -n 1 <<<"$scrubs") == *"py scrub" \
     && $(grep -cE 'py scrub$' <<<"$scrubs") == 1 ]] && echo 1 || echo 0)" \
     "$label: every scrub before the stage names the run, whose folder it keeps; only the cleanup's names none"
+  result "$(guard_order "$label" && echo 1 || echo 0)" \
+    "$label: every scrub, the cleanup's included, comes after the guard is read loaded or loaded and then the data disk mounted"
   # The scrub before each setup window and the one before the install (its window's) show
   # their counts; the cleanup's does not.
   shown=$(grep -cE '^[0-9]{2}:[0-9]{2}:[0-9]{2} scrub installs: checked 0, removed with no manifest 0, removed as changed 0, kept 0$' "$WORK/fake/$label/terminal.txt")
@@ -564,6 +581,115 @@ result "$([[ $RC == 0 && $(at_line left-open 'net\.sh close') -gt 0 \
   && $(at_line left-open 'net\.sh close') -lt $(at_line left-open 'net\.sh open') ]] && echo 1 || echo 0)" \
   "left-open: a route found open (a run cut off in a window) is closed before the next window's open, so its check runs"
 rm -rf "$S/results/sample/full"
+# A VM just made (fake-host.sh: FAKE_GUEST=fresh; every VM the fake's limactl create makes
+# is one): no guard has closed it, so its first window is closed first, and that close
+# makes the users the guard's rule set names before setup has run.
+fullrun fresh-guest FAKE_VM=absent FAKE_SETUP=needed
+o=$(at_line fresh-guest 'net\.sh open') c=$(at_line fresh-guest 'net\.sh close') d=$(at_line fresh-guest 'net\.sh data')
+result "$([[ $RC == 0 && $(at_line fresh-guest 'net\.sh state') -gt 0 && $c -gt 0 && $c -lt $d \
+  && $d -lt $(at_line fresh-guest 'py scrub') && $o -lt $(at_line fresh-guest 'setup\.sh') ]] && guard_order fresh-guest && echo 1 || echo 0)" \
+  "fresh-guest: a VM just made is closed (the guard loaded) before the data disk's mount, its first scrub and its first window, setup having not yet made the users the guard names, and the run is accepted"
+# A failure after that first close leaves the guard loaded, as the message says.
+rm -rf "$S/results/sample/full"
+fullrun fresh-scrub-fail FAKE_VM=absent FAKE_SETUP=needed FAKE_CLEANUP=window_scrub_fail
+result "$([[ $RC == 1 && $TERM_OUT == *"[run] the scrub before the setup window failed; the route stays closed"* \
+  && $(at_line fresh-scrub-fail 'net\.sh close') -gt 0 \
+  && $(at_line fresh-scrub-fail 'net\.sh close') -lt $(at_line fresh-scrub-fail 'py scrub') \
+  && $(at_line fresh-scrub-fail 'net\.sh open') == 0 && -e $WORK/fake/fresh-scrub-fail/state/closed \
+  && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-scrub-fail: a VM just made whose first scrub fails stops with the guard loaded before that scrub, and no window opens"
+rm -rf "$S/results/sample/full"
+fullrun fresh-users-fail FAKE_SETUP=needed FAKE_GUEST=users_fail
+result "$([[ $RC != 0 && $TERM_OUT == *"[run] closing the route failed"* && $(at_line fresh-users-fail 'net\.sh open') == 0 \
+  && $(at_line fresh-users-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-users-fail: when that close cannot make the users, the run stops: the route is not opened and setup does not run"
+fullrun fresh-refused FAKE_SETUP=needed FAKE_GUEST=fresh FAKE_NET=open_refused
+result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
+  && $(at_line fresh-refused 'net\.sh close') -lt $(at_line fresh-refused 'net\.sh open') \
+  && $(at_line fresh-refused 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "fresh-refused: a fresh guest's first window opens only through net.sh open's check; refused, setup does not run"
+# A data disk an earlier VM left (Lima keeps it when the VM is deleted, and a listed disk
+# is used again) is not mounted on a VM just made until its setup, which runs with the
+# route open: it is mounted before the first scrub and in every open (fake-host.sh:
+# FAKE_DATA; a scrub before a window while it is unmounted fails there).
+fullrun kept-data FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept
+c=$(at_line kept-data 'net\.sh close') d=$(at_line kept-data 'net\.sh data')
+result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
+  && $c -gt 0 && $c -lt $d && $d -lt $(at_line kept-data 'py scrub') \
+  && $(at_line kept-data 'setup\.sh') == 0 && -e $WORK/fake/kept-data/state/closed && $VM_END != Running ]] \
+  && guard_order kept-data && echo 1 || echo 0)" \
+  "kept-data: a VM just made over a kept data disk that holds a dump is closed, then mounts it, then scrubs; the open's check sees the dump and refuses, the route stays closed and setup does not run"
+fullrun kept-empty FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept_empty
+c=$(at_line kept-empty 'net\.sh close') d=$(at_line kept-empty 'net\.sh data')
+result "$([[ $RC == 0 && $c -gt 0 && $c -lt $d && $d -lt $(at_line kept-empty 'py scrub') \
+  && $(at_line kept-empty 'setup\.sh') -gt $(at_line kept-empty 'net\.sh open') ]] && guard_order kept-empty && echo 1 || echo 0)" \
+  "kept-empty: the same over a kept disk that holds nothing: closed, mounted, scrubbed, the window opens, setup runs and the run is accepted"
+rm -rf "$S/results/sample/full"
+fullrun mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=mount_fail
+c=$(at_line mount-fail 'net\.sh close')
+result "$([[ $RC != 0 && $TERM_OUT == *"[run] mounting the data disk failed; the route stays closed"* \
+  && $c -gt 0 && $c -lt $(at_line mount-fail 'net\.sh data') && -e $WORK/fake/mount-fail/state/closed \
+  && $(at_line mount-fail 'net\.sh open') == 0 && $(at_line mount-fail 'py scrub [a-z]') == 0 \
+  && $(at_line mount-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "mount-fail: a kept data disk that cannot be mounted stops the run before the first scrub, with the guard loaded before the mount: no window opens and setup does not run"
+# The cleanup's scrub: a run stopped before its first scrub (here at the upgrades' mask)
+# has not mounted the kept disk; the cleanup loads the guard, mounts it, then scrubs.
+fullrun cleanup-kept FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=kept FAKE_APT=quiet_fail
+result "$([[ $RC == 1 && $TERM_OUT != *"did not complete"* && $(at_line cleanup-kept 'py scrub$') -gt 0 \
+  && -e $WORK/fake/cleanup-kept/state/closed ]] && guard_order cleanup-kept && echo 1 || echo 0)" \
+  "cleanup-kept: a run stopped before its first scrub has the cleanup load the guard and mount the kept disk before its scrub"
+fullrun cleanup-mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=mount_fail FAKE_APT=quiet_fail
+result "$([[ $RC == 3 && $TERM_OUT == *"[run] mounting the data disk for the scrub failed (exit 1); the subject's data may stay"* \
+  && $TERM_OUT == *"the cleanup did not complete"* && $(at_line cleanup-mount-fail 'py scrub$') -gt 0 \
+  && -e $WORK/fake/cleanup-mount-fail/state/closed ]] && echo 1 || echo 0)" \
+  "cleanup-mount-fail: a kept disk the cleanup cannot mount is stated as unfinished (exit 3); the guard stays loaded and the scrub still runs"
+# Only the cleanup's guard fails to load (its net.sh state): that is stated with the
+# route's command, the disk is not mounted, and the scrub still runs.
+fullrun cleanup-guard-fail FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=kept FAKE_APT=quiet_fail FAKE_CLEANUP=guard_fail
+result "$([[ $RC == 3 && $TERM_OUT == *"[run] loading the guard before the scrub failed (exit 1); the VM may still have a route out"*"net.sh close"* \
+  && $TERM_OUT == *"the cleanup did not complete"* && $TERM_OUT != *"the data disk was not mounted"* && $(at_line cleanup-guard-fail 'net\.sh data') == 0 \
+  && $(at_line cleanup-guard-fail 'py scrub$') -gt 0 ]] && echo 1 || echo 0)" \
+  "cleanup-guard-fail: a guard the cleanup cannot load is stated as unfinished (exit 3) with the close's command; the disk is not mounted and the scrub still runs"
+# An existing VM's guard as the last close left it (FAKE_GUARD=closed) and as a boot since
+# leaves it, with lima.yaml's ssh rule inserted (booted; every limactl start inserts it, so
+# a stopped VM has it once started). The class guard: each run on an existing VM is made
+# in both, so a path that holds only on a VM just made, whose guard is not yet loaded,
+# fails here. On a booted guard, net.sh state reads open and net.sh data refuses until a
+# close reloads it, so the run closes before its first mount.
+result "$([[ $(grep -c '^ *nft insert rule inet mfguard ' "$S/lima.yaml") -ge 1 ]] && echo 1 || echo 0)" \
+  "existing-vm: lima.yaml's boot provision inserts a rule into a loaded guard, as fake-host.sh's FAKE_GUARD=booted models"
+for guard in closed booted; do
+  for c in "a-full:stopped:full::" "a-quick:running:quick:created:--quick" "b-quick:running:stage-b/quick:stage-b-created:--stage b --quick" \
+    "c-quick:running:stage-c/quick:stage-c:--stage c --quick" "d-quick:running:stage-d/quick:stage-c:--stage d --quick"; do
+    IFS=: read -r name vm out from args <<<"$c"
+    label=existing-$name-$guard vars=(FAKE_VM="$vm" FAKE_GUARD="$guard" MF_S1_REPO="$S1R")
+    [[ $name != [cd]-quick ]] || vars+=(FAKE_VM_NAME=mf-real-app-cd)
+    if [[ -n $from ]]; then rm -rf "$WORK/fake/vm-$label"; cp -R "$WORK/fake/$from/vm" "$WORK/fake/vm-$label"; vars+=(FAKE_VM_DIR="$WORK/fake/vm-$label"); fi
+    # shellcheck disable=SC2086  # the stage's arguments, split
+    fullrun "$label" "${vars[@]}" -- $args
+    c=$(at_line "$label" 'net\.sh close') d=$(at_line "$label" 'net\.sh data')
+    result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/$out"* && $d -gt 0 \
+      && ( $vm == running && $guard == closed || ( $c -gt 0 && $c -lt $d ) ) ]] && guard_order "$label" && echo 1 || echo 0)" \
+      "$label: a run on an existing $vm VM whose guard is $guard is accepted$( [[ $vm == stopped || $guard == booted ]] && echo ", the guard reloaded by a close before the data disk's first mount")"
+    rm -rf "$S/results/sample/${out%/*}" "$WORK/fake/vm-$label"
+  done
+  # The cleanup on such a VM: a run stopped before its first scrub has the cleanup close
+  # (reload) the guard, mount the kept disk, then scrub.
+  label=existing-cleanup-$guard
+  fullrun "$label" FAKE_VM=running FAKE_GUARD="$guard" FAKE_DATA=kept FAKE_APT=quiet_fail
+  last() { grep -nE "$1" "$WORK/fake/$label/calls.log" | tail -n 1 | cut -d: -f1; }
+  c=$(last 'net\.sh close') d=$(last 'net\.sh data') s=$(last 'py scrub$')
+  result "$([[ $RC == 1 && $TERM_OUT != *"did not complete"* && ${s:-0} -gt ${d:-0} && ${d:-0} -gt 0 \
+    && ( $guard == closed || ${c:-0} -gt 0 && $c -lt $d ) ]] && guard_order "$label" && echo 1 || echo 0)" \
+    "$label: on an existing running VM whose guard is $guard, a run stopped before its first scrub has the cleanup mount the kept disk under the guard as close left it, then scrub"
+done
+for c in state-fail:state_fail:"reading the route's state failed" state-odd:state_odd:"the route's state is not one net.sh states"; do
+  IFS=: read -r label fault msg <<<"$c"
+  fullrun "$label" FAKE_SETUP=needed FAKE_NET="$fault"
+  result "$([[ $RC != 0 && $TERM_OUT == *"[run] $msg"* && $(at_line "$label" 'net\.sh open') == 0 \
+    && $(at_line "$label" 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+    "$label: a route state that $( [[ $fault == state_fail ]] && echo "cannot be read" || echo "is neither closed nor open") stops the run before any window"
+done
 
 # ------------------------------------------------------------------ refusals
 fullrun not-ac FAKE_POWER=battery; refused not-ac "not on AC power"
@@ -576,19 +702,23 @@ fullrun unknown-fault MF_FAULT=other; refused unknown-fault "unknown fault"
 fullrun fault-not-sample MF_FAULT=route_open -- --profile "$P/notsample"; refused fault-not-sample "faults run with the sample only"
 fullrun bad-run-name MF_RUN_NAME=Bad_Run; refused bad-run-name "the run id must be"
 touch "$S/untracked"
-fullrun dirty; refused dirty "refusing a full run: the slice has uncommitted changes"
+fullrun dirty; refused dirty "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 rm -f "$S/untracked"
 # Stages C and D copy the other slices' tools: an edit to one refuses their full run.
 echo changed >> "$REPO/browser-determinism/harness/run.js"
-fullrun dirty-harness -- --stage d; refused dirty-harness "refusing a full run: the slice has uncommitted changes"
+fullrun dirty-harness -- --stage d; refused dirty-harness "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 git -C "$REPO" checkout -q -- browser-determinism/harness/run.js
 touch "$REPO/record-replay/src/untracked"
-fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice has uncommitted changes"
+fullrun dirty-tools -- --stage c; refused dirty-tools "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 rm -f "$REPO/record-replay/src/untracked"
 # Stage B runs the census helper: an edit to it refuses stage B's full run.
 echo '# changed' >> "$REPO/lib/vm-census.sh"
-fullrun dirty-census-helper -- --stage b; refused dirty-census-helper "refusing a full run: the slice or ../lib/vm-census.sh has uncommitted changes"
+fullrun dirty-census-helper -- --stage b; refused dirty-census-helper "refusing a full run: the slice, ../lib/vm-census.sh, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
 git -C "$REPO" checkout -q -- lib/vm-census.sh
+# Every stage runs the guest-quiet helper in the guest: an edit to it refuses a full run.
+echo '# changed' >> "$REPO/lib/guest-quiet.py"
+fullrun dirty-guest-quiet; refused dirty-guest-quiet "refusing a full run: the slice, ../lib/guest-quiet.sh or ../lib/guest-quiet.py has uncommitted changes"
+git -C "$REPO" checkout -q -- lib/guest-quiet.py
 mkdir -p "$S/.runs/private-exists"
 fullrun private-exists; refused private-exists "the run's private folder exists already"
 fullrun yq-fail FAKE_LIMA=yq_fail; refused yq-fail "reading lima.yaml failed"
@@ -688,10 +818,19 @@ result "$([[ $(incomplete "stopping the VM was ended at the cleanup's time limit
 rm -rf "$S/results/sample/full"
 # Every other cleanup step that fails is stated too, and counts as an unfinished cleanup;
 # a route that may still be open above all.
-fullrun close-fail FAKE_NET=close_fail
+# A window's close that fails, on a running VM whose guard is as its last close left it,
+# so that the first close is the window's; then the first close, the guard's load, on a
+# stopped VM, whose boot changed the guard.
+fullrun close-fail FAKE_VM=running FAKE_NET=close_fail
 result "$([[ $(incomplete "closing the route out failed (exit 1); the VM may still have a route out") == 1 \
-  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running ]] && echo 1 || echo 0)" \
-  "close-fail: a route that cannot be closed refuses the run, and the cleanup's failed close is stated with the command; the exit is 3"
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* \
+  && $TERM_OUT != *"loading the guard before the scrub"* ]] && echo 1 || echo 0)" \
+  "close-fail: a window's route that cannot be closed refuses the run, and the cleanup's failed close is stated once, with the command; the exit is 3"
+fullrun close-fail-booted FAKE_NET=close_fail
+result "$([[ $(incomplete "loading the guard before the scrub failed (exit 1); the VM may still have a route out") == 1 \
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running \
+  && $TERM_OUT != *"closing the route out"* && $(at_line close-fail-booted 'net\.sh (open|data)') == 0 ]] && echo 1 || echo 0)" \
+  "close-fail-booted: a booted guard that cannot be reloaded refuses the run before any mount or window, and the cleanup's failed load is stated once, with the command; the exit is 3"
 fullrun fault-close-fail MF_FAULT=route_open FAKE_CLEANUP=fault_close_fail
 result "$([[ $(incomplete "closing the route the fault test left open failed (exit 1); the VM may still have a route out") == 1 \
   && $VM_END == Stopped ]] && echo 1 || echo 0)" \
@@ -746,12 +885,41 @@ result "$([[ $RC == 0 && $q -gt 0 && $q -lt $s && $s -lt $g && $g -lt $u && ${e:
   "apt-order: the upgrades are masked before the setup, and the guest's state is read before the stage unit and after it"
 result "$(grep -qx 'guest from the stage.s start to its end (boot, packages, database servers): unchanged' \
   "$PRIVATE/out/host.txt" && echo 1 || echo 0)" "apt-order: host.txt says the guest did not change"
+# The shared helper (../lib/guest-quiet.sh) runs for real against the stand-in guest:
+# its start snapshot after aptquiet.py's guard and before the stage unit, its comparison
+# right after the stage, its verdict in host.txt (in the vocabulary) and its record line
+# with the reasons in the private folder.
+gs=$(at_line apt-order 'python3 -I -B - start real-app-apt-order$')
+ge=$(at_line apt-order 'python3 -I -B - end real-app-apt-order$')
+result "$([[ $q -lt $g && $g -lt $gs && $gs -lt $u && $ge -gt $u ]] && echo 1 || echo 0)" \
+  "apt-order: the shared package-state snapshot is taken after the masking and before the stage unit, and compared after it"
+result "$(grep -qx "guest packages from the stage.s start to its end (shared helper): unchanged" "$PRIVATE/out/host.txt" \
+  && grep -qx "guest package state from the measurement.s start to its end (.*): unchanged" "$PRIVATE/guest-quiet.txt" \
+  && echo 1 || echo 0)" "apt-order: host.txt and the private guest-quiet.txt say the guest's package state did not change"
 rm -rf "$S/results/sample/full"
-for label in created stage-c stage-b-created; do
+for label in created stage-c stage-d stage-b-created; do
   result "$([[ $(grep -cE 'aptquiet\.py quiet$' "$WORK/fake/$label/calls.log") == 1 \
-    && $(grep -cE 'aptquiet\.py guard$' "$WORK/fake/$label/calls.log") == 2 ]] && echo 1 || echo 0)" \
-    "$label: the upgrades are masked once and the guest's state read twice"
+    && $(grep -cE 'aptquiet\.py guard$' "$WORK/fake/$label/calls.log") == 2 \
+    && $(grep -cE 'python3 -I -B - start real-app-' "$WORK/fake/$label/calls.log") == 1 \
+    && $(grep -cE 'python3 -I -B - end real-app-' "$WORK/fake/$label/calls.log") == 1 ]] && echo 1 || echo 0)" \
+    "$label: the upgrades are masked once, the guest's state read twice and its package state compared once"
 done
+# A guest whose units were not masked runs no stage; a package change under the stage
+# rejects the run, a full or a quick one, in stage A and in stages C and D.
+fullrun gq-unmasked FAKE_GQ=unmasked
+refused gq-unmasked "the guest is not quiet at the stage's start: not_masked apt-daily.timer not_masked apt-daily-upgrade.timer not_masked unattended-upgrades.service"
+result "$([[ $(at_line gq-unmasked 'unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" "gq-unmasked: no stage runs"
+fullrun gq-dpkg FAKE_GQ=dpkg; rejected gq-dpkg guest_package_state_changed
+result "$(grep -qx "guest packages from the stage.s start to its end (shared helper): changed" "$PRIVATE/out/host.txt" \
+  && grep -qx "guest package state from the measurement.s start to its end (.*): changed or not read: packages_changed" \
+  "$PRIVATE/guest-quiet.txt" && echo 1 || echo 0)" "gq-dpkg: host.txt says the packages changed, and the private guest-quiet.txt names the change"
+fullrun gq-unattended-quick FAKE_GQ=unattended -- --quick; rejected gq-unattended-quick guest_package_state_changed
+fullrun gq-stage-c FAKE_GQ=history FAKE_VM_NAME=mf-real-app-cd FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage c --quick
+rejected gq-stage-c guest_package_state_changed
+fullrun gq-stage-d FAKE_GQ=invocation FAKE_VM_NAME=mf-real-app-cd FAKE_VM_DIR="$WORK/fake/stage-c/vm" -- --stage d --quick
+rejected gq-stage-d guest_package_state_changed
+result "$(grep -q "changed or not read: .*apt_job_ran apt-daily-upgrade.service" "$PRIVATE/guest-quiet.txt" \
+  && echo 1 || echo 0)" "gq-stage-d: the private guest-quiet.txt names the apt job that ran"
 fullrun apt-quiet-fail FAKE_APT=quiet_fail
 refused apt-quiet-fail "the VM's own upgrades are not quiet: apt_busy"
 result "$([[ $(at_line apt-quiet-fail 'net\.sh open') == 0 && $(at_line apt-quiet-fail 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
@@ -767,6 +935,61 @@ fullrun apt-postgres FAKE_APT=postgres; rejected apt-postgres postgres_restarted
 fullrun apt-unreadable FAKE_APT=unreadable; rejected apt-unreadable guard_unreadable
 # A quick run is judged by the guard too.
 fullrun apt-packages-quick FAKE_APT=packages -- --quick; rejected apt-packages-quick packages_changed
+
+# ------------------------------------------------------------------ core dumps
+# guest/corequiet.py's own tests are tests/test_corequiet.py, and mf.py's removal's are in
+# tests/test_stage.py; these prove run.sh's side. Every stage turns core dumps off once,
+# after the upgrades are masked and before any window.
+# (stage-d opens no window: its VM is set up and its install current.)
+for label in created stage-c stage-d stage-b-created; do
+  q=$(at_line "$label" 'corequiet\.py quiet$') o=$(at_line "$label" 'net\.sh open')
+  result "$([[ $(grep -cE 'corequiet\.py quiet$' "$WORK/fake/$label/calls.log") == 1 \
+    && $(at_line "$label" 'aptquiet\.py quiet$') -lt $q && ($o == 0 || $q -lt $o) \
+    && $q -lt $(at_line "$label" 'unit=mf-stage-') ]] && echo 1 || echo 0)" \
+    "$label: core dumps are turned off once, after the upgrades are masked and before any window and the stage"
+done
+# Dumps an earlier run left (an apport report of sleep, a systemd-coredump core of node):
+# the scrub before the first window removes them unread, the private core-dumps.txt names
+# each by its program and time, the output holds only their count, and the window opens.
+fullrun core-dump-scrub FAKE_CORE=dump FAKE_SETUP=needed
+d=$(at_line core-dump-scrub 'py scrub core-dump-scrub$') o=$(at_line core-dump-scrub 'net\.sh open')
+result "$([[ $RC == 0 && $d -gt 0 && $d -lt $o && -z $(ls -A "$FAKE/vm/var/crash") && -z $(ls -A "$FAKE/vm/var/lib/systemd/coredump") ]] \
+  && echo 1 || echo 0)" "core-dump-scrub: the scrub before the first window removes the dumps, the window opens and the run is accepted"
+result "$([[ $(grep -cE '^[0-9:]{8} core dump removed: program sleep, modified 2025-11-29T10:00:00Z$' "$PRIVATE/core-dumps.txt") == 1 \
+  && $(grep -cE '^[0-9:]{8} core dump removed: program node, modified 2025-11-30T11:30:00Z$' "$PRIVATE/core-dumps.txt") == 1 \
+  && $(grep -c 'scrub core dumps: removed 2$' "$PRIVATE/core-dumps.txt") == 1 ]] && echo 1 || echo 0)" \
+  "core-dump-scrub: the private core-dumps.txt names each dump by its program and time, and counts them"
+result "$([[ $TERM_OUT == *"scrub core dumps: removed 2"* && $TERM_OUT != *"core dump removed"* ]] \
+  && ! grep -rqE '_usr_bin|\.crash|0123456789abcdef|core\.node|program (sleep|node)' "$FAKE/terminal.txt" "$PRIVATE/out" \
+  && grep -qx 'core dumps removed by the scrubs before the stage: 2' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dump probe at the run.s start: logged 1, stored 0' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-dump-scrub: the terminal and the output hold only the dumps' count, and host.txt the probe's, the scrubs' and the stage's counts"
+rm -rf "$S/results/sample/full"
+# A dump that cannot be removed stops the run before any window; the cleanup's scrub
+# fails as well.
+fullrun core-remove-fail FAKE_SETUP=needed FAKE_CORE=remove_fail
+result "$([[ $RC == 3 && $TERM_OUT == *"the scrub before the setup window failed; the route stays closed"* \
+  && $(at_line core-remove-fail 'net\.sh open') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "core-remove-fail: a core dump that cannot be removed stops the run with the route closed, the VM stopped"
+fullrun core-quiet-fail FAKE_CORE=quiet_fail
+refused core-quiet-fail "the VM's core dumps are not off: probe_stored"
+result "$([[ $(at_line core-quiet-fail 'net\.sh open') == 0 && $(at_line core-quiet-fail 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
+  "core-quiet-fail: no route opens and nothing is installed or run"
+# A crash in a window fails that window, naming only the program; one during the stage
+# rejects the run, as does a journal that cannot be read after it.
+fullrun core-crash-window FAKE_CORE=crash_install FAKE_INSTALL=needed
+refused core-crash-window "a core dump during the install window: program node"
+result "$([[ $(at_line core-crash-window 'unit=mf-stage-') == 0 && $(at_line core-crash-window 'corequiet\.py since s=fake;i=0$') -gt 0 ]] \
+  && grep -qx 'cores 1' "$PRIVATE/cores-window-install.txt" && echo 1 || echo 0)" \
+  "core-crash-window: the window's crashes are counted from its open's cursor, and no stage runs"
+fullrun core-crash-stage FAKE_CORE=crash_stage; rejected core-crash-stage core_dump_during_stage
+result "$([[ $TERM_OUT == *"[run] core dumps during the stage: 1, program chrome"* ]] \
+  && grep -qx 'core dumps during the stage (journal): 1' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-crash-stage: the terminal names the program, and host.txt holds the count"
+fullrun core-unreadable FAKE_CORE=unreadable; rejected core-unreadable core_journal_unreadable
+result "$(grep -qx 'core dumps during the stage (journal): unreadable' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-unreadable: host.txt says the journal could not be read"
 
 # ------------------------------------------------------------------ the sample's names file
 # A run of the sample whose names lists differ from sample/profile/leak-names.txt is

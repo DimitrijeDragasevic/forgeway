@@ -191,16 +191,21 @@ result "$([[ $(cr "$WORK/c-killed") == census_failed ]] \
   "census: a killed sample between two good ones rejects a full run (census_failed) instead of joining their intervals"
 
 # ------------------------------------------------------------------ data disk
-# data_disk_listed with a stand-in limactl (DISK_LIST: listed writes the disk, waits, and
-# writes more, so a reader that stopped at the match kills it with SIGPIPE; missing lists
-# other disks only; fail exits 1).
+# data_disk_listed with a stand-in limactl that, as Lima 2.3, takes only --json and prints
+# a JSON object per disk (DISK_LIST: listed writes the disk, waits, and writes more, so a
+# reader that stopped at the match kills it with SIGPIPE; missing lists other disks only;
+# none lists nothing; malformed ends in an object cut off; fail exits 1).
 mkdir -p "$WORK/disk-bin"
 cat > "$WORK/disk-bin/limactl" <<'EOF'
 #!/bin/bash
 [[ "$1 $2" == 'disk list' ]] || exit 97
+[[ $# == 3 && $3 == --json ]] || { echo "unknown flag: $3" >&2; exit 1; }   # Lima 2.3: --json only
+d() { echo "{\"name\":\"$1\",\"size\":1,\"format\":\"raw\",\"instance\":\"\"}"; }
 case $DISK_LIST in
-  listed) echo other-data; echo mf-real-app-b-data; /bin/sleep 0.3; for i in $(seq 1 2000); do echo "more-disk-$i"; done ;;
-  missing) echo other-data; echo mf-real-app-b-data-old ;;
+  listed) d other-data; d mf-real-app-b-data; /bin/sleep 0.3; for i in $(seq 1 2000); do d "more-disk-$i"; done ;;
+  missing) d other-data; d mf-real-app-b-data-old ;;
+  none) ;;
+  malformed) d other-data; echo '{"name":"mf-real-app-b-data"' ;;
   fail) exit 1 ;;
 esac
 EOF
@@ -213,9 +218,10 @@ dl() {  # DISK_LIST: data_disk_listed's exit for mf-real-app-b-data
 # from flagging this one deliberate case).
 g='grep'
 piped=$(DISK_LIST=listed PATH="$WORK/disk-bin:$PATH" bash -c \
-  "set -o pipefail; limactl disk list --format '{{.Name}}' | $g -qx mf-real-app-b-data; echo \$?")
-result "$([[ $piped != 0 && $(dl listed) == 0 && $(dl missing) == 1 && $(dl fail) == 2 ]] && echo 1 || echo 0)" \
-  "data disk: a listed disk is found though a reader that stopped at it would kill limactl (that pipe exits $piped), a missing one is not, a failed listing is told apart"
+  "set -o pipefail; limactl disk list --json | $g -q '\"mf-real-app-b-data\"'; echo \$?")
+result "$([[ $piped != 0 && $(dl listed) == 0 && $(dl missing) == 1 && $(dl none) == 1 && $(dl fail) == 2 \
+  && $(dl malformed) == 2 ]] && echo 1 || echo 0)" \
+  "data disk: a listed disk is found though a reader that stopped at it would kill limactl (that pipe exits $piped), a missing one and an empty listing are not, a failed listing and one that is not JSON are told apart"
 # The class of that bug: no code of the slice pipes into a reader that stops early.
 guard=$(bash "$SLICE/tests/pipe-guard.sh" 2>&1); rc=$?
 result "$([[ $rc == 0 ]] && echo 1 || echo 0)" "pipe guard: no pipe into grep -q, grep -m, grep -l or head (tests/pipe-guard.sh)"

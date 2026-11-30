@@ -45,3 +45,38 @@ A machine that starts during a sample can be `Running` in `limactl list` while i
 - Another Lima layout than the disk at `LIMA_HOME/VM/disk` (Lima 2.x).
 - The CPU an ended machine used between the last sample that listed it and its end.
 - A machine's pid taken by another machine process between the `ps` and `footprint` reads. The footprint read is then the other machine's.
+
+## guest-quiet: no automatic package job under a measurement
+
+Ubuntu's automatic package jobs (`apt-daily`, `apt-daily-upgrade`, `unattended-upgrades`) change a guest while it is measured. An audit of the accepted finals on 2026-11-29 found one, browser-determinism's repeat, during which an automatic upgrade changed 21 packages. Every slice that boots an Ubuntu guest therefore masks the three units before it measures and refuses a run whose guest package state changed between the measurement's start and its end. `guest-quiet.py` does both inside the guest. A slice's `run.sh` sources `guest-quiet.sh` and calls it:
+
+```sh
+. "$HERE/../lib/guest-quiet.sh"
+gq_run quiet -- vm sudo            # before anything is measured
+gq_run start "$RUN_ID" -- vm sudo  # at the measurement's start
+gq_run end "$RUN_ID" -- vm sudo    # at its end; prints the reasons, returns 1 when there is one
+gq_record "$REASONS"               # the line for the run's record: unchanged, or the reasons
+gq_hashes                          # "SHA-256 A, SHA-256 B" of guest-quiet.sh and guest-quiet.py, for the same record
+python3 -I measurements/lib/test-guest-quiet.py        # offline tests of the helper
+python3 -I measurements/lib/test-guest-quiet-guard.py  # the class guard over every slice
+```
+
+The command after `--` runs its arguments as root in the guest with standard input passed through: `limactl shell VM sudo`, or a function of the slice's that does that. `gq_run` pipes `guest-quiet.py` in on standard input (`python3 -I -B - STEP`), so no slice copies it. The guest needs only `python3`, which every Ubuntu cloud image has.
+
+Both files take part in every run of a slice that uses the helper, as `vm-census.sh` does in the runs of the slices that use it. So such a slice's full run counts uncommitted changes in `../lib/guest-quiet.sh` and `../lib/guest-quiet.py` in its clean-tree check (the `git status --porcelain` it counts names them) and refuses to start on any, and its record of the run holds `gq_hashes`, which is not in the slice's own source hash.
+
+- **quiet** masks `apt-daily.timer`, `apt-daily-upgrade.timer` and `unattended-upgrades.service` and stops the two timers. It waits, killing nothing, up to 30 minutes for a running upgrade to end and for both timers to be inactive, stopping the timers again on each poll, because an upgrade stopped in the middle leaves packages half-configured. It then finishes a package change that was cut off (`dpkg --configure -a`, with every service start denied). It refuses unless each unit's unit file state is `masked` (read one unit at a time), both timers' ActiveState is `inactive`, no upgrade runs and `dpkg --audit` is empty. The exit codes of `systemctl mask` and `systemctl stop` are reported, and their error output and `dpkg`'s are passed on, never dropped; the states read afterwards decide.
+- **start ID** first waits, the same way but up to 5 minutes and without stopping anything, for a running upgrade to end and for both timers to be inactive. It then keeps a snapshot in the guest (`/var/lib/mf-guest-quiet/ID.start.json`). It holds the boot id, the sha256 of `/var/lib/dpkg/status`, and the size and modification time of apt's `history.log` and `term.log`, of `dpkg.log`, of both unattended-upgrades logs and of each stamp under `/var/lib/apt/periodic`. It also holds the state and invocation id of `apt-daily.service` and `apt-daily-upgrade.service`, the unit file states of the three units, the ActiveState of the two timers and the number of upgrades running. It refuses when a unit is not masked, a timer is not inactive, an upgrade is running or a value could not be read.
+- **end ID** takes the same snapshot and compares it with the start. Any of these refuses the run: a changed dpkg status hash, log or stamp; a new invocation id of either apt service in the same boot; a journal line either service wrote since the start; anything the start refuses; and any value that could not be read, because a check that cannot see is no pass. A log rotated away or emptied and not written since is no change.
+
+Each reason is a fixed identifier with at most a unit name, a path under `/var` or a count: `not_masked UNIT`, `timer_active TIMER`, `apt_busy`, `dpkg_unfinished`, `apt_running`, `packages_changed`, `apt_log_changed PATH`, `apt_job_ran UNIT`, `apt_journal N`, `unreadable FIELD`, `no_start_snapshot`, and `guest_quiet_failed STEP exit N` when the helper could not run. An upgrade is a process whose program or first argument is `apt`, `apt-get`, `dpkg`, `unattended-upgrade` or `apt.systemd.daily` (not the `unattended-upgrade-shutdown` helper), or either apt service not inactive.
+
+**Offline tests.** `guest-quiet-standins/` holds stand-ins for the guest's `systemctl`, `journalctl` and `dpkg`. With them first on `PATH` and `MF_GUEST_QUIET_ROOT` naming a scratch folder that stands for the guest's `/`, the helper runs on the host (`MF_GUEST_QUIET_WAIT_S` shortens both waits). The `journalctl` stand-in answers only the helper's own call and hands any other, such as a slice's read of its clock services, to the next `journalctl` on `PATH`, so a slice's own stand-in still answers it. `standin.py make-guest` makes that folder, and `standin.py change KIND` changes its package state mid-run, as an upgrade would (see `standin.py`). Each slice's simulation of its `run.sh` uses them to prove three things: a run on a guest that changed is refused, a run on an unchanged guest passes, and the mask comes before the measurement.
+
+**The class guard** (`test-guest-quiet-guard.py`) fails when a `measurements/<slice>/` whose code creates or starts a Lima VM does not source `guest-quiet.sh` and call `gq_run quiet`, `gq_run start` and `gq_run end`, and when such a slice counts no `../lib/guest-quiet.sh ../lib/guest-quiet.py` in a `git status --porcelain` or records no `gq_hashes`. A call counts only where it runs: comments and the text of quoted strings (`echo "skipping gq_quiet"`) are left out, though a `$(...)` inside double quotes counts, a wrapper function counts at the places it is called and not at its definition, and a function nothing calls does not count. A slice that measures in more than one VM is named in the guard's `VMS` with each VM's variable, and must reach each step once for each (restore-load: its restore VM and its load VMs); a slice whose step takes its VM as an argument fails until it is named there. database-fork (`guest/sysguard.py`), replay-concurrency's mask (`vm/provision.sh`) and real-app's mask (`guest/aptquiet.py quiet`) predate the helper and are held to their own calls, which the guard names; database-fork, which does not use the helper's check, is not held to its files.
+
+**What it does not cover:**
+
+- Snap refreshes; database-fork holds them itself.
+- A package change the slice's own harness makes between the start and the end. It is refused like any other.
+- What happens before `quiet`, such as an upgrade that ran at boot. It changed the guest before the start snapshot, so it is not refused; each slice's versions record shows the state the run measured.

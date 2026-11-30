@@ -1,1 +1,1 @@
-install: window destinations 11
+install: window destinations 10

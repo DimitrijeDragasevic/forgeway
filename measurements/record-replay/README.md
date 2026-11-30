@@ -111,7 +111,48 @@ bench's process group: processes that left it, such as PostgreSQL or a `runsc`
 sandbox, keep running until `run.sh` stops the VM on exit. The sleep check
 comes first, since a long host sleep also passes the limit. `results/host.txt`
 records the run's start and end, the power source and `limactl list` at both
-ends, which shows what ran beside it.
+ends, which shows what ran beside it, and the code that made the run: the
+commit, the number of uncommitted changes in this directory and in
+`../lib/guest-quiet.sh` and `../lib/guest-quiet.py` (which run in every run),
+one SHA-256 over the `sha256sum` lines of this directory's tracked files outside
+`results/` and `README.md`, and the two helper files' own SHA-256s. A full run
+with any of those changes uncommitted is refused before any VM is touched
+(exit 2); a quick run is not, and records the count.
+
+Before provisioning, `run.sh` masks Ubuntu's automatic package units in the
+guest (`apt-daily.timer`, `apt-daily-upgrade.timer`,
+`unattended-upgrades.service`) and waits out a package job that is still
+running, with the shared helper `../lib/guest-quiet.sh`; a guest that cannot be
+quieted, or is not quiet just before the bench, runs no bench (exit 11). Just
+before the bench it takes the guest's package state (the dpkg status hash,
+apt's and dpkg's logs, unattended-upgrades' logs, apt's periodic stamps, and
+the runs of the two apt services) and compares it after the bench. A state
+that changed or could not be read keeps the output in staging, a quick run's
+too, and prints the reasons (exit 12, after the sleep and limit checks).
+`host.txt` ends with the verdict line.
+
+The output is committed, so before it is accepted `run.sh` searches every
+staged file; the staged file names and link targets (each after a `/`, so a
+first component such as a member's `home/...` counts as a path under
+`/home/`; a name may hold a newline); the decompressed contents of each gzip file
+(named `*.gz`, or starting with gzip's magic bytes; an empty file holds
+nothing), such as the recordings archive; and, in each tar archive among
+those and each one concatenated after it, its members' names, link targets
+and contents, gzip files and tar archives in turn (up to 8 deep). It searches them for the local user name (Lima names the VM's user
+after the host's), the host's LocalHostName, `/Users/`, `/home/`, the host's
+time zone name (from `/etc/localtime`), each part of the zone after its region
+(the city, and a three-part zone's middle part) as a whole word, also with
+spaces for underscores, and the battery's id (`host.txt` keeps the battery's
+name with the id removed). A zone that names no place, such as UTC, gives no
+zone pattern, and the output may give a zone only as a UTC offset. A match
+keeps the output in staging and lists each file under its pattern's number,
+never the matched text. A check that did not run does the same (exit 13, after
+the checks above): a name that cannot be read, a search that fails, a gzip
+file that does not decompress in full (truncated, or with bytes after its end,
+or a `*.gz` file that is not gzip) and a tar archive that does not unpack, each named by file only. Other archive
+formats are not opened. The search runs in the C locale: in a UTF-8 locale the
+host's grep finds no match on a line after a byte that is not valid UTF-8, and
+every pattern is ASCII.
 
 `results/summary.json` and `results/summary.md` can be regenerated only inside
 the VM, with `python3 ~/rr/vm/bench.py --out ~/rr/out --summarize-only`, and
@@ -120,16 +161,39 @@ reads the response files there, which are not in `results/`, and the next run
 overwrites them.
 
 ```
-measurements/record-replay/test/exits.sh    # about two minutes, no VM
+measurements/record-replay/test/exits.sh    # about four minutes, no VM
 ```
 
 runs the host side of `run.sh` without a VM, through `RR_TEST_*` variables;
 `run.sh` refuses to start (exit 2) if any of them is set without
-`RR_TEST_VM`, so a stray one cannot switch off a real run's checks. The test
+`RR_TEST_VM`, so a stray one cannot switch off a real run's checks. It runs
+`run.sh` from a committed copy of this directory and `../lib` in a scratch
+repository, and proves the clean-tree refusal (exit 2, no bench) for a full
+run with an uncommitted change in `vm/bench.py` and in `../lib/guest-quiet.py`,
+against a quick run with the same change, which runs. The test
 proves exit 3 for a host sleep inside the run, exit 4 for a bench past its
 limit with its processes gone, exit 3 rather than 4 when both happen, each
 with the output left in staging, and exit 2 before any VM is touched; the two
-first against a control that differs only in that condition and exits 0. It also runs `test/pipe_guard.py`,
+first against a control that differs only in that condition and exits 0.
+Against the guest stand-ins of `../lib/guest-quiet-standins`, it proves that
+the units are masked before the bench and the guest's state is compared after
+it (exit 0, the unchanged verdict in `host.txt`), exit 11 with no bench run
+when the units cannot be masked, and exit 12 with the output left in staging
+when the packages change under a full run or an unattended upgrade under a
+quick one. With a stand-in for the host's time zone, never the machine's, it
+proves exit 13 for output that names the user, the host, a home path, the
+zone or its city, or the battery's id, in a file, in a gzip file's decompressed
+bytes and after a byte that is not UTF-8, each file listed under its pattern
+only, while the same output's near misses (the city inside longer words, the
+battery's name with its id removed) are listed under none; for a city with an
+underscore written either way; for both later parts of a three-part zone; for
+a link's target, a file's name, a gzip file inside a tar.gz, archive members
+under `home/` and `Users/`, a gzip file in the second of two concatenated tars
+and one whose name holds a newline; and, as a check that did not run, for a
+zone, user name or host name that cannot be read (stand-ins), a failing search
+(a grep stand-in), a truncated gzip file, one with bytes after its end, a
+truncated one inside a tar.gz, a `*.gz` file that is not gzip and a tar that
+does not unpack, while an empty `*.gz` file is not counted as unread. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
 which fails on any shell pipeline in this slice's `.sh` files whose last stage
 stops reading early (among them `| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
 `| read`; the full list is in the docstring of `test/pipe_guard.py`): under `pipefail` such a pipeline fails with status 141 when the writer
@@ -145,7 +209,7 @@ One full run, 2026-11-24 14:10-14:28 host time, on an Apple M4 Max (14 cores,
 (`limactl list` in `results/host.txt`); other activity on the host was not
 controlled. Two Colima VMs and Docker Desktop's VM, started days before the run and not
 restarted, were also running; the run's check covered only `mf-*` machines, and
-their load was not recorded. It was made from the tree committed as cae4746, which `results/` does not record. That `run.sh`
+their load was not recorded. The run predates the masking of the guest's automatic package jobs and the package-state check, so `results/host.txt` holds no guest verdict; a later read of the guest's apt logs, apt periodic stamps and dpkg log found no package job and no package change inside the run (clean). It was made from the tree committed as cae4746, which `results/` does not record. That `run.sh`
 copied the bench's pid file into the output; `results/bench.pid` was deleted
 by hand after the run. Later commits changed no measured behaviour. Among what they
 changed are where `run.sh` writes the pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`3c03136` and `3a5a024`, which also added `test/pipe_guard.py`), and the owner recorded in
@@ -450,3 +514,6 @@ Monotonic clock reads are not controlled: 4,458 per 100 requests for go
   ordering-controlled row, and it gives up concurrency to get there.
 - `results/examples/recordings-control-c1.tar.gz` holds the control recordings
   at 1 client for inspection. It is not used by any check.
+- The masking and the guest's package readings are proven only against
+  stand-ins; they run for real only in the VM. A change to the guest made by
+  something other than apt and dpkg (a snap refresh, for example) is not seen.
