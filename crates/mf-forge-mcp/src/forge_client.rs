@@ -23,7 +23,10 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 use crate::error::ForgeMcpError;
-use crate::github::{build_check_run_payload, plan_pr_comment_upsert, CommentUpsertPlan};
+use crate::github::{
+    build_check_run_payload, plan_marked_comment_upsert, plan_pr_comment_upsert, CommentUpsertPlan,
+    PROOF_COMMENT_MARKER,
+};
 
 /// Maximum HTTP response payload read from upstream forge or webhook endpoints (16 MiB).
 pub const MAX_FORGE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -527,6 +530,46 @@ pub fn build_gitlab_commit_status_payload(
     })
 }
 
+/// GitHub's page size when a list request names none.
+const GITHUB_DEFAULT_PAGE_SIZE: usize = 30;
+
+/// Most comment pages read when looking for a marked comment (3,000 comments).
+pub const MAX_GITHUB_COMMENT_PAGES: usize = 100;
+
+/// A pull request as read from GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestInfo {
+    pub number: u64,
+    pub title: String,
+    /// `open` or `closed`.
+    pub state: String,
+    pub head_sha: String,
+    pub head_ref: String,
+    pub base_ref: String,
+    pub html_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPullRequest {
+    number: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    html_url: String,
+    head: RawBranchRef,
+    base: RawBranchRef,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawBranchRef {
+    #[serde(rename = "ref")]
+    name: String,
+    #[serde(default)]
+    sha: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct RawCommentItem {
     id: u64,
@@ -706,23 +749,96 @@ impl GitHubRestAdapter {
         }
     }
 
-    /// Lists issue/PR comments and creates (`POST`) or updates (`PATCH`) the single Makefast
-    /// proof comment in place.
-    pub async fn upsert_pr_proof_comment(
+    /// Reads a pull request (`GET /repos/{owner}/{repo}/pulls/{number}`).
+    pub async fn get_pull_request(
         &self,
         repo: &str,
         pr_number: u64,
-        rendered_body: &str,
+    ) -> Result<PullRequestInfo, ForgeMcpError> {
+        let (owner, name) = validate_github_repo(repo)?;
+        let path = format!("/repos/{owner}/{name}/pulls/{pr_number}");
+        let resp = self.call_json(Method::GET, &path, None).await?;
+        let raw: RawPullRequest = serde_json::from_value(resp).map_err(|e| {
+            ForgeMcpError::Http(format!("unexpected GitHub pull request response: {e}"))
+        })?;
+        Ok(PullRequestInfo {
+            number: raw.number,
+            title: raw.title,
+            state: raw.state,
+            head_sha: raw.head.sha,
+            head_ref: raw.head.name,
+            base_ref: raw.base.name,
+            html_url: raw.html_url,
+        })
+    }
+
+    /// Lists the comments on an issue or pull request. Pages are requested until one comes
+    /// back shorter than GitHub's default page size, up to [`MAX_GITHUB_COMMENT_PAGES`].
+    /// When `stop_at_marker` is set, listing stops after the first page holding a comment
+    /// that starts with it.
+    async fn list_issue_comments(
+        &self,
+        owner: &str,
+        name: &str,
+        number: u64,
+        stop_at_marker: Option<&str>,
+    ) -> Result<Vec<RawCommentItem>, ForgeMcpError> {
+        let list_path = format!("/repos/{owner}/{name}/issues/{number}/comments");
+        let mut all = Vec::new();
+        for page in 1..=MAX_GITHUB_COMMENT_PAGES {
+            let path = if page == 1 {
+                list_path.clone()
+            } else {
+                format!("{list_path}?page={page}")
+            };
+            let items: Vec<RawCommentItem> =
+                serde_json::from_value(self.call_json(Method::GET, &path, None).await?)?;
+            let full_page = items.len() >= GITHUB_DEFAULT_PAGE_SIZE;
+            let has_marker = stop_at_marker.is_some_and(|marker| {
+                items
+                    .iter()
+                    .any(|c| c.body.trim_start().starts_with(marker))
+            });
+            all.extend(items);
+            if !full_page || has_marker {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// Creates or updates the one comment on a pull request that starts with `marker`, so a
+    /// re-run posts no duplicate. `marker` must be a single-line HTML comment (`<!-- ... -->`);
+    /// it is put at the start of `body` when `body` does not already start with it.
+    pub async fn upsert_marked_comment(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        marker: &str,
+        body: &str,
     ) -> Result<CommentUpsertOutcome, ForgeMcpError> {
         let (owner, name) = validate_github_repo(repo)?;
-        let list_path = format!("/repos/{owner}/{name}/issues/{pr_number}/comments");
-        let list_val = self.call_json(Method::GET, &list_path, None).await?;
-        let raw_comments: Vec<RawCommentItem> = serde_json::from_value(list_val)?;
+        if !(marker.starts_with("<!--") && marker.ends_with("-->")) || marker.contains('\n') {
+            return Err(ForgeMcpError::InvalidInput(
+                "comment marker must be a single-line HTML comment".to_string(),
+            ));
+        }
+        let body = if body.starts_with(marker) {
+            body.to_string()
+        } else {
+            format!("{marker}\n{body}")
+        };
 
-        let pairs: Vec<(u64, String)> = raw_comments.into_iter().map(|c| (c.id, c.body)).collect();
+        let existing: Vec<(u64, String)> = self
+            .list_issue_comments(owner, name, pr_number, Some(marker))
+            .await?
+            .into_iter()
+            .map(|c| (c.id, c.body))
+            .collect();
 
-        match plan_pr_comment_upsert(&pairs, rendered_body) {
+        match plan_marked_comment_upsert(&existing, marker, &body) {
             CommentUpsertPlan::Create { body } => {
+                let list_path = format!("/repos/{owner}/{name}/issues/{pr_number}/comments");
                 let create_val = self
                     .call_json(Method::POST, &list_path, Some(&json!({ "body": body })))
                     .await?;
@@ -753,6 +869,17 @@ impl GitHubRestAdapter {
                 })
             }
         }
+    }
+
+    /// Creates or updates the single proof comment ([`PROOF_COMMENT_MARKER`]).
+    pub async fn upsert_pr_proof_comment(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        rendered_body: &str,
+    ) -> Result<CommentUpsertOutcome, ForgeMcpError> {
+        self.upsert_marked_comment(repo, pr_number, PROOF_COMMENT_MARKER, rendered_body)
+            .await
     }
 
     /// Publishes a GitHub Check-Run (`POST /repos/{owner}/{repo}/check-runs`) and returns its `id`.
