@@ -1,0 +1,12 @@
+GET http://127.0.0.1:8765/app/
+GET http://127.0.0.1:8765/app/bower_components/todomvc-common/base.css
+GET http://127.0.0.1:8765/app/bower_components/todomvc-common/base.js
+GET http://127.0.0.1:8765/app/js/helpers.js
+GET http://127.0.0.1:8765/app/js/store.js
+GET http://127.0.0.1:8765/app/js/model.js
+GET http://127.0.0.1:8765/app/js/template.js
+GET http://127.0.0.1:8765/app/js/view.js
+GET http://127.0.0.1:8765/app/js/controller.js
+GET http://127.0.0.1:8765/app/js/app.js
+GET http://127.0.0.1:8765/app/learn.json
+GET http://127.0.0.1:8765/app/bower_components/todomvc-common/bg.png

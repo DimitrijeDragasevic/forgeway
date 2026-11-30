@@ -13,7 +13,10 @@
 # census sample fails, and only records in a quick run; a full run whose sampler died is rejected; an output that names
 # the host user, the host, or the host's time zone or its city, or holds a home path, is rejected, in a text file that
 # holds a NUL or after a byte that is not valid UTF-8 too, as is a run whose leak check could not run, and neither the
-# UTC a run writes nor a PNG image's bytes are taken for a leak. Exits 1 if any scenario fails.
+# UTC a run writes nor a PNG image's bytes are taken for a leak; the guest's automatic package units are masked before
+# provisioning and its package state compared from before the measure step to after it (guest stand-ins of
+# ../lib/guest-quiet-standins), a changed guest rejecting a full and a quick run and a guest that cannot be masked
+# not being measured. Exits 1 if any scenario fails.
 unset BA_TEST_SAMPLE_S
 SLICE=$(cd "$(dirname "$0")/.." && pwd); W=$(mktemp -d "${TMPDIR:-/tmp}/run-sim.XXXXXX")
 LIMIT=$(bash "$SLICE/../lib/vm-census.sh" limit)
@@ -40,6 +43,9 @@ case "$1" in
   stop) echo Stopped > $F/state ;;
   shell)
     case "$*" in
+      *" python3 -I -B - "*)  # guest-quiet's helper (../lib/guest-quiet.sh), run as root against the guest stand-ins
+        a=("$@"); while [ "${a[0]}" != python3 ]; do a=("${a[@]:1}"); done
+        MF_GUEST_QUIET_ROOT=$F/guest PATH="$STUB_HERE/../lib/guest-quiet-standins:$PATH" exec "${a[@]}" ;;
       *"-cf -"*) tar -C $F/out -cf - . ;;
       *measure.sh*)
         date '+%Y-%m-%d %H:%M:%S' > $F/measure-time; echo "$*" > $F/measure-cmd
@@ -53,6 +59,7 @@ case "$1" in
           ps-fails-briefly) touch $F/psfail; sleep 3; rm -f $F/psfail ;;
           ps-dies-briefly) touch $F/psdie; sleep 3; rm -f $F/psdie ;;
           replaced) mkdir -p "$STUB_HERE/.replaced" ;;
+          gq-*) MF_GUEST_QUIET_ROOT=$F/guest python3 -I "$STUB_HERE/../lib/guest-quiet-standins/standin.py" change "${STUB_DURING#gq-}" ;;  # the guest's packages change under the measurement
           term) kill -TERM "$(cat $F/runsh-pid)"; sleep 1 ;;
           long) echo $$ > $F/measure-pid; exec sleep 20 ;;  # a measure step that lasts, for signals sent from outside
           long-slow-census) touch $F/psslow; echo $$ > $F/measure-pid; exec sleep 20 ;;  # the same, census samples of 3 s
@@ -224,6 +231,7 @@ setup_repo() { # a committed copy of the slice in $H and of ../lib beside it, in
   R=$W/$1; H=$R/browser-animation; mkdir -p "$H"; cp -R "$SLICE/run.sh" "$SLICE/site" "$SLICE/harness" "$SLICE/test" "$SLICE/vm" "$H/"
   cp -R "$SLICE/../lib" "$R/lib"
   F=$W/$1.stub; mkdir -p "$F"; echo Stopped > "$F/state"
+  MF_GUEST_QUIET_ROOT=$F/guest python3 -I "$R/lib/guest-quiet-standins/standin.py" make-guest  # the guest, units not masked
   (cd "$R" && git init -q && git add -A && git -c user.name=t -c user.email=t@t commit -qm x)
 }
 # another virtual machine, started days ago, using a share of the census's CPU limit from now on
@@ -248,7 +256,7 @@ expect '[ "$(cat $H/.quick-results/table.md)" = new ] && clean && [ "$(cat $F/st
 expect 'h=$(sed -n "s/^sources hash .*: \([0-9a-f]\{64\}\)$/\1/p" $H/.quick-results/source.txt) && [ -n "$h" ] && grep -q "vm/measure.sh quick $h\$" $F/measure-cmd'
 expect '! grep -q "id=" $H/.quick-results/host-power.txt && grep -q "AC Power" $H/.quick-results/host-power.txt && grep -q "^[0-9:]* running: " $H/.quick-results/host-power.txt'
 name=full-accepted-replaces; setup_repo $name; old_results; run $name 0 ""
-expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh ../lib/vm-census.sh: none" $H/results/source.txt'
+expect '[ "$(cat $H/results/table.md)" = new ] && clean && grep -q "uncommitted changes in site harness test vm run.sh ../lib/vm-census.sh ../lib/guest-quiet.sh ../lib/guest-quiet.py: none" $H/results/source.txt && grep -q "^guest-quiet helper (.*): SHA-256 [0-9a-f]\{64\}, SHA-256 [0-9a-f]\{64\}$" $H/results/source.txt'
 name="step-failed"; setup_repo $name; old_results; run $name 3 "" STUB_STATUS=1
 expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = step-failed ] && clean && [ "$(cat $F/state)" = Stopped ]'
 name=checks-failed; setup_repo $name; old_results; run $name 3 "" STUB_CHECKS=fail
@@ -503,4 +511,22 @@ expect 'grep -q "census verdict: reject (other-vm-cpu)" $H/.quick-results/host-p
 # the census helper is part of what a full run needs committed
 name=dirty-census-helper-refused; setup_repo $name; echo "# x" >> $R/lib/vm-census.sh; run $name 2 ""
 expect '! vm_started && grep -q "needs committed sources" $W/$name.out && grep -q "lib/vm-census.sh" $W/$name.out'
+
+# guest-quiet (../lib/guest-quiet.sh), against the guest stand-ins of ../lib/guest-quiet-standins in $F/guest. An
+# unchanged guest: its units masked before provisioning, its state taken before vm/measure.sh and compared after it, the
+# verdict in host-power.txt. line_of PATTERN: the first line of the stand-in limactl's calls that holds it.
+line_of() { grep -n -F -- "$1" $F/calls | head -1 | cut -d: -f1; }
+name=guest-quiet-masked-then-compared; setup_repo $name; old_results; run $name 0 ""
+expect 'grep -q "^systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service$" $F/guest/standin/calls && grep -q "^guest package state from the measurement.s start to its end (.*): unchanged$" $H/results/host-power.txt'
+expect 'q=$(line_of " - quiet") p=$(line_of provision.sh) s=$(line_of " - start ") m=$(line_of measure.sh) e=$(line_of " - end ") && [ "$q" -lt "$p" ] && [ "$p" -lt "$s" ] && [ "$s" -lt "$m" ] && [ "$m" -lt "$e" ]'
+# the guest's packages change under the measurement: a full run is rejected, the reason printed and recorded
+name=guest-changed-full; setup_repo $name; old_results; run $name 3 "" STUB_DURING=gq-dpkg
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = guest-changed ] && grep -qx packages_changed $W/$name.out && grep -q "^guest package state .*: changed or not read: packages_changed$" $H/.rejected/*/host-power.txt'
+# an unattended upgrade under a quick run: rejected too
+name=guest-changed-quick; setup_repo $name; run $name 3 --quick STUB_DURING=gq-unattended
+expect '[ ! -e $H/.quick-results ] && [ "$(rejected)" = guest-changed ] && grep -qx "apt_log_changed /var/log/unattended-upgrades/unattended-upgrades.log" $W/$name.out'
+# the units cannot be masked: the guest is neither provisioned nor measured, and the run is rejected as not quiet (and
+# copy-failed, as after any step that fails before vm/measure.sh: there is no output in the VM to copy)
+name=guest-not-quiet; setup_repo $name; old_results; run $name 3 "" GQ_STANDIN_MASK_FAILS=1
+expect '[ "$(cat $H/results/table.md)" = old ] && [ "$(rejected)" = guest-not-quiet+copy-failed ] && [ ! -e $F/measure-cmd ] && [ -z "$(line_of provision.sh)" ] && grep -qx "not_masked apt-daily.timer" $W/$name.out && grep -q "not compared, the measurement did not start" $H/.rejected/*/host-power.txt'
 echo "failures: $fails"; exit $((fails > 0))

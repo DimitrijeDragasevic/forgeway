@@ -189,7 +189,8 @@ Recording runs with pricing and the boundary recorder; replay with pricing
 stopped and the recorder's mock answering the downstream calls. The service
 talks to PostgreSQL directly, and the database is emptied before every run. A
 full run makes 1,000 requests, 2 recordings per arm and 25 replays of each (50
-replays per arm); a quick run 100 requests, 1 recording and 2 replays.
+replays per arm); a quick run the same 1,000 requests, 1 recording and 2 replays
+(In flight, under Checks, says why a quick load run is not shorter).
 
 A replay is compared with its recording response by response and by the
 final rows of the `orders` table. Each create field that differs is counted
@@ -230,6 +231,9 @@ which no offline test runs (see the last section).
 - **Attribution**: every replay has exactly one label, `identical` for a
   replay that does not differ and one of the five others for one that does,
   and those add up to the differing replays.
+- **Every recording replayed**: each Job 1 recording has at least one
+  replay. One with none stays in the rate's denominator and fails the run,
+  where left out it would shrink the denominator unseen.
 - **In flight**: the largest number of requests outstanding at once must
   equal the arm's clients at both ends: at the load tool, from its send and
   answer times (one that ends when another starts does not overlap it), and
@@ -251,9 +255,10 @@ which no offline test runs (see the last section).
     load tool already counts a request still in transit at either end. The code allows any shortfall. Both
     quick runs that failed showed a shortfall of one. That needs only one request in transit while the other
     15 are in their handlers.
-  - **The quick gate fails this check now and then.** It failed in 2 of the 4 quick runs not disturbed on
-    purpose (below, under Results), each time with 15 at the service against 16 at the load tool. No output of
-    those two runs was kept. The final runs used the check unchanged, and it has not changed since.
+  - **Quick runs of 100 requests failed this check now and then.** It failed in 2 of the 4 quick runs not
+    disturbed on purpose (below, under Results), each time with 15 at the service against 16 at the load tool.
+    Those quick runs made 100 requests per load run. No output of the two that failed was kept. The final runs
+    used the check unchanged, and it has not changed since.
   - **Run size.** Recordings with 16 clients in the three full runs that kept recordings (`responses.jsonl` in
     `recordings.tar.gz` of `results/`, `superseded/20261127-105111-job1-four-recordings/` and
     `rejected/20261127-104721-host-tests-beside-run/`) give these load-tool figures:
@@ -261,11 +266,18 @@ which no offline test runs (see the last section).
     - a passing quick run at 4237cf8, 100 requests: 33 to 58 spells, 14 to 20 ms in all. These come from that
       run's git-ignored `results-quick/` and are not committed.
 
-    Each spell is a chance for the service to see 16, and a quick run has fewer than a fourteenth as many. That
-    fits the failures coming from quick runs only, but no run here tests it, nor whether other work on the host
-    makes them more common. In the `runs.jsonl` of the superseded and the first rejected run, and the
-    `runs.jsonl.gz` of `results/` and of `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, all 589
-    runs with 16 clients had 16 at both ends.
+    Each spell is a chance for the service to see 16, and a 100-request run has fewer than a fourteenth as many.
+    In the `runs.jsonl` of the superseded and the first rejected run, and the `runs.jsonl.gz` of `results/` and
+    of `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, all 589 runs with 16 clients had 16 at
+    both ends.
+  - **Why 100 requests is too short.** A quick run has 9 load runs with 16 clients (3 arms, 1 recording and
+    2 replays each). Half of the quick runs failing means about 7% of those load runs. If each spell reached 16
+    at the service on its own with the same chance, a load run of about 45 spells failing 7% of the time gives
+    each spell a miss rate of about 0.944 (0.944^45 is about 0.07). At about 890 spells, as in a full run, the
+    same rate gives a failure about e^-51 of the time, which fits none of the 589 failing. The model is a
+    reading of four quick runs, not a measurement; no run here tests it, nor whether other work on the host
+    makes a miss more common. A quick run therefore makes load runs of a full run's 1,000 requests
+    (`QUICK` in `vm/bench.py`) and fewer of them, with the check as strict as before.
 - **Keyed**: a per-client arm must have made reads under every client's key
   (the preload records which keys it saw), and under no other. The global arm
   keys nothing by construction (the preload keys only with `CTL_KEY=client`),
@@ -277,7 +289,8 @@ which no offline test runs (see the last section).
   identical (responses and database), as slice 3's control was at one client.
 
 The guest is guarded as well, by `bench.py` with functions of `vm/analysis.py` and their offline tests.
-- **Start.** The bench refuses to start (exit 7) beside an apt or dpkg process (`package_jobs`).
+- **Start.** The bench refuses to start (exit 7) beside an apt or dpkg process, and when `pgrep` could not tell:
+  any exit status other than 1 with no process listed or 0 with one listed (`package_jobs`).
 - **End.** After the last run, or when a run fails, the bench compares three readings with those it took
   before the first run: the guest's boot id, PostgreSQL's start time and the SHA-256 of dpkg's package
   database. Any change fails the bench (exit 7), with one reason per change as the console's last line
@@ -285,7 +298,16 @@ The guest is guarded as well, by `bench.py` with functions of `vm/analysis.py` a
 - **Provisioning.** `vm/provision.sh` stops and masks the guest's own upgrade units (`apt-daily.timer`,
   `apt-daily-upgrade.timer` and `unattended-upgrades.service`). It runs `dpkg --configure -a` to finish an
   upgrade left unconfigured, and fails unless `systemctl is-enabled` reports every unit masked
-  (`unmasked_units`) and `dpkg --audit` lists nothing.
+  (`unmasked_units`) and `dpkg --audit` lists nothing. It reads each unit's state on its own, so a unit
+  systemctl does not know is named as having no state.
+- **Around the bench.** `run.sh` also runs the shared guest check (`../lib/guest-quiet.sh`) just before the
+  bench and just after it. That check compares dpkg's status hash, apt's `history.log` and `term.log`,
+  `dpkg.log`, both unattended-upgrades logs, the stamps under `/var/lib/apt/periodic`, the invocation ids of
+  `apt-daily.service` and `apt-daily-upgrade.service` and the journal of those two services, and the units'
+  mask and timer states ([../lib/README.md](../lib/README.md#guest-quiet-no-automatic-package-job-under-a-measurement)
+  has the details). A guest whose
+  units are not masked, or that is running a package job, runs no bench (exit 11). A changed or unreadable
+  state rejects the run, a quick one too (exit 12), and `host.txt` records the verdict.
 
 ## Results
 
@@ -294,6 +316,9 @@ commit ed903c5 with source hash `10773f60…776e0aa5`.
 
 - **Outcome.** The bench exited 0 (`exit-status`), and every check passed: `failures.json` is empty, and
   `console.log` ends with "all checks passed".
+- **Guest check.** This final ran with the units masked by `provision.sh` and `bench.py`'s own guard, but
+  before `run.sh`'s shared guest check was added. A later audit of the guest's logs found no package job or
+  package change in its window: clean.
 - **Sources.** Each figure is from `summary.json` unless another file is named. Where a figure is a range, it is
   the `summary.json` triple: the lowest value, the middle one and the highest.
 - **Time zone.** `host.txt` gives host times with no UTC offset. The offset, UTC+01:00, comes from a host-load
@@ -302,9 +327,10 @@ commit ed903c5 with source hash `10773f60…776e0aa5`.
 - **Source hash.** `results/` was made at commit ed903c5 under source hash `10773f60…776e0aa5`. Later commits
   changed no measured behaviour. Among them, fba4887 changed only the text of `REASON.txt` files under
   `rejected/`, and a later one made exit 6's searches run in the C locale (in `run.sh`, with two arms added to
-  `test/exits.sh`), which changes only the locale those searches run in. The source hash covers the
-  `REASON.txt` files, `run.sh` and `test/exits.sh`. `git log ed903c5..HEAD -- measurements/replay-concurrency` lists every commit since the final. The
-  source hash of the current tree therefore differs from the recorded one.
+  `test/exits.sh`), which changes only the locale those searches run in. The source hash then covered the
+  `REASON.txt` files, and it covers `run.sh` and `test/exits.sh`; since a later commit it leaves out
+  `rejected/` and `superseded/`. `git log ed903c5..HEAD -- measurements/replay-concurrency` lists every commit
+  since the final. The source hash of the current tree therefore differs from the recorded one.
 
 ### Earlier runs
 
@@ -323,7 +349,6 @@ The harness changed after the superseded run, in these ways:
   differing replay with its Wilson interval (Method).
 - The bench writes its runs compressed, as `runs.jsonl.gz`, where that run wrote `runs.jsonl`.
 - `run.sh`'s exit-6 search opens every `.gz`, not only every `.tar.gz`, so it searches `runs.jsonl.gz` too.
-- The source hash covers `superseded/`.
 - The guest's own upgrades are off and the bench guards the guest (Method, Checks). `versions.txt` lists
   each unattended upgrade the guest has made, with the packages it planned and installed. It also lists the
   units' states and `provision.sh`'s notes of any `dpkg --configure -a` that finished something.
@@ -346,7 +371,8 @@ output is in `rejected/20261127-133915-guest-upgrade-restarted-postgres/`, with 
   unattended upgrade, and the upgrade restarted PostgreSQL. The bench failed on its next connection.
 - **What it left.** Stopping the VM cut the upgrade short, so the guest kept only part of it: the
   `versions.txt` of each later run lists at most 30 of the 52 packages it planned as installed. That count is
-  an upper bound: an entry of apt's history cut off before its `End-Date` counts as installed. No package was left
+  an upper bound: those runs counted an entry of apt's history cut off before its `End-Date` as installed,
+  where `vm/analysis.py` now counts it as installing nothing. No package was left
   half-configured. The next provisioning's `dpkg --audit` listed nothing, so its `dpkg --configure -a` had
   nothing to finish and wrote no provision note. The guest keeps that partial upgrade.
 - **Earlier figures.** The superseded run's Job 2 ran on the guest's packages from before that upgrade. Its
@@ -532,10 +558,11 @@ measurements/replay-concurrency/test.sh          # offline tests, no VM, about a
 
 `run.sh` creates the Lima VM `mf-replay-concurrency` (Ubuntu 26.04 arm64,
 `vz`, 4 CPUs, 4 GiB, no mounts) on first use and reuses it after. It copies
-the tracked files of this directory except `results/` and `README.md` into
-`~/rc/code` over `limactl shell`, checks that the copies hash to the same
-SHA-256 as on the host (that source hash covers `rejected/` and `superseded/` too, so
-any run after either changed has its own hash), provisions and builds inside the VM
+the tracked files of this directory except `results/`, `rejected/`,
+`superseded/` and `README.md` into `~/rc/code` over `limactl shell`, checks
+that the copies hash to the same SHA-256 as on the host (the source hash
+covers the same files: the README and the three directories of kept output
+are not run, so a change to them leaves the hash as it was), provisions and builds inside the VM
 (`vm/provision.sh`), runs `vm/bench.py` detached there, checks the hash again,
 copies the output back and stops the VM. Nothing is installed on the host,
 which is kept awake with `caffeinate`. Lima gives the guest the host's time
@@ -543,17 +570,21 @@ zone, and PostgreSQL reports its zone to every client, which the recordings
 keep, so `vm/provision.sh` sets the guest and PostgreSQL to UTC on every run,
 and `bench.py` stops with exit 7 before any run if either is not UTC.
 
-A full run needs mains power, no uncommitted change in this directory or in
-the census helper `../lib/vm-census.sh`, and a first census sample of the
+A full run needs mains power, no uncommitted change in this directory, in
+the census helper `../lib/vm-census.sh` or in the guest-quiet helper
+`../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, and a first census sample of the
 host's virtual machines that succeeds, and is refused otherwise (exit 2, before
 the VM is touched). Any run is refused the same way when `limactl list` fails,
 since it then cannot show whether the VM exists. The census
 ([`../lib/README.md`](../lib/README.md)) covers the Virtualization.framework
 virtual machines on the host, Colima's and Docker Desktop's included: one
 sample before the VM starts, one when the bench starts, one at each 15 s poll
-and one at the end. The output lands in `results.incoming/` and replaces
+and one at the end. A guest that is not quiet as the bench is to start (its
+package jobs not masked, an apt or dpkg job running or unfinished) runs no
+bench (exit 11). The output lands in `results.incoming/` and replaces
 `results/` only if `pmset -g log` shows no host sleep during the run (exit 3),
-the bench finished within 2 hours (25 minutes for `--quick`; past that its
+the guest's package state is unchanged from the bench's start to its end and
+could be read (exit 12, a quick run too; Checks), the bench finished within 2 hours (25 minutes for `--quick`; past that its
 process group is stopped, exit 4), the code in the VM still hashes as on the
 host (exit 5), the output was copied out of the VM in full (exit 8), the bench
 finished (exit 7: it exited with a status other than 0 or 1, as `bench.py`
@@ -580,7 +611,7 @@ Output, in `results/`:
 
 | file | what it holds |
 |---|---|
-| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the census helper's hash, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
+| `host.txt` | start and end, the commit, uncommitted changes, the source hash and the VM's hash before and after, the guest package-state verdict, the census helper's hash, the guest-quiet helper's two hashes, power and Lima's machines at both ends, the census report with the other virtual machines unnamed, host sleeps |
 | `versions.txt` | kernel, the guest's UTC offset, OS, Go, Python, psycopg2, PostgreSQL, glibc, gcc, the DWARF offsets the tracer used, the upgrade units' states, `provision.sh`'s notes, and each unattended upgrade the guest made (start, packages planned, of them installed) |
 | `runs.jsonl.gz` | compressed with `gzip -n`, so the same runs give the same bytes; one line per run: arm, mode, recording, hashes, control counters and what a replay left unread; Job 1 the 16 startup messages, the service's environment names, Go runtime settings, GC cycles and home files, and the samples; Job 2 the load summary, requests in flight at both ends, how the requests were answered and the comparison with the recording |
 | `summary.json` | per arm: Job 1 the recordings with a differing replay and their 95% Wilson interval, the labels, the connection counts by feature, differing replays per recording, distinct parameter orders and unread values; Job 2 the comparison totals and ranges, requests in flight and unread values. Written last |
@@ -591,18 +622,31 @@ Output, in `results/`:
 `python3 -I vm/analysis.py results/runs.jsonl.gz` prints the summary again
 from the runs alone: `summary.json` less its `parameters`.
 
-`test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`
-and the tests of the census helper `run.sh` uses (`../lib/test-vm-census.sh`).
+`test.sh` runs `vm/test_analysis.py`, `test/exits.sh`, `test/pipe-guard.sh`,
+`test/provision-units.sh` and the tests of the census and guest-quiet helpers
+`run.sh` uses (`../lib/test-vm-census.sh`, `../lib/test-guest-quiet.py`).
+Besides the checks, `vm/test_analysis.py` runs `bench.py`'s `main()` with
+every call that reaches the guest replaced (a stand-in `psycopg2`, since the
+real one is in the VM only): an apt or dpkg process or a `pgrep` that could
+not tell stops it before any run, and a guest changed under the bench fails
+it whether its runs ended or raised. It also holds a quick load run to a full
+run's 1,000 requests.
+`test/provision-units.sh` runs `vm/provision.sh`'s masking with stand-ins for
+`sudo`, `systemctl`, `dpkg` and `apt-get`: a unit systemctl does not know is
+named as having no state, and a failed mask stops provisioning with
+systemctl's error shown.
 `test/pipe-guard.sh` fails if a shell script of the slice pipes a command into
 `grep -q`, which can end the writer with SIGPIPE and, under `pipefail`, fail
 the pipeline although the match was found. `test/exits.sh` runs the
 host side of `run.sh` without a VM, through `RC_TEST_*` variables, on a copy of
 this directory and `../lib` committed in a throwaway repository, with a
-stand-in `limactl` that only lists and stand-ins for the `ps`, `lsof` and `footprint` the
-census reads; `run.sh` refuses to start (exit 2) if any of the variables is
+stand-in `limactl` that only lists, stand-ins for the `ps`, `lsof` and `footprint` the
+census reads, and the guest stand-ins of `../lib/guest-quiet-standins/` for
+each arm's guest; `run.sh` refuses to start (exit 2) if any of the variables is
 set without `RC_TEST_VM`. It proves each exit status above against a control
 that differs only in that condition, that an accepted full run's
-`host.txt` names the commit and the hash, that a VM which `limactl list`
+`host.txt` names the commit and the hash, that a change under `rejected/` or
+`superseded/` neither changes the hash nor is copied in, that a VM which `limactl list`
 names before it dies of SIGPIPE is found, not created again, that exit 6
 finds the local user after a byte that is not valid UTF-8 under a UTF-8
 locale, in a file and in a `.gz`, and that a run
@@ -637,9 +681,10 @@ that sample behind.
   UTC rests on `bench.py`'s refusal to start otherwise.
 - Setting the guest and PostgreSQL to UTC is exercised only in the VM; the
   offline tests cover the check `bench.py` makes of it.
-- Masking the guest's upgrade units, and the readings the guest guard compares
-  (boot id, PostgreSQL's start time, dpkg's database), are exercised only in
-  the VM; the offline tests cover the decisions made from them. A package job
+- Masking the guest's upgrade units, and the readings the guest guards compare
+  (boot id, PostgreSQL's start time, dpkg's database, apt's and
+  unattended-upgrades' logs, the journal), are exercised only in the VM; the
+  offline tests cover the decisions made from them, with stand-ins. A package job
   started by anything other than those units, such as PackageKit, is seen only
   if it changes dpkg's database or restarts PostgreSQL during the run, or runs
   as apt or dpkg at its start.

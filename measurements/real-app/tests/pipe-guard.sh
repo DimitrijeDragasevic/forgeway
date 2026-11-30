@@ -36,7 +36,7 @@ result() {  # ok label
   if [[ $1 == 1 ]]; then echo "PASS $2"; else echo "FAIL $2"; failures=$((failures + 1)); fi
 }
 cat > "$tmp/bad.sh" <<'EOF'
-if ! limactl disk list --format '{{.Name}}' 2>/dev/null | grep -qx "$DATA_DISK"; then :; fi
+if ! limactl disk list --json 2>/dev/null | grep -q "\"$DATA_DISK\""; then :; fi
 find "$d" -mindepth 1 |
   grep -E -q .
 ps -o command= | grep --quiet census

@@ -76,8 +76,9 @@ def unattended_upgrades(uu_log, apt_history):
     """Each unattended upgrade that planned packages, as (start, planned, installed): uu_log is
     /var/log/unattended-upgrades/unattended-upgrades.log, apt_history /var/log/apt/history.log, and installed
     counts the planned packages that unattended-upgrade's own entries in apt's history installed or upgraded
-    between this start and the next. installed < planned is an upgrade cut short, as the VM's stop did to the
-    one under the final of 2026-11-27; bench.py writes these into versions.txt."""
+    between this start and the next. An entry with no End-Date was cut off before apt finished it, so it counts
+    as installing nothing. installed < planned is an upgrade cut short, as the VM's stop did to the one under the
+    final of 2026-11-27; bench.py writes these into versions.txt."""
     runs = []  # [start, planned names]
     for line in uu_log.splitlines():
         stamp = " ".join(line.split()[:2]).split(",")[0]
@@ -88,7 +89,8 @@ def unattended_upgrades(uu_log, apt_history):
     done = []  # (start date, names) of unattended-upgrade's entries in apt's history
     for block in apt_history.split("\n\n"):
         fields = dict(line.partition(": ")[::2] for line in block.strip().splitlines() if ": " in line)
-        if fields.get("Commandline", "").endswith("unattended-upgrade") and "Start-Date" in fields:
+        if (fields.get("Commandline", "").endswith("unattended-upgrade") and "Start-Date" in fields
+                and "End-Date" in fields):
             names = set()
             for key in ("Upgrade", "Install"):
                 for entry in fields.get(key, "").split("), "):
@@ -105,11 +107,19 @@ def unattended_upgrades(uu_log, apt_history):
     return out
 
 
-def package_jobs(pgrep_out):
-    """Why the bench may not start, as far as package jobs go: [] when `pgrep -l PACKAGE_JOB_PATTERN` printed
-    nothing. An upgrade running beside the bench takes CPU from it even when it restarts nothing."""
+def package_jobs(pgrep_rc, pgrep_out, pgrep_err=""):
+    """Why the bench may not start, as far as package jobs go, from `pgrep -l PACKAGE_JOB_PATTERN`'s exit status
+    and output: [] only when pgrep exited 1 (no process matched) and printed nothing. An upgrade running beside the
+    bench takes CPU from it even when it restarts nothing. Any other status (2 for a bad pattern, 3 for a fatal
+    error) means the processes were not read, so it is a reason too, as is a status that disagrees with the output."""
     names = [line.split()[-1] for line in pgrep_out.splitlines() if line.strip()]
-    return [f"an apt or dpkg process was running at the start: {', '.join(names)}"] if names else []
+    if pgrep_rc == 1 and not names:
+        return []
+    if pgrep_rc == 0 and names:
+        return [f"an apt or dpkg process was running at the start: {', '.join(names)}"]
+    err = " ".join(pgrep_err.split())
+    return [f"pgrep exited {pgrep_rc} with {len(names)} processes listed, so the apt and dpkg processes at the start"
+            f" are unknown{': ' + err if err else ''}"]
 
 
 def guest_changes(start, end):
@@ -675,6 +685,8 @@ def evaluate(runs):
                 continue
             orders.update(param_order(p) for p in r.get("payloads") or [])
             if r["mode"] != "replay":
+                # Every recording is in the rate's denominator, a replayed one or not.
+                per_rec.setdefault(r["rec"], [0, 0])
                 continue
             rec = recs.get(("startup", arm, r["rec"]))
             if rec is None:
@@ -685,6 +697,11 @@ def evaluate(runs):
             contingency.update(at["contingency"])
             per_rec[r["rec"]][0] += 1
             per_rec[r["rec"]][1] += 1 if at["differing"] else 0
+        # A recording with no replay says nothing about the rate, and left out it would shrink the denominator
+        # unseen: the run fails instead.
+        for rec_name, (n, _) in sorted(per_rec.items()):
+            if n == 0:
+                fail(f"startup {arm}: recording {rec_name} has no replay")
         arm_reps = [r for r in runs if r["job"] == "startup" and r["arm"] == arm and r["mode"] == "replay"]
         tally, tfail = tally_attribution(attributions)
         failures.extend(tfail)

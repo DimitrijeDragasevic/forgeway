@@ -2095,6 +2095,18 @@ def slice1_code(dest):
     return d
 
 
+class SliceOneCommit(unittest.TestCase):
+    def test_the_pinned_commit_is_reachable_from_a_ref(self):
+        # ab724eb was reachable from no ref: a gc could prune it, and stage B would then refuse every run
+        commit = run_sh_value("S1_COMMIT")
+        git = ["git", "-C", SLICE]
+        exists = subprocess.run(git + ["cat-file", "-e", f"{commit}^{{commit}}"], capture_output=True)
+        self.assertEqual(exists.returncode, 0, f"S1_COMMIT {commit} is not a commit of this repository")
+        refs = subprocess.run(git + ["for-each-ref", "--contains", commit, "--format=%(refname)"],
+                              capture_output=True, text=True, check=True).stdout.split()
+        self.assertTrue(refs, f"S1_COMMIT {commit} is reachable from no ref (tag it: real-app-stage-b-slice1)")
+
+
 @unittest.skipIf(sys.version_info < (3, 12), "slice 1's code needs Python 3.12 or later, as the VM has")
 class SliceOneFork(unittest.TestCase):
     """stage B's make_bench around slice 1's own Bench.fork, with a stand-in for the

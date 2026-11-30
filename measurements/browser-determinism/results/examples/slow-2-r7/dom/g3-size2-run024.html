@@ -1,0 +1,20 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>slow</title>
+<style>body{margin:0;padding:24px;font:16px monospace}li{margin:2px 0}</style></head><body>
+<ol id="list"><li>item 1 nonce 670911</li><li>item 3 nonce 984488</li><li>item 4 nonce 136898</li><li>item 2 nonce 359545</li><li>item 5 nonce 207129</li><li>item 6 nonce 555274</li><li>item 7 nonce 539338</li><li>item 8 nonce 618292</li><li>detail 1 nonce 749617</li><li>detail 3 nonce 365391</li><li>detail 4 nonce 652327</li><li>detail 2 nonce 764208</li><li>detail 5 nonce 216823</li><li>detail 6 nonce 363369</li><li>detail 7 nonce 236983</li><li>detail 8 nonce 760702</li></ol><div id="status">done</div>
+<script>
+// 8 requests start together; each answer arrives after a server-side random delay. On arrival the item is
+// appended (so DOM order = arrival order) and a follow-up request is sent at once, so the request order and the
+// console order follow arrival order as well. The page itself draws no random numbers and sets no timers.
+const N = 8; let pending = N;
+const li = t => { const e = document.createElement('li'); e.textContent = t; document.getElementById('list').appendChild(e); };
+for (let i = 1; i <= N; i++) {
+  fetch('/api/slow?id=' + i).then(r => r.json()).then(d => {
+    console.log('arrived ' + d.id); li('item ' + d.id + ' nonce ' + d.nonce);
+    fetch('/api/detail?id=' + d.id).then(r => r.json()).then(x => {
+      console.log('detail ' + x.id); li('detail ' + x.id + ' nonce ' + x.nonce);
+      if (--pending === 0) { document.getElementById('status').textContent = 'done'; window.__ready = true; }
+    });
+  });
+}
+</script>
+</body></html>
