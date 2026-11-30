@@ -102,8 +102,8 @@ can leave behind:
   gives the command that closes it;
 - fetching the run's files (when the run stopped before it fetched them): some may be
   missing from its private folder;
-- the scrub: the subject's data may stay on the VM's disks, which the next run's first
-  scrub removes before it copies anything in;
+- the scrub: the subject's data, or a core dump, may stay on the VM's disks, which the
+  next run's first scrub removes before it copies anything in;
 - removing the run's folder in the VM: the message gives the command that removes it;
 - `limactl stop`: the VM may still run; the message gives the command that stops it.
   A later run finds it running, so it does not stop it at its end either.
@@ -122,6 +122,8 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
   start restarted, or its state could not be read (`guest_rebooted`,
   `packages_changed`, `postgres_restarted`, `guard_unreadable`; see [Ubuntu's own
   upgrades](#ubuntus-own-upgrades));
+- a crash during the stage, or a journal that cannot be read after it
+  (`core_dump_during_stage`, `core_journal_unreadable`; see [Core dumps](#core-dumps));
 - for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
   directory changed during the run. That check covers only Lima's `mf-*` machines;
@@ -244,12 +246,10 @@ kept N`). The window still refuses such an install, as a second line of defence.
 scrub also removes what the application's user or `postgres` owns in `/tmp` and
 `/var/tmp` (following no link; what other users own stays) and every `PostgreSQL.*`
 segment in `/dev/shm`, and prints the counts (`scrub outside data: files removed N,
-database memory segments removed N`). It does not remove a core dump: one refuses the
-window until someone looks at it. Cores are off for every process of the stage, and so
-for the application, its copies and their databases (`mf.py` sets the core size limit
-to 0 for itself and its children; `fc-init.sh` does the same in a microVM); a core of
-anything else, a Neon container's included, still refuses. The
-cost is one reinstall per old install on each VM. A scrub that fails,
+database memory segments removed N`). Every scrub also removes the stored core dumps
+without opening them, and prints their count (`scrub core dumps: removed N`; see [Core
+dumps](#core-dumps)); the window still refuses a core dump, as a second line of
+defence. The cost is one reinstall per old install on each VM. A scrub that fails,
 a refused open or a manifest that cannot be recorded stops the run with the route
 closed.
 `guest/setup-b.sh RUN` runs the same check before it makes the microVMs' root
@@ -355,6 +355,71 @@ alone), a cut-off package change finished with service starts denied, a
 (`dpkg_unfinished`), a mask that does not hold (`not_masked`), which processes count
 as an upgrade, and the guard's facts, postmasters and unreadable facts. The fault
 tests below prove `run.sh`'s side.
+
+## Core dumps
+
+A core dump is a copy of a crashed process's memory, so one of the application, its
+database or the browser holds the subject's data. Ubuntu 26.04 has apport, which writes
+reports and cores to `/var/crash`, and no systemd-coredump. The guest keeps none and
+still records every crash, by program name only:
+
+- the scrub (`remove_core_dumps` in `guest/mf.py`) removes every entry in `/var/crash`,
+  `/var/lib/systemd/coredump` and `/var/lib/apport/coredump` without opening it. It
+  runs under the closed route, after `net.sh data` has mounted the data disk, before
+  every window and the stage and in the cleanup. For each entry it prints `core dump
+  removed: program P, modified TIME` (the program from the file's name: apport's
+  `_usr_bin_sleep.0.crash` is `sleep`, systemd-coredump's `core.node.…` is `node`, any
+  other name `unnamed`; TIME is its mtime in UTC), then `scrub core dumps: removed N`.
+  `run.sh` keeps the per-file lines in `core-dumps.txt` in the run's private folder and
+  shows only the count. An entry that cannot be removed, or a store that is not empty
+  afterwards, fails the scrub, which stops the run with the route closed;
+- right after `aptquiet.py quiet`, before any window, `run.sh` runs `guest/corequiet.py
+  quiet`. It masks, then stops, apport's five units (`apport.service`, `apport-autoreport.path`,
+  `.service` and `.timer`, `apport-forward.socket`), because apport's start and stop
+  rewrite the kernel's `core_pattern`. It then sets `core_pattern` to
+  `|/usr/bin/python3 -I /opt/mf/corequiet.py handle %e`, now and for later boots
+  (`/etc/sysctl.d/60-mf-core.conf`). The kernel runs that handler for every crash with
+  the core on its standard input; the handler reads none of it and writes one journal
+  line, `core dump of program NAME`. A core size limit of 0 does not stop a pipe
+  handler, so the stage's own limit (`mf.py` and `stage_b.py` set it to 0 for
+  themselves and their children, `fc-init.sh` in a microVM) changes nothing here.
+  `quiet` then requires the five units masked, the pattern read back, and a probe:
+  `sleep 300`, started with a core size limit of 0 in a folder of its own, is sent
+  SIGSEGV, and the journal must log exactly one crash, naming `sleep`, while no store
+  and not that folder gains an entry. Its line of counts is `core-quiet.txt` in the
+  private folder and `host.txt` states the probe's; a reason (`apport_not_masked`,
+  `pattern_not_handler`, `journal_unreadable`, `probe_not_logged_once`,
+  `probe_stored`) stops the run, naming it, before any window. The probe runs before
+  any count below starts, so none counts it. Crashes between the boot and this point
+  can still land in `/var/crash`; the scrub removes them;
+- each window's open takes the journal's cursor, and its close counts the handler's
+  lines since (`corequiet.py since`, `cores-window-LABEL.txt` in the private folder).
+  A crash in the window stops the run, naming only the program (`a core dump during
+  the install window: program node`), and so does a journal that cannot be read;
+- the stage takes the cursor right before its unit starts and counts after it ends.
+  A crash rejects the run (`core_dump_during_stage`), and the terminal names the
+  programs; a journal that cannot be read rejects it as `core_journal_unreadable`.
+  `host.txt` states the count, or `unreadable`.
+
+`appdata.py`'s refusal of a window while `/var/crash` or `/var/lib/systemd/coredump`
+holds anything stays as the backstop. `setup.sh` needs no change: `quiet` runs at the
+start of every run, before any setup.
+
+`tests/test_corequiet.py` runs `corequiet.py` on a scratch folder with stand-ins for
+`systemctl` and `journalctl`: the order of the mask, the stop and the pattern; the
+handler, which reads no byte of the core and names the program cleaned and cut; the
+probe, its process run with no core size and ended by SIGSEGV, logged once and stored
+nowhere, a dump left before the run no probe failure, and each reason; a journal that
+cannot be read; the crashes since a cursor, which is refused when it holds a character
+no cursor has. Its static guards fail `run.sh` without `quiet`, with it only
+in a comment or a string, after the first window, in a function called late, or with
+its failure ignored; `corequiet.py` with the stop or the mask after the pattern, or
+any step of `quiet` removed; and `mf.py`'s scrub without the removal. Each guard is
+proved to catch its mutant. `CoreDumpScrub` in `tests/test_stage.py` tests the removal:
+every store emptied unread, each entry named by its program and time and by no other
+part of its name, a link removed with its target kept, an entry that cannot be removed
+and a store not emptied each failing the scrub, and the scrub's stores holding every
+store the window's check refuses.
 
 ## Method
 
@@ -907,7 +972,9 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   15 minute load averages at both ends (`sysctl vm.loadavg`, or `unreadable`), sleep entries, and
   the machine samples (this slice's machines by name, others as a count), whether the
   guest changed from the stage's start to its end ([Ubuntu's own
-  upgrades](#ubuntus-own-upgrades)); for stages
+  upgrades](#ubuntus-own-upgrades)), the core dump probe's counts at the run's start,
+  the core dumps the scrubs before the stage removed and the crashes during the stage
+  ([Core dumps](#core-dumps)); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
   copied into the VM; the guest-quiet helper's two SHA-256s ("shared helper for the
   guest packages", `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, counted in the
@@ -1742,7 +1809,18 @@ outside one. Its scenarios:
   sample's, a run from before `sample/app` changed, a run rejected for another
   reason, and a list that does not match its manifest, each leaving the file
   unchanged; from the rejected sample run it writes a file that decodes to that run's
-  lists.
+  lists;
+- core dumps: every stage turns them off once, after the upgrades are masked and
+  before any window; dumps an earlier run left (an apport report of `sleep`, a
+  systemd-coredump core of `node`) are removed by the scrub before the first window,
+  which then opens and the run is accepted, with each named by program and time only
+  in `core-dumps.txt` and only their count on the terminal and in the output; a dump
+  that cannot be removed stops the run before any window, with the VM stopped (exit 3,
+  as the cleanup's scrub fails too); a probe stored on disk stops the run before any
+  window or install; a crash in the install window stops the run naming the program,
+  counted from that window's cursor; a crash during the stage rejects the run
+  (`core_dump_during_stage`) and a journal unreadable after it as
+  `core_journal_unreadable`, each stated in `host.txt`.
 
 Every scenario also fails on a shell error, on a command the stand-ins do not know,
 on any terminal line other than a fixed message or a time-stamped line from the VM,

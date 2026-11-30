@@ -96,6 +96,15 @@
 #                   unmasked (aptquiet.py quiet leaves the units unmasked), or a change
 #                   the stage makes to the guest (dpkg, history, unattended, stamp,
 #                   journal or invocation; ../lib/guest-quiet-standins/standin.py change)
+#   FAKE_CORE       guest/corequiet.py and the core dumps, the journal's crashes kept in
+#                   FAKE/state/core-journal: dump (an apport report of sleep and a
+#                   systemd-coredump core of node are in the VM before the run, unreadable;
+#                   the scrub, mf.py's own remove_core_dumps run against the fake VM's
+#                   folder, removes them, and net.sh open refuses while they are there),
+#                   remove_fail (those dumps, which cannot be removed), quiet_fail
+#                   (corequiet.py quiet fails, probe_stored), crash_install (node crashes
+#                   in the install window), crash_stage (chrome crashes during the stage),
+#                   unreadable (the journal cannot be read once the stage has run)
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -130,6 +139,14 @@ if [[ ! -e $st/init ]]; then
     mkdir -p "$VMD/var/lib/mf/run/an-earlier-run"; echo "phase restore" > "$VMD/var/lib/mf/run/an-earlier-run/stdout"
   fi
   [[ -z ${FAKE_GUEST:-} ]] || touch "$st/no-users"
+  if [[ ${FAKE_CORE:-} == dump || ${FAKE_CORE:-} == remove_fail ]]; then
+    mkdir -p "$VMD/var/crash" "$VMD/var/lib/systemd/coredump"
+    echo memory > "$VMD/var/crash/_usr_bin_sleep.0.crash"
+    echo memory > "$VMD/var/lib/systemd/coredump/core.node.1001.0123456789abcdef0123456789abcdef.4242.1764500000000000.zst"
+    TZ=UTC touch -t 202511291000 "$VMD/var/crash/_usr_bin_sleep.0.crash"
+    TZ=UTC touch -t 202511301130 "$VMD"/var/lib/systemd/coredump/core.node.*
+    chmod 000 "$VMD/var/crash/_usr_bin_sleep.0.crash" "$VMD"/var/lib/systemd/coredump/core.node.*
+  fi
   if [[ -n ${FAKE_DATA:-} ]]; then
     mkdir -p "$st/disk"; touch "$st/unmounted"
     [[ $FAKE_DATA != kept ]] || { mkdir -p "$st/disk/dumps"; echo dump > "$st/disk/dumps/app.dump"; }
@@ -409,6 +426,7 @@ stage() {
     echo 'done' > "$priv.bulk/node-discover.log"; echo '[]' > "$priv.bulk/pages.json"; echo 'ready' > "$priv.bulk/postgres.log"
   fi
   date '+%Y-%m-%d %H:%M:%S' > "$st/stage-time"
+  [[ ${FAKE_CORE:-} != crash_stage ]] || echo "program chrome" >> "$st/core-journal"
   case ${FAKE_GQ:-} in
     ''|unmasked) ;;
     *) (gq_env; python3 -I "$FAKE_SLICE/../lib/guest-quiet-standins/standin.py" change "$FAKE_GQ") ;;
@@ -475,6 +493,28 @@ case $cmd in
       gq_env
       exec python3 "$@"
     fi
+    if [[ $2 == */corequiet.py ]]; then
+      # quiet: apport masked, the handler set and the probe logged once; or
+      # (FAKE_CORE=quiet_fail) the probe's crash stored. cursor: the journal's line count;
+      # since: the crashes after it, refused for a cursor run.sh did not pass whole.
+      cj=$st/core-journal n=0
+      [[ ! -e $cj ]] || n=$(wc -l < "$cj" | tr -d ' ')
+      case $3 in
+        quiet)
+          touch "$st/core-quiet-ran"
+          echo "cores: apport units masked 5 of 5, handler set 1, probe logged 1, probe stored 0"
+          [[ ${FAKE_CORE:-} != quiet_fail ]] || { echo probe_stored; exit 1; }
+          exit 0 ;;
+        cursor) echo "s=fake;i=$n"; exit 0 ;;
+        since)
+          [[ $4 =~ ^s=fake\;i=([0-9]+)$ ]] || { echo "fake-host: corequiet.py since got another cursor" >&2; exit 97; }
+          [[ ${FAKE_CORE:-} != unreadable || ! -e $st/stage-time ]] || exit 1
+          echo "cores $((n - BASH_REMATCH[1]))"
+          [[ ! -e $cj ]] || tail -n "+$((BASH_REMATCH[1] + 1))" "$cj"
+          exit 0 ;;
+        *) echo "fake-host: corequiet.py $3 is not handled" >&2; exit 97 ;;
+      esac
+    fi
     if [[ $2 == */aptquiet.py ]]; then
       # quiet: masked and quiet, or (FAKE_APT=quiet_fail) an upgrade that outlasts the
       # wait. guard: the guest's state; before the stage ran, an upgrade running
@@ -529,6 +569,18 @@ case $cmd in
         fi
         # As mf.py's: every run's folder goes but that of the run it is given.
         for d in "$VMD"/var/lib/mf/run/*; do [[ ! -e $d || ${d##*/} == "${4:-}" ]] || rm -rf "$d"; done
+        # The core dumps: mf.py's own removal, against the fake VM's folder.
+        python3 -I - "$FAKE_SLICE/guest" "$VMD" "${FAKE_CORE:-}" <<'PY' || exit 1
+import sys
+sys.path.insert(0, sys.argv[1])
+import appdata, mf
+appdata.ROOT = sys.argv[2]
+if sys.argv[3] == "remove_fail":
+    def refuse(p):
+        raise PermissionError(13, "Permission denied", p)
+    mf.os.unlink = refuse
+mf.remove_core_dumps()
+PY
         echo "$(date +%H:%M:%S) scrub installs: checked 0, removed with no manifest 0, removed as changed 0, kept 0"
         exit 0 ;;
       uninstall) rm -rf "$VMD/data/app/$(basename "$4")"; exit 0 ;;
@@ -584,6 +636,9 @@ case $cmd in
         mount_data || { echo "[net] refusing to open the route: the data disk is not mounted" >&2; exit 1; }
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
         [[ -z $(ls -A "$VMD/data/dumps" 2>/dev/null) ]] || { echo "appdata dumps 1" >&2; exit 1; }
+        for d in "$VMD/var/crash" "$VMD/var/lib/systemd/coredump"; do
+          [[ -z $(ls -A "$d" 2>/dev/null) ]] || { echo "appdata core-dumps 1" >&2; exit 1; }
+        done
         for d in "$VMD"/var/lib/mf/run/*; do
           [[ ! -e $d || (${3:-} == run && ${d##*/} == "${4:-}") ]] || { echo "appdata run-folders 1" >&2; exit 1; }
         done
@@ -628,6 +683,7 @@ case $cmd in
         mkdir -p "$(dirname "$(map "$outfile")")" "$VMD/data/app/$(basename "${a[n-4]}")"
         ls "$(map "${a[n-4]}")" > "$st/profile-at-install"
         echo "${a[n-2]} ${a[n-1]}" > "$st/install-args"   # the commit and fresh|reuse
+        [[ ${FAKE_CORE:-} != crash_install ]] || echo "program node" >> "$st/core-journal"
         echo "10:00:00 install done" > "$(map "$outfile")" ;;
       mf-stage-*)
         # Stage B's fault, server methods, diagnostics and fc_both bound, as the unit's environment
