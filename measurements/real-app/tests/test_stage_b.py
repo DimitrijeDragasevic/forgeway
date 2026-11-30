@@ -694,6 +694,34 @@ class Sweep(unittest.TestCase):
             self.assertEqual(self.scrub(swept=False), 1)
         self.assertEqual(said, ["scrub: Docker did not start"])
 
+    def test_a_copys_tree_that_cannot_be_removed_stops_no_later_step_and_fails_with_the_first_error(self):
+        # As mf.py's scrub: every tree and mf.py's scrub (the subject's data, the core
+        # dumps last) still run, and the scrub then fails with the first error.
+        trees = {"/data/app": ["shop"], "/data/pg": ["shop"],
+                 "/data/app/shop": ["copy1", "copy2", "live"], "/data/pg/shop": ["copy1"]}
+        tried, scrubbed = [], []
+
+        def remove_tree(path):
+            tried.append(path)
+            if path.endswith("/copy1"):
+                raise OSError(f"stuck {path}")
+        result = types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        with mock.patch.object(B, "run", lambda cmd, **k: result), \
+                mock.patch.object(B, "remove_tree", remove_tree), \
+                mock.patch.object(B.shutil, "rmtree", lambda *a, **k: None), \
+                mock.patch.object(B.os.path, "isdir", lambda path: path in trees), \
+                mock.patch.object(B.os, "listdir", lambda path: trees[path]), \
+                mock.patch.object(B.mf, "scrub", lambda keep=None: scrubbed.append(keep) or 0), \
+                mock.patch.object(B.mf.Server, "pids", lambda: []), \
+                mock.patch.object(B, "netns_list", lambda: []), \
+                mock.patch.object(B, "processes", lambda: []), \
+                mock.patch.object(B.appdata, "running", lambda: collections.Counter(containers=0)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(OSError, "^stuck /data/app/shop/copy1$"):
+                B.scrub("r-1")
+        self.assertEqual(tried, ["/data/app/shop/copy1", "/data/app/shop/copy2", "/data/pg/shop/copy1"])
+        self.assertEqual(scrubbed, ["r-1"])
+
     def test_the_scrub_keeps_only_the_run_it_is_given(self):
         # mf.py's scrub removes every run's folder but this one (tests/test_stage.py RunFolders).
         for argv, want in (([], None), (["r-1"], "r-1")):

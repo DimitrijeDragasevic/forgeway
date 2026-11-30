@@ -2886,6 +2886,8 @@ NET_STATE_STUBS = {
     "pkill": "exit 1\n",
     # Flushing the tracked connections fails with FAKE_CONNTRACK_RC.
     "conntrack": 'exit "${FAKE_CONNTRACK_RC:-0}"\n',
+    # Enabling nftables (the guard kept across reboots) fails with FAKE_ENABLE_RC.
+    "systemctl": '[ "$1" != enable ] || exit "${FAKE_ENABLE_RC:-0}"\nprintf "%s" "${FAKE_UNITS:-}"\n',
 }
 
 # The users as their owners make them: mfapp as setup.sh does (its useradd line, read
@@ -3004,24 +3006,26 @@ class NetState(NetCopy):
         self.assertEqual(rc, 1)
         self.assertIn("writing the guard's hash failed", err)
 
-    # A close that loads the guard but cannot flush the connections the window opened
-    # fails, and leaves the state open, so that the next close (the cleanup's, the next
-    # run's) is made again before anything mounts or scrubs. An earlier close's hash is
-    # the same rule set's, so it must not survive the failed close: after a window (the
-    # guard removed) and with the guard as close left it.
-    def test_a_close_whose_flush_fails_leaves_the_state_open(self):
+    # A close that loads the guard but cannot flush the connections the window opened, or
+    # cannot keep the guard across reboots (systemctl enable nftables), fails and leaves
+    # the state open, so that the next close (the cleanup's, the next run's) is made again
+    # before anything mounts or scrubs. An earlier close's hash is the same rule set's, so
+    # it must not survive the failed close: after a window (the guard removed) and with
+    # the guard as close left it.
+    def test_a_close_whose_flush_or_enable_fails_leaves_the_state_open(self):
         self.add_user("mfapp")
         self.add_user("postgres")
         table = os.path.join(self.root, "table")
-        for name, prepare in (("after a window", lambda: (self.load_guard(), os.unlink(table))),
-                              ("as close left it", self.load_guard)):
-            with self.subTest(guard=name):
-                prepare()
-                rc, _, _ = self.run_net("close", FAKE_CONNTRACK_RC="1")
-                self.assertEqual(rc, 1)
-                self.assertEqual(self.state(), "open")
-                self.assertEqual(self.run_net("close")[0], 0)
-                self.assertEqual(self.state(), "closed")
+        for step, env in (("flush", {"FAKE_CONNTRACK_RC": "1"}), ("enable", {"FAKE_ENABLE_RC": "1"})):
+            for name, prepare in (("after a window", lambda: (self.load_guard(), os.unlink(table))),
+                                  ("as close left it", self.load_guard)):
+                with self.subTest(step=step, guard=name):
+                    prepare()
+                    rc, _, _ = self.run_net("close", **env)
+                    self.assertEqual(rc, 1)
+                    self.assertEqual(self.state(), "open")
+                    self.assertEqual(self.run_net("close")[0], 0)
+                    self.assertEqual(self.state(), "closed")
 
     # mf.py install runs only in a window: the guard removed and the window's table
     # loaded. A guard changed since its close (lima.yaml's boot rule), which state reads

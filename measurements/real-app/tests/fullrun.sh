@@ -779,6 +779,20 @@ fullrun route-open FAKE_NET=open; refused route-open "the route out is not close
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
 result "$([[ $(at_line busy 'net\.sh') == 0 && $(at_line busy 'py scrub') == 0 && $(at_line busy 'mkdir -p /opt/mf') == 0 ]] && echo 1 || echo 0)" \
   "busy: an earlier stage still running is refused before anything in the VM is touched: no close, no copy, no scrub"
+# A list of the stage units that cannot be read is no list of none: refused as busy is.
+fullrun busy-unread FAKE_BUSY=fail; refused busy-unread "reading the VM's stage units failed (exit 1)"
+result "$([[ $(at_line busy-unread 'list-units') != 0 && $(at_line busy-unread 'net\.sh') == 0 && $(at_line busy-unread 'py scrub') == 0 \
+  && $(at_line busy-unread 'mkdir -p /opt/mf') == 0 ]] && echo 1 || echo 0)" \
+  "busy-unread: stage units that cannot be listed are refused before anything in the VM is touched: no close, no copy, no scrub"
+# Another run's stage started after this run's first look: refused at the stage's start,
+# before its unit starts.
+fullrun busy-late FAKE_BUSY=late; refused busy-late "an earlier stage is still running"
+result "$([[ $(grep -c 'list-units' "$FAKE/calls.log") == 2 && $(at_line busy-late 'systemd-run .*--unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" \
+  "busy-late: a stage that starts after the run's first look is refused at the stage's start; no stage unit starts"
+# The second look fails: refused, no stage unit starts.
+fullrun busy-late-unread FAKE_BUSY=late_fail; refused busy-late-unread "reading the VM's stage units failed (exit 1)"
+result "$([[ $(at_line busy-late-unread 'systemd-run .*--unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" \
+  "busy-late-unread: stage units that cannot be listed at the stage's start are refused; no stage unit starts"
 # In both the stage unit has ended and is gone, so its stop in the cleanup exits 5:
 # that is no failed stop, and the exit stays 1.
 fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"

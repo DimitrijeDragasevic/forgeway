@@ -233,7 +233,8 @@ guard's table is loaded and its hash is the one `net.sh close` wrote to
 `/var/lib/mf/guard.sha256` (the first close makes that folder, and a close that cannot
 write the hash fails), so the disk is never mounted on an open route, whatever its
 caller ran first. A close removes that hash first and writes it only once the guard is
-loaded and the old connections are flushed, so a close that fails at any step leaves
+loaded, the old connections are flushed and the nftables unit is set to start at boot,
+so a close that fails at any step leaves
 the state open and the next load closes again. `mf.py install` runs only inside a
 window, which `net.sh window` reads open only with the guard's table removed and the
 window's table loaded: a guard changed since its close, which `net.sh state` reads
@@ -388,7 +389,9 @@ the run too, and any crash during the probe below fails it as `probe_not_logged_
   removal is skipped. An entry that cannot be removed, or a store that is not empty
   afterwards, fails the scrub once every other entry and every other step of the scrub
   has run, so that the subject's data still goes; any failed step fails the scrub with
-  the first step's error, and the failure stops the run with the route closed;
+  the first step's error, and the failure stops the run with the route closed. Stage
+  B's scrub (`stage_b.py scrub`) does the same with its own steps: a copy's tree that
+  cannot be removed stops neither the others nor `mf.py`'s scrub, which runs after them;
 - right after `aptquiet.py quiet`, before any window, `run.sh` runs `guest/corequiet.py
   quiet`. It masks, then stops, apport's five units (`apport.service`, `apport-autoreport.path`,
   `.service` and `.timer`, `apport-forward.socket`), because apport's start and stop
@@ -471,7 +474,9 @@ journal unreadable at each count.
 
 Stage A runs in the VM as a systemd unit (`mf-stage-a-<run id>`), detached from the
 ssh session, so a dropped connection does not stop it. `run.sh` refuses to start one
-while another runs, and reads the exit status from a file that carries the run's id.
+while another runs: it lists the stage units before anything in the VM is touched and
+again at the stage's start, and a list it cannot read refuses the run too. It reads
+the exit status from a file that carries the run's id.
 Every timed section starts after `btrfs subvolume sync` and `sync`; cold sections
 also drop the page cache.
 
@@ -1843,7 +1848,10 @@ outside one. Its scenarios:
   folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
   failing, the route check failing, an earlier stage still
-  running (before anything in the VM is touched: no close, copy or scrub), a stage without an exit file, an exit file from another run, the fetch
+  running or stage units that cannot be listed (before anything in the VM is touched:
+  no close, copy or scrub), a stage started after the run's first look or units that
+  cannot be listed then (at the stage's start: no stage unit starts), a stage without
+  an exit file, an exit file from another run, the fetch
   of the run's files after the stage failing (no acceptance is written), and a quick
   run whose check for an install fails (neither answer), before anything is
   installed;

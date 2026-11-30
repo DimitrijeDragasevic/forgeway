@@ -105,11 +105,17 @@ def handle(argv):
     return 0
 
 
+def lines(out):
+    """journalctl's JSON entries, one a line: split on "\n" only, since a message's U+2028
+    or U+2029 is printed raw and str.splitlines() would split the entry there."""
+    return [line for line in out.split("\n") if line]
+
+
 def cursor():
     """The journal's cursor now, or None when it cannot be read."""
     rc, out = command(["journalctl", "--no-pager", "-q", "-n", "1", "-o", "json"])
     try:
-        c = json.loads(out.splitlines()[-1])["__CURSOR"]
+        c = json.loads(lines(out)[-1])["__CURSOR"]
     except (IndexError, KeyError, TypeError, ValueError):
         return None
     return c if rc == 0 and isinstance(c, str) and CURSOR.fullmatch(c) else None
@@ -127,7 +133,7 @@ def crashes(after):
     if rc != 0:
         return None
     try:
-        entries = [json.loads(line) for line in out.splitlines()]
+        entries = [json.loads(line) for line in lines(out)]
     except ValueError:
         return None
     if not entries or not all(isinstance(e, dict) for e in entries) or entries[0].get("__CURSOR") != after:

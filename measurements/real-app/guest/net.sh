@@ -241,9 +241,10 @@ record_window() {
 case "${1:-}" in
   close)
     # The guard's hash goes first and is written last, once the old connections are
-    # flushed: a close that fails at any step leaves the state open, so that the next
-    # close is made again before anything mounts or scrubs. (An earlier close's hash is of
-    # the same rule set, so left in place it would read closed after the reload.)
+    # flushed and the nftables unit is set to start at boot: a close that fails at any
+    # step leaves the state open, so that the next close is made again before anything mounts or scrubs. (An
+    # earlier close's hash is of the same rule set, so left in place it would read closed
+    # after the reload.)
     rm -f "$SUM" 2>/dev/null
     if [ -e "$SUM" ]; then echo "[net] removing the guard's hash failed" >&2; exit 1; fi
     # Whatever ran in the open window stops first: its units, every process of the
@@ -262,11 +263,12 @@ case "${1:-}" in
     ruleset > "$CONF"
     nft -f "$CONF" || exit 1
     conntrack -F >/dev/null 2>&1 || { command -v conntrack >/dev/null && exit 1; }
+    # The guard kept across reboots (nftables loads $CONF at boot).
+    systemctl enable nftables >/dev/null 2>&1 || { echo "[net] enabling nftables failed" >&2; exit 1; }
     # A VM just made has no /var/lib/mf until its setup: the first close makes it.
     if ! { mkdir -p "${SUM%/*}" && guard_hash > "$SUM"; }; then
       echo "[net] writing the guard's hash failed" >&2; exit 1
     fi
-    systemctl enable nftables >/dev/null 2>&1
     ;;
   open)
     # appdata.py: nothing of a subject application on disk but its installs, each as its

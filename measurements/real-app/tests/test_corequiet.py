@@ -108,7 +108,9 @@ class Machine(unittest.TestCase):
         """journalctl as it reads the journal: --cursor=C starts at the first entry the
         journal still holds at or after C's place (C's own entry while it is kept), -n N
         is the last N entries; -o json prints __CURSOR with each entry, and
-        --output-fields= the fields named besides it. Any other option is not stood in."""
+        --output-fields= the fields named besides it, one entry a line with no character
+        but the control ones escaped (journalctl's own JSON: U+2028 and U+2029 stay raw).
+        Any other option is not stood in."""
         if self.journal_fails:
             return 1, ""
         entries = [dict(e, __CURSOR=f"c{i}") for i, e in enumerate(self.journal)][self.vacuumed:]
@@ -127,7 +129,7 @@ class Machine(unittest.TestCase):
         if "--output-fields" in opts:
             keep = {"__CURSOR", *opts["--output-fields"].split(",")}
             entries = [{k: v for k, v in e.items() if k in keep} for e in entries]
-        return 0, "".join(json.dumps(e) + "\n" for e in entries)
+        return 0, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
 
     def quiet(self):
         with redirect_stdout(io.StringIO()) as out:
@@ -400,6 +402,18 @@ class Since(Machine):
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(Q.main(["corequiet.py", "cursor"]), 1)
         self.assertEqual(out.getvalue(), "")
+
+    def test_a_line_or_paragraph_separator_in_a_message_is_no_unreadable_journal(self):
+        # journalctl prints U+2028 and U+2029 raw; an entry is one line only up to "\n".
+        self.journal.append({"MESSAGE": "a\u2028b\u2029c", "SYSLOG_IDENTIFIER": "someone"})
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(Q.main(["corequiet.py", "cursor"]), 0)
+        cursor = out.getvalue().strip()
+        self.assertEqual(cursor, f"c{len(self.journal) - 1}")
+        self.journal.append({"MESSAGE": "x\u2028y", "SYSLOG_IDENTIFIER": "someone"})
+        self.log_core("node")
+        self.journal.append({"MESSAGE": "core dump of program a\u2028b", "SYSLOG_IDENTIFIER": Q.IDENT})
+        self.assertEqual(self.since(cursor), (0, ["cores 2", "program node", "program unnamed"]))
 
     def test_a_cursor_with_characters_no_cursor_has_is_refused(self):
         with redirect_stdout(io.StringIO()):

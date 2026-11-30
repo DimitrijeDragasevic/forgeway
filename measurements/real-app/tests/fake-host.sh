@@ -45,7 +45,10 @@
 #                   (one before a window) while the disk is unmounted, since what it checks
 #                   would not see it; net.sh open refuses while /data holds a dump
 #                   (appdata.py's dumps)
-#   FAKE_BUSY       yes: an earlier stage unit is active
+#   FAKE_BUSY       yes: an earlier stage unit is active; late: none at the run's first
+#                   look, one from the second on (another run's stage started meanwhile);
+#                   fail: listing the units fails (exit 1, no output); late_fail: none at
+#                   the first look, the listing fails from the second on
 #   FAKE_LEFT       run_folder: an earlier run's folder is in /var/lib/mf/run (its own
 #                   cleanup failed); as appdata.py does, net.sh open refuses while any run's
 #                   folder but its own is there, and as mf.py does, the scrub removes them
@@ -720,7 +723,11 @@ PY
     esac ;;
   systemctl)
     case $1 in
-      list-units) [[ ${FAKE_BUSY:-} != yes ]] || echo "mf-stage-a-earlier.service loaded active running" ;;
+      list-units)
+        [[ ${FAKE_BUSY:-} != fail ]] || exit 1
+        if [[ ${FAKE_BUSY:-} == late* ]]; then [[ -e $st/busy-looked ]] || { touch "$st/busy-looked"; exit 0; }; fi
+        [[ ${FAKE_BUSY:-} != late_fail ]] || exit 1
+        [[ ${FAKE_BUSY:-} != yes && ${FAKE_BUSY:-} != late ]] || echo "mf-stage-a-earlier.service loaded active running" ;;
       is-active) [[ -e $st/stage-active ]] || exit 3 ;;
       # A stage unit that has ended is collected: its stop exits 5, as systemd's does.
       stop)

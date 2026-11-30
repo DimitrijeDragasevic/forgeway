@@ -291,6 +291,15 @@ vm() {
   if [[ -n $LIMIT ]]; then limited "$LIMIT" limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"
   else limactl shell --workdir / "$VM" -- "$@" 2>>"$PRIV/vm-stderr.log"; fi
 }
+# refuse_busy: an earlier stage still running is another run's, and is refused; so is a
+# list of the stage units that cannot be read, since a failed call (ssh, the bus) is no
+# list of none.
+refuse_busy() {
+  local units r=0
+  units=$(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') || r=$?
+  ((r == 0)) || die "reading the VM's stage units failed (exit $r)"
+  [[ -z $units ]] || die "an earlier stage is still running in the VM"
+}
 export COPYFILE_DISABLE=1
 untar() { vm sudo tar --no-same-owner --warning=no-unknown-keyword -C "$1" -xf -; }
 # Lines from the VM reach the terminal only through the vocabulary filter.
@@ -594,10 +603,8 @@ set +m
 
 # An earlier stage still running is another run's: refused before anything in the VM is
 # touched, the cleanup's scrub included, since the first close already kills the
-# application's processes.
-if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
-  die "an earlier stage is still running in the VM"
-fi
+# application's processes. The stage's start looks again (below).
+refuse_busy
 TOUCHED=1
 say "copying the harness"
 vm sudo mkdir -p /opt/mf
@@ -766,6 +773,9 @@ if [[ $FAULT == route_open ]]; then
 fi
 
 # ------------------------------------------------------------------ the stage, detached from this ssh session
+# A stage another run started after this run's first look is refused before this one's
+# unit starts.
+refuse_busy
 # The guest's state at the stage's start, compared with its end's (guard_reasons). An
 # upgrade running now refuses the run.
 GUARD_START=$PRIV/guard-start.txt GUARD_END=$PRIV/guard-end.txt
