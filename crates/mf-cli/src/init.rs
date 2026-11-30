@@ -7,22 +7,29 @@
 //!
 //! - The cloud is recorded only when given with `--cloud` or chosen at the prompt. What the
 //!   configuration names may preselect the prompt; it is never written on its own.
-//! - Engine evidence that disagrees is asked about in a terminal and refused otherwise.
-//! - Examples, test fixtures, `modules/` directories and modules another module calls are
-//!   not root modules. Several root modules are asked about, or refused without `--iac-dir`.
+//! - In a terminal the default branch, the root module and the engine are asked, with the
+//!   evidence preselected. Without one, unambiguous evidence is recorded and the summary
+//!   says where it came from: `origin`'s HEAD for the branch, a lone root module, engine
+//!   evidence that agrees. Evidence that disagrees, and several root modules, are refused.
+//! - Examples, test fixtures, `modules/` directories and modules a real module calls are
+//!   not root modules.
 //! - Services and databases are recorded only when the user points to their Dockerfiles and
 //!   compose files, or confirms what a search found. Without a terminal only the files given
 //!   with `--dockerfile` and `--compose-file` count.
+//! - Every path the user gives must stay inside the root once symlinks are resolved, and
+//!   `makefast.toml` is never written through a symlink.
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use mf_protocol::{AppConfig, AppDatabase, AppService, ApprovalMode, CloudProvider, IacEngineKind};
 use serde::Serialize;
 
 use crate::detect::{
-    default_branch, join_relative, read_compose_file, scan_repository, ComposeFile, EngineEvidence,
-    RepoScan,
+    default_branch, group_compose_overrides, is_dockerfile, join_relative, read_compose_file,
+    read_compose_overlay, scan_repository, ComposeFile, EngineEvidence, RepoScan,
 };
 use crate::iac_setup::{
     mode_description, mode_name, render_makefast_toml, IacChoice, InitChoices, INIT_MODES,
@@ -44,7 +51,7 @@ pub struct InitFlags {
 /// The answer to "where are your Dockerfiles and compose files?".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ContainerAnswer {
-    /// Paths relative to the repository root.
+    /// Paths relative to the repository root, as typed.
     Paths(Vec<String>),
     /// "I don't know": search the repository and confirm what it finds.
     Search,
@@ -54,43 +61,67 @@ pub enum ContainerAnswer {
 
 /// A service or database `init` can record once the user confirms it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    #[serde(flatten)]
+    pub entry: Entry,
+    /// What the compose reader could not follow for this entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Candidate {
+pub enum Entry {
     Service(AppService),
     Database(AppDatabase),
 }
 
 impl Candidate {
+    /// The entry's name.
+    pub fn name(&self) -> &str {
+        match &self.entry {
+            Entry::Service(s) => &s.name,
+            Entry::Database(d) => &d.name,
+        }
+    }
+
     /// One line naming the entry and where it comes from.
     pub fn label(&self) -> String {
-        match self {
-            Self::Service(s) => {
-                let from: Vec<&str> = [&s.dockerfile, &s.compose_file, &s.image]
+        let (head, mut from): (String, Vec<&str>) = match &self.entry {
+            Entry::Service(s) => (
+                format!("service {}", s.name),
+                [&s.dockerfile, &s.compose_file, &s.image]
                     .into_iter()
                     .flatten()
                     .map(String::as_str)
-                    .collect();
-                format!("service {} ({})", s.name, from.join(", "))
-            }
-            Self::Database(d) => {
-                let from: Vec<&str> = [&d.image, &d.compose_file]
+                    .collect(),
+            ),
+            Entry::Database(d) => (
+                format!("database {}: {}", d.name, d.engine),
+                [&d.image, &d.compose_file]
                     .into_iter()
                     .flatten()
                     .map(String::as_str)
-                    .collect();
-                format!("database {}: {} ({})", d.name, d.engine, from.join(", "))
-            }
+                    .collect(),
+            ),
+        };
+        if let Some(note) = &self.note {
+            from.push(note);
         }
+        format!("{head} ({})", from.join(", "))
     }
 }
 
 /// The questions `init` asks in a terminal.
 pub trait Prompter {
     fn name(&mut self, default: &str) -> anyhow::Result<String>;
-    fn default_branch(&mut self, default: &str) -> anyhow::Result<String>;
+    /// `suggested` is `origin`'s default branch, when the clone records it.
+    fn default_branch(&mut self, suggested: Option<&str>) -> anyhow::Result<String>;
     /// `None`: another cloud, or none; the cloud is left unset.
     fn cloud(&mut self, suggested: Option<CloudProvider>) -> anyhow::Result<Option<CloudProvider>>;
-    fn root_module(&mut self, roots: &[String]) -> anyhow::Result<String>;
+    /// Asked whenever at least one root module was found; a lone one is preselected.
+    /// `None`: none of them, so no `[iac]` is written.
+    fn root_module(&mut self, roots: &[String]) -> anyhow::Result<Option<String>>;
     /// `suggested` is what all the evidence agrees on; `None` when it disagrees or is absent.
     fn engine(
         &mut self,
@@ -121,6 +152,13 @@ pub struct InitOutcome {
     pub notes: Vec<String>,
 }
 
+/// Text that must not be empty once trimmed: a name or a branch.
+fn non_empty(value: &str, what: &str) -> anyhow::Result<String> {
+    let trimmed = value.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "{what} must not be empty");
+    Ok(trimmed.to_string())
+}
+
 /// Decides what `init` records. `prompter` is `None` without a terminal.
 pub fn decide(
     root: &Path,
@@ -133,27 +171,31 @@ pub fn decide(
     let mut notes = Vec::new();
 
     let name = match (flags.name, prompter.as_deref_mut()) {
-        (Some(n), _) => n,
-        (None, Some(p)) => p.name(dir_name)?,
-        (None, None) => dir_name.to_string(),
+        (Some(n), _) => non_empty(&n, "--name")?,
+        (None, Some(p)) => non_empty(&p.name(dir_name)?, "the project name")?,
+        (None, None) => non_empty(dir_name, "the project name")?,
     };
-    anyhow::ensure!(
-        !name.trim().is_empty(),
-        "the project name must not be empty"
-    );
 
     let (default_branch, branch_reason) = match (flags.default_branch, prompter.as_deref_mut()) {
-        (Some(b), _) => (b, "given with --default-branch".to_string()),
+        (Some(b), _) => (
+            Some(non_empty(&b, "--default-branch")?),
+            "given with --default-branch".to_string(),
+        ),
         (None, Some(p)) => (
-            p.default_branch(detected_branch.as_deref().unwrap_or("main"))?,
-            "confirmed at the prompt".to_string(),
+            Some(non_empty(
+                &p.default_branch(detected_branch.as_deref())?,
+                "the default branch",
+            )?),
+            "chosen at the prompt".to_string(),
         ),
         (None, None) => match detected_branch {
-            Some(b) => (b, "read from the git repository".to_string()),
+            Some(b) => (
+                Some(b),
+                "origin's default branch, from refs/remotes/origin/HEAD".to_string(),
+            ),
             None => (
-                "main".to_string(),
-                "no git branch was found, so `main` is used; pass --default-branch to change it"
-                    .to_string(),
+                None,
+                "not set; Makefast assumes main until it is set. This clone records no default branch for origin; pass --default-branch".to_string(),
             ),
         },
     };
@@ -229,7 +271,8 @@ pub fn decide(
 
 /// Runs `makefast init` in `root`: scans, prints what it found, decides (asking through
 /// `prompter` when there is one), writes `makefast.toml` and prints what it recorded and why.
-/// Creates nothing besides `makefast.toml`.
+/// `root` must already be a directory, and `makefast.toml` is never written through a
+/// symlink; nothing besides `makefast.toml` is created.
 pub fn run(
     root: &Path,
     flags: InitFlags,
@@ -238,13 +281,13 @@ pub fn run(
     json: bool,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<PathBuf> {
-    std::fs::create_dir_all(root)?;
-    let cfg_path = root.join("makefast.toml");
     anyhow::ensure!(
-        force || !cfg_path.exists(),
-        "{} already exists (pass --force to overwrite)",
-        cfg_path.display()
+        root.is_dir(),
+        "{} is not a directory; run init in an existing repository",
+        root.display()
     );
+    let cfg_path = root.join("makefast.toml");
+    check_target(&cfg_path, force)?;
     let scan = scan_repository(root);
     if !json {
         if scan.is_empty() {
@@ -270,7 +313,7 @@ pub fn run(
         prompter,
     )?;
     let text = render_makefast_toml(&outcome.choices)?;
-    std::fs::write(&cfg_path, &text)?;
+    write_config(root, &cfg_path, &text, force)?;
     if json {
         let c = &outcome.choices;
         let value = serde_json::json!({
@@ -294,15 +337,70 @@ pub fn run(
     Ok(cfg_path)
 }
 
+/// Refuses a `makefast.toml` that is a symlink (live or dangling, even with `--force`, since
+/// writing would change a file elsewhere), that is not a regular file, or that exists
+/// without `--force`.
+fn check_target(cfg_path: &Path, force: bool) -> anyhow::Result<()> {
+    let Ok(meta) = fs::symlink_metadata(cfg_path) else {
+        return Ok(());
+    };
+    anyhow::ensure!(
+        !meta.file_type().is_symlink(),
+        "{} is a symlink; init does not write through it, even with --force. Remove the link and run init again.",
+        cfg_path.display()
+    );
+    anyhow::ensure!(
+        meta.is_file(),
+        "{} exists and is not a file",
+        cfg_path.display()
+    );
+    anyhow::ensure!(
+        force,
+        "{} already exists (pass --force to overwrite)",
+        cfg_path.display()
+    );
+    Ok(())
+}
+
+/// Writes without following a symlink that appeared since [`check_target`]: a new file is
+/// created exclusively, and `--force` replaces the directory entry by renaming a fresh file
+/// over it.
+fn write_config(root: &Path, cfg_path: &Path, text: &str, force: bool) -> anyhow::Result<()> {
+    if !force {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(cfg_path)
+            .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", cfg_path.display()))?;
+        file.write_all(text.as_bytes())?;
+        return Ok(());
+    }
+    check_target(cfg_path, true)?;
+    let tmp = root.join(format!(".makefast.toml.{}.tmp", std::process::id()));
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()));
+    if let Err(e) = written.and_then(|()| fs::rename(&tmp, cfg_path)) {
+        let _ = fs::remove_file(&tmp);
+        anyhow::bail!("cannot write {}: {e}", cfg_path.display());
+    }
+    Ok(())
+}
+
 /// What `init` recorded and why, for a person.
 pub fn render_summary(cfg_path: &Path, outcome: &InitOutcome) -> String {
     let c = &outcome.choices;
     let mut s = format!("Wrote {}\n", cfg_path.display());
     s.push_str(&format!("  Project:         {}\n", c.name));
-    s.push_str(&format!(
-        "  Default branch:  {} ({})\n",
-        c.default_branch, outcome.branch_reason
-    ));
+    match &c.default_branch {
+        Some(branch) => s.push_str(&format!(
+            "  Default branch:  {branch} ({})\n",
+            outcome.branch_reason
+        )),
+        None => s.push_str(&format!("  Default branch:  {}\n", outcome.branch_reason)),
+    }
     match c.cloud {
         Some(cloud) => s.push_str(&format!(
             "  Cloud:           {} ({})\n",
@@ -334,19 +432,25 @@ pub fn render_summary(cfg_path: &Path, outcome: &InitOutcome) -> String {
         s.push_str("  Services:        none recorded\n");
     }
     for svc in &c.app.services {
+        let label = Candidate {
+            entry: Entry::Service(svc.clone()),
+            note: None,
+        }
+        .label();
         s.push_str(&format!(
             "  Service:         {}\n",
-            Candidate::Service(svc.clone())
-                .label()
-                .trim_start_matches("service ")
+            label.trim_start_matches("service ")
         ));
     }
     for db in &c.app.databases {
+        let label = Candidate {
+            entry: Entry::Database(db.clone()),
+            note: None,
+        }
+        .label();
         s.push_str(&format!(
             "  Database:        {}\n",
-            Candidate::Database(db.clone())
-                .label()
-                .trim_start_matches("database ")
+            label.trim_start_matches("database ")
         ));
     }
     for item in &outcome.not_recorded {
@@ -366,6 +470,53 @@ pub fn cloud_label(cloud: CloudProvider) -> &'static str {
     }
 }
 
+/// What a path given by the user must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    File,
+    Dir,
+}
+
+/// Resolves `path`, relative to `root`, to the root-relative path of what it names once
+/// symlinks are resolved (`.` for the root itself). Refuses an empty path, an absolute one,
+/// one that leaves the root lexically or through a symlink, and one that does not exist or
+/// is not of `kind`. Two spellings of one file resolve to the same string.
+pub fn resolve_inside(root: &Path, path: &str, kind: PathKind) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("is empty".to_string());
+    }
+    if trimmed.contains('\\') {
+        return Err("must use `/` between directories".to_string());
+    }
+    let normalized = join_relative(".", trimmed)
+        .ok_or_else(|| "must be a relative path inside the repository".to_string())?;
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot be checked: the root cannot be read ({e})"))?;
+    let target = root
+        .join(&normalized)
+        .canonicalize()
+        .map_err(|_| "does not exist".to_string())?;
+    let Ok(inside) = target.strip_prefix(&canonical_root) else {
+        return Err("leads outside the repository through a symlink".to_string());
+    };
+    match kind {
+        PathKind::File if !target.is_file() => return Err("is not a file".to_string()),
+        PathKind::Dir if !target.is_dir() => return Err("is not a directory".to_string()),
+        _ => {}
+    }
+    let parts: Vec<String> = inside
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Ok(if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    })
+}
+
 /// The root module to plan, or `None` when there is none (no `[iac]` is written).
 fn choose_root(
     root: &Path,
@@ -374,25 +525,14 @@ fn choose_root(
     prompter: Option<&mut (dyn Prompter + '_)>,
 ) -> anyhow::Result<(Option<String>, String)> {
     if let Some(dir) = flag {
-        let normalized = join_relative(".", &dir)
-            .filter(|_| !dir.contains('\\'))
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "--iac-dir `{dir}` must be a relative path inside {}",
-                    root.display()
-                )
-            })?;
-        anyhow::ensure!(
-            root.join(&normalized).is_dir(),
-            "--iac-dir `{dir}` is not a directory under {}",
-            root.display()
-        );
-        let reason = if scan.iac_dirs.iter().any(|d| d.dir == normalized) {
+        let resolved = resolve_inside(root, &dir, PathKind::Dir)
+            .map_err(|why| anyhow::anyhow!("--iac-dir `{dir}` {why} ({})", root.display()))?;
+        let reason = if scan.iac_dirs.iter().any(|d| d.dir == resolved) {
             "given with --iac-dir".to_string()
         } else {
             "given with --iac-dir; it holds no OpenTofu/Terraform files yet".to_string()
         };
-        return Ok((Some(normalized), reason));
+        return Ok((Some(resolved), reason));
     }
     let roots: Vec<String> = scan.root_modules().iter().map(|d| d.dir.clone()).collect();
     match (roots.as_slice(), prompter) {
@@ -410,19 +550,31 @@ fn choose_root(
                 .collect();
             let mut why = "no root module was found, so no [iac] section is written".to_string();
             if !others.is_empty() {
-                why.push_str(&format!("; not root modules: {}", others.join(", ")));
+                why.push_str(&format!(
+                    "; not root modules: {}. Pass --iac-dir to plan one of them",
+                    others.join(", ")
+                ));
             }
             Ok((None, why))
         }
-        ([only], _) => Ok((Some(only.clone()), "the only root module".to_string())),
-        (several, Some(p)) => {
-            let picked = p.root_module(several)?;
-            anyhow::ensure!(
-                several.contains(&picked),
-                "`{picked}` is not one of the root modules found"
-            );
-            Ok((Some(picked), "chosen at the prompt".to_string()))
-        }
+        (offered, Some(p)) => match p.root_module(offered)? {
+            Some(picked) => {
+                anyhow::ensure!(
+                    offered.contains(&picked),
+                    "`{picked}` is not one of the root modules found"
+                );
+                Ok((Some(picked), "chosen at the prompt".to_string()))
+            }
+            None => Ok((
+                None,
+                "no root module was chosen at the prompt, so no [iac] section is written"
+                    .to_string(),
+            )),
+        },
+        ([only], None) => Ok((
+            Some(only.clone()),
+            "the only root module found; nothing else here is planned on its own".to_string(),
+        )),
         (several, None) => anyhow::bail!(
             "{} root modules were found: {}. Pass --iac-dir to choose the one `makefast plan` plans, or run `makefast init` in a terminal.",
             several.len(),
@@ -474,17 +626,39 @@ fn choose_app(
     prompter: Option<&mut (dyn Prompter + '_)>,
     notes: &mut Vec<String>,
 ) -> anyhow::Result<(AppConfig, Vec<String>)> {
-    let found = candidates(root, project, &scan.dockerfiles, &scan.compose_files);
+    let mut scan_notes = Vec::new();
+    let scanned_composes: Vec<String> = scan
+        .compose_files
+        .iter()
+        .filter(|c| c.error.is_none())
+        .map(|c| c.path.clone())
+        .collect();
+    let found = candidates(
+        root,
+        project,
+        &scan.dockerfiles,
+        &read_overlays(root, &scanned_composes),
+        &mut scan_notes,
+    );
     let found_labels = || found.iter().map(Candidate::label).collect::<Vec<_>>();
 
     if !dockerfile_flags.is_empty() || !compose_flags.is_empty() {
-        let pointed = candidates_from_paths(root, project, dockerfile_flags, compose_flags)?;
-        let mut app = to_app(pointed);
+        let pointed = read_pointed(root, dockerfile_flags, compose_flags, "--dockerfile")
+            .map_err(anyhow::Error::msg)?;
+        let recorded = candidates(root, project, &pointed.0, &pointed.1, notes);
+        let not_recorded = found
+            .iter()
+            .filter(|f| !recorded.iter().any(|r| same_source(f, r)))
+            .map(Candidate::label)
+            .collect();
+        note_candidates(&recorded, notes);
+        let mut app = to_app(recorded);
         if let Some(p) = prompter {
             ask_unknown_engines(&mut app, p)?;
         }
-        return Ok((app, Vec::new()));
+        return Ok((app, not_recorded));
     }
+
     let Some(p) = prompter else {
         if !found.is_empty() {
             notes.push(
@@ -499,12 +673,19 @@ fn choose_app(
             if found.is_empty() {
                 notes.push("the search found no Dockerfiles or compose files".to_string());
             }
+            notes.append(&mut scan_notes);
             found.clone()
         }
         ContainerAnswer::Paths(paths) => {
-            let (composes, dockerfiles): (Vec<String>, Vec<String>) =
-                paths.into_iter().partition(|path| is_yaml_path(path));
-            candidates_from_paths(root, project, &dockerfiles, &composes)?
+            if paths.iter().all(|p| p.trim().is_empty()) {
+                notes.push(
+                    "no paths were given, so no services or databases are recorded".to_string(),
+                );
+                return Ok((AppConfig::default(), Vec::new()));
+            }
+            let (dockerfiles, composes) =
+                read_typed_paths(root, &paths).map_err(anyhow::Error::msg)?;
+            candidates(root, project, &dockerfiles, &composes, notes)
         }
     };
     if offered.is_empty() {
@@ -520,9 +701,38 @@ fn choose_app(
             not_recorded.push(c.label());
         }
     }
+    note_candidates(&confirmed, notes);
     let mut app = to_app(confirmed);
     ask_unknown_engines(&mut app, p)?;
     Ok((app, not_recorded))
+}
+
+/// Whether two entries come from the same compose service or, without one, the same
+/// Dockerfile.
+fn same_source(a: &Candidate, b: &Candidate) -> bool {
+    let key = |c: &Candidate| match &c.entry {
+        Entry::Service(s) => (
+            s.compose_file.clone(),
+            s.compose_service.clone(),
+            s.dockerfile.clone(),
+        ),
+        Entry::Database(d) => (d.compose_file.clone(), d.compose_service.clone(), None),
+    };
+    let (a_file, a_svc, a_docker) = key(a);
+    let (b_file, b_svc, b_docker) = key(b);
+    match (a_svc, b_svc) {
+        (Some(x), Some(y)) => a_file == b_file && x == y,
+        _ => a_docker.is_some() && a_docker == b_docker,
+    }
+}
+
+/// A note for each recorded entry whose source the reader could not follow.
+fn note_candidates(recorded: &[Candidate], notes: &mut Vec<String>) {
+    for c in recorded {
+        if let Some(note) = &c.note {
+            notes.push(format!("`{}` {note}", c.name()));
+        }
+    }
 }
 
 fn ask_unknown_engines(app: &mut AppConfig, p: &mut dyn Prompter) -> anyhow::Result<()> {
@@ -539,9 +749,9 @@ fn ask_unknown_engines(app: &mut AppConfig, p: &mut dyn Prompter) -> anyhow::Res
 fn to_app(candidates: Vec<Candidate>) -> AppConfig {
     let mut app = AppConfig::default();
     for c in candidates {
-        match c {
-            Candidate::Service(s) => app.services.push(s),
-            Candidate::Database(d) => app.databases.push(d),
+        match c.entry {
+            Entry::Service(s) => app.services.push(s),
+            Entry::Database(d) => app.databases.push(d),
         }
     }
     app
@@ -551,42 +761,71 @@ fn is_yaml_path(path: &str) -> bool {
     path.ends_with(".yml") || path.ends_with(".yaml")
 }
 
-/// Candidates from files the user named. Each must exist inside the root, and each compose
-/// file must read as one.
-fn candidates_from_paths(
+/// The Dockerfiles and compose files named in a typed answer. Each path must resolve inside
+/// the root; its kind comes from its name: a Dockerfile name (`Dockerfile`, `Dockerfile.*`,
+/// `*.Dockerfile`, `*.dockerfile`, `Containerfile`, `Containerfile.*`) or a `.yml`/`.yaml`
+/// file that reads as a compose file. The terminal prompt validates with this same function,
+/// so an answer it accepts cannot fail later.
+pub fn read_typed_paths(
     root: &Path,
-    project: &str,
+    paths: &[String],
+) -> Result<(Vec<String>, Vec<ComposeFile>), String> {
+    let mut dockerfiles = Vec::new();
+    let mut composes = Vec::new();
+    for path in paths.iter().filter(|p| !p.trim().is_empty()) {
+        let resolved = resolve_inside(root, path, PathKind::File)
+            .map_err(|why| format!("`{}` {why}", path.trim()))?;
+        let name = resolved.rsplit('/').next().unwrap_or(&resolved);
+        if is_dockerfile(name) {
+            dockerfiles.push(path.clone());
+        } else if is_yaml_path(name) {
+            composes.push(path.clone());
+        } else {
+            return Err(format!(
+                "`{}` is neither a Dockerfile (named Dockerfile, Dockerfile.*, *.Dockerfile or Containerfile) nor a compose file (.yml or .yaml)",
+                path.trim()
+            ));
+        }
+    }
+    read_pointed(root, &dockerfiles, &composes, "Dockerfile")
+}
+
+/// Resolves the Dockerfiles and compose files the user pointed to, drops a second spelling
+/// of the same file, applies each compose override file to its base, and refuses a compose
+/// file that cannot be read.
+fn read_pointed(
+    root: &Path,
     dockerfiles: &[String],
     compose_files: &[String],
-) -> anyhow::Result<Vec<Candidate>> {
-    let inside = |path: &String, what: &str| -> anyhow::Result<String> {
-        let normalized = join_relative(".", path.trim()).ok_or_else(|| {
-            anyhow::anyhow!(
-                "{what} `{path}` must be a relative path inside {}",
-                root.display()
-            )
-        })?;
-        anyhow::ensure!(
-            root.join(&normalized).is_file(),
-            "{what} `{path}` is not a file under {}",
-            root.display()
-        );
-        Ok(normalized)
-    };
-    let dockerfiles = dockerfiles
-        .iter()
-        .map(|d| inside(d, "Dockerfile"))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut composes = Vec::new();
-    for c in compose_files {
-        let path = inside(c, "compose file")?;
-        let file = read_compose_file(root, &path);
-        if let Some(err) = &file.error {
-            anyhow::bail!("compose file `{path}` {err}");
+    dockerfile_what: &str,
+) -> Result<(Vec<String>, Vec<ComposeFile>), String> {
+    let resolve_all = |paths: &[String], what: &str| -> Result<Vec<String>, String> {
+        let mut out: Vec<String> = Vec::new();
+        for path in paths {
+            let resolved = resolve_inside(root, path, PathKind::File)
+                .map_err(|why| format!("{what} `{path}` {why} ({})", root.display()))?;
+            if !out.contains(&resolved) {
+                out.push(resolved);
+            }
         }
-        composes.push(file);
+        Ok(out)
+    };
+    let dockerfiles = resolve_all(dockerfiles, dockerfile_what)?;
+    let composes = resolve_all(compose_files, "compose file")?;
+    for path in &composes {
+        if let Some(err) = read_compose_file(root, path).error {
+            return Err(format!("compose file `{path}` {err}"));
+        }
     }
-    Ok(candidates(root, project, &dockerfiles, &composes))
+    Ok((dockerfiles, read_overlays(root, &composes)))
+}
+
+/// Each compose file with its override files applied.
+fn read_overlays(root: &Path, composes: &[String]) -> Vec<ComposeFile> {
+    group_compose_overrides(composes)
+        .into_iter()
+        .map(|(base, overrides)| read_compose_overlay(root, &base, &overrides))
+        .collect()
 }
 
 /// Recorded when an entry looks like a database but its image names no known engine and
@@ -600,11 +839,17 @@ const DATABASE_IMAGES: &[(&str, &str)] = &[
     ("postgis", "postgres"),
     ("timescaledb", "postgres"),
     ("mysql", "mysql"),
+    ("mysql-server", "mysql"),
+    ("percona-server", "mysql"),
     ("mariadb", "mariadb"),
     ("mongo", "mongodb"),
     ("mongodb", "mongodb"),
+    ("mongodb-community-server", "mongodb"),
+    ("mongodb-enterprise-server", "mongodb"),
+    ("percona-server-mongodb", "mongodb"),
     ("redis", "redis"),
     ("redis-stack", "redis"),
+    ("redis-stack-server", "redis"),
     ("valkey", "valkey"),
     ("cockroach", "cockroachdb"),
     ("clickhouse", "clickhouse"),
@@ -615,8 +860,10 @@ const DATABASE_IMAGES: &[(&str, &str)] = &[
 ];
 
 /// The engine an image runs, from its name: `postgres:16`, `bitnami/postgresql`,
-/// `registry:5000/library/redis:7@sha256:...`.
+/// `mysql/mysql-server:8`, `registry:5000/library/redis:7@sha256:...`. An image written as
+/// `${VAR:-postgres:16}` is read by its default; one with no default names no engine.
 pub fn database_engine_of_image(image: &str) -> Option<&'static str> {
+    let image = interpolation_default(image)?;
     let without_digest = image.split('@').next()?;
     let last = without_digest.rsplit('/').next()?;
     let repo = last.split(':').next()?.to_ascii_lowercase();
@@ -626,15 +873,45 @@ pub fn database_engine_of_image(image: &str) -> Option<&'static str> {
         .map(|(_, engine)| *engine)
 }
 
+/// `value` with each compose interpolation replaced by its default (`${VAR:-x}` and
+/// `${VAR-x}` become `x`, `$$` becomes `$`). `None` when a variable has no default, since its
+/// value is not in the file.
+fn interpolation_default(value: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(pos) = rest.find('$') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 1..];
+        if let Some(tail) = after.strip_prefix('$') {
+            out.push('$');
+            rest = tail;
+        } else if let Some(inner) = after.strip_prefix('{') {
+            let end = inner.find('}')?;
+            let expr = &inner[..end];
+            let default = expr
+                .split_once(":-")
+                .or_else(|| expr.split_once('-'))
+                .map(|(_, d)| d)?;
+            out.push_str(default);
+            rest = &inner[end + 1..];
+        } else {
+            return None;
+        }
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
 /// Turns Dockerfiles and compose services into candidates. A compose service that builds
 /// a listed Dockerfile becomes one entry with both. A compose service is a database when its
 /// image (or, without one, its name) names a known engine, or when it is called `db` or
-/// `database`.
+/// `database`. Services a compose file could not express are added to `notes`.
 fn candidates(
     root: &Path,
     project: &str,
     dockerfiles: &[String],
     compose_files: &[ComposeFile],
+    notes: &mut Vec<String>,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
     let mut names = BTreeSet::new();
@@ -649,6 +926,9 @@ fn candidates(
     };
     let mut built: BTreeSet<String> = BTreeSet::new();
     for file in compose_files.iter().filter(|f| f.error.is_none()) {
+        for why in &file.unreadable {
+            notes.push(format!("{}: {why}, so it is not recorded", file.path));
+        }
         for svc in &file.services {
             let engine = match &svc.image {
                 Some(image) => database_engine_of_image(image),
@@ -657,36 +937,48 @@ fn candidates(
             let is_database = svc.dockerfile.is_none()
                 && (engine.is_some() || matches!(svc.name.as_str(), "db" | "database"));
             if is_database {
-                out.push(Candidate::Database(AppDatabase {
-                    name: unique(&svc.name),
-                    engine: engine.unwrap_or(UNKNOWN_ENGINE).to_string(),
-                    image: svc.image.clone(),
-                    compose_file: Some(file.path.clone()),
-                    compose_service: Some(svc.name.clone()),
-                }));
+                out.push(Candidate {
+                    entry: Entry::Database(AppDatabase {
+                        name: unique(&svc.name),
+                        engine: engine.unwrap_or(UNKNOWN_ENGINE).to_string(),
+                        image: svc.image.clone(),
+                        compose_file: Some(file.path.clone()),
+                        compose_service: Some(svc.name.clone()),
+                    }),
+                    note: svc.note.clone(),
+                });
                 continue;
             }
-            let dockerfile = svc.dockerfile.clone().filter(|d| root.join(d).is_file());
+            let dockerfile = svc
+                .dockerfile
+                .as_deref()
+                .and_then(|d| resolve_inside(root, d, PathKind::File).ok());
             if let Some(d) = &dockerfile {
                 built.insert(d.clone());
             }
-            out.push(Candidate::Service(AppService {
-                name: unique(&svc.name),
-                dockerfile,
-                compose_file: Some(file.path.clone()),
-                compose_service: Some(svc.name.clone()),
-                image: svc.image.clone(),
-            }));
+            out.push(Candidate {
+                entry: Entry::Service(AppService {
+                    name: unique(&svc.name),
+                    dockerfile,
+                    compose_file: Some(file.path.clone()),
+                    compose_service: Some(svc.name.clone()),
+                    image: svc.image.clone(),
+                }),
+                note: svc.note.clone(),
+            });
         }
     }
     for d in dockerfiles.iter().filter(|d| !built.contains(*d)) {
-        out.push(Candidate::Service(AppService {
-            name: unique(&service_name_for_dockerfile(d, project)),
-            dockerfile: Some(d.clone()),
-            compose_file: None,
-            compose_service: None,
-            image: None,
-        }));
+        out.push(Candidate {
+            entry: Entry::Service(AppService {
+                name: unique(&service_name_for_dockerfile(d, project)),
+                dockerfile: Some(d.clone()),
+                compose_file: None,
+                compose_service: None,
+                image: None,
+            }),
+            note: None,
+        });
     }
     out
 }
@@ -716,18 +1008,34 @@ pub struct InquirePrompter {
 }
 
 const OTHER_CLOUD: &str = "Another cloud, or none (leave it unset)";
+const NO_ROOT: &str = "None of these (write no [iac] section)";
+
+fn required(input: &str) -> Result<inquire::validator::Validation, inquire::CustomUserError> {
+    Ok(if input.trim().is_empty() {
+        inquire::validator::Validation::Invalid("this must not be empty".into())
+    } else {
+        inquire::validator::Validation::Valid
+    })
+}
 
 impl Prompter for InquirePrompter {
     fn name(&mut self, default: &str) -> anyhow::Result<String> {
         Ok(inquire::Text::new("Project name:")
             .with_default(default)
+            .with_validator(required)
             .prompt()?)
     }
 
-    fn default_branch(&mut self, default: &str) -> anyhow::Result<String> {
-        Ok(inquire::Text::new("Default branch:")
-            .with_default(default)
-            .prompt()?)
+    fn default_branch(&mut self, suggested: Option<&str>) -> anyhow::Result<String> {
+        let mut text = inquire::Text::new("Default branch:").with_validator(required);
+        if let Some(branch) = suggested {
+            text = text
+                .with_default(branch)
+                .with_help_message("preselected: origin's default branch");
+        } else {
+            text = text.with_help_message("this clone records no default branch for origin");
+        }
+        Ok(text.prompt()?)
     }
 
     fn cloud(&mut self, suggested: Option<CloudProvider>) -> anyhow::Result<Option<CloudProvider>> {
@@ -753,12 +1061,19 @@ impl Prompter for InquirePrompter {
         })
     }
 
-    fn root_module(&mut self, roots: &[String]) -> anyhow::Result<String> {
-        Ok(inquire::Select::new(
-            "Several root modules were found. Which one should `makefast plan` plan?",
-            roots.to_vec(),
-        )
-        .prompt()?)
+    fn root_module(&mut self, roots: &[String]) -> anyhow::Result<Option<String>> {
+        let mut options = roots.to_vec();
+        options.push(NO_ROOT.to_string());
+        let help = if roots.len() == 1 {
+            "preselected: the only root module found"
+        } else {
+            "several root modules were found"
+        };
+        let picked =
+            inquire::Select::new("Which root module should `makefast plan` plan?", options)
+                .with_help_message(help)
+                .prompt()?;
+        Ok((picked != NO_ROOT).then_some(picked))
     }
 
     fn engine(
@@ -806,16 +1121,12 @@ impl Prompter for InquirePrompter {
         let root = self.root.clone();
         let raw =
             inquire::Text::new("Paths, relative to the repository root, separated by commas:")
+                .with_help_message("Dockerfiles and compose files; leave empty to record none")
                 .with_validator(move |input: &str| {
-                    for path in split_paths(input) {
-                        let ok = join_relative(".", &path).is_some_and(|p| root.join(p).is_file());
-                        if !ok {
-                            return Ok(inquire::validator::Validation::Invalid(
-                                format!("`{path}` is not a file inside the repository").into(),
-                            ));
-                        }
-                    }
-                    Ok(inquire::validator::Validation::Valid)
+                    Ok(match read_typed_paths(&root, &split_paths(input)) {
+                        Ok(_) => inquire::validator::Validation::Valid,
+                        Err(why) => inquire::validator::Validation::Invalid(why.into()),
+                    })
                 })
                 .prompt()?;
         Ok(ContainerAnswer::Paths(split_paths(&raw)))
@@ -892,9 +1203,35 @@ mod tests {
             database_engine_of_image("registry:5000/library/redis:7@sha256:abc"),
             Some("redis")
         );
+        assert_eq!(
+            database_engine_of_image("mysql/mysql-server:8.0"),
+            Some("mysql")
+        );
+        assert_eq!(
+            database_engine_of_image("mongodb/mongodb-community-server:7.0-ubi8"),
+            Some("mongodb")
+        );
         assert_eq!(database_engine_of_image("mongo-express"), None);
         assert_eq!(
             database_engine_of_image("prometheuscommunity/postgres-exporter"),
+            None
+        );
+    }
+
+    #[test]
+    fn interpolated_images_are_read_by_their_default() {
+        assert_eq!(
+            database_engine_of_image("${DB_IMAGE:-postgres:16}"),
+            Some("postgres")
+        );
+        assert_eq!(
+            database_engine_of_image("${REGISTRY-docker.io}/library/mysql:${TAG:-8}"),
+            Some("mysql")
+        );
+        assert_eq!(database_engine_of_image("${DB_IMAGE}"), None);
+        assert_eq!(database_engine_of_image("$DB_IMAGE"), None);
+        assert_eq!(
+            database_engine_of_image("${DB_IMAGE:-ghcr.io/acme/api}"),
             None
         );
     }

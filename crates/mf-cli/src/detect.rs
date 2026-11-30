@@ -39,18 +39,30 @@ const SKIPPED_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-/// Path segments whose OpenTofu/Terraform directories are never planned on their own.
+/// Path segments whose OpenTofu/Terraform directories are never planned on their own. A
+/// directory merely named `test` is not among them: it is often an environment.
 const NOT_ROOT_SEGMENTS: &[(&str, &str)] = &[
     ("modules", "under a modules directory"),
     ("examples", "an example"),
     ("example", "an example"),
-    ("test", "a test fixture"),
-    ("tests", "a test fixture"),
-    ("testdata", "a test fixture"),
-    ("testing", "a test fixture"),
     ("fixtures", "a test fixture"),
     ("test-fixtures", "a test fixture"),
+    ("testdata", "a test fixture"),
 ];
+
+/// Test files whose directory's subdirectories are fixtures: Terratest (`*_test.go`) and the
+/// native test files of OpenTofu and Terraform.
+fn is_test_file(name: &str) -> bool {
+    [
+        "_test.go",
+        ".tftest.hcl",
+        ".tftest.json",
+        ".tofutest.hcl",
+        ".tofutest.json",
+    ]
+    .iter()
+    .any(|ext| name.ends_with(ext))
+}
 
 /// One kind of thing `init` reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -122,10 +134,13 @@ pub struct ComposeService {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
-    /// The Dockerfile its `build` points to, relative to the scanned root, when that file
-    /// is inside the root.
+    /// The Dockerfile its `build` points to, relative to the scanned root. Not yet checked
+    /// to exist or to stay inside the root once symlinks are resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dockerfile: Option<String>,
+    /// What the reader could not follow: an inline Dockerfile, or `extends`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// A compose file and the services it declares.
@@ -134,6 +149,12 @@ pub struct ComposeFile {
     /// Path relative to the scanned root.
     pub path: String,
     pub services: Vec<ComposeService>,
+    /// Override files applied on top of this one, as `docker compose` applies them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<String>,
+    /// Services that could not be read, and why; none of them is recorded.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unreadable: Vec<String>,
     /// Why the file could not be read as a compose file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -236,7 +257,9 @@ impl RepoScan {
             out.push_str("  Compose files\n");
             for c in self.compose_files.iter().take(REPORT_PATHS_PER_KIND) {
                 match &c.error {
-                    Some(err) => out.push_str(&format!("    {}  (unreadable: {err})\n", c.path)),
+                    Some(err) => {
+                        out.push_str(&format!("    {}  (not read: the file {err})\n", c.path))
+                    }
                     None => {
                         let names: Vec<&str> = c.services.iter().map(|s| s.name.as_str()).collect();
                         out.push_str(&format!(
@@ -248,6 +271,9 @@ impl RepoScan {
                                 names.join(", ")
                             }
                         ));
+                        for why in &c.unreadable {
+                            out.push_str(&format!("      unreadable: {why}\n"));
+                        }
                     }
                 }
             }
@@ -293,8 +319,10 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         .collect();
 
     let mut iac: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // Directory called as a local module -> the file that calls it.
-    let mut called: BTreeMap<String, String> = BTreeMap::new();
+    // Directory called as a local module -> the files that call it.
+    let mut called: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Directories holding Terratest or native test files.
+    let mut test_dirs: BTreeSet<String> = BTreeSet::new();
     let mut evidence = Vec::new();
     let mut cloud_evidence: Vec<CloudEvidence> = Vec::new();
     let mut dockerfiles = Vec::new();
@@ -307,6 +335,9 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         let relative = rel(path);
         let parent_rel = parent_of(&relative);
 
+        if is_test_file(name) {
+            test_dirs.insert(parent_rel.clone());
+        }
         if is_iac_file(name) {
             iac.entry(parent_rel.clone())
                 .or_default()
@@ -336,7 +367,7 @@ pub fn scan_repository(root: &Path) -> RepoScan {
                 }
                 for source in refs.local_module_sources {
                     if let Some(target) = join_relative(&parent_rel, &source) {
-                        called.entry(target).or_insert_with(|| relative.clone());
+                        called.entry(target).or_default().push(relative.clone());
                     }
                 }
             }
@@ -483,7 +514,7 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         .into_iter()
         .map(|(dir, mut files)| {
             files.sort();
-            let not_root_because = not_root_reason(&dir, &called);
+            let not_root_because = not_root_reason(&dir, &called, &test_dirs);
             IacDir {
                 root_module: not_root_because.is_none(),
                 dir,
@@ -508,70 +539,241 @@ pub fn scan_repository(root: &Path) -> RepoScan {
     }
 }
 
-fn not_root_reason(dir: &str, called: &BTreeMap<String, String>) -> Option<String> {
-    if let Some(caller) = called.get(dir) {
-        return Some(format!("called by {caller}"));
+/// Why `dir` is not a root module, or `None` when it is one. A module counts as called only
+/// when a caller is not itself an example or test fixture: a Terratest fixture that calls
+/// the real root module does not make it a child.
+fn not_root_reason(
+    dir: &str,
+    called: &BTreeMap<String, Vec<String>>,
+    test_dirs: &BTreeSet<String>,
+) -> Option<String> {
+    if let Some(why) = excluded_by_path(dir, test_dirs) {
+        return Some(why);
     }
-    dir.split('/').find_map(|seg| {
+    called
+        .get(dir)?
+        .iter()
+        .find(|caller| {
+            let caller_dir = parent_of(caller);
+            caller_dir != dir && excluded_by_path(&caller_dir, test_dirs).is_none()
+        })
+        .map(|caller| format!("called by {caller}"))
+}
+
+/// Why a directory is an example, a test fixture or a shared module, from its path alone.
+fn excluded_by_path(dir: &str, test_dirs: &BTreeSet<String>) -> Option<String> {
+    if let Some(why) = dir.split('/').find_map(|seg| {
         NOT_ROOT_SEGMENTS
             .iter()
             .find(|(name, _)| *name == seg)
             .map(|(_, why)| why.to_string())
-    })
+    }) {
+        return Some(why);
+    }
+    // Below (not in) a directory with test files, other than the repository root.
+    test_dirs
+        .iter()
+        .find(|t| *t != "." && dir.starts_with(&format!("{t}/")))
+        .map(|t| format!("a test fixture (under {t}, which holds tests)"))
 }
 
 /// Reads one compose file, given relative to `root`, and lists its services. A file that is
-/// not valid YAML, or has no `services` mapping, comes back with `error` set.
+/// not valid YAML, has no `services` mapping, or names a service with an empty name comes
+/// back with `error` set.
 pub fn read_compose_file(root: &Path, relative: &str) -> ComposeFile {
+    read_compose_overlay(root, relative, &[])
+}
+
+/// Reads `base` with each of `overrides` applied on top, in order, as `docker compose`
+/// applies `compose.override.yaml`: a service named in both is one service, and the later
+/// file wins per field (mappings such as `build` merge key by key). An override that cannot
+/// be read makes the whole result unreadable rather than wrong.
+pub fn read_compose_overlay(root: &Path, base: &str, overrides: &[String]) -> ComposeFile {
     let mut file = ComposeFile {
-        path: relative.to_string(),
+        path: base.to_string(),
         services: Vec::new(),
+        overrides: overrides.to_vec(),
+        unreadable: Vec::new(),
         error: None,
     };
-    let Some(body) = read_prefix(&root.join(relative)) else {
-        file.error = Some("could not be read".to_string());
-        return file;
-    };
-    let doc: serde_yaml_ng::Value = match serde_yaml_ng::from_str(&body) {
-        Ok(v) => v,
+    let mut services = match load_services(root, base) {
+        Ok(s) => s,
         Err(err) => {
-            file.error = Some(format!("not valid YAML ({err})"));
+            file.error = Some(err);
             return file;
         }
     };
-    let Some(services) = doc.get("services").and_then(|s| s.as_mapping()) else {
-        file.error = Some("has no `services` mapping".to_string());
-        return file;
-    };
-    let compose_dir = parent_of(relative);
-    for (key, spec) in services {
-        let Some(name) = key.as_str() else { continue };
-        let image = spec
-            .get("image")
-            .and_then(|i| i.as_str())
-            .map(str::to_string);
-        let dockerfile = match spec.get("build") {
-            Some(serde_yaml_ng::Value::String(context)) => {
-                join_relative(&compose_dir, &format!("{context}/Dockerfile"))
-            }
-            Some(build) if build.is_mapping() => {
-                let context = build.get("context").and_then(|c| c.as_str()).unwrap_or(".");
-                let dockerfile = build.get("dockerfile").and_then(|d| d.as_str());
-                match dockerfile {
-                    Some(d) if Path::new(d).is_absolute() => None,
-                    Some(d) => join_relative(&compose_dir, &format!("{context}/{d}")),
-                    None => join_relative(&compose_dir, &format!("{context}/Dockerfile")),
+    for over in overrides {
+        match load_services(root, over) {
+            Ok(layer) => {
+                for (key, value) in layer {
+                    match services.get_mut(&key) {
+                        Some(existing) => merge_yaml(existing, value),
+                        None => {
+                            services.insert(key, value);
+                        }
+                    }
                 }
             }
-            _ => None,
+            Err(err) => {
+                file.error = Some(format!("has the override {over}, which {err}"));
+                return file;
+            }
+        }
+    }
+    let compose_dir = parent_of(base);
+    for (key, spec) in &services {
+        let Some(name) = key.as_str() else {
+            let shown = serde_yaml_ng::to_string(key).unwrap_or_default();
+            file.unreadable
+                .push(format!("a service key `{}` is not a string", shown.trim()));
+            continue;
         };
-        file.services.push(ComposeService {
-            name: name.to_string(),
-            image,
-            dockerfile,
-        });
+        if name.trim().is_empty() {
+            file.error = Some("names a service with an empty name".to_string());
+            file.services.clear();
+            return file;
+        }
+        if !spec.is_mapping() {
+            file.unreadable
+                .push(format!("service `{name}` is not a mapping"));
+            continue;
+        }
+        file.services.push(read_service(&compose_dir, name, spec));
     }
     file
+}
+
+fn read_service(compose_dir: &str, name: &str, spec: &serde_yaml_ng::Value) -> ComposeService {
+    let image = spec
+        .get("image")
+        .and_then(|i| i.as_str())
+        .map(str::to_string);
+    let mut note = None;
+    let dockerfile = match spec.get("build") {
+        Some(serde_yaml_ng::Value::String(context)) => {
+            join_relative(compose_dir, &format!("{context}/Dockerfile"))
+        }
+        Some(build) if build.is_mapping() => {
+            if build.get("dockerfile_inline").is_some() {
+                note = Some("builds from an inline Dockerfile (dockerfile_inline)".to_string());
+                None
+            } else {
+                let context = build.get("context").and_then(|c| c.as_str()).unwrap_or(".");
+                match build.get("dockerfile").and_then(|d| d.as_str()) {
+                    Some(d) if Path::new(d).is_absolute() => None,
+                    Some(d) => join_relative(compose_dir, &format!("{context}/{d}")),
+                    None => join_relative(compose_dir, &format!("{context}/Dockerfile")),
+                }
+            }
+        }
+        _ => None,
+    };
+    if note.is_none() && image.is_none() && spec.get("build").is_none() {
+        if let Some(extends) = spec.get("extends") {
+            let from = extends
+                .as_str()
+                .or_else(|| extends.get("service").and_then(|s| s.as_str()))
+                .unwrap_or("another service");
+            note = Some(format!(
+                "extends `{from}`; its image and build were not read"
+            ));
+        }
+    }
+    ComposeService {
+        name: name.to_string(),
+        image,
+        dockerfile,
+        note,
+    }
+}
+
+/// The `services` mapping of one compose file, with YAML merge keys (`<<: *anchor`) applied.
+fn load_services(root: &Path, relative: &str) -> Result<serde_yaml_ng::Mapping, String> {
+    let body = read_prefix(&root.join(relative)).ok_or("could not be read")?;
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&body).map_err(|err| format!("is not valid YAML ({err})"))?;
+    // A merged anchor may itself hold a merge key; apply until none is left.
+    let mut rounds = 0;
+    while has_merge_key(&doc) {
+        rounds += 1;
+        if rounds > MAX_MERGE_ROUNDS {
+            return Err("nests YAML merge keys too deeply to read".to_string());
+        }
+        doc.apply_merge()
+            .map_err(|err| format!("has a YAML merge key that cannot be applied ({err})"))?;
+    }
+    match doc.get("services") {
+        Some(serde_yaml_ng::Value::Mapping(m)) => Ok(m.clone()),
+        _ => Err("has no `services` mapping".to_string()),
+    }
+}
+
+const MAX_MERGE_ROUNDS: usize = 16;
+
+fn has_merge_key(value: &serde_yaml_ng::Value) -> bool {
+    match value {
+        serde_yaml_ng::Value::Mapping(m) => m.contains_key("<<") || m.values().any(has_merge_key),
+        serde_yaml_ng::Value::Sequence(items) => items.iter().any(has_merge_key),
+        serde_yaml_ng::Value::Tagged(t) => has_merge_key(&t.value),
+        _ => false,
+    }
+}
+
+/// Lays `over` on top of `base`: mappings merge key by key, anything else is replaced.
+fn merge_yaml(base: &mut serde_yaml_ng::Value, over: serde_yaml_ng::Value) {
+    match (base, over) {
+        (serde_yaml_ng::Value::Mapping(b), serde_yaml_ng::Value::Mapping(o)) => {
+            for (key, value) in o {
+                match b.get_mut(&key) {
+                    Some(existing) => merge_yaml(existing, value),
+                    None => {
+                        b.insert(key, value);
+                    }
+                }
+            }
+        }
+        (b, o) => *b = o,
+    }
+}
+
+/// Pairs each compose override file (`compose.override.yaml`, `docker-compose.override.yml`)
+/// with the base file of the same name in the same directory, when that base is among
+/// `paths`. Returns each base with its overrides, and every other file on its own, in the
+/// order of `paths`.
+pub fn group_compose_overrides(paths: &[String]) -> Vec<(String, Vec<String>)> {
+    let base_of = |path: &str| -> Option<String> {
+        let (dir, name) = match path.rsplit_once('/') {
+            Some((d, n)) => (Some(d), n),
+            None => (None, path),
+        };
+        let stem = ["compose.override.", "docker-compose.override."]
+            .iter()
+            .find(|p| name.starts_with(**p))?;
+        let base_stem = stem.trim_end_matches("override.");
+        ["yml", "yaml"].iter().find_map(|ext| {
+            let base_name = format!("{base_stem}{ext}");
+            let base = match dir {
+                Some(d) => format!("{d}/{base_name}"),
+                None => base_name,
+            };
+            paths.contains(&base).then_some(base)
+        })
+    };
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for path in paths {
+        if base_of(path).is_none() {
+            groups.push((path.clone(), Vec::new()));
+        }
+    }
+    for path in paths {
+        if let Some(base) = base_of(path) {
+            if let Some(group) = groups.iter_mut().find(|(b, _)| *b == base) {
+                group.1.push(path.clone());
+            }
+        }
+    }
+    groups
 }
 
 /// Lists regular files under `root` in path order, without following symlinks.
@@ -675,7 +877,9 @@ fn is_yaml(name: &str) -> bool {
     name.ends_with(".yml") || name.ends_with(".yaml")
 }
 
-fn is_dockerfile(name: &str) -> bool {
+/// `true` for the names Dockerfiles go by: `Dockerfile`, `Containerfile`, `Dockerfile.*`,
+/// `Containerfile.*`, `*.Dockerfile` and `*.dockerfile`.
+pub fn is_dockerfile(name: &str) -> bool {
     if name.ends_with(".dockerignore") {
         return false;
     }
@@ -1037,43 +1241,22 @@ fn is_ansible_role_tasks(relative: &str) -> bool {
     }
 }
 
-/// The repository's default branch, read from `.git` without running git: `origin`'s HEAD
-/// when the clone records it; else the one local branch; else the one of `main`, `master`,
-/// `develop` and `trunk` that exists locally; else the checked-out branch. `.git` may be a
-/// directory or, in worktrees and submodules, a `gitdir:` file. `None` without a repository
-/// or on a detached HEAD with nothing else to go on.
+/// The branch `origin` names as its default, read from `refs/remotes/origin/HEAD` in `.git`
+/// without running git or touching the network. `.git` may be a directory or, in worktrees
+/// and submodules, a `gitdir:` file. A local branch, however lone, and the checked-out branch
+/// are not evidence: a single-branch clone of a feature branch has only that branch.
 pub fn default_branch(root: &Path) -> Option<String> {
     let git_dir = git_dir(root)?;
     let common_dir = fs::read_to_string(git_dir.join("commondir"))
         .ok()
         .map(|c| git_dir.join(c.trim()))
         .unwrap_or_else(|| git_dir.clone());
-    let symbolic = |file: PathBuf, prefix: &str| -> Option<String> {
-        let raw = fs::read_to_string(file).ok()?;
-        raw.trim()
-            .strip_prefix("ref: ")?
-            .strip_prefix(prefix)
-            .map(str::to_string)
-    };
-    if let Some(b) = symbolic(
-        common_dir.join("refs/remotes/origin/HEAD"),
-        "refs/remotes/origin/",
-    ) {
-        return Some(b);
-    }
-    let head = symbolic(git_dir.join("HEAD"), "refs/heads/");
-    let local = local_branches(&common_dir);
-    if local.len() == 1 {
-        return local.into_iter().next();
-    }
-    let usual: Vec<&str> = ["main", "master", "develop", "trunk"]
-        .into_iter()
-        .filter(|b| local.contains(*b))
-        .collect();
-    if let [only] = usual.as_slice() {
-        return Some(only.to_string());
-    }
-    head
+    let raw = fs::read_to_string(common_dir.join("refs/remotes/origin/HEAD")).ok()?;
+    let branch = raw
+        .trim()
+        .strip_prefix("ref: ")?
+        .strip_prefix("refs/remotes/origin/")?;
+    (!branch.is_empty()).then(|| branch.to_string())
 }
 
 fn git_dir(root: &Path) -> Option<PathBuf> {
@@ -1089,36 +1272,6 @@ fn git_dir(root: &Path) -> Option<PathBuf> {
     } else {
         root.join(path)
     })
-}
-
-/// Local branch names from `refs/heads` and `packed-refs`.
-fn local_branches(common_dir: &Path) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    let heads = common_dir.join("refs/heads");
-    let mut stack = vec![heads.clone()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(name) = path.strip_prefix(&heads) {
-                out.insert(name.to_string_lossy().replace('\\', "/"));
-            }
-        }
-    }
-    if let Ok(packed) = fs::read_to_string(common_dir.join("packed-refs")) {
-        for line in packed.lines() {
-            if let Some((_, name)) = line.split_once(' ') {
-                if let Some(b) = name.strip_prefix("refs/heads/") {
-                    out.insert(b.to_string());
-                }
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1254,5 +1407,211 @@ mod tests {
         }
         assert!(!is_compose_file("composer.yml"));
         assert!(!is_compose_file("docker-compose.json"));
+    }
+
+    fn compose_tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, body) in files {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        dir
+    }
+
+    fn images(file: &ComposeFile) -> Vec<(&str, Option<&str>)> {
+        file.services
+            .iter()
+            .map(|s| (s.name.as_str(), s.image.as_deref()))
+            .collect()
+    }
+
+    #[test]
+    fn yaml_merge_keys_are_applied_including_nested_ones() {
+        let body = "x-base: &base\n  image: postgres:16\nx-db: &db\n  <<: *base\n  restart: always\nservices:\n  db:\n    <<: *db\n  api:\n    <<: [*base]\n    image: ghcr.io/acme/api:1\n";
+        let repo = compose_tree(&[("compose.yaml", body)]);
+        let file = read_compose_file(repo.path(), "compose.yaml");
+        assert_eq!(file.error, None);
+        assert_eq!(
+            images(&file),
+            vec![
+                ("db", Some("postgres:16")),
+                ("api", Some("ghcr.io/acme/api:1"))
+            ],
+            "a merged key fills in; a key written in the service wins"
+        );
+    }
+
+    #[test]
+    fn a_merge_key_that_cannot_be_applied_makes_the_file_unreadable() {
+        let body = "services:\n  db:\n    <<: not-a-mapping\n";
+        let repo = compose_tree(&[("compose.yaml", body)]);
+        let file = read_compose_file(repo.path(), "compose.yaml");
+        let err = file.error.expect("unreadable, not read wrongly");
+        assert!(err.contains("merge key"), "{err}");
+        assert!(file.services.is_empty());
+    }
+
+    #[test]
+    fn override_files_overlay_their_base_per_service_and_field() {
+        let repo = compose_tree(&[
+            (
+                "compose.yaml",
+                "services:\n  web:\n    build:\n      context: web\n    image: acme/web:1\n  db:\n    image: postgres:16\n",
+            ),
+            (
+                "compose.override.yaml",
+                "services:\n  web:\n    build:\n      dockerfile: Dockerfile.dev\n  cache:\n    image: redis:7\n",
+            ),
+        ]);
+        let file = read_compose_overlay(
+            repo.path(),
+            "compose.yaml",
+            &["compose.override.yaml".to_string()],
+        );
+        assert_eq!(file.error, None);
+        let web = &file.services[0];
+        assert_eq!(
+            (
+                web.name.as_str(),
+                web.image.as_deref(),
+                web.dockerfile.as_deref()
+            ),
+            ("web", Some("acme/web:1"), Some("web/Dockerfile.dev")),
+            "build merges key by key; the base's image is kept"
+        );
+        assert_eq!(
+            file.services
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["web", "db", "cache"],
+            "one entry per service name"
+        );
+
+        let repo = compose_tree(&[
+            ("compose.yaml", "services:\n  web:\n    image: a\n"),
+            ("compose.override.yaml", "services: [\n"),
+        ]);
+        let file = read_compose_overlay(
+            repo.path(),
+            "compose.yaml",
+            &["compose.override.yaml".to_string()],
+        );
+        assert!(
+            file.error
+                .as_deref()
+                .unwrap_or("")
+                .contains("compose.override.yaml"),
+            "{:?}",
+            file.error
+        );
+    }
+
+    #[test]
+    fn only_override_files_are_grouped_with_a_listed_base() {
+        let paths: Vec<String> = [
+            "app/docker-compose.override.yml",
+            "compose.prod.yaml",
+            "app/docker-compose.yml",
+            "compose.override.yaml",
+            "other/compose.override.yaml",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            group_compose_overrides(&paths),
+            vec![
+                ("compose.prod.yaml".to_string(), vec![]),
+                (
+                    "app/docker-compose.yml".to_string(),
+                    vec!["app/docker-compose.override.yml".to_string()]
+                ),
+                ("compose.override.yaml".to_string(), vec![]),
+                ("other/compose.override.yaml".to_string(), vec![]),
+            ],
+            "an override without its base in the list stands alone; compose.prod is not an override"
+        );
+    }
+
+    #[test]
+    fn compose_shapes_the_reader_cannot_follow_are_reported_as_such() {
+        let body = "services:\n  inline:\n    build:\n      dockerfile_inline: FROM scratch\n  child:\n    extends:\n      file: base.yml\n      service: web\n  scalar: nope\n  1:\n    image: x\n";
+        let repo = compose_tree(&[("compose.yaml", body)]);
+        let file = read_compose_file(repo.path(), "compose.yaml");
+        assert_eq!(file.error, None);
+        let notes: Vec<(&str, Option<&str>, Option<&str>)> = file
+            .services
+            .iter()
+            .map(|s| (s.name.as_str(), s.dockerfile.as_deref(), s.note.as_deref()))
+            .collect();
+        assert_eq!(
+            notes,
+            vec![
+                (
+                    "inline",
+                    None,
+                    Some("builds from an inline Dockerfile (dockerfile_inline)")
+                ),
+                (
+                    "child",
+                    None,
+                    Some("extends `web`; its image and build were not read")
+                ),
+            ]
+        );
+        assert_eq!(
+            file.unreadable,
+            vec![
+                "service `scalar` is not a mapping".to_string(),
+                "a service key `1` is not a string".to_string()
+            ]
+        );
+
+        let repo = compose_tree(&[("compose.yaml", "services:\n  \"\":\n    image: x\n")]);
+        let file = read_compose_file(repo.path(), "compose.yaml");
+        assert_eq!(
+            file.error.as_deref(),
+            Some("names a service with an empty name")
+        );
+    }
+
+    #[test]
+    fn default_branch_comes_only_from_origin_head() {
+        let repo = compose_tree(&[
+            (".git/HEAD", "ref: refs/heads/fix/login-bug\n"),
+            (
+                ".git/refs/heads/fix/login-bug",
+                "0000000000000000000000000000000000000000\n",
+            ),
+        ]);
+        assert_eq!(
+            default_branch(repo.path()),
+            None,
+            "a lone local branch and the checked-out branch are not evidence"
+        );
+        fs::create_dir_all(repo.path().join(".git/refs/remotes/origin")).unwrap();
+        fs::write(
+            repo.path().join(".git/refs/remotes/origin/HEAD"),
+            "ref: refs/remotes/origin/release/2026\n",
+        )
+        .unwrap();
+        assert_eq!(default_branch(repo.path()).as_deref(), Some("release/2026"));
+
+        let worktree = compose_tree(&[]);
+        let linked = repo.path().join(".git/worktrees/wt");
+        fs::create_dir_all(&linked).unwrap();
+        fs::write(linked.join("commondir"), "../..\n").unwrap();
+        fs::write(
+            worktree.path().join(".git"),
+            format!("gitdir: {}\n", linked.display()),
+        )
+        .unwrap();
+        assert_eq!(
+            default_branch(worktree.path()).as_deref(),
+            Some("release/2026"),
+            "a linked worktree reads the common directory"
+        );
     }
 }

@@ -214,7 +214,8 @@ enum Commands {
         /// Project name (default: the directory name).
         #[arg(long)]
         name: Option<String>,
-        /// Branch pull requests merge into (default: read from the git repository).
+        /// Branch pull requests merge into (default: origin's default branch, from
+        /// `refs/remotes/origin/HEAD`; otherwise left unset).
         #[arg(long)]
         default_branch: Option<String>,
         /// Cloud the project runs in. Never inferred: without this flag or an answer at the
@@ -237,7 +238,7 @@ enum Commands {
         /// Repeatable.
         #[arg(long = "compose-file", value_name = "PATH")]
         compose_files: Vec<String>,
-        /// Overwrite an existing `makefast.toml`.
+        /// Overwrite an existing `makefast.toml` (never one that is a symlink).
         #[arg(long)]
         force: bool,
     },

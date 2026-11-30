@@ -9,11 +9,12 @@ use mf_protocol::{AppConfig, ApprovalMode, CloudProvider, IacEngineKind, Makefas
 use crate::detect::scan_repository;
 
 /// The answers `init` records in `makefast.toml`. Each was given as a flag, confirmed at a
-/// prompt, or (for the name, branch and engine) is a default `init` reports as such.
+/// prompt, or is unambiguous evidence or a default that `init` reports as such.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitChoices {
     pub name: String,
-    pub default_branch: String,
+    /// `None` leaves it unset; Makefast then reads it as `main`.
+    pub default_branch: Option<String>,
     /// Only a cloud the user named; `None` leaves it unset.
     pub cloud: Option<CloudProvider>,
     /// `None` when there is no root module to plan, so no `[iac]` section is written.
@@ -67,10 +68,12 @@ pub fn render_makefast_toml(choices: &InitChoices) -> anyhow::Result<String> {
     );
     out.push_str("[project]\n");
     out.push_str(&format!("name = {}\n", toml_string(&choices.name)));
-    out.push_str(&format!(
-        "default_branch = {}\n",
-        toml_string(&choices.default_branch)
-    ));
+    match &choices.default_branch {
+        Some(branch) => out.push_str(&format!("default_branch = {}\n", toml_string(branch))),
+        None => out.push_str(
+            "# default_branch = \"main\"  # not set; Makefast assumes main until it is set\n",
+        ),
+    }
     match choices.cloud {
         Some(cloud) => {
             let cloud = match cloud {
@@ -113,9 +116,14 @@ pub fn render_makefast_toml(choices: &InitChoices) -> anyhow::Result<String> {
     }
 
     let parsed = MakefastConfig::from_toml_str(&out)?;
+    let table: toml::Table = out.parse()?;
+    let branch_written = table
+        .get("project")
+        .and_then(|p| p.get("default_branch"))
+        .is_some();
     let read_back = InitChoices {
         name: parsed.project.name,
-        default_branch: parsed.project.default_branch,
+        default_branch: branch_written.then_some(parsed.project.default_branch),
         cloud: parsed.project.cloud,
         iac: choices
             .iac
@@ -223,7 +231,7 @@ mod tests {
     fn written_file_reads_back_as_the_choices_with_awkward_values() {
         let full = InitChoices {
             name: "svc \"quoted\" \\ name ü".to_string(),
-            default_branch: "release/2026".to_string(),
+            default_branch: Some("release/2026".to_string()),
             cloud: Some(CloudProvider::Azure),
             iac: Some(IacChoice {
                 engine: IacEngineKind::Terraform,
@@ -253,6 +261,7 @@ mod tests {
         assert_eq!(cfg.iac.dir, "infra/live prod");
 
         let bare = InitChoices {
+            default_branch: None,
             cloud: None,
             iac: None,
             app: AppConfig::default(),
@@ -261,6 +270,7 @@ mod tests {
         let text = render_makefast_toml(&bare).unwrap();
         let cfg = MakefastConfig::from_toml_str(&text).unwrap();
         assert_eq!(cfg.project.cloud, None);
+        assert_eq!(cfg.project.default_branch, "main", "unset reads as main");
         assert_eq!(cfg.iac.engine, None);
         assert!(
             !text.contains("[iac]") && !text.contains("[[app."),

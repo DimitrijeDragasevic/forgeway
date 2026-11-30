@@ -13,6 +13,8 @@ use mf_protocol::{ApprovalMode, CloudProvider, IacEngineKind, MakefastConfig};
 const ENTER: &str = "\r";
 const DOWN: &str = "\x1b[B";
 
+const BACKSPACE: &str = "\x7f";
+
 #[test]
 fn terminal_init_asks_preselects_and_records_the_answers() {
     let repo = tempfile::tempdir().unwrap();
@@ -24,9 +26,10 @@ fn terminal_init_asks_preselects_and_records_the_answers() {
     write("infra/main.tf", "provider \"aws\" {}\n");
     write(
         "docker-compose.yml",
-        "services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n",
+        "services:\n  web:\n    build: .\n  db:\n    image: registry.acme.dev/store:3\n",
     );
     write("Dockerfile", "FROM scratch\n");
+    write(".github/workflows/ci.yml", "on: push\njobs: {}\n");
 
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_makefast"));
     cmd.arg("--root")
@@ -46,13 +49,24 @@ fn terminal_init_asks_preselects_and_records_the_answers() {
         }
     };
     answer("Project name", &["shop", ENTER]);
-    answer("Default branch", &[ENTER]);
+    // No git repository, so nothing is preselected and an answer is required.
+    answer("Default branch", &["main", ENTER]);
     // AWS is preselected from infra/main.tf; Enter confirms it.
     answer("Which cloud", &[ENTER]);
+    // The lone root module is preselected; Enter confirms it.
+    answer("Which root module", &[ENTER]);
     answer("Which engine", &[DOWN, ENTER]);
-    answer("Dockerfiles and compose files", &[DOWN, ENTER]);
-    // All found entries are preselected; the first (service web) is unticked.
-    answer("Record these", &[" ", ENTER]);
+    answer("Dockerfiles and compose files", &[ENTER]);
+    let bad = ".github/workflows/ci.yml";
+    answer("Paths, relative", &[bad, ENTER]);
+    // The answer is checked as init will read it, and asked again.
+    let erase: Vec<&str> = vec![BACKSPACE; bad.len()];
+    answer("has no `services` mapping", &erase);
+    answer("", &["docker-compose.yml", ENTER]);
+    // Both entries are preselected; Enter confirms them.
+    answer("Record these", &[ENTER]);
+    // `db` runs an image that names no engine; the second option is mysql.
+    answer("Which database engine does `db`", &[DOWN, ENTER]);
     answer("Approval mode", &[DOWN, ENTER]);
     p.expect("Wrote").expect("init finishes");
     p.expect(expectrl::Eof).ok();
@@ -62,12 +76,24 @@ fn terminal_init_asks_preselects_and_records_the_answers() {
     )
     .unwrap();
     assert_eq!(cfg.project.name, "shop");
+    assert_eq!(cfg.project.default_branch, "main");
     assert_eq!(cfg.project.cloud, Some(CloudProvider::Aws));
     assert_eq!(cfg.iac.engine, Some(IacEngineKind::Terraform));
     assert_eq!(cfg.iac.dir, "infra");
     assert_eq!(cfg.approval.mode, ApprovalMode::Auto);
-    assert!(cfg.app.services.is_empty(), "{:?}", cfg.app.services);
-    assert_eq!(cfg.app.databases.len(), 1);
-    assert_eq!(cfg.app.databases[0].engine, "postgres");
+    let services: Vec<(&str, Option<&str>)> = cfg
+        .app
+        .services
+        .iter()
+        .map(|s| (s.name.as_str(), s.dockerfile.as_deref()))
+        .collect();
+    assert_eq!(services, vec![("web", Some("Dockerfile"))]);
+    let dbs: Vec<(&str, &str)> = cfg
+        .app
+        .databases
+        .iter()
+        .map(|d| (d.name.as_str(), d.engine.as_str()))
+        .collect();
+    assert_eq!(dbs, vec![("db", "mysql")]);
     assert!(!repo.path().join(".makefast").exists());
 }

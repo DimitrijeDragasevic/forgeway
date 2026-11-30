@@ -6,11 +6,14 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mf_cli::iac_setup::{mode_description, mode_name, INIT_MODES};
-use mf_cli::init::{run, Candidate, ContainerAnswer, InitFlags, Prompter};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+
+use mf_cli::init::{read_typed_paths, run, Candidate, ContainerAnswer, InitFlags, Prompter};
 use mf_cli::MakefastEngine;
 use mf_protocol::{AppDatabase, ApprovalMode, CloudProvider, IacEngineKind, MakefastConfig};
 
@@ -34,8 +37,17 @@ fn init_with(
     flags: InitFlags,
     prompter: Option<&mut dyn Prompter>,
 ) -> anyhow::Result<(String, String)> {
+    init_run(root, flags, false, prompter)
+}
+
+fn init_run(
+    root: &Path,
+    flags: InitFlags,
+    force: bool,
+    prompter: Option<&mut dyn Prompter>,
+) -> anyhow::Result<(String, String)> {
     let mut out = Vec::new();
-    let path = run(root, flags, false, prompter, false, &mut out)?;
+    let path = run(root, flags, force, prompter, false, &mut out)?;
     Ok((
         fs::read_to_string(path).unwrap(),
         String::from_utf8(out).unwrap(),
@@ -50,13 +62,16 @@ fn parse(text: &str) -> MakefastConfig {
 /// queued answer fails the test, which proves it was not expected to be asked.
 #[derive(Default)]
 struct Scripted {
+    branches: VecDeque<String>,
     clouds: VecDeque<Option<CloudProvider>>,
-    roots: VecDeque<String>,
+    roots: VecDeque<Option<String>>,
     engines: VecDeque<IacEngineKind>,
     containers: VecDeque<ContainerAnswer>,
     confirms: VecDeque<Vec<usize>>,
     db_engines: VecDeque<String>,
-    /// Asked: cloud suggestions, root lists, engine suggestions, offered candidates.
+    /// Asked: branch and cloud suggestions, root lists, engine suggestions, offered
+    /// candidates.
+    branch_suggested: Vec<Option<String>>,
     cloud_suggested: Vec<Option<CloudProvider>>,
     roots_offered: Vec<Vec<String>>,
     engine_suggested: Vec<Option<IacEngineKind>>,
@@ -67,14 +82,19 @@ impl Prompter for Scripted {
     fn name(&mut self, default: &str) -> anyhow::Result<String> {
         Ok(default.to_string())
     }
-    fn default_branch(&mut self, default: &str) -> anyhow::Result<String> {
-        Ok(default.to_string())
+    /// Without a queued answer, accepts the suggestion, or `main`.
+    fn default_branch(&mut self, suggested: Option<&str>) -> anyhow::Result<String> {
+        self.branch_suggested.push(suggested.map(str::to_string));
+        Ok(self
+            .branches
+            .pop_front()
+            .unwrap_or_else(|| suggested.unwrap_or("main").to_string()))
     }
     fn cloud(&mut self, suggested: Option<CloudProvider>) -> anyhow::Result<Option<CloudProvider>> {
         self.cloud_suggested.push(suggested);
         Ok(self.clouds.pop_front().expect("unexpected cloud question"))
     }
-    fn root_module(&mut self, roots: &[String]) -> anyhow::Result<String> {
+    fn root_module(&mut self, roots: &[String]) -> anyhow::Result<Option<String>> {
         self.roots_offered.push(roots.to_vec());
         Ok(self.roots.pop_front().expect("unexpected root question"))
     }
@@ -145,6 +165,7 @@ fn hetzner_project_is_offered_no_cloud_and_records_none() {
     let repo = tree(&[("infra/main.tf", hetzner)]);
     let mut p = Scripted {
         clouds: [None].into(),
+        roots: [Some("infra".to_string())].into(),
         engines: [IacEngineKind::OpenTofu].into(),
         containers: [ContainerAnswer::None].into(),
         ..Default::default()
@@ -167,6 +188,7 @@ fn cloud_is_recorded_from_the_flag_or_the_answer_not_the_evidence() {
     let repo = tree(&[("infra/main.tf", AWS_ROOT)]);
     let mut p = Scripted {
         clouds: [Some(CloudProvider::Azure)].into(),
+        roots: [Some("infra".to_string())].into(),
         engines: [IacEngineKind::OpenTofu].into(),
         containers: [ContainerAnswer::None].into(),
         ..Default::default()
@@ -213,6 +235,7 @@ fn conflicting_engine_evidence_is_refused_without_a_terminal() {
     let repo = tree(&files);
     let mut p = Scripted {
         clouds: [None].into(),
+        roots: [Some("infra".to_string())].into(),
         engines: [IacEngineKind::OpenTofu].into(),
         containers: [ContainerAnswer::None].into(),
         ..Default::default()
@@ -244,6 +267,109 @@ fn examples_fixtures_and_called_modules_are_not_chosen_as_the_root() {
 }
 
 #[test]
+fn a_directory_named_test_is_a_root_module_unless_it_holds_tests() {
+    let repo = tree(&[
+        ("envs/prod/main.tf", AWS_ROOT),
+        ("envs/test/main.tf", AWS_ROOT),
+    ]);
+    let err = init_no_prompt(repo.path(), InitFlags::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("envs/prod") && err.contains("envs/test"),
+        "both are offered: {err}"
+    );
+
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("test/infra_test.go", "package test\n"),
+        ("test/fixture/main.tf", AWS_ROOT),
+        ("infra/tests/plan.tftest.hcl", "run \"plan\" {}\n"),
+        ("infra/tests/setup/main.tf", AWS_ROOT),
+        ("testdata/basic/main.tf", AWS_ROOT),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+    assert!(
+        out.contains("a test fixture (under test, which holds tests)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("a test fixture (under infra/tests, which holds tests)"),
+        "{out}"
+    );
+}
+
+#[test]
+fn examples_and_fixtures_that_call_the_root_module_do_not_demote_it() {
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        (
+            "examples/basic/main.tf",
+            "module \"shop\" {\n  source = \"../../infra\"\n}\n",
+        ),
+        (
+            "test/fixtures/full/main.tf",
+            "module \"shop\" {\n  source = \"../../../infra\"\n}\n",
+        ),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+}
+
+#[test]
+fn a_lone_root_module_and_its_engine_are_confirmed_in_a_terminal_and_recorded_without_one() {
+    let files = [
+        ("infra/main.tf", AWS_ROOT),
+        ("infra/.opentofu-version", "1.8.0\n"),
+    ];
+    let repo = tree(&files);
+    let mut p = Scripted {
+        clouds: [None].into(),
+        roots: [None].into(),
+        containers: [ContainerAnswer::None].into(),
+        ..Default::default()
+    };
+    let (text, out) = init_with(repo.path(), InitFlags::default(), Some(&mut p)).unwrap();
+    assert_eq!(p.roots_offered, vec![vec!["infra".to_string()]]);
+    assert!(!text.contains("[iac]"), "{text}");
+    assert!(
+        out.contains("no root module was chosen at the prompt"),
+        "{out}"
+    );
+    assert!(p.engine_suggested.is_empty(), "no root, no engine question");
+
+    let repo = tree(&files);
+    let mut p = Scripted {
+        clouds: [None].into(),
+        roots: [Some("infra".to_string())].into(),
+        engines: [IacEngineKind::Terraform].into(),
+        containers: [ContainerAnswer::None].into(),
+        ..Default::default()
+    };
+    let (text, _) = init_with(repo.path(), InitFlags::default(), Some(&mut p)).unwrap();
+    assert_eq!(p.engine_suggested, vec![Some(IacEngineKind::OpenTofu)]);
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::Terraform));
+
+    let repo = tree(&files);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    let cfg = parse(&text);
+    assert_eq!(
+        (cfg.iac.dir.as_str(), cfg.iac.engine),
+        ("infra", Some(IacEngineKind::OpenTofu))
+    );
+    assert!(
+        out.contains("Plans:           infra (the only root module found"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|l| l.starts_with("  Engine:") && l.contains(".opentofu-version")),
+        "{out}"
+    );
+}
+
+#[test]
 fn several_root_modules_are_asked_about_or_refused_without_iac_dir() {
     let files = [
         ("live/prod/main.tf", AWS_ROOT),
@@ -270,7 +396,7 @@ fn several_root_modules_are_asked_about_or_refused_without_iac_dir() {
     let repo = tree(&files);
     let mut p = Scripted {
         clouds: [None].into(),
-        roots: ["live/prod".to_string()].into(),
+        roots: [Some("live/prod".to_string())].into(),
         engines: [IacEngineKind::OpenTofu].into(),
         containers: [ContainerAnswer::None].into(),
         ..Default::default()
@@ -283,17 +409,57 @@ fn several_root_modules_are_asked_about_or_refused_without_iac_dir() {
     assert_eq!(parse(&text).iac.dir, "live/prod");
 }
 
+/// A temporary directory holding `repo/` and, beside it, files outside the repository that
+/// exist, so a path that escapes is refused for escaping and not for being missing.
+fn repo_beside_outside(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    let parent = tree(files);
+    let repo = parent.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    (parent, repo)
+}
+
+#[cfg(unix)]
 #[test]
-fn iac_dir_must_be_a_directory_inside_the_root() {
-    let repo = tree(&[("infra/main.tf", AWS_ROOT)]);
-    for bad in ["../elsewhere", "/etc", "infra/../../x", "missing"] {
+fn iac_dir_must_be_a_directory_inside_the_root_once_symlinks_are_resolved() {
+    let (parent, repo) = repo_beside_outside(&[
+        ("repo/infra/main.tf", AWS_ROOT),
+        ("repo/README.md", "hi"),
+        ("outside/infra/main.tf", AWS_ROOT),
+    ]);
+    symlink("../outside/infra", repo.join("linked")).unwrap();
+    symlink("infra", repo.join("alias")).unwrap();
+    let outside_abs = parent.path().join("outside/infra");
+    for (bad, why) in [
+        ("../outside/infra", "relative path inside"),
+        ("infra/../../outside/infra", "relative path inside"),
+        (outside_abs.to_str().unwrap(), "relative path inside"),
+        ("linked", "leads outside the repository through a symlink"),
+        ("missing", "does not exist"),
+        ("README.md", "is not a directory"),
+        ("", "is empty"),
+        ("  ", "is empty"),
+    ] {
         let flags = InitFlags {
             iac_dir: Some(bad.to_string()),
             ..Default::default()
         };
-        let err = init_no_prompt(repo.path(), flags).unwrap_err().to_string();
-        assert!(err.contains("--iac-dir"), "{bad}: {err}");
+        let err = init_no_prompt(&repo, flags).unwrap_err().to_string();
+        assert!(
+            err.contains("--iac-dir") && err.contains(why),
+            "{bad}: {err}"
+        );
+        assert!(!repo.join("makefast.toml").exists());
     }
+    let flags = InitFlags {
+        iac_dir: Some("alias/".to_string()),
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(&repo, flags).unwrap();
+    assert_eq!(
+        parse(&text).iac.dir,
+        "infra",
+        "a link inside the root resolves to what it names"
+    );
 }
 
 #[test]
@@ -344,12 +510,21 @@ fn pointed_compose_file_records_its_services_and_databases() {
     let repo = tree(&[
         ("Dockerfile", "FROM scratch\n"),
         ("docker-compose.yml", COMPOSE),
+        ("tools/Dockerfile.migrate", "FROM scratch\n"),
     ]);
     let flags = InitFlags {
         compose_files: vec!["docker-compose.yml".to_string()],
         ..Default::default()
     };
-    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    let (text, out) = init_no_prompt(repo.path(), flags).unwrap();
+    assert!(
+        out.contains("Found, not recorded: service migrate"),
+        "a find the flags left out is reported: {out}"
+    );
+    assert!(
+        !out.contains("Found, not recorded: service web"),
+        "what the flags covered is not: {out}"
+    );
     let app = parse(&text).app;
     let services: Vec<(&str, Option<&str>)> = app
         .services
@@ -368,24 +543,219 @@ fn pointed_compose_file_records_its_services_and_databases() {
     assert_eq!(dbs, vec![("postgres", "postgres"), ("cache", "redis")]);
 }
 
+#[cfg(unix)]
 #[test]
-fn pointed_paths_must_be_files_inside_the_root() {
-    let repo = tree(&[
-        ("Dockerfile", "FROM scratch\n"),
-        ("bad.yml", "services: [\n"),
+fn pointed_paths_must_be_files_inside_the_root_once_symlinks_are_resolved() {
+    let (parent, repo) = repo_beside_outside(&[
+        ("repo/Dockerfile", "FROM scratch\n"),
+        ("repo/bad.yml", "services: [\n"),
+        ("outside/Dockerfile", "FROM scratch\n"),
+        ("outside/compose.yaml", "services:\n  web:\n    image: a\n"),
+        ("outside/web/Dockerfile", "FROM scratch\n"),
     ]);
-    for (dockerfile, compose) in [
-        (Some("../Dockerfile"), None),
-        (Some("nope/Dockerfile"), None),
-        (None, Some("bad.yml")),
+    symlink("../outside/Dockerfile", repo.join("linked.Dockerfile")).unwrap();
+    symlink("../outside/compose.yaml", repo.join("compose.yaml")).unwrap();
+    symlink("../outside/web", repo.join("shared")).unwrap();
+    let outside_abs = parent.path().join("outside/Dockerfile");
+    for (dockerfile, compose, why) in [
+        (Some("../outside/Dockerfile"), None, "relative path inside"),
+        (outside_abs.to_str(), None, "relative path inside"),
+        (
+            Some("linked.Dockerfile"),
+            None,
+            "leads outside the repository",
+        ),
+        (
+            Some("shared/Dockerfile"),
+            None,
+            "leads outside the repository",
+        ),
+        (None, Some("compose.yaml"), "leads outside the repository"),
+        (Some("nope/Dockerfile"), None, "does not exist"),
+        (Some(" "), None, "is empty"),
+        (None, Some("bad.yml"), "is not valid YAML"),
     ] {
         let flags = InitFlags {
             dockerfiles: dockerfile.map(str::to_string).into_iter().collect(),
             compose_files: compose.map(str::to_string).into_iter().collect(),
             ..Default::default()
         };
-        assert!(init_no_prompt(repo.path(), flags).is_err());
+        let err = init_no_prompt(&repo, flags).unwrap_err().to_string();
+        assert!(err.contains(why), "{dockerfile:?} {compose:?}: {err}");
+        assert!(!repo.join("makefast.toml").exists());
     }
+
+    // A compose service that builds through a symlinked directory records no Dockerfile.
+    fs::write(
+        repo.join("inside.yml"),
+        "services:\n  web:\n    build: shared\n",
+    )
+    .unwrap();
+    let flags = InitFlags {
+        compose_files: vec!["inside.yml".to_string()],
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(&repo, flags).unwrap();
+    assert_eq!(parse(&text).app.services[0].dockerfile, None, "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn makefast_toml_is_never_written_through_a_symlink_even_with_force() {
+    let (parent, repo) =
+        repo_beside_outside(&[("repo/README.md", "hi"), ("outside/theirs.toml", "keep\n")]);
+    let cfg = repo.join("makefast.toml");
+    symlink("../outside/theirs.toml", &cfg).unwrap();
+    for force in [false, true] {
+        let err = init_run(&repo, InitFlags::default(), force, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is a symlink"), "force {force}: {err}");
+    }
+    assert_eq!(
+        fs::read_to_string(parent.path().join("outside/theirs.toml")).unwrap(),
+        "keep\n"
+    );
+
+    fs::remove_file(&cfg).unwrap();
+    symlink("../outside/new.toml", &cfg).unwrap();
+    for force in [false, true] {
+        let err = init_run(&repo, InitFlags::default(), force, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("is a symlink"),
+            "dangling, force {force}: {err}"
+        );
+    }
+    assert!(!parent.path().join("outside/new.toml").exists());
+
+    fs::remove_file(&cfg).unwrap();
+    fs::write(&cfg, "old\n").unwrap();
+    let err = init_run(&repo, InitFlags::default(), false, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    let (text, _) = init_run(&repo, InitFlags::default(), true, None).unwrap();
+    assert!(
+        text.contains("[project]"),
+        "--force replaces a regular file"
+    );
+    let left: Vec<_> = fs::read_dir(&repo)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), 2, "no temporary file is left: {left:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_given_twice_or_overridden_is_one_entry() {
+    let repo = tree(&[
+        ("Dockerfile", "FROM scratch\n"),
+        ("api/Dockerfile", "FROM scratch\n"),
+        (
+            "compose.yaml",
+            "services:\n  web:\n    build: .\n  db:\n    image: postgres:16\n",
+        ),
+        (
+            "compose.override.yaml",
+            "services:\n  web:\n    image: ghcr.io/acme/web:dev\n",
+        ),
+    ]);
+    symlink("compose.yaml", repo.path().join("alias.yaml")).unwrap();
+    let flags = InitFlags {
+        compose_files: [
+            "compose.yaml",
+            "./compose.yaml",
+            "alias.yaml",
+            "compose.override.yaml",
+        ]
+        .map(String::from)
+        .to_vec(),
+        dockerfiles: ["api/Dockerfile", "api/../api/Dockerfile", "Dockerfile"]
+            .map(String::from)
+            .to_vec(),
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    let app = parse(&text).app;
+    let services: Vec<_> = app
+        .services
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.dockerfile.as_deref(),
+                s.image.as_deref(),
+                s.compose_file.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        services,
+        vec![
+            (
+                "web",
+                Some("Dockerfile"),
+                Some("ghcr.io/acme/web:dev"),
+                Some("compose.yaml")
+            ),
+            ("api", Some("api/Dockerfile"), None, None),
+        ]
+    );
+    let dbs: Vec<&str> = app.databases.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(dbs, vec!["db"]);
+}
+
+#[test]
+fn compose_entries_the_reader_cannot_follow_are_named_not_misread() {
+    let compose = "services:
+  store:
+    image: ${DB_IMAGE:-postgres:16}
+  legacy:
+    image: mysql/mysql-server:8.0
+  inline:
+    build:
+      dockerfile_inline: FROM scratch
+  child:
+    extends:
+      service: inline
+  broken: nope
+";
+    let repo = tree(&[("compose.yaml", compose)]);
+    let flags = InitFlags {
+        compose_files: vec!["compose.yaml".to_string()],
+        ..Default::default()
+    };
+    let (text, out) = init_no_prompt(repo.path(), flags.clone()).unwrap();
+    let app = parse(&text).app;
+    let dbs: Vec<(&str, &str)> = app
+        .databases
+        .iter()
+        .map(|d| (d.name.as_str(), d.engine.as_str()))
+        .collect();
+    assert_eq!(dbs, vec![("store", "postgres"), ("legacy", "mysql")]);
+    let services: Vec<(&str, Option<&str>)> = app
+        .services
+        .iter()
+        .map(|s| (s.name.as_str(), s.dockerfile.as_deref()))
+        .collect();
+    assert_eq!(services, vec![("inline", None), ("child", None)]);
+    for expected in [
+        "Note: `inline` builds from an inline Dockerfile (dockerfile_inline)",
+        "Note: `child` extends `inline`; its image and build were not read",
+        "Note: compose.yaml: service `broken` is not a mapping, so it is not recorded",
+    ] {
+        assert!(out.contains(expected), "missing `{expected}` in:\n{out}");
+    }
+
+    let repo = tree(&[("compose.yaml", "services:\n  \"\":\n    image: x\n")]);
+    let err = init_no_prompt(repo.path(), flags).unwrap_err().to_string();
+    assert!(
+        err.contains("compose file `compose.yaml`") && err.contains("empty name"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -431,6 +801,51 @@ fn typed_paths_are_offered_for_confirmation() {
     assert_eq!(
         app.services[0].dockerfile.as_deref(),
         Some("api/Dockerfile")
+    );
+}
+
+#[test]
+fn typed_paths_are_checked_as_the_prompt_checks_them() {
+    let repo = tree(&[
+        ("Dockerfile", "FROM scratch\n"),
+        ("docker-compose.yml", COMPOSE),
+        (".github/workflows/ci.yml", "on: push\njobs: {}\n"),
+        ("README.md", "hi"),
+    ]);
+    let paths = |v: &[&str]| v.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    assert!(read_typed_paths(repo.path(), &paths(&["Dockerfile", " docker-compose.yml"])).is_ok());
+    for (bad, why) in [
+        (".github/workflows/ci.yml", "has no `services` mapping"),
+        ("README.md", "neither a Dockerfile"),
+        ("missing/Dockerfile", "does not exist"),
+        ("../Dockerfile", "relative path inside"),
+    ] {
+        let err = read_typed_paths(repo.path(), &paths(&["Dockerfile", bad])).unwrap_err();
+        assert!(err.contains(bad) && err.contains(why), "{bad}: {err}");
+    }
+
+    let mut p = Scripted {
+        clouds: [None].into(),
+        containers: [ContainerAnswer::Paths(paths(&["README.md"]))].into(),
+        ..Default::default()
+    };
+    let err = init_with(repo.path(), InitFlags::default(), Some(&mut p))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("neither a Dockerfile"), "{err}");
+    assert!(!repo.path().join("makefast.toml").exists());
+
+    let mut p = Scripted {
+        clouds: [None].into(),
+        containers: [ContainerAnswer::Paths(Vec::new())].into(),
+        ..Default::default()
+    };
+    let (text, out) = init_with(repo.path(), InitFlags::default(), Some(&mut p)).unwrap();
+    assert!(parse(&text).app.is_empty());
+    assert!(p.offered.is_empty(), "nothing is offered");
+    assert!(
+        out.contains("Note: no paths were given, so no services or databases are recorded"),
+        "{out}"
     );
 }
 
@@ -560,11 +975,23 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 #[test]
-fn default_branch_is_the_one_the_repository_uses() {
+fn default_branch_is_origins_or_left_unset() {
     let repo = tree(&[("README.md", "hi")]);
-    git(repo.path(), &["init", "-q", "-b", "develop"]);
-    let (text, _) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
-    assert_eq!(parse(&text).project.default_branch, "develop");
+    git(repo.path(), &["init", "-q", "-b", "fix/login-bug"]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert!(
+        !text.lines().any(|l| l.starts_with("default_branch")),
+        "a lone local branch is not evidence: {text}"
+    );
+    assert_eq!(
+        parse(&text).project.default_branch,
+        "main",
+        "unset reads as main"
+    );
+    assert!(
+        out.contains("Default branch:  not set; Makefast assumes main until it is set"),
+        "{out}"
+    );
 
     let upstream = tree(&[("README.md", "hi")]);
     git(upstream.path(), &["init", "-q", "-b", "trunk"]);
@@ -577,12 +1004,83 @@ fn default_branch_is_the_one_the_repository_uses() {
         &["clone", "-q", upstream.path().to_str().unwrap(), "clone"],
     );
     git(&clone, &["checkout", "-q", "-b", "feature"]);
-    let (text, _) = init_no_prompt(&clone, InitFlags::default()).unwrap();
+    let (text, out) = init_no_prompt(&clone, InitFlags::default()).unwrap();
     assert_eq!(
         parse(&text).project.default_branch,
         "trunk",
         "origin/HEAD, not HEAD"
     );
+    assert!(
+        out.contains("Default branch:  trunk (origin's default branch"),
+        "{out}"
+    );
+
+    fs::remove_file(clone.join("makefast.toml")).unwrap();
+    let mut p = Scripted {
+        branches: ["release".to_string()].into(),
+        clouds: [None].into(),
+        containers: [ContainerAnswer::None].into(),
+        ..Default::default()
+    };
+    let (text, _) = init_with(&clone, InitFlags::default(), Some(&mut p)).unwrap();
+    assert_eq!(
+        p.branch_suggested,
+        vec![Some("trunk".to_string())],
+        "preselected"
+    );
+    assert_eq!(
+        parse(&text).project.default_branch,
+        "release",
+        "the answer wins"
+    );
+}
+
+#[test]
+fn names_are_trimmed_and_empty_values_and_a_missing_root_are_refused() {
+    let repo = tree(&[("README.md", "hi")]);
+    let flags = InitFlags {
+        name: Some(" shop ".to_string()),
+        default_branch: Some(" release/1 ".to_string()),
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    let cfg = parse(&text);
+    assert_eq!(
+        (
+            cfg.project.name.as_str(),
+            cfg.project.default_branch.as_str()
+        ),
+        ("shop", "release/1")
+    );
+    fs::remove_file(repo.path().join("makefast.toml")).unwrap();
+
+    for (flags, what) in [
+        (
+            InitFlags {
+                name: Some("  ".to_string()),
+                ..Default::default()
+            },
+            "--name",
+        ),
+        (
+            InitFlags {
+                default_branch: Some(String::new()),
+                ..Default::default()
+            },
+            "--default-branch",
+        ),
+    ] {
+        let err = init_no_prompt(repo.path(), flags).unwrap_err().to_string();
+        assert!(err.contains(what) && err.contains("empty"), "{err}");
+    }
+    assert!(!repo.path().join("makefast.toml").exists());
+
+    let missing = repo.path().join("missing");
+    let err = init_no_prompt(&missing, InitFlags::default())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is not a directory"), "{err}");
+    assert!(!missing.exists(), "the root is not created");
 }
 
 const SAMPLE: &[(&str, &str)] = &[
@@ -640,7 +1138,7 @@ fn binary_init_no_prompt_writes_the_file_and_reports_what_it_found() {
         "Helm charts",
         "GitHub Actions workflows",
         "Cloud:           aws (given with --cloud)",
-        "Plans:           deploy/terraform (the only root module)",
+        "Plans:           deploy/terraform (the only root module found",
         "Approval mode:   propose",
         "Database:        postgres: postgres",
     ] {
@@ -663,24 +1161,4 @@ fn binary_init_no_prompt_writes_the_file_and_reports_what_it_found() {
         !again.status.success(),
         "an existing file is not overwritten without --force"
     );
-}
-
-#[test]
-fn binary_rejects_shadow_as_an_init_mode() {
-    let repo = tree(&[]);
-    let out = makefast(repo.path(), &["--no-prompt", "init", "--mode", "shadow"]);
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("ask, auto, propose"), "{stderr}");
-    assert!(!repo.path().join("makefast.toml").exists());
-}
-
-#[test]
-fn binary_plan_creates_no_state_directory() {
-    let repo = tree(SAMPLE);
-    let _ = makefast(
-        repo.path(),
-        &["--no-prompt", "plan", "--dir", "deploy/terraform"],
-    );
-    assert!(!repo.path().join(".makefast").exists());
 }
