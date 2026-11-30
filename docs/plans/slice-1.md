@@ -31,4 +31,6 @@ Decided by the orchestrator: decisions 7 and 8.
 
 Merge order into `slice-1-audit`: C, A, B.
 
-Out of scope, reported for later: the GitLab adapter reads one page of comments too (GitLab support is an open decision, §8).
+Out of scope, reported for later:
+- The GitLab adapter reads one page of comments too (GitLab support is an open decision, §8).
+- `makefast plan` doesn't show drift the engine finds during refresh (`resource_drift` in `show -json`).
