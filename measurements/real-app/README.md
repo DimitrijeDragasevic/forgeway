@@ -993,41 +993,39 @@ the word's length.
 
 ### Stage A, real profile
 
-One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
-It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
-package logs from it were not read afterwards, so there is no evidence either way.
-It also predates d0c8b23 (2026-11-26). From that commit until the browser got a
-temporary folder of its own (Method, step 1), the browser was given the application
-user's folder, and every browser step failed. This run is unaffected, and so are the
-other stages' committed results: stages B and C have no browser step, and stage D's
-browsers make a folder of their own.
-The host was on mains power throughout, with no sleep entries, and no other
-machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
-minimum to maximum and the number of repetitions; `results/real/full/summary.md`
-has every table.
+One full run, at commit a159f73, on 2026-11-30 from 13:27 to 14:09 host local time
+(`results/real/full/host.txt`). The host was on mains power throughout, with no
+sleep entries, and its 1, 5 and 15 minute load averages were 2.20, 2.15 and 2.18 at
+the start and 2.08, 2.34 and 2.28 at the end. No other Lima machine ran during the
+run (85 samples); Colima's and Docker Desktop's machines are outside that check, and
+whether they ran was not recorded. The guest and its packages were unchanged from
+the stage's start to its end. The core dump probe at the run's start logged 1 and
+stored 0, the scrubs removed no core dump, and the journal recorded none during the
+stage. All 233 checks pass. Figures are medians, with the minimum to maximum and the
+number of repetitions; `results/real/full/summary.md` has every table.
 
 | figure | value | n |
 |---|---|---|
-| build time (s), in the install window | 18.7 | 1 |
-| `pg_restore` time (s) | 6.6 (6.5 to 6.7) | 5 |
+| build time (s), in the install window | 15.9 | 1 |
+| `pg_restore` time (s) | 6.4 (6.2 to 6.5) | 5 |
 | database size after restore (MB) | 1,202 | 5 |
 | prepare time (s) | 0.2 | 5 |
-| process start to first 200 on the ready path (ms) | 555 (532 to 566) | 5 |
-| process start to the complete page, cold, logged in (ms) | 1,150 (1,132 to 1,217) | 5 |
-| the same page again, warm (ms) | 28.8 (28.4 to 30.8) | 5 |
-| resident memory after two sessions (MiB, RSS) | 257.7 (252.6 to 259.3) | 5 |
+| process start to first 200 on the ready path (ms) | 524 (517 to 531) | 5 |
+| process start to the complete page, cold, logged in (ms) | 1,108 (1,091 to 1,153) | 5 |
+| the same page again, warm (ms) | 28.4 (28.1 to 28.5) | 5 |
+| resident memory after two sessions (MiB, RSS) | 254.8 (253.8 to 259.1) | 5 |
 | database connections after 120 s idle | 0 | 5 |
 
 Session steps, HTTP (n=5 each):
 
 | step | cold ms | warm ms | items |
 |---|---|---|---|
-| A | 110.8 (108.9 to 113.0) | 50.4 (49.6 to 51.6) | none |
-| B | 484.3 (473.9 to 546.4) | 28.8 (28.4 to 30.8) | 50 |
-| C | 197.1 (197.0 to 212.1) | 10.3 (10.2 to 10.4) | 50 |
-| D | 233.8 (230.6 to 239.1) | 5.5 (5.3 to 5.9) | 5 |
-| E | 181.9 (179.9 to 191.6) | 6.3 (5.9 to 6.6) | 3 |
-| F | 144.6 (143.4 to 155.9) | 4.4 (4.1 to 4.8) | 487 |
+| A | 107.5 (105.7 to 109.7) | 49.9 (49.7 to 50.3) | none |
+| B | 468.3 (465.6 to 519.6) | 28.4 (28.1 to 28.5) | 50 |
+| C | 192.8 (191.9 to 194.3) | 10.1 (10.1 to 10.8) | 50 |
+| D | 227.4 (226.5 to 231.1) | 5.5 (5.3 to 5.8) | 5 |
+| E | 174.4 (173.8 to 179.2) | 6.2 (6.1 to 6.4) | 3 |
+| F | 140.8 (139.2 to 143.3) | 4.1 (4.1 to 4.4) | 487 |
 
 Across 20 pairs of HTTP sessions over the same state, steps B to F gave identical
 bodies 20 of 20. Step A differs in its one declared part in every pair, with no
@@ -1037,46 +1035,49 @@ every step with the expected items. On the database as restored, before prepare,
 the control got the expected items only at step A.
 
 The application and the database sent 0 packets toward the outside. Everything
-else in the machine had 872 packets dropped; the browser and the local resolver
+else in the machine had 1041 packets dropped; the browser and the local resolver
 are included in that count. The route was closed at the start and at the end. Each
-time 14 probes were blocked, 2 found no route, and none got through. The install window reached 11
+time 14 probes were blocked, 2 found no route, and none got through. The install window reached 10
 destinations.
 
 ### Stage C, real profile
 
-One full run, at commit 8ff80af, on 2026-11-26 from 08:32 to 09:23 host local time.
-It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
-package logs from it were not read afterwards, so there is no evidence either way.
-The host was on mains power throughout, with no sleep entries, and no other machine
-ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 444 checks pass. Figures are medians, with the minimum to
-maximum and the number of samples; `results/real/stage-c/full/summary.md` has every
-table.
+One full run, at commit a159f73, on 2026-11-30 from 14:09 to 15:00 host local time
+(`results/real/stage-c/full/host.txt`). The host was on mains power throughout, with
+no sleep entries, and its 1, 5 and 15 minute load averages were 1.99, 2.32 and 2.27 at
+the start and 1.99, 2.22 and 2.28 at the end. No other Lima machine ran during the
+run (104 samples); Colima's and Docker Desktop's machines are outside that check, and
+whether they ran was not recorded. The guest and its packages were unchanged from
+the stage's start to its end. The core dump probe at the run's start logged 1 and
+stored 0, the scrubs removed no core dump, and the journal recorded none during the
+stage. All 445 checks pass. Figures are medians, with the minimum to maximum and the
+number of samples; `results/real/stage-c/full/summary.md` has every table.
 
 10 recordings were made, and each was replayed in all six arms (60 replays). Each run
-of the server started from a fresh copy by restore: 24,316 ms (23,293 to 25,331,
-n=70). A recording with the control holds 291 database messages from the application
-(290 to 292) and 2,888 to it (2,886 to 2,890) over 8 connections, 179 clock reads (178
-to 181) and 14 random source calls, in a control log of 5,328 bytes (5,307 to 5,361).
+of the server started from a fresh copy by restore: 24,324 ms (22,335 to 24,363,
+n=70). A recording with the control holds 292 database messages from the application
+(290 to 292) and 2,889 to it (2,886 to 2,890) over 8 connections, 180 clock reads (178
+to 181) and 14 random source calls, in a control log of 5,365 bytes (5,307 to 5,384).
 
 What recording costs, per step (n=10 each; the added time is the difference of the
 medians):
 
 | step | direct ms | added by recording ms | added by recording with control ms |
 |---|---|---|---|
-| A | 106.6 (105.8 to 108.7) | 6.7 | 5.8 |
-| B | 462.9 (456.6 to 476.4) | 4.0 | 2.8 |
-| C | 194.2 (193.3 to 203.3) | 2.1 | 2.3 |
-| D | 228.7 (225.8 to 238.8) | 1.5 | 1.9 |
-| E | 177.6 (174.5 to 183.4) | 0.0 | -0.1 |
-| F | 142.1 (141.6 to 153.3) | 3.7 | 3.7 |
+| A | 106.5 (105.8 to 108.8) | 5.2 | 5.4 |
+| B | 460.6 (457.0 to 551.0) | 7.7 | 1.0 |
+| C | 192.8 (191.5 to 210.3) | 3.3 | 4.1 |
+| D | 229.5 (226.3 to 236.2) | 0.2 | -0.3 |
+| E | 175.3 (173.5 to 182.8) | 2.3 | 2.2 |
+| F | 141.4 (140.6 to 142.8) | 3.2 | 3.3 |
 
 Replays, over the 10 recordings:
 
 | arm | responses identical | difference units | database messages differing, sent / received |
 |---|---|---|---|
-| fresh | 0 of 60 | 80 | 523 / 630 |
+| fresh | 0 of 60 | 80 | 536 / 644 |
 | fresh with control | 50 of 60 | 20 | 460 / 620 |
-| canary clock | 0 of 60 | 80 | 547 / 638 |
+| canary clock | 0 of 60 | 80 | 531 / 646 |
 | canary random | 50 of 60 | 20 | 460 / 620 |
 | no database | 0 of 60 | 560 (60 of them status) | no database |
 | no database with control | 0 of 60 | 540 (60 of them status) | no database |
@@ -1086,7 +1087,7 @@ step A differed in every one; the arm's 20 difference units are 10 in listed hea
 and 10 in declared parts, with no unexplained segments. Leaving the clock real adds 60
 difference units (80 against 20); leaving the random source real has no visible effect
 (20 units with it and without it). Of the replays with full control, none with a
-database was out of line on the clock, and all 10 without one were, with 1482 recorded
+database was out of line on the clock, and all 10 without one were, with 1486 recorded
 clock reads left unused, summed;
 see "Clock alignment with full control" under [Stage C](#stage-c-record-and-replay).
 The stand-in served 60 connections in each arm with no database, with 60 of the
@@ -1098,41 +1099,44 @@ each time 14 probes were blocked, 2 found no route, and none got through.
 
 ### Stage D, real profile
 
-One full run, at commit 811ef2c, on 2026-11-26 from 09:33 to 11:53 host local time.
-It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
-package logs from it were not read afterwards, so there is no evidence either way.
-The host was on mains power throughout, with no sleep entries, and no other machine
-ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 60 checks pass. `results/real/stage-d/full/summary.md` has
-every table.
+One full run, at commit a159f73, on 2026-11-30 from 15:00 to 17:20 host local time
+(`results/real/stage-d/full/host.txt`). The host was on mains power throughout, with
+no sleep entries, and its 1, 5 and 15 minute load averages were 1.99, 2.21 and 2.28 at
+the start and 4.50, 5.13 and 5.33 at the end. No other Lima machine ran during the
+run (279 samples); Colima's and Docker Desktop's machines are outside that check, and
+whether they ran was not recorded. The guest and its packages were unchanged from
+the stage's start to its end. The core dump probe at the run's start logged 1 and
+stored 0, the scrubs removed no core dump, and the journal recorded none during the
+stage. All 61 checks pass. `results/real/stage-d/full/summary.md` has every table.
 
-The server ran from one fresh copy by restore (23,329 ms). There are two pages: A,
+The server ran from one fresh copy by restore (22,298 ms). There are two pages: A,
 the login page, not logged in and with no target; and B, logged in, checked at each
 visit by its URL and by having no password field (its target showed 0 when
-discovered); neither was off its target live. Each page was visited 40 times, with 39
-distinct request orders for A and 40 for B; 8 visits per page, all of class R, were
-chosen for the replay modes. The tryout tried 381 cells and passed all 381 (1143
-tries passed, none stalled, none left out). The long runs ran 196 cells of 100 runs
-each, with no run failed and none off its target, and no icon answer failed in any
-tryout group or long cell.
+discovered); neither was off its target live. Each page was visited 40 times, with 40
+distinct request orders for each; 8 visits per page, all of class R, were chosen for
+the replay modes. The tryout tried 384 cells and passed all 384 (1152 tries passed,
+none stalled, none left out). The long runs ran 196 cells of 100 runs each, with no
+run failed and none off its target, and no icon answer failed in any tryout group or
+long cell.
 
 Long runs, a few cells, as runs identical to the first / the largest group of
 identical runs / distinct outcomes (100 runs each):
 
 | page | mode | recording | screenshot | serialised page | request order | all four |
 |---|---|---|---|---|---|---|
-| A | 1 | live | 34 / 34 / 7 | 100 / 100 / 1 | 100 / 100 / 1 | 34 / 34 / 7 |
-| A | 1s | live | 42 / 43 / 4 | 100 / 100 / 1 | 100 / 100 / 1 | 42 / 43 / 4 |
-| B | 1 | live | 9 / 21 / 13 | 15 / 59 / 6 | 65 / 65 / 2 | 1 / 15 / 30 |
-| B | 1s | live | 8 / 33 / 11 | 30 / 35 / 8 | 100 / 100 / 1 | 6 / 17 / 29 |
-| A and B | 4, 5 | each of 8 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 |
+| A | 1 | live | 23 / 33 / 6 | 100 / 100 / 1 | 100 / 100 / 1 | 23 / 33 / 6 |
+| A | 1s | live | 37 / 49 / 5 | 100 / 100 / 1 | 100 / 100 / 1 | 37 / 49 / 5 |
+| B | 1 | live | 7 / 25 / 9 | 18 / 61 / 7 | 38 / 62 / 2 | 3 / 18 / 27 |
+| B | 1s | live | 42 / 42 / 11 | 42 / 42 / 8 | 100 / 100 / 1 | 27 / 27 / 26 |
+| A and B | 4, 5, 5h | each of 8 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 |
 
 On page A the serialised page, the request order and the console were identical in
 all 100 runs of every cell, live included, and the screenshot varied in every mode
-but 4, 5 and 5h (in 5h, one recording gave 99 / 99 / 2). On page B the console was
-identical in every cell. How each page is checked for reaching its target, and that
-check's limit, are under [Stage D](#stage-d-the-pages-in-the-browser-modes),
-"Reaching the target"; the icon requests answered outside the recorded order are
-under "The browser's own icon requests" there. The route was closed at the start and
+but 4, 5 and 5h. On page B the console was identical in every cell. How each page is
+checked for reaching its target, and that check's limit, are under
+[Stage D](#stage-d-the-pages-in-the-browser-modes), "Reaching the target"; the icon
+requests answered outside the recorded order are under "The browser's own icon
+requests" there. The route was closed at the start and
 at the end: each time 14 probes were blocked, 2 found no route, and none got through.
 
 ### Stage B, real profile
