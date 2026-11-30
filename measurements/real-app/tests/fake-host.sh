@@ -19,7 +19,9 @@
 #   FAKE_INSTALL    reuse (default): install-needed answers current; needed: it answers
 #                   needed; crash: it fails as a crash would; fail: the install fails;
 #                   manifest_fail: recording the install's manifest fails
-#   FAKE_NET        close_fail: closing the route fails; open: the route check fails;
+#   FAKE_NET        close_fail: closing the route fails; close_fail_later: every close
+#                   after the run's first fails (the first, on a VM the run starts, is the
+#                   guard's reload); open: the route check fails;
 #                   open_refused: net.sh open refuses (subject data found); left_open: the
 #                   route is open until the first close (a run cut off in a window);
 #                   state_fail: net.sh state fails; state_odd: it prints neither state
@@ -37,7 +39,8 @@
 #   FAKE_DATA      a data disk an earlier VM left, which Lima kept, not yet mounted on
 #                   /data: kept: it holds a database dump; kept_empty: it holds nothing;
 #                   mount_fail: mounting it fails. net.sh data, net.sh open and setup.sh
-#                   mount it as theirs do; net.sh data while the route is open (no guard
+#                   mount it as theirs do, and so does the boot of an existing VM whose
+#                   setup has run (setup.sh's fstab line), each recorded in state/mounts; net.sh data while the route is open (no guard
 #                   loaded yet, or in a window) fails (exit 98), as does a scrub given a run
 #                   (one before a window) while the disk is unmounted, since what it checks
 #                   would not see it; net.sh open refuses while /data holds a dump
@@ -78,8 +81,8 @@
 #   FAKE_CLEANUP    scrub_fail: a scrub after the stage fails; stop_hang: stopping the VM
 #                   hangs for 60 s and leaves it running; unit_stop_fail: stopping the
 #                   stage unit fails while it still runs (a stage unit that has ended
-#                   is gone: its stop exits 5); fault_close_fail: closing the route the fault left
-#                   open fails; fetch_fail: the VM cannot say whether a folder exists
+#                   is gone: its stop exits 5); fault_close_fail: every close after the route
+#                   fault (MF_FAULT=route_open, which deletes the guard's table) fails; fetch_fail: the VM cannot say whether a folder exists
 #                   (test -d exits 2); rm_fail: removing the run's folder in the VM fails;
 #                   window_scrub_fail: the first scrub of the run fails; guard_fail:
 #                   net.sh state fails once aptquiet.py quiet has run (with
@@ -102,9 +105,18 @@
 #                   the scrub, mf.py's own remove_core_dumps run against the fake VM's
 #                   folder, removes them, and net.sh open refuses while they are there),
 #                   remove_fail (those dumps, which cannot be removed), quiet_fail
-#                   (corequiet.py quiet fails, probe_stored), crash_install (node crashes
-#                   in the install window), crash_stage (chrome crashes during the stage),
-#                   unreadable (the journal cannot be read once the stage has run)
+#                   (corequiet.py quiet fails, probe_stored), check_start or check_end
+#                   (corequiet.py check fails before or after the stage,
+#                   pattern_not_handler), crash_install (node crashes in the install
+#                   window), crash_neon (chrome crashes in the Neon setup's window),
+#                   crash_gap (node crashes between the install's window and the stage),
+#                   crash_stage (chrome crashes during the stage), crash_late (chrome's
+#                   line is logged after the stage's count), unreadable (the journal
+#                   cannot be read once the stage has run), since_fail_run (only the
+#                   run's count after the stage cannot read it), since_fail_window (a
+#                   window's count cannot), cursor_fail_run, cursor_fail_window or
+#                   cursor_fail_stage (the cursor at the run's start, a window's open
+#                   or before the stage cannot be read)
 #
 # Left in FAKE/state for the test: profile-at-install and profile-at-stage, the profile
 # folder's entries when the install unit and the stage unit start.
@@ -205,15 +217,17 @@ if [[ ! -e $st/guard-init ]]; then
   fi
   [[ ${FAKE_GUARD:-closed} != booted || $(status) != Running ]] || guard_boot
 fi
-# The kept data disk (FAKE_DATA) mounted on the fake VM's /data, as mount does.
+# The kept data disk (FAKE_DATA) mounted on the fake VM's /data, as mount does; each
+# mount's caller (boot, or the guest's own) is added to state/mounts.
 mount_data() {
   [[ -e $st/unmounted ]] || return 0
   [[ ${FAKE_DATA:-} != mount_fail ]] || { echo "mount: /data: wrong fs type" >&2; return 1; }
   mkdir -p "$VMD/data"; cp -R "$st/disk/." "$VMD/data/"; rm -f "$st/unmounted"
+  echo "${1:-guest}" >> "$st/mounts"
 }
 # The route as the guest has it, the fake's own reading: closed only with the guard loaded
 # as close left it. So it is open in a window (from net.sh open, which removes the guard,
-# to the next close), before the first close on a guest just made (FAKE_GUEST) or one a
+# to the next close), after the route fault (MF_FAULT=route_open), before the first close on a guest just made (FAKE_GUEST) or one a
 # run left open (FAKE_NET=left_open), and on a VM booted since its last close.
 route() {
   if [[ -e $TABLE && $(guard_sum) == "$(cat "$GSUM" 2>/dev/null)" ]]; then echo closed; else echo open; fi
@@ -387,13 +401,18 @@ case $1 in
     exit 0 ;;
   create | edit)
     # a VM just made: a fresh guest (FAKE_GUEST=fresh above)
-    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" && rm -f "$TABLE" "$GSUM"
+    [[ $1 == create ]] && echo Stopped > "$st/vm-status" && touch "$st/no-users" "$st/created" && rm -f "$TABLE" "$GSUM"
     [[ $1 == edit && ${FAKE_LIMA:-} == edit_fail ]] && exit 1
     if [[ $* == *' | .memory = "12GiB"'* ]]; then echo 12884901888 > "$st/vm-memory"
     elif [[ $1 == create ]]; then echo 8589934592 > "$st/vm-memory"; fi
     exit 0 ;;
   yq) [[ ${FAKE_LIMA:-} != yq_fail ]] || exit 1; echo '[]'; exit 0 ;;
-  start) [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; guard_boot; exit 0 ;;
+  start)
+    [[ ${FAKE_LIMA:-} != start_fail ]] || exit 1; echo Running > "$st/vm-status"; guard_boot
+    # setup.sh's fstab line mounts the data disk at boot, under the booted guard, on a VM
+    # whose setup has run (a VM just made has no such line, whatever its markers say).
+    if [[ -e $VMD/var/lib/mf/setup-v2 && ! -e $st/created && ${FAKE_DATA:-} != mount_fail ]]; then mount_data boot; fi
+    exit 0 ;;
   stop) [[ ${FAKE_CLEANUP:-} != stop_hang ]] || exec /bin/sleep 60; echo Stopped > "$st/vm-status"; exit 0 ;;
   shell) ;;
   *) echo "fake-host: limactl $1 is not handled" >&2; exit 97 ;;
@@ -494,23 +513,48 @@ case $cmd in
       exec python3 "$@"
     fi
     if [[ $2 == */corequiet.py ]]; then
-      # quiet: apport masked, the handler set and the probe logged once; or
-      # (FAKE_CORE=quiet_fail) the probe's crash stored. cursor: the journal's line count;
+      # quiet: apport masked, the handler set and the probe logged once (the journal's
+      # first line); or (FAKE_CORE=quiet_fail) the probe's crash stored. check: the
+      # handler's pattern and no systemd-coredump. cursor: the journal's line count;
       # since: the crashes after it, refused for a cursor run.sh did not pass whole.
       cj=$st/core-journal n=0
       [[ ! -e $cj ]] || n=$(wc -l < "$cj" | tr -d ' ')
       case $3 in
         quiet)
           touch "$st/core-quiet-ran"
+          echo "program sleep" >> "$cj"
           echo "cores: apport units masked 5 of 5, handler set 1, probe logged 1, probe stored 0"
           [[ ${FAKE_CORE:-} != quiet_fail ]] || { echo probe_stored; exit 1; }
           exit 0 ;;
-        cursor) echo "s=fake;i=$n"; exit 0 ;;
+        check)
+          if [[ (${FAKE_CORE:-} == check_start && ! -e $st/stage-time) || (${FAKE_CORE:-} == check_end && -e $st/stage-time) ]]; then
+            printf 'cores: handler set 0, systemd-coredump absent\npattern_not_handler\n'; exit 1
+          fi
+          echo "cores: handler set 1, systemd-coredump absent"; exit 0 ;;
+        cursor)
+          # The run's cursor is the first; the windows' come before the route check
+          # (net.sh check) that precedes the stage's.
+          case ${FAKE_CORE:-} in
+            cursor_fail_run) [[ -e $st/run-cursor ]] || exit 1 ;;
+            cursor_fail_window) [[ ! -e $st/run-cursor || -e $st/net-checked ]] || exit 1 ;;
+            cursor_fail_stage) [[ ! -e $st/net-checked ]] || exit 1 ;;
+          esac
+          touch "$st/run-cursor"
+          echo "s=fake;i=$n"; exit 0 ;;
         since)
           [[ $4 =~ ^s=fake\;i=([0-9]+)$ ]] || { echo "fake-host: corequiet.py since got another cursor" >&2; exit 97; }
-          [[ ${FAKE_CORE:-} != unreadable || ! -e $st/stage-time ]] || exit 1
+          # After the stage: the stage's count first, then the run's.
+          after=0
+          if [[ -e $st/stage-time ]]; then echo x >> "$st/since-after"; after=$(wc -l < "$st/since-after" | tr -d ' '); fi
+          case ${FAKE_CORE:-} in
+            unreadable) ((after == 0)) || exit 1 ;;
+            since_fail_window) ((after > 0)) || exit 1 ;;
+            since_fail_run) ((after != 2)) || exit 1 ;;
+          esac
           echo "cores $((n - BASH_REMATCH[1]))"
           [[ ! -e $cj ]] || tail -n "+$((BASH_REMATCH[1] + 1))" "$cj"
+          # A crash whose handler logs its line only after the stage's count.
+          [[ ${FAKE_CORE:-} != crash_late || $after != 1 ]] || echo "program chrome" >> "$cj"
           exit 0 ;;
         *) echo "fake-host: corequiet.py $3 is not handled" >&2; exit 97 ;;
       esac
@@ -615,10 +659,17 @@ PY
         [[ $2 =~ setup-neon\.sh\ ([0-9a-f]{16})\  ]] || { echo "fake-host: the Neon setup got no key" >&2; exit 95; }
         echo "${BASH_REMATCH[1]}" > "$st/setup-neon"
         mkdir -p "$VMD/var/lib/mf"; rm -f "$VMD"/var/lib/mf/setup-b-neon-*
+        [[ ${FAKE_CORE:-} != crash_neon ]] || echo "program chrome" >> "$st/core-journal"
         [[ ${FAKE_SETUP:-} != fail_neon ]] || exit 1
         touch "$VMD/var/lib/mf/setup-b-neon-${BASH_REMATCH[1]}"
       fi
-      [[ ${FAKE_CLEANUP:-} != fault_close_fail || $2 != *"net.sh close"* ]] || exit 1
+      # The route fault (MF_FAULT=route_open) deletes the guard's table, so net.sh state
+      # reads open and net.sh data refuses until a close reloads it; its repair is that close.
+      if [[ $2 == *"nft delete table inet mfguard"* ]]; then rm -f "$TABLE"; touch "$st/fault-open"; fi
+      if [[ $2 == *"net.sh close"* ]]; then
+        [[ ${FAKE_CLEANUP:-} != fault_close_fail ]] || exit 1
+        guard_load
+      fi
       exit 0
     fi
     case $2 in
@@ -633,10 +684,12 @@ PY
         [[ $(route) == closed ]] || { echo "fake-host: net.sh data ran while the route was open" >&2; exit 98; }
         mount_data || exit 1 ;;
       open)
-        mount_data || { echo "[net] refusing to open the route: the data disk is not mounted" >&2; exit 1; }
+        # As net.sh open does: its data (the slice's own refusal with no guard loaded as
+        # close left it), then the mount.
+        { real_net data && mount_data; } || { echo "[net] refusing to open the route: the data disk is not mounted" >&2; exit 1; }
         [[ ${FAKE_NET:-} != open_refused ]] || { echo "appdata databases 1" >&2; exit 1; }
         [[ -z $(ls -A "$VMD/data/dumps" 2>/dev/null) ]] || { echo "appdata dumps 1" >&2; exit 1; }
-        for d in "$VMD/var/crash" "$VMD/var/lib/systemd/coredump"; do
+        for d in "$VMD/var/crash" "$VMD/var/lib/systemd/coredump" "$VMD/var/lib/apport/coredump"; do
           [[ -z $(ls -A "$d" 2>/dev/null) ]] || { echo "appdata core-dumps 1" >&2; exit 1; }
         done
         for d in "$VMD"/var/lib/mf/run/*; do
@@ -645,17 +698,24 @@ PY
         rm -f "$TABLE" ;;
       close)
         [[ ${FAKE_NET:-} != close_fail ]] || exit 1
+        if [[ ${FAKE_NET:-} == close_fail_later ]]; then [[ ! -e $st/closed-once ]] || exit 1; touch "$st/closed-once"; fi
+        # The route the fault test left open (fault_close_fail) cannot be closed again.
+        [[ ${FAKE_CLEANUP:-} != fault_close_fail || ! -e $st/fault-open ]] || exit 1
         # net.sh users: close makes the users its rule set names (meta skuid) where missing
         if [[ -e $st/no-users ]]; then
           [[ ${FAKE_GUEST:-} != users_fail ]] || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
           rm -f "$st/no-users"
         fi
-        guard_load; touch "$st/closed"
+        guard_load
         if [[ -n ${3:-} ]]; then   # the window's record, as record_window writes it
           mkdir -p "$(map "$3")"; : > "$(map "$3")/destinations.txt"; : > "$(map "$3")/lookups.txt"
           echo "window destinations 2"
         fi ;;
-      check) echo "route closed: probes blocked 16"; [[ ${FAKE_NET:-} != open ]] ;;
+      check)
+        touch "$st/net-checked"
+        # A crash between the install's window and the stage, which no window counts.
+        [[ ${FAKE_CORE:-} != crash_gap ]] || echo "program node" >> "$st/core-journal"
+        echo "route closed: probes blocked 16"; [[ ${FAKE_NET:-} != open ]] ;;
       *) echo "fake-host: net.sh $2 is not handled" >&2; exit 97 ;;
     esac ;;
   systemctl)

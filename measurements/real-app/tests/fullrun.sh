@@ -286,6 +286,16 @@ result "$([[ $RC == 0 && $TERM_OUT == *"the Neon setup failed; stage B reports N
   && $(grep -c 'systemd-run .*--unit=mf-stage-b-stage-b-neon-fails ' "$FAKE/calls.log") == 1 ]] && echo 1 || echo 0)" \
   "stage-b-neon-fails: a failed Neon setup is stated, its window is closed and counted, and the stage still runs"
 rm -rf "$S/results/sample/stage-b"
+# A crash in the Neon setup's window is tolerated as its failure is: stated, its program
+# only through the vocabulary's filter, counted as the window's and not again for the run.
+fullrun core-crash-neon FAKE_VM=running FAKE_VM_DIR="$BVM" FAKE_CORE=crash_neon MF_S1_REPO="$S1R" -- --stage b --quick
+result "$([[ $RC == 0 && $TERM_OUT == *"[run] a core dump during the setup-neon window: program [line withheld]"* && $TERM_OUT != *chrome* \
+  && $(grep -c 'systemd-run .*--unit=mf-stage-b-core-crash-neon ' "$FAKE/calls.log") == 1 ]] \
+  && grep -qx 'cores 1' "$PRIVATE/cores-window-setup-neon.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): 0' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-crash-neon: a crash in the Neon setup's window is stated, the stage still runs, and the run's count leaves it out"
+rm -rf "$S/results/sample/stage-b"
+rm -f "$BVM"/var/lib/mf/setup-b-neon-*
 fullrun stage-b-quick FAKE_VM=running FAKE_VM_DIR="$WORK/fake/stage-b-created/vm" MF_S1_REPO="$S1R" -- --stage b --quick
 result "$([[ $RC == 0 && -s $S/results/sample/stage-b/quick/checks.txt && $VM_END == Running ]] && echo 1 || echo 0)" \
   "stage-b-quick: a quick stage B run is accepted into results/sample/stage-b/quick; the VM it found running stays running"
@@ -519,6 +529,14 @@ guard_order() {
     { prev = /net\.sh state/ ? "state" : /net\.sh close/ ? "close" : /net\.sh data/ ? "data" : "scrub" }
     END { exit (bad || n == 0) }'
 }
+# guard_loaded LABEL: the fake VM's guard is loaded at the end as net.sh close leaves it:
+# its table there and hashed (counters left out, as net.sh's guard_hash does) as the hash
+# the close wrote.
+guard_loaded() {
+  local v=$WORK/fake/$1/vm
+  [[ -e $v/nft-mfguard \
+    && $(grep -v -E 'packets [0-9]+ bytes [0-9]+' "$v/nft-mfguard" | shasum -a 256 | cut -c1-64) == "$(cat "$v/var/lib/mf/guard.sha256" 2>/dev/null)" ]]
+}
 for label in created stage-b-created; do
   plain=$(grep -cE "net\.sh open run $label$" "$WORK/fake/$label/calls.log")
   if [[ $label == created ]]; then want=1; else want=3; fi
@@ -595,8 +613,7 @@ fullrun fresh-scrub-fail FAKE_VM=absent FAKE_SETUP=needed FAKE_CLEANUP=window_sc
 result "$([[ $RC == 1 && $TERM_OUT == *"[run] the scrub before the setup window failed; the route stays closed"* \
   && $(at_line fresh-scrub-fail 'net\.sh close') -gt 0 \
   && $(at_line fresh-scrub-fail 'net\.sh close') -lt $(at_line fresh-scrub-fail 'py scrub') \
-  && $(at_line fresh-scrub-fail 'net\.sh open') == 0 && -e $WORK/fake/fresh-scrub-fail/state/closed \
-  && $VM_END != Running ]] && echo 1 || echo 0)" \
+  && $(at_line fresh-scrub-fail 'net\.sh open') == 0 && $VM_END != Running ]] && guard_loaded fresh-scrub-fail && echo 1 || echo 0)" \
   "fresh-scrub-fail: a VM just made whose first scrub fails stops with the guard loaded before that scrub, and no window opens"
 rm -rf "$S/results/sample/full"
 fullrun fresh-users-fail FAKE_SETUP=needed FAKE_GUEST=users_fail
@@ -616,8 +633,8 @@ fullrun kept-data FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=ke
 c=$(at_line kept-data 'net\.sh close') d=$(at_line kept-data 'net\.sh data')
 result "$([[ $RC != 0 && $TERM_OUT == *"opening the route was refused; it stays closed"* \
   && $c -gt 0 && $c -lt $d && $d -lt $(at_line kept-data 'py scrub') \
-  && $(at_line kept-data 'setup\.sh') == 0 && -e $WORK/fake/kept-data/state/closed && $VM_END != Running ]] \
-  && guard_order kept-data && echo 1 || echo 0)" \
+  && $(at_line kept-data 'setup\.sh') == 0 && $VM_END != Running ]] \
+  && guard_order kept-data && guard_loaded kept-data && echo 1 || echo 0)" \
   "kept-data: a VM just made over a kept data disk that holds a dump is closed, then mounts it, then scrubs; the open's check sees the dump and refuses, the route stays closed and setup does not run"
 fullrun kept-empty FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=kept_empty
 c=$(at_line kept-empty 'net\.sh close') d=$(at_line kept-empty 'net\.sh data')
@@ -625,23 +642,45 @@ result "$([[ $RC == 0 && $c -gt 0 && $c -lt $d && $d -lt $(at_line kept-empty 'p
   && $(at_line kept-empty 'setup\.sh') -gt $(at_line kept-empty 'net\.sh open') ]] && guard_order kept-empty && echo 1 || echo 0)" \
   "kept-empty: the same over a kept disk that holds nothing: closed, mounted, scrubbed, the window opens, setup runs and the run is accepted"
 rm -rf "$S/results/sample/full"
+# The fake's net.sh open mounts the kept disk only through the slice's own net.sh data,
+# as the guest's open does: with no guard loaded as close left it (a VM just made), the
+# open refuses and the disk stays unmounted; once a close has loaded it, the open mounts.
+F=$WORK/fake/open-unguarded; mkdir -p "$F"
+fake_net() {
+  env PATH="$WORK/bin:$PATH" FAKE="$F" FAKE_SLICE="$S" FAKE_VM=running FAKE_GUEST=fresh FAKE_DATA=kept_empty \
+    "$WORK/bin/limactl" shell --workdir / mf-real-app -- sudo bash /opt/mf/net.sh "$@" >/dev/null 2>&1
+}
+fake_net open run x; r1=$?; u1=0; [[ ! -e $F/state/unmounted ]] || u1=1
+fake_net close; fake_net open run x; r2=$?
+result "$([[ $r1 == 1 && $u1 == 1 && $r2 == 0 && ! -e $F/state/unmounted ]] && echo 1 || echo 0)" \
+  "open-unguarded: the fake's net.sh open refuses with no guard loaded and leaves the kept disk unmounted, and mounts it after a close"
 fullrun mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_SETUP=needed FAKE_DATA=mount_fail
 c=$(at_line mount-fail 'net\.sh close')
 result "$([[ $RC != 0 && $TERM_OUT == *"[run] mounting the data disk failed; the route stays closed"* \
-  && $c -gt 0 && $c -lt $(at_line mount-fail 'net\.sh data') && -e $WORK/fake/mount-fail/state/closed \
+  && $c -gt 0 && $c -lt $(at_line mount-fail 'net\.sh data') \
   && $(at_line mount-fail 'net\.sh open') == 0 && $(at_line mount-fail 'py scrub [a-z]') == 0 \
-  && $(at_line mount-fail 'setup\.sh') == 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  && $(at_line mount-fail 'setup\.sh') == 0 && $VM_END != Running ]] && guard_loaded mount-fail && echo 1 || echo 0)" \
   "mount-fail: a kept data disk that cannot be mounted stops the run before the first scrub, with the guard loaded before the mount: no window opens and setup does not run"
+# A stopped VM whose setup has run mounts its kept disk at boot (setup.sh's fstab line),
+# under the booted guard: the run reloads the guard before its first net.sh data and
+# scrub, and the disk is not mounted again.
+fullrun boot-mounted FAKE_DATA=kept_empty
+c=$(at_line boot-mounted 'net\.sh close')
+result "$([[ $RC == 0 && $(paste -sd ' ' - < "$WORK/fake/boot-mounted/state/mounts") == boot \
+  && $c -gt 0 && $c -lt $(at_line boot-mounted 'net\.sh data') ]] && guard_order boot-mounted && guard_loaded boot-mounted \
+  && echo 1 || echo 0)" \
+  "boot-mounted: a data disk mounted at boot is not mounted again; the guard is reloaded by a close before the first net.sh data and scrub, and the run is accepted"
+rm -rf "$S/results/sample/full"
 # The cleanup's scrub: a run stopped before its first scrub (here at the upgrades' mask)
 # has not mounted the kept disk; the cleanup loads the guard, mounts it, then scrubs.
 fullrun cleanup-kept FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=kept FAKE_APT=quiet_fail
-result "$([[ $RC == 1 && $TERM_OUT != *"did not complete"* && $(at_line cleanup-kept 'py scrub$') -gt 0 \
-  && -e $WORK/fake/cleanup-kept/state/closed ]] && guard_order cleanup-kept && echo 1 || echo 0)" \
+result "$([[ $RC == 1 && $TERM_OUT != *"did not complete"* && $(at_line cleanup-kept 'py scrub$') -gt 0 ]] \
+  && guard_order cleanup-kept && guard_loaded cleanup-kept && echo 1 || echo 0)" \
   "cleanup-kept: a run stopped before its first scrub has the cleanup load the guard and mount the kept disk before its scrub"
 fullrun cleanup-mount-fail FAKE_VM=absent FAKE_DISK=listed FAKE_DATA=mount_fail FAKE_APT=quiet_fail
 result "$([[ $RC == 3 && $TERM_OUT == *"[run] mounting the data disk for the scrub failed (exit 1); the subject's data may stay"* \
-  && $TERM_OUT == *"the cleanup did not complete"* && $(at_line cleanup-mount-fail 'py scrub$') -gt 0 \
-  && -e $WORK/fake/cleanup-mount-fail/state/closed ]] && echo 1 || echo 0)" \
+  && $TERM_OUT == *"the cleanup did not complete"* && $(at_line cleanup-mount-fail 'py scrub$') -gt 0 ]] \
+  && guard_loaded cleanup-mount-fail && echo 1 || echo 0)" \
   "cleanup-mount-fail: a kept disk the cleanup cannot mount is stated as unfinished (exit 3); the guard stays loaded and the scrub still runs"
 # Only the cleanup's guard fails to load (its net.sh state): that is stated with the
 # route's command, the disk is not mounted, and the scrub still runs.
@@ -662,6 +701,9 @@ for guard in closed booted; do
   for c in "a-full:stopped:full::" "a-quick:running:quick:created:--quick" "b-quick:running:stage-b/quick:stage-b-created:--stage b --quick" \
     "c-quick:running:stage-c/quick:stage-c:--stage c --quick" "d-quick:running:stage-d/quick:stage-c:--stage d --quick"; do
     IFS=: read -r name vm out from args <<<"$c"
+    # A stopped VM's guard is booted once the run starts it, whatever FAKE_GUARD says
+    # (it acts on running VMs only), so the full run on one is made once.
+    [[ $name != a-full || $guard == closed ]] || continue
     label=existing-$name-$guard vars=(FAKE_VM="$vm" FAKE_GUARD="$guard" MF_S1_REPO="$S1R")
     [[ $name != [cd]-quick ]] || vars+=(FAKE_VM_NAME=mf-real-app-cd)
     if [[ -n $from ]]; then rm -rf "$WORK/fake/vm-$label"; cp -R "$WORK/fake/$from/vm" "$WORK/fake/vm-$label"; vars+=(FAKE_VM_DIR="$WORK/fake/vm-$label"); fi
@@ -735,6 +777,8 @@ result "$([[ $RC == 3 && $TERM_OUT == *"the scrub before the setup window failed
 fullrun install-fail FAKE_INSTALL=fail; refused install-fail "install failed"
 fullrun route-open FAKE_NET=open; refused route-open "the route out is not closed"
 fullrun busy FAKE_BUSY=yes; refused busy "an earlier stage is still running"
+result "$([[ $(at_line busy 'net\.sh') == 0 && $(at_line busy 'py scrub') == 0 && $(at_line busy 'mkdir -p /opt/mf') == 0 ]] && echo 1 || echo 0)" \
+  "busy: an earlier stage still running is refused before anything in the VM is touched: no close, no copy, no scrub"
 # In both the stage unit has ended and is gone, so its stop in the cleanup exits 5:
 # that is no failed stop, and the exit stays 1.
 fullrun no-exit FAKE_STAGE=no_exit; refused no-exit "the stage ended without an exit file"
@@ -831,10 +875,24 @@ result "$([[ $(incomplete "loading the guard before the scrub failed (exit 1); t
   && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running \
   && $TERM_OUT != *"closing the route out"* && $(at_line close-fail-booted 'net\.sh (open|data)') == 0 ]] && echo 1 || echo 0)" \
   "close-fail-booted: a booted guard that cannot be reloaded refuses the run before any mount or window, and the cleanup's failed load is stated once, with the command; the exit is 3"
+# The same window close failing on a stopped VM, which the run starts: its first close
+# (the guard's reload after the boot) passes, the install window's fails; the cleanup still
+# stops the VM.
+fullrun close-fail-started FAKE_NET=close_fail_later
+result "$([[ $(incomplete "closing the route out failed (exit 1); the VM may still have a route out") == 1 \
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT != *"loading the guard before the scrub"* \
+  && $(at_line close-fail-started 'net\.sh open') -gt 0 && $VM_END != Running ]] && echo 1 || echo 0)" \
+  "close-fail-started: a window's close that fails on a VM the run started is stated once, with the command, and the VM is still stopped; the exit is 3"
+# The route fault deletes the guard's table (fake-host.sh): every close after it fails, so
+# the cleanup neither mounts the data disk on the open route nor states a second failure;
+# the scrub still runs and the VM is stopped.
 fullrun fault-close-fail MF_FAULT=route_open FAKE_CLEANUP=fault_close_fail
+f=$(at_line fault-close-fail 'nft delete table inet mfguard')
 result "$([[ $(incomplete "closing the route the fault test left open failed (exit 1); the VM may still have a route out") == 1 \
-  && $VM_END == Stopped ]] && echo 1 || echo 0)" \
-  "fault-close-fail: closing the route the fault test left open fails; that is stated and the exit is 3"
+  && $VM_END == Stopped && $f -gt 0 && $(tail -n +"$f" "$WORK/fake/fault-close-fail/calls.log" | grep -cE 'net\.sh data') == 0 \
+  && $(tail -n +"$f" "$WORK/fake/fault-close-fail/calls.log" | grep -cE 'py scrub$') == 1 \
+  && $TERM_OUT != *"loading the guard before the scrub"* ]] && ! guard_loaded fault-close-fail && echo 1 || echo 0)" \
+  "fault-close-fail: closing the route the fault test left open fails; that is stated once, the data disk is not mounted on the open route, the scrub still runs, and the exit is 3"
 fullrun unit-stop-fail FAKE_STAGE=interrupt FAKE_CLEANUP=unit_stop_fail
 result "$([[ $(incomplete "stopping the stage in the VM failed (exit 1)") == 1 && $VM_END == Stopped ]] && echo 1 || echo 0)" \
   "unit-stop-fail: a stage unit that cannot be stopped is stated; the VM is still stopped and the exit is 3"
@@ -963,9 +1021,25 @@ result "$([[ $TERM_OUT == *"scrub core dumps: removed 2"* && $TERM_OUT != *"core
   && ! grep -rqE '_usr_bin|\.crash|0123456789abcdef|core\.node|program (sleep|node)' "$FAKE/terminal.txt" "$PRIVATE/out" \
   && grep -qx 'core dumps removed by the scrubs before the stage: 2' "$PRIVATE/out/host.txt" \
   && grep -qx 'core dump probe at the run.s start: logged 1, stored 0' "$PRIVATE/out/host.txt" \
-  && grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
-  "core-dump-scrub: the terminal and the output hold only the dumps' count, and host.txt the probe's, the scrubs' and the stage's counts"
+  && grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): 0' "$PRIVATE/out/host.txt" \
+  && grep -qx "core dump handler from the stage's start to its end: kept" "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-dump-scrub: the terminal and the output hold only the dumps' count, and host.txt the probe's, the scrubs', the stage's and the rest of the run's counts and the handler kept"
 rm -rf "$S/results/sample/full"
+# The handler is checked again right before the stage's cursor and after its count: still
+# the pattern, and no systemd-coredump (corequiet.py check). One changed before the stage
+# stops the run; one changed during it rejects the run.
+q=$(at_line core-dump-scrub 'corequiet\.py check$') c=$(at_line core-dump-scrub 'corequiet\.py cursor$')
+result "$([[ $(grep -cE 'corequiet\.py check$' "$WORK/fake/core-dump-scrub/calls.log") == 2 && $q -gt $(at_line core-dump-scrub 'net\.sh check') \
+  && $(grep -nE 'corequiet\.py (check|cursor)$' "$WORK/fake/core-dump-scrub/calls.log" | tail -n 3 | sed 's/^[0-9]*://; s/.*corequiet\.py //' | paste -sd ' ' -) == 'check cursor check' \
+  && $(sed -n 1p "$PRIVATE/core-check-start.txt") == 'cores: handler set 1, systemd-coredump absent' ]] && echo 1 || echo 0)" \
+  "core-dump-scrub: the handler is checked right before the stage's cursor is taken and again after the stage"
+fullrun core-check-start FAKE_CORE=check_start
+refused core-check-start "the VM's core dumps are not off at the stage's start: pattern_not_handler"
+result "$([[ $(at_line core-check-start 'unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" "core-check-start: no stage runs"
+fullrun core-check-end FAKE_CORE=check_end; rejected core-check-end core_handler_not_kept
+result "$(grep -qx "core dump handler from the stage's start to its end: not kept" "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-check-end: host.txt says the handler was not kept"
 # A dump that cannot be removed stops the run before any window; the cleanup's scrub
 # fails as well.
 fullrun core-remove-fail FAKE_SETUP=needed FAKE_CORE=remove_fail
@@ -976,20 +1050,60 @@ fullrun core-quiet-fail FAKE_CORE=quiet_fail
 refused core-quiet-fail "the VM's core dumps are not off: probe_stored"
 result "$([[ $(at_line core-quiet-fail 'net\.sh open') == 0 && $(at_line core-quiet-fail 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
   "core-quiet-fail: no route opens and nothing is installed or run"
-# A crash in a window fails that window, naming only the program; one during the stage
-# rejects the run, as does a journal that cannot be read after it.
+# A crash in a window fails that window, naming only the program (through the
+# vocabulary's filter); one during the stage rejects the run, as does a journal that
+# cannot be read after it. The probe's own crash (the journal's first line, i=0) is before
+# every cursor.
 fullrun core-crash-window FAKE_CORE=crash_install FAKE_INSTALL=needed
 refused core-crash-window "a core dump during the install window: program node"
-result "$([[ $(at_line core-crash-window 'unit=mf-stage-') == 0 && $(at_line core-crash-window 'corequiet\.py since s=fake;i=0$') -gt 0 ]] \
+result "$([[ $(at_line core-crash-window 'unit=mf-stage-') == 0 && $(at_line core-crash-window 'corequiet\.py since s=fake;i=1$') -gt 0 ]] \
   && grep -qx 'cores 1' "$PRIVATE/cores-window-install.txt" && echo 1 || echo 0)" \
-  "core-crash-window: the window's crashes are counted from its open's cursor, and no stage runs"
+  "core-crash-window: the window's crashes are counted from its open's cursor, after the probe's, and no stage runs"
 fullrun core-crash-stage FAKE_CORE=crash_stage; rejected core-crash-stage core_dump_during_stage
-result "$([[ $TERM_OUT == *"[run] core dumps during the stage: 1, program chrome"* ]] \
-  && grep -qx 'core dumps during the stage (journal): 1' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
-  "core-crash-stage: the terminal names the program, and host.txt holds the count"
+result "$([[ $TERM_OUT == *"[run] core dumps during the stage: 1, program [line withheld]"* && $TERM_OUT != *chrome* ]] \
+  && grep -qx 'core dumps during the stage (journal): 1' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): 0' "$PRIVATE/out/host.txt" \
+  && [[ $(grep -c '' "$PRIVATE/acceptance.txt") == 2 ]] && echo 1 || echo 0)" \
+  "core-crash-stage: the terminal names the program only through the vocabulary's filter, host.txt holds the count, and the stage's crash is not counted again for the run"
 fullrun core-unreadable FAKE_CORE=unreadable; rejected core-unreadable core_journal_unreadable
-result "$(grep -qx 'core dumps during the stage (journal): unreadable' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
-  "core-unreadable: host.txt says the journal could not be read"
+result "$(grep -qx 'core dumps during the stage (journal): unreadable' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): unreadable' "$PRIVATE/out/host.txt" \
+  && [[ $(grep -c '' "$PRIVATE/acceptance.txt") == 2 ]] && echo 1 || echo 0)" \
+  "core-unreadable: host.txt says the journal could not be read, and the run is rejected for it once"
+# The run's crashes are counted from right after the probe to after the stage's files
+# are fetched: one between two windows, or a handler's line logged after the stage's
+# count, rejects the run.
+fullrun core-crash-gap FAKE_CORE=crash_gap; rejected core-crash-gap core_dump_during_run
+result "$([[ $TERM_OUT == *"[run] core dumps during the run outside its windows and the stage: 1"* ]] \
+  && grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): 1' "$PRIVATE/out/host.txt" \
+  && [[ $(at_line core-crash-gap 'corequiet\.py cursor$') -gt $(at_line core-crash-gap 'corequiet\.py quiet$') \
+    && $(at_line core-crash-gap 'corequiet\.py cursor$') -lt $(at_line core-crash-gap 'net\.sh open') \
+    && $(grep -c 'corequiet\.py since s=fake;i=1$' "$WORK/fake/core-crash-gap/calls.log") -ge 2 ]] && echo 1 || echo 0)" \
+  "core-crash-gap: a crash between the install's close and the stage is counted from the cursor taken right after the probe"
+fullrun core-crash-late FAKE_CORE=crash_late; rejected core-crash-late core_dump_during_run
+result "$(grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): 1' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-crash-late: a crash logged after the stage's count is counted for the run"
+fullrun core-unreadable-run FAKE_CORE=since_fail_run; rejected core-unreadable-run core_journal_unreadable
+result "$(grep -qx 'core dumps during the stage (journal): 0' "$PRIVATE/out/host.txt" \
+  && grep -qx 'core dumps during the run outside its windows and the stage (journal): unreadable' "$PRIVATE/out/host.txt" && echo 1 || echo 0)" \
+  "core-unreadable-run: a journal that cannot be read for the run's count rejects the run"
+# A journal that cannot be read at the run's start, at a window's open or close, or
+# before the stage stops the run there.
+fullrun core-unreadable-start FAKE_CORE=cursor_fail_run
+refused core-unreadable-start "reading the VM's journal at the run's start failed"
+result "$([[ $(at_line core-unreadable-start 'net\.sh open') == 0 ]] && echo 1 || echo 0)" "core-unreadable-start: no route opens"
+fullrun core-unreadable-open FAKE_CORE=cursor_fail_window
+refused core-unreadable-open "reading the VM's journal failed; the route stays closed"
+result "$([[ $(at_line core-unreadable-open 'net\.sh open') == 0 && $(at_line core-unreadable-open 'unit=mf-') == 0 ]] && echo 1 || echo 0)" \
+  "core-unreadable-open: the window does not open and nothing is installed or run"
+fullrun core-unreadable-close FAKE_CORE=since_fail_window
+refused core-unreadable-close "reading the VM's journal after the install window failed"
+result "$([[ $(at_line core-unreadable-close 'unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" "core-unreadable-close: no stage runs"
+fullrun core-unreadable-stage FAKE_CORE=cursor_fail_stage
+refused core-unreadable-stage "reading the VM's journal before the stage failed"
+result "$([[ $(at_line core-unreadable-stage 'unit=mf-stage-') == 0 ]] && echo 1 || echo 0)" "core-unreadable-stage: no stage runs"
 
 # ------------------------------------------------------------------ the sample's names file
 # A run of the sample whose names lists differ from sample/profile/leak-names.txt is

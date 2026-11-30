@@ -50,6 +50,8 @@ class Machine(unittest.TestCase):
         self.pattern_at_systemctl = []
         self.journal = [{"MESSAGE": "boot", "SYSLOG_IDENTIFIER": "kernel"}]
         self.journal_fails = False
+        self.vacuumed = 0   # the oldest entries the journal no longer holds
+        self.coredump = (1, "")   # dpkg-query's answer for systemd-coredump: not known
         self.crashes = []
         self.on_crash = lambda cwd: self.log_core("sleep")
         for p in (mock.patch.object(Q, "ROOT", self.root),
@@ -96,22 +98,36 @@ class Machine(unittest.TestCase):
         if cmd[:4] == ["systemctl", "show", "--property=UnitFileState", "--value"]:
             return 0, ("masked\n" if cmd[4] in self.masked else "state_b\n")
         if cmd[0] == "journalctl":
-            if self.journal_fails:
-                return 1, ""
-            entries = [dict(e, __CURSOR=f"c{i}") for i, e in enumerate(self.journal)]
-            after = [a for a in cmd if a.startswith("--after-cursor=")]
-            if after:
-                n = int(after[0].split("=c", 1)[1])
-                if n >= len(entries):
-                    return 1, ""
-                entries = entries[n + 1:]
-            for a in cmd:
-                if a.startswith("SYSLOG_IDENTIFIER="):
-                    entries = [e for e in entries if e["SYSLOG_IDENTIFIER"] == a.split("=", 1)[1]]
-            if "-n" in cmd:
-                entries = entries[-int(cmd[cmd.index("-n") + 1]):]
-            return 0, "".join(json.dumps(e) + "\n" for e in entries)
+            return self.journalctl(cmd[1:])
+        if cmd[0] == "dpkg-query":
+            self.assertEqual(cmd, ["dpkg-query", "-W", "--showformat=${db:Status-Status}", "systemd-coredump"])
+            return self.coredump
         raise AssertionError(f"command not stood in: {cmd}")
+
+    def journalctl(self, args):
+        """journalctl as it reads the journal: --cursor=C starts at the first entry the
+        journal still holds at or after C's place (C's own entry while it is kept), -n N
+        is the last N entries; -o json prints __CURSOR with each entry, and
+        --output-fields= the fields named besides it. Any other option is not stood in."""
+        if self.journal_fails:
+            return 1, ""
+        entries = [dict(e, __CURSOR=f"c{i}") for i, e in enumerate(self.journal)][self.vacuumed:]
+        opts = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in args if a.startswith("--") and "=" in a}
+        flags = [a for a in args if not (a.startswith("--") and "=" in a)]
+        self.assertTrue(set(opts) <= {"--cursor", "--output-fields"}, args)
+        if "--cursor" in opts:
+            n = int(opts["--cursor"][1:])
+            entries = [e for e in entries if int(e["__CURSOR"][1:]) >= n]
+        if "-n" in flags:
+            self.assertNotIn("--cursor", opts)
+            entries = entries[-int(flags[flags.index("-n") + 1]):]
+            flags.remove(flags[flags.index("-n") + 1])
+            flags.remove("-n")
+        self.assertEqual(flags, ["--no-pager", "-q", "-o", "json"], args)
+        if "--output-fields" in opts:
+            keep = {"__CURSOR", *opts["--output-fields"].split(",")}
+            entries = [{k: v for k, v in e.items() if k in keep} for e in entries]
+        return 0, "".join(json.dumps(e) + "\n" for e in entries)
 
     def quiet(self):
         with redirect_stdout(io.StringIO()) as out:
@@ -222,8 +238,11 @@ class Crash(unittest.TestCase):
         # A stand-in for sleep that records its core limit; the probe kills it as it would sleep.
         work = tempfile.mkdtemp(prefix="mf-cq-crash.")
         self.addCleanup(shutil.rmtree, work)
-        script = ("import resource, time\n"
-                  "open('limit', 'w').write(repr(resource.getrlimit(resource.RLIMIT_CORE)))\n"
+        # The limit is written whole before the file appears under its name (a rename), so
+        # that the kill, which waits for the name, cannot cut the write short.
+        script = ("import os, resource, time\n"
+                  "open('limit.part', 'w').write(repr(resource.getrlimit(resource.RLIMIT_CORE)))\n"
+                  "os.rename('limit.part', 'limit')\n"
                   "time.sleep(300)\n")
         cmd = [sys.executable, "-I", "-c", script]
         real_kill = os.kill
@@ -263,13 +282,16 @@ class Handle(unittest.TestCase):
         self.addCleanup(s.close)
         return s
 
-    def handle(self, *args):
+    CODE = ("import sys; sys.path.insert(0, sys.argv[1]); import corequiet as Q; Q.ROOT = sys.argv[2]; "
+            "sys.exit(Q.main(['corequiet.py', 'handle', *sys.argv[3:]]))")
+
+    def handle(self, *args, no_output=False):
         """The handler run as the kernel runs it, its standard input the core's pipe, which
-        is never closed: a handler that read it would wait for ever."""
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); import corequiet as Q; Q.ROOT = sys.argv[2]; "
-                "sys.exit(Q.main(['corequiet.py', 'handle', *sys.argv[3:]]))")
-        p = subprocess.Popen([sys.executable, "-I", "-c", code, GUEST, self.root, *args], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        is never closed: a handler that read it would wait for ever. With no_output, as the
+        kernel starts it: no standard output or error open at all."""
+        out = None if no_output else subprocess.PIPE
+        p = subprocess.Popen([sys.executable, "-I", "-c", self.CODE, GUEST, self.root, *args], stdin=subprocess.PIPE,
+                             stdout=out, stderr=out, preexec_fn=(lambda: (os.close(1), os.close(2))) if no_output else None)
         self.addCleanup(p.stdin.close)
         try:
             p.stdin.write(b"CORE-BYTES" * 100)
@@ -277,7 +299,31 @@ class Handle(unittest.TestCase):
         except BrokenPipeError:
             pass
         rc = p.wait(timeout=20)
+        if no_output:
+            return rc, None, None
         return rc, p.stdout.read(), p.stderr.read()
+
+    def test_the_handler_reads_no_byte_of_the_core(self):
+        # The core as a file on standard input, its open file shared with a second
+        # descriptor the handler never touches: that descriptor's offset is where the
+        # handler's reads left it. (The pipe above proves it does not read to the end.)
+        s = self.listen()
+        core = os.path.join(self.root, "core")
+        with open(core, "wb") as f:
+            f.write(b"CORE-BYTES" * 100)
+        code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import corequiet as Q; Q.ROOT = sys.argv[2]; "
+                "fd = os.open(sys.argv[3], os.O_RDONLY); os.dup2(fd, 0); "
+                "rc = Q.main(['corequiet.py', 'handle', 'node']); print(rc, os.lseek(fd, 0, os.SEEK_CUR))")
+        r = subprocess.run([sys.executable, "-I", "-c", code, GUEST, self.root, core], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.stdout.split(), ["0", "0"], r.stderr[-500:])
+        self.assertIn(b"MESSAGE=core dump of program node\n", s.recv(65536))
+
+    def test_the_handler_logs_with_no_standard_output_or_error_open(self):
+        s = self.listen()
+        rc, _, _ = self.handle("node", no_output=True)
+        self.assertEqual(rc, 0)
+        self.assertIn(b"MESSAGE=core dump of program node\n", s.recv(65536))
 
     def test_a_crash_is_one_journal_line_naming_the_program_and_none_of_the_core(self):
         s = self.listen()
@@ -334,6 +380,20 @@ class Since(Machine):
     def test_none_since_the_cursor_is_cores_0(self):
         self.assertEqual(self.since("c0"), (0, ["cores 0"]))
 
+    def test_the_cursors_own_entry_is_not_counted_even_when_it_is_a_crash(self):
+        self.log_core("node")
+        self.log_core("chrome")
+        self.assertEqual(self.since("c1"), (0, ["cores 1", "program chrome"]))
+
+    def test_a_cursor_the_journal_no_longer_holds_fails_and_prints_nothing(self):
+        # Vacuumed since it was taken: the crashes logged between it and the oldest entry
+        # kept are gone, so no count is a count of the window.
+        self.log_core("node")
+        self.log_core("chrome")
+        self.vacuumed = 1
+        self.assertEqual(self.since("c0"), (1, []))
+        self.assertEqual(self.since("c1"), (0, ["cores 1", "program chrome"]))
+
     def test_a_journal_that_cannot_be_read_fails_and_prints_nothing(self):
         self.journal_fails = True
         self.assertEqual(self.since("c0"), (1, []))
@@ -345,6 +405,55 @@ class Since(Machine):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(Q.main(["corequiet.py", "since", "c0 --merge"]), 2)
         self.assertEqual([c for c in self.calls if c[0] == "journalctl"], [])
+
+
+class Check(Machine):
+    """corequiet.py check, at the stage's start and end: the pattern still the handler's,
+    and systemd-coredump, whose install sets the kernel's pattern to its own, not
+    installed. It changes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(Q.PATTERN_FILE, Q.PATTERN + "\n")
+
+    def check(self):
+        with redirect_stdout(io.StringIO()) as out:
+            rc = Q.main(["corequiet.py", "check"])
+        return rc, out.getvalue().splitlines()
+
+    def test_the_handlers_pattern_and_no_systemd_coredump_pass(self):
+        for answer in ((1, ""), (0, "not-installed"), (0, "config-files")):
+            with self.subTest(answer=answer):
+                self.coredump = answer
+                self.assertEqual(self.check(), (0, ["cores: handler set 1, systemd-coredump absent"]))
+
+    def test_a_pattern_changed_since_quiet_fails(self):
+        self.write(Q.PATTERN_FILE, "|/usr/lib/systemd/systemd-coredump %P %u %g %s %t 9223372036854775808 %h\n")
+        self.assertEqual(self.check(), (1, ["cores: handler set 0, systemd-coredump absent", "pattern_not_handler"]))
+
+    def test_systemd_coredump_installed_or_part_installed_fails(self):
+        for word in ("installed", "unpacked", "half-configured", "triggers-pending"):
+            with self.subTest(word=word):
+                self.coredump = (0, word)
+                self.assertEqual(self.check(), (1, ["cores: handler set 1, systemd-coredump installed",
+                                                    "coredump_installed"]))
+
+    def test_a_package_state_that_cannot_be_read_fails(self):
+        for answer in ((2, ""), (127, ""), (1, "installed"), (0, ""), (0, "installed\nx")):
+            with self.subTest(answer=answer):
+                self.coredump = answer
+                self.assertEqual(self.check(), (1, ["cores: handler set 1, systemd-coredump unknown",
+                                                    "coredump_state_unreadable"]))
+
+    def test_both_fail_together_and_nothing_is_changed(self):
+        self.write(Q.PATTERN_FILE, "core\n")
+        self.coredump = (0, "installed")
+        self.assertEqual(self.check(), (1, ["cores: handler set 0, systemd-coredump installed",
+                                            "pattern_not_handler", "coredump_installed"]))
+        self.assertEqual(self.read(Q.PATTERN_FILE), "core\n")
+        self.assertFalse(os.path.exists(self.path(Q.SYSCTL_FILE)))
+        self.assertEqual([c[0] for c in self.calls], ["dpkg-query"])
+        self.assertEqual(self.crashes, [])
 
 
 # ------------------------------------------------------------------ the class guard
@@ -417,9 +526,16 @@ def quiet_problems(text):
 
 
 def scrub_problems(text):
+    """The scrub's last step removes the core dumps: after it, only the raise of an
+    earlier step's error and the return, so that a stuck dump stops nothing else."""
     fn = next((n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "scrub"), None)
-    calls = {ast.unparse(n.func) for n in ast.walk(fn) if isinstance(n, ast.Call)} if fn else set()
-    return [] if "remove_core_dumps" in calls else ["mf.py: the scrub does not remove the core dumps"]
+    body = fn.body if fn else []
+    at = [i for i, s in enumerate(body) if any(isinstance(n, ast.Name) and n.id == "remove_core_dumps" for n in ast.walk(s))]
+    if not at:
+        return ["mf.py: the scrub does not remove the core dumps"]
+    if [ast.unparse(s) for s in body[at[-1] + 1:]] != ["if errors:\n    raise errors[0]", "return 0"]:
+        return ["mf.py: the scrub removes the core dumps before its last step"]
+    return []
 
 
 def problems(run_sh, corequiet_py, mf_py):
@@ -499,10 +615,23 @@ class CoreGuard(unittest.TestCase):
                 bad = self.cq.replace(line, "        pass\n" if "reasons" in line else "")
                 self.assertEqual(quiet_problems(bad), [want])
 
+    STEP = "    step(remove_core_dumps)\n"
+
     def test_a_scrub_that_does_not_remove_the_core_dumps_fails(self):
-        self.assertEqual(self.mf.count("    remove_core_dumps()\n"), 1)
-        bad = self.mf.replace("    remove_core_dumps()\n", "")
+        self.assertEqual(self.mf.count(self.STEP), 1)
+        bad = self.mf.replace(self.STEP, "")
         self.assertEqual(scrub_problems(bad), ["mf.py: the scrub does not remove the core dumps"])
+
+    def test_a_scrub_that_removes_the_core_dumps_before_another_step_fails(self):
+        # As before the fix: the dumps first, so that a stuck one kept the subject data.
+        first = "    files, segments = step(remove_temp_files), step(remove_pg_segments)\n"
+        self.assertEqual(self.mf.count(first), 1)
+        for moved in (self.STEP, "    remove_core_dumps()\n"):
+            with self.subTest(moved=moved):
+                bad = self.mf.replace(self.STEP, "").replace(first, moved + first)
+                self.assertEqual(scrub_problems(bad), ["mf.py: the scrub removes the core dumps before its last step"])
+        bad = self.mf.replace(self.STEP, "    step(remove_core_dumps)\n    step(remove_runs, keep_run)\n")
+        self.assertEqual(scrub_problems(bad), ["mf.py: the scrub removes the core dumps before its last step"])
 
 
 if __name__ == "__main__":

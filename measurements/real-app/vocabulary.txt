@@ -898,6 +898,7 @@ while
 whole
 whose
 window
+windows
 with
 withheld
 without

@@ -304,6 +304,12 @@ def route_state():
     return run(["bash", f"{HERE}/net.sh", "state"], capture=True).stdout.strip()
 
 
+def window_state():
+    """"open" only in a window (net.sh window); a guard changed since its close, which
+    route_state reads open, is "closed"."""
+    return run(["bash", f"{HERE}/net.sh", "window"], capture=True).stdout.strip()
+
+
 # ---------------------------------------------------------------- install (route open)
 
 def source_key(prof: Profile):
@@ -387,7 +393,7 @@ def cmd_install(prof: Profile, run_name: str, commit="", fresh=False, check_only
     if not fresh and install_current(prof, key):
         say("install: current")
         return 0
-    if route_state() != "open":
+    if window_state() != "open":
         say("install: refused, the route is closed")
         return 1
     root = prof.app_root
@@ -1713,8 +1719,10 @@ def core_program(store, name):
 
 def remove_core_dumps():
     """Empties every store of core dumps without opening an entry, and says of each only
-    its program (core_program) and when it was written. Returns how many it removed."""
-    n = 0
+    its program (core_program) and when it was written. An entry gone before its removal
+    is skipped; one that cannot be removed does not keep the others, and fails the scrub
+    once every other is gone. Returns how many it removed."""
+    n, stuck = 0, False
     for store in corequiet.STORES:
         d = appdata.at(store)
         try:
@@ -1726,11 +1734,17 @@ def remove_core_dumps():
             try:
                 st = os.lstat(p)
                 shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+            except FileNotFoundError:
+                continue
             except OSError:
-                raise RuntimeError("scrub: a core dump could not be removed") from None
+                stuck = True
+                continue
             when = datetime.datetime.fromtimestamp(st.st_mtime, datetime.timezone.utc)
             say(f"core dump removed: program {core_program(store, name)}, modified {when:%Y-%m-%dT%H:%M:%SZ}")
             n += 1
+    if stuck:
+        # No traceback names the OSError, whose text holds the entry's path.
+        raise RuntimeError("scrub: a core dump could not be removed") from None
     if any(appdata.entries(appdata.at(s)) for s in corequiet.STORES):
         raise RuntimeError("scrub: a core dump is still there")
     say(f"scrub core dumps: removed {n}")
@@ -1740,41 +1754,65 @@ def remove_core_dumps():
 def scrub(keep_run=None):
     """Removes every copy of subject data: dumps, database directories, builds, notes
     and outputs, the run homes and temporary folders, a killed database's shared memory
-    segments, the stored core dumps (unread), a run's files beside the secrets, and every
-    run's folder but keep_run's. Keeps installed dependencies
-    that are exactly as their manifest recorded them, and removes every other install.
-    Nothing may be running."""
+    segments, a run's files beside the secrets, every run's folder but keep_run's, and
+    last the stored core dumps (unread). Keeps installed dependencies that are exactly as
+    their manifest recorded them, and removes every other install. Nothing may be
+    running. A step that fails does not stop the later ones: the scrub fails with the
+    first step's error once all have run, so that a stuck entry anywhere leaves nothing
+    else behind."""
     if run(["pgrep", "-x", "postgres"], check=False, capture=True).returncode == 0:
         raise RuntimeError("postgres is running")
     run(["pkill", "-KILL", "-u", "mfapp"], check=False)
-    remove_core_dumps()
-    files, segments = remove_temp_files(), remove_pg_segments()
-    say(f"scrub outside data: files removed {files}, database memory segments removed {segments}")
-    for root in ("/data/pg", "/data/private", "/data/out", "/data/dumps", "/data/profile", "/data/run"):
-        if not os.path.isdir(root):
-            continue
-        for entry in os.listdir(root):
-            p = os.path.join(root, entry)
-            if root == "/data/pg" and os.path.isdir(p):
-                for sub in os.listdir(p):
-                    q = os.path.join(p, sub)
-                    if run(["btrfs", "subvolume", "show", q], check=False, capture=True).returncode == 0:
-                        btrfs_delete(q)
-            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+    errors = []
+
+    def step(fn, *args):
+        try:
+            return fn(*args)
+        except Exception as e:
+            errors.append(e)
+            return None
+
+    files, segments = step(remove_temp_files), step(remove_pg_segments)
+    if files is not None and segments is not None:
+        say(f"scrub outside data: files removed {files}, database memory segments removed {segments}")
+    for root in ("pg", "private", "out", "dumps", "profile", "run"):
+        step(remove_data_root, root)
     # The run's own trees go first: an install's manifest is taken without them.
     app_dir = appdata.at("data", "app")
     for name in os.listdir(app_dir) if os.path.isdir(app_dir) else []:
         for sub in ("live", "golden", "buildrep"):
-            btrfs_delete(os.path.join(app_dir, name, sub))
-    # A run's files beside the generated secrets: the visitor's login (stage A's browser
-    # phase) and stage D's config, which holds the login and the pages' paths. The
-    # generated secrets stay; they are random and hold no subject data.
+            step(btrfs_delete, os.path.join(app_dir, name, sub))
+    step(remove_secrets_run_files)
+    step(scrub_installs)
+    step(remove_runs, keep_run)
+    step(remove_core_dumps)
+    if errors:
+        raise errors[0]
+    return 0
+
+
+def remove_data_root(root):
+    """Removes every entry in /data/ROOT; in /data/pg, each entry's btrfs subvolumes first."""
+    d = appdata.at("data", root)
+    if not os.path.isdir(d):
+        return
+    for entry in os.listdir(d):
+        p = os.path.join(d, entry)
+        if root == "pg" and os.path.isdir(p):
+            for sub in os.listdir(p):
+                q = os.path.join(p, sub)
+                if run(["btrfs", "subvolume", "show", q], check=False, capture=True).returncode == 0:
+                    btrfs_delete(q)
+        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+
+
+def remove_secrets_run_files():
+    """A run's files beside the generated secrets: the visitor's login (stage A's browser
+    phase) and stage D's config, which holds the login and the pages' paths. The
+    generated secrets stay; they are random and hold no subject data."""
     for name in SECRETS_RUN_FILES:
         if os.path.lexists(f"{SECRETS_DIR}/{name}"):
             os.unlink(f"{SECRETS_DIR}/{name}")
-    scrub_installs()
-    remove_runs(keep_run)
-    return 0
 
 
 def main(argv):

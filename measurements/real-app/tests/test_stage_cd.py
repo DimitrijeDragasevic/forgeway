@@ -2872,16 +2872,20 @@ NET_STATE_STUBS = {
                'for u; do :; done; echo "$u" >> "$FAKE_ROOT/passwd"\n',
     "adduser": 'echo "adduser $*" >> "$FAKE_ROOT/users.log"; [ "${FAKE_USERADD_RC:-0}" = 0 ] || exit "$FAKE_USERADD_RC"\n'
                'for u; do :; done; echo "$u" >> "$FAKE_ROOT/passwd"\n',
+    # The window's table (net.sh open's) is the file FAKE_ROOT/mfopen.
     "nft": 'case "$*" in\n'
            '  "list table inet mfguard") [ -e "$FAKE_ROOT/table" ] || exit 1; echo "table inet mfguard {" ;;\n'
-           '  "list table inet mfopen"|"list counter"*) exit 1 ;;\n'
+           '  "list table inet mfopen") [ -e "$FAKE_ROOT/mfopen" ] || exit 1; echo "table inet mfopen {" ;;\n'
+           '  "list counter"*) exit 1 ;;\n'
            '  "-f "*) for u in $(grep -oE \'skuid "[^"]+"\' "$2" | cut -d\'"\' -f2 | sort -u); do\n'
            '      grep -qx -- "$u" "$FAKE_ROOT/passwd" 2>/dev/null || { echo "Error: User does not exist" >&2; exit 1; }\n'
            '    done; touch "$FAKE_ROOT/table" ;;\n'
            '  "delete table inet mfguard") rm -f "$FAKE_ROOT/table" ;;\n'
+           '  "delete table inet mfopen") rm -f "$FAKE_ROOT/mfopen" ;;\n'
            'esac\n',
     "pkill": "exit 1\n",
-    "conntrack": "exit 0\n",
+    # Flushing the tracked connections fails with FAKE_CONNTRACK_RC.
+    "conntrack": 'exit "${FAKE_CONNTRACK_RC:-0}"\n',
 }
 
 # The users as their owners make them: mfapp as setup.sh does (its useradd line, read
@@ -2999,6 +3003,42 @@ class NetState(NetCopy):
         rc, _, err = self.run_net("close")
         self.assertEqual(rc, 1)
         self.assertIn("writing the guard's hash failed", err)
+
+    # A close that loads the guard but cannot flush the connections the window opened
+    # fails, and leaves the state open, so that the next close (the cleanup's, the next
+    # run's) is made again before anything mounts or scrubs. An earlier close's hash is
+    # the same rule set's, so it must not survive the failed close: after a window (the
+    # guard removed) and with the guard as close left it.
+    def test_a_close_whose_flush_fails_leaves_the_state_open(self):
+        self.add_user("mfapp")
+        self.add_user("postgres")
+        table = os.path.join(self.root, "table")
+        for name, prepare in (("after a window", lambda: (self.load_guard(), os.unlink(table))),
+                              ("as close left it", self.load_guard)):
+            with self.subTest(guard=name):
+                prepare()
+                rc, _, _ = self.run_net("close", FAKE_CONNTRACK_RC="1")
+                self.assertEqual(rc, 1)
+                self.assertEqual(self.state(), "open")
+                self.assertEqual(self.run_net("close")[0], 0)
+                self.assertEqual(self.state(), "closed")
+
+    # mf.py install runs only in a window: the guard removed and the window's table
+    # loaded. A guard changed since its close (lima.yaml's boot rule), which state reads
+    # open, is no window, and neither is a guard with no window's table beside it.
+    def test_window_reads_open_only_with_the_guard_removed_and_the_windows_table_loaded(self):
+        def window():
+            rc, out, err = self.run_net("window")
+            self.assertEqual(rc, 0, err)
+            return out
+        self.assertEqual(window(), "closed")   # neither table
+        self.load_guard("0" * 64)
+        self.assertEqual(self.state(), "open")
+        self.assertEqual(window(), "closed")   # a changed guard
+        self.put("mfopen")
+        self.assertEqual(window(), "closed")   # the window's table beside a guard
+        os.unlink(os.path.join(self.root, "table"))
+        self.assertEqual(window(), "open")
 
 
 def write_script_sh(root, name, body):

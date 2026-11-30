@@ -2288,6 +2288,14 @@ class RootfsBuild(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn(path, excluded)
 
+    def test_every_store_of_core_dumps_is_left_out_of_the_copy(self):
+        # A core dump holds a crashed process's memory; the scrub's stores are the list.
+        m = re.search(r"^rsync .*?/ /data/fc/root/$", self.script(), re.S | re.M)
+        excluded = set(re.findall(r"--exclude=(\S+)", m.group(0)))
+        for store in B.mf.corequiet.STORES:
+            with self.subTest(store=store):
+                self.assertIn("/" + store, excluded)
+
 
 def neon_config_step():
     """The python setup-neon.sh runs on the copied config.json (its heredoc)."""

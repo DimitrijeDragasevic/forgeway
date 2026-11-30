@@ -360,11 +360,14 @@ fetch_outputs() {
   return "$r"
 }
 
-# Closes the route; with a label, keeps what the window contacted in the private folder
-# and its count in the output, and stops the run when the journal logged a crash since the
-# window opened (open_route's cursor), naming its program, or cannot be read.
+# close_route [LABEL [tolerate]]: closes the route; with a label, keeps what the window
+# contacted in the private folder and its count in the output, and stops the run when
+# the journal logged a crash since the window opened (open_route's cursor), naming its
+# program through the vocabulary's filter, or cannot be read. With tolerate (the Neon
+# setup's window, whose failure stage B tolerates too), a crash is stated and counted in
+# CORES_WINDOWS instead.
 close_route() {
-  local label=${1:-} line
+  local label=${1:-} line n
   if [[ -n $label ]]; then
     line=$(vm sudo bash /opt/mf/net.sh close "$VR/window-$label") || die "closing the route failed"
     echo "$label: ${line:-window destinations unknown}" >> "$OUT/route-windows.txt"
@@ -375,8 +378,14 @@ close_route() {
   if [[ -n $label ]]; then
     core_since "$CORE_CURSOR" "$PRIV/cores-window-$label.txt" \
       || die "reading the VM's journal after the $label window failed"
-    line=$(core_programs "$PRIV/cores-window-$label.txt")
-    [[ -z $line ]] || die "a core dump during the $label window: program $line"
+    n=$(awk '$1 == "cores" { print $2 }' "$PRIV/cores-window-$label.txt")
+    [[ $n =~ ^[0-9]+$ ]] || die "reading the VM's journal after the $label window failed"
+    if ((n > 0)); then
+      line="a core dump during the $label window: program $(core_programs "$PRIV/cores-window-$label.txt" | show)"
+      [[ ${2:-} == tolerate ]] || die "$line"
+      say "$line; this window tolerates it, as stage B does a failed Neon setup"
+      CORES_WINDOWS=$((CORES_WINDOWS + n))
+    fi
   fi
 }
 
@@ -429,6 +438,15 @@ core_since() {
 }
 core_programs() {
   awk '$1 == "program" { print $2 }' "$1" | sort -u | paste -sd ' ' -
+}
+# core_check WHEN: corequiet.py check, its output in core-check-WHEN.txt in the private
+# folder: the handler's pattern still set and no systemd-coredump installed. Fails
+# printing its reasons.
+core_check() {
+  local f=$PRIV/core-check-$1.txt
+  vm sudo python3 -I /opt/mf/corequiet.py check > "$f" 2>>"$PRIV/vm-stderr.log" && return 0
+  awk 'NR > 1 && /^(pattern_not_handler|coredump_installed|coredump_state_unreadable)$/' "$f" | paste -sd ' ' -
+  return 1
 }
 # The guard loaded: net.sh state reads it, and a route it reads open (a run cut off in a
 # window, a VM just made, which no guard has closed yet, or any VM booted since its last
@@ -574,6 +592,12 @@ sampler < /dev/null > "$PRIV/machine-samples.txt" 2>>"$PRIV/sampler.log" &
 SAMPLER=$!
 set +m
 
+# An earlier stage still running is another run's: refused before anything in the VM is
+# touched, the cleanup's scrub included, since the first close already kills the
+# application's processes.
+if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
+  die "an earlier stage is still running in the VM"
+fi
 TOUCHED=1
 say "copying the harness"
 vm sudo mkdir -p /opt/mf
@@ -607,6 +631,10 @@ if ! vm sudo python3 -I /opt/mf/corequiet.py quiet > "$PRIV/core-quiet.txt" 2>>"
   r=$(awk 'NR > 1 && /^(apport_not_masked|pattern_not_handler|journal_unreadable|probe_not_logged_once|probe_stored)$/' "$PRIV/core-quiet.txt" | paste -sd ' ' -)
   die "the VM's core dumps are not off: ${r:-for a reason not stated}"
 fi
+# The run's crashes are counted from here, right after the probe's, to the end of the
+# stage's fetch; CORES_WINDOWS holds those a window tolerated (close_route).
+RUN_CURSOR=$(core_cursor) || die "reading the VM's journal at the run's start failed"
+CORES_WINDOWS=0
 if ! vm sudo test -e /var/lib/mf/setup-v2; then
   say "setup, with the route open"
   window_scrub setup   # on a VM just made, this loads the guard first
@@ -627,7 +655,7 @@ if [[ $STAGE == b ]] && ! vm sudo test -e "/var/lib/mf/setup-b-neon-$NEON_KEY"; 
   open_route
   vm sudo bash -c "bash /opt/mf/setup-neon.sh $NEON_KEY > /var/log/mf-setup-neon.log 2>&1" \
     || say "the Neon setup failed; stage B reports Neon as unavailable"
-  close_route setup-neon
+  close_route setup-neon tolerate
 fi
 if [[ $STAGE == c || $STAGE == d ]]; then
   # Stages C and D use slice 3's boundary, clock and random control and its comparison
@@ -738,9 +766,6 @@ if [[ $FAULT == route_open ]]; then
 fi
 
 # ------------------------------------------------------------------ the stage, detached from this ssh session
-if [[ -n $(vm systemctl list-units --no-legend --plain --state=active,activating 'mf-stage-*') ]]; then
-  die "an earlier stage is still running in the VM"
-fi
 # The guest's state at the stage's start, compared with its end's (guard_reasons). An
 # upgrade running now refuses the run.
 GUARD_START=$PRIV/guard-start.txt GUARD_END=$PRIV/guard-end.txt
@@ -750,7 +775,10 @@ case $(awk '$1 == "apt" { print $2 }' "$GUARD_START") in
   '') die "reading the guest's state before the stage failed" ;;
   *) die "an upgrade is running in the VM at the stage's start (apt_running_at_start)" ;;
 esac
-# The journal's crashes during the stage are counted from here (README, "Core dumps").
+# The handler is checked again (a pattern changed or systemd-coredump installed since
+# quiet stops the run), and the journal's crashes during the stage are counted from here
+# (README, "Core dumps").
+r=$(core_check start) || die "the VM's core dumps are not off at the stage's start: ${r:-for a reason not stated}"
 STAGE_CURSOR=$(core_cursor) || die "reading the VM's journal before the stage failed"
 # The shared helper's snapshot (../lib/guest-quiet.sh), kept in the guest: the units masked,
 # no package job running, dpkg's status, apt's, dpkg's and unattended-upgrades' logs, apt's
@@ -796,9 +824,27 @@ fi
 if [[ $CORES_STAGE == unreadable ]]; then
   say "core dumps during the stage: the journal could not be read"
 elif ((CORES_STAGE > 0)); then
-  say "core dumps during the stage: $CORES_STAGE, program $(core_programs "$PRIV/cores-stage.txt")"
+  say "core dumps during the stage: $CORES_STAGE, program $(core_programs "$PRIV/cores-stage.txt" | show)"
+fi
+CORE_HANDLER_END=kept
+if ! r=$(core_check end); then
+  CORE_HANDLER_END=not_kept
+  say "the VM's core dumps are not off at the stage's end: ${r:-for a reason not stated}"
 fi
 fetch_outputs 2>>"$PRIV/vm-stderr.log" || die "fetching the run's files from the VM failed"
+# The run's crashes from RUN_CURSOR to here, less the stage's and those a window
+# tolerated: a crash between two windows, or one whose line was logged after its
+# window's or the stage's count.
+CORES_OUTSIDE=unreadable
+if [[ $CORES_STAGE != unreadable ]] && core_since "$RUN_CURSOR" "$PRIV/cores-run.txt"; then
+  n=$(awk '$1 == "cores" { print $2 }' "$PRIV/cores-run.txt")
+  if [[ $n =~ ^[0-9]+$ ]] && ((n >= CORES_STAGE + CORES_WINDOWS)); then CORES_OUTSIDE=$((n - CORES_STAGE - CORES_WINDOWS)); fi
+fi
+if [[ $CORES_OUTSIDE == unreadable ]]; then
+  say "core dumps during the run outside its windows and the stage: the journal could not be read"
+elif ((CORES_OUTSIDE > 0)); then
+  say "core dumps during the run outside its windows and the stage: $CORES_OUTSIDE"
+fi
 T_END=$(date '+%Y-%m-%d %H:%M:%S')
 end_sampler "$SAMPLER"
 SAMPLER=''
@@ -845,10 +891,12 @@ LOAD_END=$(host_load)
   # In the vocabulary; the helper's record line and reasons are in guest-quiet.txt.
   echo "guest packages from the stage's start to its end (shared helper): $(if [[ -z $GQ ]]; then echo unchanged; else echo changed; fi)"
   # Counts only: the programs are in the private folder (core-quiet.txt, core-dumps.txt,
-  # cores-stage.txt).
+  # cores-stage.txt, cores-run.txt).
   echo "core dump probe at the run's start: $(sed -n '1s/.*, probe logged \([0-9]*\), probe stored \([0-9]*\)$/logged \1, stored \2/p' "$PRIV/core-quiet.txt")"
   echo "core dumps removed by the scrubs before the stage: $(awk '/ scrub core dumps: removed / { n += $NF } END { print n + 0 }' "$PRIV/core-dumps.txt" 2>/dev/null || echo 0)"
   echo "core dumps during the stage (journal): $CORES_STAGE"
+  echo "core dumps during the run outside its windows and the stage (journal): $CORES_OUTSIDE"
+  echo "core dump handler from the stage's start to its end: $(if [[ $CORE_HANDLER_END == kept ]]; then echo kept; else echo not kept; fi)"
   # ../lib/guest-quiet.sh and .py, in the vocabulary's words
   echo "shared helper for the guest packages (not in the slice's sha256): $(gq_hashes)"
   echo "power: $POWER_START at start, $POWER_END at end"
@@ -892,7 +940,7 @@ fi
 # ------------------------------------------------------------------ accept or reject
 reasons=$(MODE=$MODE STAGE_RC=$STAGE_RC LEAK_RC=$LEAK_RC VOCAB_RC=$VOCAB_RC SLEPT=$SLEPT POWER_END=$POWER_END \
   SAMPLES=$SAMPLES VM=$VM DIRTY_START=$DIRTY_START DIRTY_END=$DIRTY_END FAULT=$FAULT NAMES_CHANGED=$NAMES_CHANGED \
-  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END GQ=$GQ CORES_STAGE=$CORES_STAGE reject_reasons)
+  CENSUS=$CENSUS GUARD_START=$GUARD_START GUARD_END=$GUARD_END GQ=$GQ CORES_STAGE=$CORES_STAGE CORES_OUTSIDE=$CORES_OUTSIDE CORE_HANDLER_END=$CORE_HANDLER_END reject_reasons)
 DONE=1
 # After a real profile's run: the gate before every commit of the slice, with this
 # run's names lists; finish prints it as the run's last message.
