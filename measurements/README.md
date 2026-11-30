@@ -24,12 +24,7 @@ Slice README: [compute-fork/README.md](compute-fork/README.md).
 
 **Question.** How long from "restore" until a running service answers its first request, compared with starting it cold, and does the restored copy keep what it had in memory?
 
-**Headline** ([results/summary.md](compute-fork/results/summary.md), caches warm, Go build):
-
-- Time to first answer, cold start against restore: Podman + CRIU 163 ms [159–167] against 183 ms [174–192]; Firecracker 11,615 ms [9,288–13,628] against 192 ms [161–283]. The Python build gives 179 ms and 200 ms for CRIU, 15,802 ms and 241 ms for Firecracker.
-- State kept: every restored copy had its state, CRIU 108 of 108 (Go) and 106 of 106 (Python), Firecracker 1038 of 1038 for each build ("State kept").
-- Memory: each further copy adds 202.4 MiB with CRIU and 4.3 MiB with Firecracker, after reads only ("At equal copy counts, and what each further copy adds").
-- Firecracker reached 50 copies in every series. 10 of 250 Go copies in the plain series took 1,000 ms or more to answer ("Many copies of one snapshot").
+**Headline** ([results/summary.md](compute-fork/results/summary.md), caches warm, Go build): time to first answer, Podman + CRIU cold start 163 ms [159–167] against restore 183 ms [174–192]; Firecracker 11,615 ms [9,288–13,628] against 192 ms [161–283]. Every restored copy kept its state. All figures, with the Python build, the copy counts and the memory per copy: [compute-fork/README.md](compute-fork/README.md#results).
 
 **Limits** (README, "What this does not cover").
 
@@ -45,12 +40,7 @@ Slice README: [record-replay/README.md](record-replay/README.md).
 
 **Question.** What does it cost a service to have everything it takes from outside recorded, and when the recording is replayed, how often is the result exactly the same?
 
-**Headline** ([results/summary.md](record-replay/results/summary.md), 100 replays per cell; "identical" means byte-identical response bodies and database content):
-
-- Recording cost, Python build, 1 client: 2602 rps (2229-2662) with no recording, 1531 rps (1340-1675) with boundary recording. Go build, 16 clients: 17385 rps (15889-18999) against 10168 rps (9536-10749). Python build, 16 clients: 3785 rps (3683-4063) with no recording against 3952 rps (3382-4234) with boundary recording; the ranges overlap, so no cost is resolved.
-- Exact replay was reached only for the Python build with one request in flight at a time: control at 1 client 100/100 identical, control-serial at 16 clients 100/100. The boundary method alone gives 0/100, and 100/100 only with service-generated fields masked (1 client).
-- Go build: 0/100 identical in every replay cell, control and control-serial included.
-- Python control at 16 clients: 0/100.
+**Headline** ([results/summary.md](record-replay/results/summary.md), 100 replays per cell; "identical" means byte-identical response bodies and database content): exact replay was reached only for the Python build with one request in flight at a time (control at 1 client, 100/100 identical); the Go build gave 0/100 in every replay cell. Recording the Python build at 1 client costs 2602 rps (2229-2662) with no recording against 1531 rps (1340-1675). All figures, with the 16-client cells and the controls: [record-replay/README.md](record-replay/README.md#results).
 
 **Limits** (README, "What this does not cover").
 
@@ -68,18 +58,18 @@ Slice README: [browser-determinism/README.md](browser-determinism/README.md).
 **Headline** ([results/table.md](browser-determinism/results/table.md), 100 runs per cell; cells are runs identical to the first run / largest group / distinct outcomes):
 
 - With no controls (mode 1) `timers` and `random` give 1 / 1 / 100 on screenshot and serialised page; `static` gives 100 / 100 / 1 in every mode.
-- `slow` is already deterministic under the ordered replay alone: 8 of 8 recordings give one outcome in every run in modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4 and 5. Only Playwright's HAR replay (modes 2, 3h, 5h) gives 0 of 8, with the largest group of identical runs 68–88 in mode 2 ("Spread over recordings").
-- Virtual time with frame control (mode 4) gives 100 / 100 / 1 on all four signals for `timers` and for `app` in 7 of 7 recordings. `random` needs the injected random sources of mode 5, where it gives 100 / 100 / 1; mode 4 gives 1 / 1 / 100.
-- The repeat run replayed the first run's recordings with the same controls ([results/repeat/comparison.md](browser-determinism/results/repeat/comparison.md)): of 235 cells, 148 match on every signal.
-- 3 `app` cells (one recording, modes 4v, 4, 5) were left out because every try stalled ([results/checks.txt](browser-determinism/results/checks.txt)).
+- `slow` is already deterministic under the ordered replay alone: 8 of 8 recordings give one outcome in every run in modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4 and 5. Only Playwright's HAR replay (modes 2, 3h, 5h) gives 0 of 8, with the largest group of identical runs 75–86 on the screenshot, serialised page and console in mode 2 ("Spread over recordings", [results/table.md](browser-determinism/results/table.md)).
+- Virtual time with frame control (mode 4) gives 100 / 100 / 1 on all four signals for `timers` and for `app` in 6 of 6 recordings. `random` needs the injected random sources of mode 5, where it gives 100 / 100 / 1; mode 4 gives 1 / 1 / 100.
+- The repeat run replayed the first run's recordings with the same controls ([results/repeat/comparison.md](browser-determinism/results/repeat/comparison.md)): of 232 cells, 142 match on every signal.
+- 6 `app` cells (two recordings, modes 4v, 4, 5) were left out because every try stalled ([results/checks.txt](browser-determinism/results/checks.txt)).
 
 **Limits** (README, "What this does not cover").
 
 - One machine (a Lima guest with software rendering), two builds of one Chromium version (the full build and chrome-headless-shell, both 159.0.8154.6), five pages; a page that fetches only after virtual time has passed is not among them. Identical pixels across machines, GPUs or other builds are not tested.
-- The 3 left-out cells were judged after a 5000 ms wait of real time; a longer wait was not tried.
+- The 6 left-out cells were judged after a 5000 ms wait of real time; a longer wait was not tried.
 - One series of 40 live visits per page; a class that did not occur in it is not measured.
 - How the timing-dependent figures move on an idle host is not measured; they differ between the two runs.
-- Run conditions: two full runs of commit 5dfca3e on 2026-11-25; the host was in use and partly on battery (pmset log, not committed) (see [Run conditions](browser-determinism/README.md#run-conditions); each run's `host-power.txt` has its power and machine samples). Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
+- Run conditions: a full run and its repeat of commit `3810c56`, 2026-11-29 21:27 to 2026-11-30 02:41 host local time, both started and ended on mains power, no Sleep entry, no other `mf-*` machine running (see [Run conditions](browser-determinism/README.md#run-conditions); each run's `host-power.txt` has its power and machine samples). Docker Desktop's machine and the Colima machines were running and not part of the run's check; their load was not recorded.
 
 ## real-app stage A: restore and start
 

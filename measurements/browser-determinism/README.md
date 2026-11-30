@@ -13,7 +13,7 @@ Both runs are of commit `3810c564b232994d18afe0345cba331107dd41e6` with sources 
 | first run | 2026-11-29 21:27:57 .. 2026-11-30 00:06:00 | `results/` |
 | repeat | 2026-11-30 00:06:23 .. 02:41:16 | `results/repeat/`; it replays the first run's recordings, checked against `har-hash.json` (`repeat/comparison.md`) |
 
-A start of the first run at about 21:27 before this one was rejected by `run.sh` within seconds, in its offline test of the replay queue (`test/replay-queue.js:57`, "no earlier than the recorded delay": answer A went out at 99 ms against a recorded 100 ms, one millisecond early; the same file passed 20 of 20 started again alone on the idle host). The run was started again with the same sources and was accepted. The rejected output is kept untracked in `.rejected/`.
+A start of the first run at about 21:27 before this one was rejected by `run.sh` within seconds, in its offline test of the replay queue (the real-clock check at `test/replay-queue.js:63`, "no earlier than the recorded delay": answer A went out at 99 ms against a recorded 100 ms, one millisecond early; the same file passed 20 of 20 started again alone on the idle host). The run was started again with the same sources and was accepted. The check now allows 2 ms of timer rounding (`TIMER_ROUNDING_MS`, `test/replay-queue.js:26`), and `test/replay-queue.js:69` pins the 99 ms start as passing. The rejected output is kept untracked in `.rejected/`.
 
 ### Run conditions
 
@@ -250,7 +250,7 @@ The reason is stored in `runs.jsonl` and in the cell's `errors.txt`.
 `harness/analyze.js` fails the measurement when:
 
 - a cell (page, mode, recording) does not have exactly runs 0 to N-1;
-- in a full run, a signal listed in `PAGES.varies` takes a single value in mode 1 or mode 1s. A quick run writes a `note:` line for it to `checks.txt` instead (for example `note: app mode 1s shows 1 value in requests over 5 successful runs; a quick run is too few runs to require more than one`) and is not rejected for it: some of this variation splits the runs unevenly, so 5 runs can all fall in one group. `app`'s request order with no controls took 2 values in each full run, with 47 of 100 runs outside the largest group in mode 1 and 40 in mode 1s in the first run, and 40 and 30 in the repeat (`results/table.md` and `results/repeat/table.md`, main table, request order);
+- in a full run, a signal listed in `PAGES.varies` takes a single value in mode 1 or mode 1s. A quick run writes a `note:` line for it to `checks.txt` instead (for example `note: app mode 1s shows 1 value in requests over 5 successful runs; a quick run is too few runs to require more than one`) and is not rejected for it: some of this variation splits the runs unevenly, so 5 runs can all fall in one group. `app`'s request order with no controls took 2 values in each full run, with 33 of 100 runs outside the largest group in mode 1 and 38 in mode 1s in the first run, and 42 and 46 in the repeat (`results/table.md` and `results/repeat/table.md`, main table, request order);
 - a cell has more than max(1, 5%) failed runs;
 - in the controls series at `RELEASE_GAP_MS`, on either build and either recording of `slow`, more than max(1, 5%) runs gave no result, or a run with a result was not released in recorded order or not consumed in release order (`harness/controls-check.js`);
 - a full run has other than 100 runs (`FULL_RUNS`) per cell, or its cells are not exactly every page in every mode with every chosen recording, less the cells the tryout left out;

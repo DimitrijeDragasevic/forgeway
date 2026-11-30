@@ -211,10 +211,10 @@ controlled. Two Colima VMs and Docker Desktop's VM, started days before the run 
 restarted, were also running; the run's check covered only `mf-*` machines, and
 their load was not recorded. The run predates the masking of the guest's automatic package jobs and the package-state check, so `results/host.txt` holds no guest verdict; a later read of the guest's apt logs, apt periodic stamps and dpkg log found no package job and no package change inside the run (clean). It was made from the tree committed as cae4746, which `results/` does not record. That `run.sh`
 copied the bench's pid file into the output; `results/bench.pid` was deleted
-by hand after the run. Later commits changed no measured behaviour. Among what they
+by hand after the run. Later commits changed the harness, so `results/` is of the run at `cae4746` and not of today's tree. Among what they
 changed are where `run.sh` writes the pid file, comments, the pipe handling and shellcheck warnings in `run.sh` and `vm/provision.sh` (`3c03136` and `3a5a024`, which also added `test/pipe_guard.py`), and the owner recorded in
 `results/examples/recordings-control-c1.tar.gz`, which was repacked with owner
-0 and no names, every file's content, mode and time unchanged. `0d7aa58` also replaced the battery's hardware id in `results/host.txt` with "id removed", and made `run.sh` drop the id before writing. `git log cae4746..HEAD -- measurements/record-replay`
+0 and no names, every file's content, mode and time unchanged. `0d7aa58` also replaced the battery's hardware id in `results/host.txt` with "id removed", and made `run.sh` drop the id before writing. `249ea2e` makes `run.sh` mask the guest's automatic package jobs and reject a run whose guest packages changed, and `afb697d` refuses a full run with uncommitted changes and records the commit and source hash. `b0a75d0`, `0dbd229` and `9020199` widened the scan of the output (host names, links, nested archives, every part of the zone, unreadable gzip files). The shared guest-quiet helper (`48fc2f5`, `d787b01`, `b5693ee`) changed under `run.sh`'s check. `git log cae4746..HEAD -- measurements/record-replay`
 lists every commit since the final. Raw data:
 `results/runs.jsonl` (one line per run, 1,278 runs, each
 with its start and end time), condensed in `results/summary.json` and
@@ -259,8 +259,8 @@ boundary after runsc, control after boundary): a carry-over from the method
 before cannot be told apart from a method's own cost. Each block of one build
 and client count starts with an untimed plain run (`phase: "block-start"`),
 so no timed run is the first of its block. Over the 20 blocks, the first timed
-run was among the two slowest of its five in 8, which is what chance gives
-(two in five): no position effect shows. The controls' diagnostic trace is off
+run was among the two slowest of the five repetitions of its own method in 6,
+against 8 expected by chance (two in five): no position effect shows. The controls' diagnostic trace is off
 in every timing run. Recording and replay of one method ran back to back. All
 timing runs took place between 14:10:42 and 14:13:56 host time.
 
