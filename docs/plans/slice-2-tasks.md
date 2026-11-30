@@ -136,11 +136,11 @@ Starts after the owner decides on T2.
 
 **Prove, from inside a real fork:**
 - an HTTP or HTTPS call to an outside host gets the stand-in's answer, and the stand-in logs the call;
-- a raw TCP connection, a UDP packet or a DNS lookup for an outside name doesn't leave the machine. Prove it by capturing on the host's outbound interface, as `measurements/real-app` does;
+- a raw TCP connection, a UDP packet or a DNS lookup for an outside name doesn't leave the machine. Prove it the way `measurements/real-app` proves its VM is closed: per-user drop counters on the firewall that cuts the copy off, and probes that try to leave (its README, "route_closed"), with a probe from outside the copy that does get out as the positive control;
 - the copy can still reach its own services and its own database;
 - if the network can't be sealed, the fork isn't started.
 
-**Real runs:** on each platform T2 chose, with a packet capture as evidence.
+**Real runs:** on each platform T2 chose, with the firewall counters and probe results as evidence.
 
 ## T6 `makefast fork` end to end on a laptop
 
