@@ -801,7 +801,8 @@ for f in samples.jsonl summary.json summary.md first-answer-vs-load.svg vcpu-wai
 done
 # The output is committed, so it must not name the host or its place: the local
 # user (Lima names the VM's user after the host's), the host's name, a home path,
-# the host's time zone or its city, or the battery. A match is listed by file and
+# the host's time zone or any part of it after the region (the city, and a
+# three-part zone's middle part) as a whole word, or the battery. A match is listed by file and
 # pattern number, never by the text found, and a name that cannot be read fails
 # the scan. The greps run in the C locale: the host's grep finds no match after a
 # byte that is not UTF-8 in a UTF-8 locale.
@@ -840,8 +841,13 @@ case $tz in
   Etc/*) ;; # no place
   */*)
     leak 5 "the host's time zone" -iF -- "$tz"
-    city=${tz##*/}
-    leak 6 "the host's time zone city" -iE -e "$(word "$city")" -e "$(word "${city//_/ }")"
+    places=() parts=()
+    IFS=/ read -r -a parts <<<"${tz#*/}" || true
+    for p in ${parts[@]+"${parts[@]}"}; do
+      [[ -z $p ]] || places+=(-e "$(word "$p")" -e "$(word "${p//_/ }")")
+    done
+    if ((${#places[@]})); then leak 6 "the host's time zone places" -iE "${places[@]}"
+    else unread "pattern 6" "the host's time zone places"; fi
     ;;
   *) ;; # UTC, GMT: no place
 esac
