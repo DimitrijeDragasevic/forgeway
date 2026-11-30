@@ -1,6 +1,7 @@
-//! What `makefast init` writes and how `makefast plan` chooses its engine and renders its
-//! pull request comment.
+//! What `makefast init` writes and how `makefast plan` chooses its engine, stops on a
+//! signal and renders its pull request comment.
 
+use std::future::Future;
 use std::path::Path;
 
 use mf_cloud::PlanSummary;
@@ -119,23 +120,58 @@ pub fn resolve_plan_engine(
 }
 
 /// The hidden first line that identifies the plan comment for one directory, so a re-run
-/// updates it and plans of other directories keep their own comments.
+/// updates it and plans of other directories keep their own comments. The directory is
+/// percent-encoded, so two directories never share a marker: letters, digits and `._/~-`
+/// stay as they are (plain names read as written), every other byte becomes `%XX`, and so
+/// does a `-` after a `-`, so the marker cannot close the HTML comment early.
 pub fn plan_comment_marker(dir: &str) -> String {
-    let safe: String = dir
-        .chars()
-        .map(|c| {
-            if c.is_whitespace() || c.is_control() || c == '>' {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut safe = safe;
-    while safe.contains("--") {
-        safe = safe.replace("--", "-");
+    let mut encoded = String::with_capacity(dir.len());
+    let mut after_dash = false;
+    for byte in dir.bytes() {
+        let plain = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'.' | b'_' | b'/' | b'~')
+            || (byte == b'-' && !after_dash);
+        if plain {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+        after_dash = byte == b'-';
     }
-    format!("<!-- makefast-plan:v1 dir={safe} -->")
+    format!("<!-- makefast-plan:v1 dir={encoded} -->")
+}
+
+/// Runs `work` until it finishes or the process gets SIGINT or SIGTERM. On a signal `work`
+/// is dropped, which stops the engine's process group and deletes the plan file, and the
+/// signal's conventional exit code (130 or 143) is returned. Once a signal handler is
+/// installed the default action is gone, so after `work` finishes a later signal still
+/// ends the process with that code.
+pub async fn until_interrupted<F: Future>(work: F) -> Result<F::Output, i32> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let (Ok(mut interrupt), Ok(mut terminate)) = (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) {
+            let outcome = tokio::select! {
+                output = work => Ok(output),
+                _ = interrupt.recv() => Err(130),
+                _ = terminate.recv() => Err(143),
+            };
+            if outcome.is_ok() {
+                tokio::spawn(async move {
+                    let code = tokio::select! {
+                        _ = interrupt.recv() => 130,
+                        _ = terminate.recv() => 143,
+                    };
+                    std::process::exit(code);
+                });
+            }
+            return outcome;
+        }
+    }
+    Ok(work.await)
 }
 
 /// The pull request comment body (without the marker, which the adapter adds).
@@ -177,14 +213,32 @@ mod tests {
     }
 
     #[test]
-    fn marker_cannot_close_the_html_comment_early() {
-        assert_eq!(
-            plan_comment_marker("infra"),
-            "<!-- makefast-plan:v1 dir=infra -->"
-        );
+    fn marker_keeps_plain_names_and_cannot_close_the_html_comment_early() {
+        for plain in [".", "infra", "infra/prod-eu.1", "infra_a", "~x"] {
+            assert_eq!(
+                plan_comment_marker(plain),
+                format!("<!-- makefast-plan:v1 dir={plain} -->")
+            );
+        }
         let odd = plan_comment_marker("a --> b\nc");
-        assert!(odd.starts_with("<!-- ") && odd.ends_with(" -->"));
+        assert_eq!(odd, "<!-- makefast-plan:v1 dir=a%20-%2D%3E%20b%0Ac -->");
         assert_eq!(odd.matches("-->").count(), 1, "{odd}");
-        assert!(!odd.contains('\n'));
+    }
+
+    #[test]
+    fn different_directories_never_share_a_marker() {
+        let dirs = [
+            "infra a",
+            "infra_a",
+            "infra%20a",
+            "a--b",
+            "a-%2Db",
+            "a-b",
+            "é",
+            "%C3%A9",
+        ];
+        let markers: std::collections::BTreeSet<String> =
+            dirs.iter().map(|d| plan_comment_marker(d)).collect();
+        assert_eq!(markers.len(), dirs.len(), "{markers:?}");
     }
 }

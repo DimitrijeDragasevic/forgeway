@@ -240,46 +240,111 @@ fn var_files_from_config_and_flags_reach_the_plan_in_order() {
     }
 }
 
-/// The time limit from `--timeout` overrides `[iac].timeout` and stops a command that runs
-/// past it, and the error says how to raise it.
+/// True while a process with this pid exists.
+#[cfg(unix)]
+fn process_exists(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// Waits up to `seconds` for `check` to hold.
+fn eventually(seconds: u64, check: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while std::time::Instant::now() < deadline {
+        if check() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    check()
+}
+
+/// A stand-in `tofu` that records each command line in `trace` and succeeds with an empty
+/// plan, except that `hang_in` (`version` or `plan`) forks a `sleep`, records its pid in
+/// `child.pid` and the `-out` path in `plan.path` next to `trace`, then waits for it.
+#[cfg(unix)]
+fn recording_engine(path: &Path, trace: &Path, hang_in: &str) {
+    let dir = trace.parent().unwrap().display();
+    stand_in_engine(
+        path,
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> "{trace}"
+if [ "$1" = "{hang_in}" ]; then
+  for arg in "$@"; do
+    case "$arg" in -out=*) echo "${{arg#-out=}}" > "{dir}/plan.path" ;; esac
+  done
+  sleep 30 &
+  echo $! > "{dir}/child.pid"
+  wait
+  exit 1
+fi
+case "$1" in
+  version) echo "OpenTofu v1.13.11" ;;
+  show) echo '{{"format_version":"1.2","resource_changes":[]}}' ;;
+esac
+"#,
+            trace = trace.display()
+        ),
+    );
+}
+
+/// The time limit from `--timeout` overrides `[iac].timeout`, `[iac].timeout` applies
+/// without the flag, and a command past the limit is stopped with everything it started
+/// (the stand-in forks a child rather than `exec`, so stopping the shell alone would
+/// leave it). The error says how to raise the limit.
 #[cfg(unix)]
 #[test]
-fn timeout_flag_stops_an_engine_command_that_runs_too_long() {
+fn timeout_stops_an_engine_command_and_its_children() {
     let tmp = TempDir::new().unwrap();
-    let repo = tmp.path();
-    stand_in_engine(&repo.join("bin/tofu"), "#!/bin/sh\nexec sleep 30\n");
-    write(
-        &repo.join("makefast.toml"),
-        "[project]\nname = \"slow\"\n\n[iac]\nengine = \"opentofu\"\ntimeout = \"1h\"\n",
-    );
-    let started = std::time::Instant::now();
-    let out = makefast(repo)
-        .args([
-            "plan",
-            "--no-prompt",
-            "--iac-binary",
-            "bin/tofu",
-            "--timeout",
-            "1s",
-        ])
-        .output()
-        .unwrap();
-    let shown = text(&out);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(20),
-        "{shown}"
-    );
-    assert!(!out.status.success(), "{shown}");
-    assert!(shown.contains("time limit 1s per command"), "{shown}");
-    assert!(
-        shown.contains(
-            "`tofu version` did not finish within 1s and was stopped. Raise the limit with \
-             `--timeout` or `timeout` under [iac] in makefast.toml"
-        ),
-        "{shown}"
-    );
+    let repo = tmp.path().join("repo");
+    let trace = tmp.path().join("trace.log");
+    recording_engine(&repo.join("bin/tofu"), &trace, "version");
+    let config = |timeout: &str| {
+        write(
+            &repo.join("makefast.toml"),
+            &format!(
+                "[project]\nname = \"slow\"\n\n[iac]\nengine = \"opentofu\"\n\
+                 timeout = \"{timeout}\"\n"
+            ),
+        );
+    };
+    let child_gone = || {
+        let pid = fs::read_to_string(tmp.path().join("child.pid")).unwrap();
+        eventually(5, || !process_exists(pid.trim()))
+    };
 
-    let out = makefast(repo)
+    for (config_timeout, flag) in [("1h", Some("5s")), ("5s", None)] {
+        config(config_timeout);
+        let mut cmd = makefast(&repo);
+        cmd.args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"]);
+        if let Some(flag) = flag {
+            cmd.args(["--timeout", flag]);
+        }
+        let started = std::time::Instant::now();
+        let out = cmd.output().unwrap();
+        let shown = text(&out);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{shown}"
+        );
+        assert!(!out.status.success(), "{shown}");
+        assert!(shown.contains("time limit 5s per command"), "{shown}");
+        assert!(
+            shown.contains(
+                "`tofu version` did not finish within 5s and was stopped. Raise the limit with \
+                 `--timeout` or `timeout` under [iac] in makefast.toml"
+            ),
+            "{shown}"
+        );
+        assert!(child_gone(), "the engine's child still runs: {shown}");
+    }
+
+    let out = makefast(&repo)
         .args([
             "plan",
             "--no-prompt",
@@ -295,8 +360,146 @@ fn timeout_flag_stops_an_engine_command_that_runs_too_long() {
     assert!(shown.contains("add a unit: s, m or h"), "{shown}");
 }
 
+/// SIGINT and SIGTERM during the engine's `plan` stop the engine and what it started,
+/// delete the plan file and its directory, and exit with 130 and 143.
+#[cfg(unix)]
+#[test]
+fn a_signal_during_the_plan_stops_the_engine_and_deletes_the_plan_file() {
+    for (signal, code) in [("INT", 130), ("TERM", 143)] {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let trace = tmp.path().join("trace.log");
+        recording_engine(&repo.join("bin/tofu"), &trace, "plan");
+        let child = makefast(&repo)
+            .args(["plan", "--no-prompt", "--engine", "opentofu"])
+            .args(["--iac-binary", "bin/tofu"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid_file = tmp.path().join("child.pid");
+        assert!(
+            eventually(20, || pid_file.exists()),
+            "the plan never started"
+        );
+        let engine_child = fs::read_to_string(&pid_file).unwrap();
+        let plan_file = PathBuf::from(
+            fs::read_to_string(tmp.path().join("plan.path"))
+                .unwrap()
+                .trim(),
+        );
+        assert!(plan_file.exists());
+
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let out = child.wait_with_output().unwrap();
+        let shown = text(&out);
+        assert_eq!(out.status.code(), Some(code), "{signal}: {shown}");
+        assert!(
+            shown.contains("Interrupted: the engine was stopped and the plan file deleted"),
+            "{shown}"
+        );
+        assert!(!plan_file.exists(), "{signal}: the plan file is left");
+        assert!(
+            !plan_file.parent().unwrap().exists(),
+            "{signal}: the plan directory is left"
+        );
+        assert!(
+            eventually(5, || !process_exists(engine_child.trim())),
+            "{signal}: the engine's child still runs"
+        );
+    }
+}
+
+/// `[iac].backend_config` (files relative to `makefast.toml`) and `--backend-config` (files
+/// relative to the current directory) reach `init` only, in that order, with `key=value`
+/// settings passed as they are; a missing file stops the plan before the engine runs.
+/// Without a lock file the user is told `init` will create one.
+#[cfg(unix)]
+#[test]
+fn backend_config_from_config_and_flags_reaches_init_in_order() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    let cwd = tmp.path().join("elsewhere");
+    let trace = tmp.path().join("trace.log");
+    recording_engine(&repo.join("bin/tofu"), &trace, "none");
+    write(&repo.join("backend.hcl"), "bucket = \"b\"\n");
+    write(&cwd.join("flag.hcl"), "key = \"k\"\n");
+    write(
+        &repo.join("makefast.toml"),
+        "[project]\nname = \"b\"\n\n[iac]\nengine = \"opentofu\"\n\
+         backend_config = [\"backend.hcl\", \"region=eu\"]\n",
+    );
+    let run = |flag_file: &str| {
+        makefast(&cwd)
+            .args(["--root", "../repo", "plan", "--no-prompt"])
+            .args(["--iac-binary", "../repo/bin/tofu"])
+            .args(["--backend-config", flag_file, "--backend-config", "a=b=c"])
+            .output()
+            .unwrap()
+    };
+
+    let out = run("flag.hcl");
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains("No .terraform.lock.hcl in .: tofu init will create one"),
+        "{shown}"
+    );
+    let commands = fs::read_to_string(&trace).unwrap();
+    let init = commands.lines().find(|l| l.starts_with("init")).unwrap();
+    assert!(
+        init.starts_with("init -input=false -no-color -backend-config="),
+        "{init}"
+    );
+    // Files are passed absolute; compare them after resolving symlinks and `..`.
+    let backend: Vec<String> = init
+        .split(' ')
+        .filter_map(|a| a.strip_prefix("-backend-config="))
+        .map(|v| match v.contains('=') {
+            true => v.to_string(),
+            false => {
+                assert!(Path::new(v).is_absolute(), "{init}");
+                fs::canonicalize(v).unwrap().display().to_string()
+            }
+        })
+        .collect();
+    let real = |p: PathBuf| fs::canonicalize(p).unwrap().display().to_string();
+    assert_eq!(
+        backend,
+        [
+            real(repo.join("backend.hcl")),
+            "region=eu".to_string(),
+            real(cwd.join("flag.hcl")),
+            "a=b=c".to_string(),
+        ],
+        "{init}"
+    );
+    assert!(
+        commands
+            .lines()
+            .filter(|l| !l.starts_with("init"))
+            .all(|l| !l.contains("backend")),
+        "{commands}"
+    );
+
+    fs::remove_file(&trace).unwrap();
+    let out = run("missing.hcl");
+    let shown = text(&out);
+    assert!(!out.status.success(), "{shown}");
+    assert!(
+        shown.contains("backend config file `missing.hcl` is not a file"),
+        "{shown}"
+    );
+    assert!(!trace.exists(), "no engine may run: {shown}");
+}
+
 /// A module directory outside the repository is refused before any engine runs, whether
-/// it comes from `--dir` or `[iac].dir`. An unknown `[iac]` key is warned about, not fatal.
+/// it comes from `--dir` or `[iac].dir`, and with `--from-json` as well as without.
 #[cfg(unix)]
 #[test]
 fn module_dir_outside_the_repository_is_refused() {
@@ -308,24 +511,86 @@ fn module_dir_outside_the_repository_is_refused() {
         &repo.join("bin/tofu"),
         &format!("#!/bin/sh\ntouch {}\n", trace.display()),
     );
-    for (config, flag) in [("", Some("../outside")), ("dir = \"../outside\"\n", None)] {
-        write(
-            &repo.join("makefast.toml"),
-            &format!("[project]\nname = \"x\"\n\n[iac]\nvar_file = \"a\"\n{config}"),
-        );
-        let mut cmd = makefast(&repo);
-        cmd.args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"]);
-        if let Some(dir) = flag {
-            cmd.args(["--dir", dir]);
+    let saved = tmp.path().join("plan.json");
+    write(
+        &saved,
+        "{\"format_version\":\"1.2\",\"resource_changes\":[]}",
+    );
+    for from_json in [false, true] {
+        for (config, flag) in [("", Some("../outside")), ("dir = \"../outside\"\n", None)] {
+            write(
+                &repo.join("makefast.toml"),
+                &format!("[project]\nname = \"x\"\n\n[iac]\n{config}"),
+            );
+            let mut cmd = makefast(&repo);
+            cmd.args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"]);
+            if let Some(dir) = flag {
+                cmd.args(["--dir", dir]);
+            }
+            if from_json {
+                cmd.arg("--from-json").arg(&saved);
+            }
+            let out = cmd.output().unwrap();
+            let shown = text(&out);
+            assert!(!out.status.success(), "{shown}");
+            assert!(shown.contains("outside the repository"), "{shown}");
+            assert!(!trace.exists(), "no engine may run: {shown}");
         }
-        let out = cmd.output().unwrap();
-        let shown = text(&out);
-        assert!(!out.status.success(), "{shown}");
-        assert!(shown.contains("outside the repository"), "{shown}");
-        assert!(
-            shown.contains("has an unknown key `var_file` under [iac]; it is ignored"),
-            "{shown}"
-        );
-        assert!(!trace.exists(), "no engine may run: {shown}");
     }
+}
+
+/// With `--from-json`, the directory that names the plan (and its pull request comment) is
+/// normalised as for an engine run, so `infra/./` and `infra` are the same plan.
+#[cfg(unix)]
+#[test]
+fn saved_plan_directory_is_normalised() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path();
+    fs::create_dir_all(repo.join("infra")).unwrap();
+    let saved = repo.join("plan.json");
+    write(
+        &saved,
+        "{\"format_version\":\"1.2\",\"resource_changes\":[]}",
+    );
+    let out = makefast(repo)
+        .args(["plan", "--no-prompt", "--json", "--dir", "infra/./"])
+        .arg("--from-json")
+        .arg(&saved)
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["dir"], "infra", "{shown}");
+}
+
+/// An `[iac]` key that `plan` does not know stops it before any engine runs, naming the key
+/// and the closest known one.
+#[cfg(unix)]
+#[test]
+fn unknown_iac_key_stops_the_plan_and_suggests_the_known_key() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path();
+    let trace = tmp.path().join("ran");
+    stand_in_engine(
+        &repo.join("bin/tofu"),
+        &format!("#!/bin/sh\ntouch {}\n", trace.display()),
+    );
+    write(
+        &repo.join("makefast.toml"),
+        "[project]\nname = \"x\"\n\n[iac]\nvar_file = \"a.tfvars\"\n",
+    );
+    let out = makefast(repo)
+        .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(!out.status.success(), "{shown}");
+    assert!(
+        shown.contains(
+            "makefast.toml: unknown key under [iac]: `var_file` (did you mean `var_files`?)"
+        ),
+        "{shown}"
+    );
+    assert!(!trace.exists(), "no engine may run: {shown}");
 }

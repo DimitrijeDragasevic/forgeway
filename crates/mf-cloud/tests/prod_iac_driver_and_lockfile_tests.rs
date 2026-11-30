@@ -209,7 +209,8 @@ async fn timeout_stops_the_engine_and_every_process_it_started() {
     let pid_file = tmp.path().join("child.pid");
     let tofu = tmp.path().join("tofu");
     // The shell forks the sleep and waits for it, so stopping the shell alone would leave
-    // the sleep running.
+    // the sleep running. The limit leaves room for a new script's first start, which can
+    // take over a second on a loaded machine.
     write_executable_script(
         &tofu,
         &format!(
@@ -218,15 +219,17 @@ async fn timeout_stops_the_engine_and_every_process_it_started() {
         ),
     );
 
+    let started = std::time::Instant::now();
     let timeout_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, tmp.path())
         .unwrap()
-        .with_timeout(Duration::from_millis(1500))
+        .with_timeout(Duration::from_secs(5))
         .plan_json()
         .await
         .expect_err("hung engine must time out");
+    assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
         timeout_err.to_string(),
-        "`tofu version` did not finish within 1500ms and was stopped. Raise the limit with \
+        "`tofu version` did not finish within 5s and was stopped. Raise the limit with \
          `--timeout` or `timeout` under [iac] in makefast.toml"
     );
     let pid = fs::read_to_string(&pid_file).expect("the engine started its child");

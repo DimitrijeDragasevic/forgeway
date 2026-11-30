@@ -253,6 +253,10 @@ enum Commands {
         /// values win.
         #[arg(long = "var-file", value_name = "PATH")]
         var_files: Vec<PathBuf>,
+        /// Backend setting for `init`, `key=value` or a file; repeat for more. Added after
+        /// `[iac].backend_config`.
+        #[arg(long = "backend-config", value_name = "KEY=VALUE|PATH")]
+        backend_config: Vec<String>,
         /// Limit for each engine command, such as `45m` or `2h` (default: `[iac].timeout`,
         /// else 30m).
         #[arg(long)]
@@ -1431,6 +1435,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             engine,
             iac_binary,
             var_files,
+            backend_config,
             timeout,
             from_json,
             github_pr,
@@ -1440,27 +1445,24 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let cfg_path = cli.root.join("makefast.toml");
             let config = if cfg_path.is_file() {
                 let raw = fs::read_to_string(&cfg_path)?;
-                for key in IacConfig::unknown_keys(&raw) {
-                    eprintln!(
-                        "warning: {} has an unknown key `{key}` under [iac]; it is ignored",
-                        cfg_path.display()
-                    );
-                }
+                IacConfig::check_keys(&raw)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", cfg_path.display()))?;
                 Some(MakefastConfig::from_toml_str(&raw)?)
             } else {
                 None
             };
             let iac = config.as_ref().map(|c| &c.iac);
-            let mut dir = dir
+            let dir = dir
                 .or_else(|| iac.map(|c| c.dir.clone()))
                 .unwrap_or_else(|| ".".to_string());
+            // Confined and normalised with a saved plan too, since it names the comment.
+            let module = resolve_module_dir(&cli.root, Path::new(&dir))?;
+            let dir = module.relative.clone();
 
             // Check everything the engine run needs before running anything.
             let engine_run = match &from_json {
                 Some(_) => None,
                 None => {
-                    let module = resolve_module_dir(&cli.root, Path::new(&dir))?;
-                    dir = module.relative.clone();
                     let timeout = match timeout.or_else(|| iac.and_then(|c| c.timeout.clone())) {
                         Some(raw) => parse_engine_timeout(&raw)?,
                         None => DEFAULT_ENGINE_TIMEOUT,
@@ -1475,11 +1477,33 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     if let Some(missing) = var_files.iter().find(|f| !f.is_file()) {
                         anyhow::bail!("variable file `{}` is not a file", missing.display());
                     }
+                    // A value with `=` is a `key=value` setting, anything else a file, as
+                    // the engine reads `-backend-config`; files resolve like var files.
+                    let is_setting = |v: &str| v.contains('=');
+                    let backend_config: Vec<String> = iac
+                        .into_iter()
+                        .flat_map(|c| {
+                            c.backend_config.iter().map(|v| {
+                                if is_setting(v) {
+                                    v.clone()
+                                } else {
+                                    cli.root.join(v).display().to_string()
+                                }
+                            })
+                        })
+                        .chain(backend_config)
+                        .collect();
+                    if let Some(missing) = backend_config
+                        .iter()
+                        .find(|v| !is_setting(v) && !Path::new(v).is_file())
+                    {
+                        anyhow::bail!("backend config file `{missing}` is not a file");
+                    }
                     let binary = iac_binary.or_else(|| {
                         iac.and_then(|c| c.binary.as_ref())
                             .map(|b| cli.root.join(b))
                     });
-                    Some((module.path, timeout, var_files, binary))
+                    Some((module.path, timeout, var_files, backend_config, binary))
                 }
             };
 
@@ -1521,7 +1545,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     (summary, label)
                 }
                 None => {
-                    let (plan_dir, timeout, var_files, binary) =
+                    let (plan_dir, timeout, var_files, backend_config, binary) =
                         engine_run.expect("checked above when there is no saved plan");
                     let choice =
                         resolve_plan_engine(engine.map(Into::into), config.as_ref(), &plan_dir);
@@ -1539,15 +1563,32 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     for file in var_files {
                         driver = driver.with_var_file(file)?;
                     }
+                    for value in &backend_config {
+                        driver = driver.with_backend_config(value)?;
+                    }
+                    if !cli.json && !driver.has_lock_file() {
+                        eprintln!(
+                            "No .terraform.lock.hcl in {dir}: {} init will create one",
+                            choice.engine.binary_name()
+                        );
+                    }
                     let spinner = maybe_tty_spinner(
                         !cli.no_prompt && !cli.json,
                         &format!("Running {} plan in {dir}...", choice.engine.binary_name()),
                     );
-                    let out = driver.plan_json().await;
+                    let out = mf_cli::iac_setup::until_interrupted(driver.plan_json()).await;
                     if let Some(pb) = spinner {
                         pb.finish_and_clear();
                     }
-                    let out = out?;
+                    let out = match out {
+                        Ok(out) => out?,
+                        Err(code) => {
+                            eprintln!(
+                                "Interrupted: the engine was stopped and the plan file deleted"
+                            );
+                            std::process::exit(code);
+                        }
+                    };
                     let summary = read_plan_json(&out.plan_json)?;
                     (summary, format!("{} {}", out.engine, out.engine_version))
                 }

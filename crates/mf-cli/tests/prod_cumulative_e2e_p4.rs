@@ -1,6 +1,6 @@
 //! Production Cumulative E2E Test #4 (`P1 + P2 + P3 + P4` Together):
-//! - `P4`: Live OpenTofu `IacWorkspaceDriver` (`init` -> `validate -json` -> `plan` -> `show -json`) +
-//!   `.terraform.lock.hcl` `zh:` SHA-256 & tar-bomb verifier via `makefast plan --live-dir`;
+//! - `P4`: `.terraform.lock.hcl` `zh:` SHA-256 parsing and the tar-bomb archive verifier,
+//!   called directly (`makefast plan` is tested in `plan_command_tests.rs`);
 //!   `FirecrackerDriver` Unix-socket HTTP/1.1 snapshot restore via `makefast fork firecracker-restore`;
 //!   `NeonBranchClient` over TLS 1.3 via `makefast fork neon-branch`;
 //!   `ReapiCacheServer` CAS + ActionCache with untrusted PR `403` cache-poisoning defense;

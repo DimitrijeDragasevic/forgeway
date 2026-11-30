@@ -1703,6 +1703,9 @@ mod tests {
                 text
             );
         }
+        // A limit set in code need not be whole seconds; it is shown as it is, not rounded.
+        assert_eq!(format_engine_timeout(Duration::from_millis(1500)), "1500ms");
+        assert_eq!(format_engine_timeout(Duration::from_millis(200)), "200ms");
     }
 
     #[cfg(unix)]

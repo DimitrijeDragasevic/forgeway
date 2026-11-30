@@ -5,6 +5,7 @@
 ```bash
 makefast plan                                   # the module in [iac].dir, else the repository root
 makefast plan --dir infra/prod --var-file prod.tfvars
+makefast plan --backend-config backend.hcl --backend-config key=prod.tfstate
 makefast plan --json                            # machine-readable summary
 makefast plan --github-pr 42                    # also post or update a comment on pull request 42
 makefast plan --from-json plan.json             # read a saved `show -json` plan instead of running the engine
@@ -15,11 +16,11 @@ makefast plan --from-json plan.json             # read a saved `show -json` plan
 In the module directory, with the chosen engine:
 
 1. `version`: the binary must be the chosen engine. A Terraform binary never stands in for OpenTofu, or the other way round.
-2. `init -input=false`, with the configured backend, so the plan is made against the real state. `init` writes the `.terraform/` directory in the module directory. When the module has a `.terraform.lock.hcl`, `init` gets `-lockfile=readonly`, so it fails rather than change the file; without one, `init` creates it.
+2. `init -input=false [-backend-config=…]`, with the configured backend, so the plan is made against the real state. `init` writes the `.terraform/` directory in the module directory. When the module has a `.terraform.lock.hcl`, `init` gets `-lockfile=readonly`, so it fails rather than change the file; without one, `init` creates it, and `plan` says so.
 3. `plan -input=false -lock=false [-var-file=…] -out=<file>`. The plan file is created with mode `0600` in a new temporary directory that only the current user can open (mode `0700`), never in the repository, and it is deleted afterwards.
 4. `show -json <file>`, which Makefast reads and renders. Output that is not JSON, such as text a wrapper script adds, is an error naming the command, showing at most its first line.
 
-Each command runs in its own process group. If it runs longer than the time limit (30 minutes by default), the whole group is stopped: the engine and everything it started, such as provider plugins and the programs of an `external` data source.
+Each command runs in its own process group. If it runs longer than the time limit (30 minutes by default), the whole group is stopped: the engine and everything it started, such as provider plugins and the programs of an `external` data source. On SIGINT (Ctrl-C) or SIGTERM during the run, `plan` does the same, deletes the plan file and its directory, and exits with 130 or 143.
 
 When an engine command fails, the error shows what it wrote to stderr, never its stdout. If stdout held a plan, the values that plan marks sensitive are hidden in that text.
 
@@ -40,23 +41,25 @@ The binary is `--iac-binary`, else `binary` under `[iac]`, else `tofu` or `terra
 
 | Flag | `[iac]` key | Meaning |
 | :--- | :--- | :--- |
-| `--dir <path>` | `dir` | Root module, relative to `--root` (default `.`). It must resolve, after symlinks and `..`, to a directory inside the repository. |
+| `--dir <path>` | `dir` | Root module, relative to `--root` (default `.`). It must resolve, after symlinks and `..`, to a directory inside the repository, also with `--from-json`, where it names the plan and its pull request comment. |
 | `--engine <name>` | `engine` | `opentofu` or `terraform`. |
 | `--iac-binary <path>` | `binary` | Engine binary. |
 | `--var-file <path>` (repeatable) | `var_files = ["…"]` | Variable files passed to `plan` with `-var-file`, in order: the `[iac]` files first, then the flags, so a flag's values win. |
+| `--backend-config <value>` (repeatable) | `backend_config = ["…"]` | Backend settings passed to `init` only, with `-backend-config`, in order: the `[iac]` values first, then the flags. As with the engine's flag, a value containing `=` is a `key=value` setting; anything else is a file, which must exist. |
 | `--timeout <duration>` | `timeout` | Limit for each engine command: a whole number with `s`, `m` or `h`, such as `90s`, `45m`, `2h`. Default `30m`. |
 
-Paths from flags are relative to the current directory. Paths in `makefast.toml` are relative to the file's directory. Flags override `[iac]` values, except `--var-file`, which adds to `var_files`.
+Paths from flags are relative to the current directory. Paths in `makefast.toml` are relative to the file's directory. Flags override `[iac]` values, except `--var-file` and `--backend-config`, which add to `var_files` and `backend_config`.
 
 ```toml
 [iac]
 engine = "terraform"
 dir = "infra/prod"
 var_files = ["infra/common.tfvars", "infra/prod.tfvars"]
+backend_config = ["infra/prod.s3.tfbackend"]
 timeout = "45m"
 ```
 
-A key under `[iac]` that Makefast does not know is ignored with a warning on stderr, so a misspelling such as `var_file` is visible without making the file unreadable.
+A key under `[iac]` that Makefast does not know stops `plan` before any engine runs, with an error naming the key and the closest known one (`var_file`: did you mean `var_files`?). Other commands ignore unknown `[iac]` keys.
 
 ## Environment
 
