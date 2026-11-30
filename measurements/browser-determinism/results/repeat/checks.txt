@@ -66,14 +66,12 @@ check ok: app mode 4f recording r7 has exactly runs 0..99
 check ok: app mode 4f recording r8 has exactly runs 0..99
 check ok: app mode 4v recording r1 has exactly runs 0..99
 check ok: app mode 4v recording r2 has exactly runs 0..99
-check ok: app mode 4v recording r4 has exactly runs 0..99
 check ok: app mode 4v recording r5 has exactly runs 0..99
 check ok: app mode 4v recording r6 has exactly runs 0..99
 check ok: app mode 4v recording r7 has exactly runs 0..99
 check ok: app mode 4v recording r8 has exactly runs 0..99
 check ok: app mode 4 recording r1 has exactly runs 0..99
 check ok: app mode 4 recording r2 has exactly runs 0..99
-check ok: app mode 4 recording r4 has exactly runs 0..99
 check ok: app mode 4 recording r5 has exactly runs 0..99
 check ok: app mode 4 recording r6 has exactly runs 0..99
 check ok: app mode 4 recording r7 has exactly runs 0..99
@@ -88,7 +86,6 @@ check ok: app mode 5h recording r7 has exactly runs 0..99
 check ok: app mode 5h recording r8 has exactly runs 0..99
 check ok: app mode 5 recording r1 has exactly runs 0..99
 check ok: app mode 5 recording r2 has exactly runs 0..99
-check ok: app mode 5 recording r4 has exactly runs 0..99
 check ok: app mode 5 recording r5 has exactly runs 0..99
 check ok: app mode 5 recording r6 has exactly runs 0..99
 check ok: app mode 5 recording r7 has exactly runs 0..99
@@ -254,11 +251,14 @@ check ok: app mode 1 varies in requests (2 distinct values over 100 successful r
 check ok: app mode 1s varies in dom (100 distinct values over 100 successful runs)
 check ok: app mode 1s varies in requests (2 distinct values over 100 successful runs)
 check ok: full run asks for 100 runs per cell (asked: 100)
-check ok: full run has the 235 cells of all 5 pages in all 14 modes with every chosen recording, less the 3 left out after the tryout
+check ok: full run has the 232 cells of all 5 pages in all 14 modes with every chosen recording, less the 6 left out after the tryout
 check ok: the tryout has no long cell that is neither measured nor left out
-left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4v recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
-left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4 recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
-left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 5 recording r3 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4v recording r3 (class X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4v recording r4 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4 recording r3 (class X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 4 recording r4 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 5 recording r3 (class X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
+left out after the tryout (every one of 3 tries ended in the ordered replay's stall): app mode 5 recording r4 (class R+X): replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it
 check ok: controls series has the release gap 5 ms on both builds and both recordings of slow (has: full r1, full made-up, shell r1, shell made-up)
 check ok: full build, r1 recording, release gap 5 ms: 0 of 200 runs gave no result (limit max(1, 5%))
 check ok: full build, r1 recording, release gap 5 ms: of 200 runs with a result, released in recorded order 200, consumed in release order 200 (all required)
@@ -336,14 +336,12 @@ check ok: app mode 4f recording r7 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4f recording r8 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4v recording r1 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4v recording r2 failed 0 of 100 runs (limit max(1, 5%))
-check ok: app mode 4v recording r4 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4v recording r5 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4v recording r6 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4v recording r7 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4v recording r8 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4 recording r1 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4 recording r2 failed 0 of 100 runs (limit max(1, 5%))
-check ok: app mode 4 recording r4 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4 recording r5 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4 recording r6 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 4 recording r7 failed 0 of 100 runs (limit max(1, 5%))
@@ -358,7 +356,6 @@ check ok: app mode 5h recording r7 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 5h recording r8 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 5 recording r1 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 5 recording r2 failed 0 of 100 runs (limit max(1, 5%))
-check ok: app mode 5 recording r4 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 5 recording r5 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 5 recording r6 failed 0 of 100 runs (limit max(1, 5%))
 check ok: app mode 5 recording r7 failed 0 of 100 runs (limit max(1, 5%))

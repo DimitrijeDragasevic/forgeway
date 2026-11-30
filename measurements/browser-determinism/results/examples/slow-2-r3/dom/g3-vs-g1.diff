@@ -1,13 +1,22 @@
 --- g1 run-000
-+++ g3 run-032
-@@ -21,8 +21,8 @@
- <li>detail 4 nonce 216055</li>
- <li>detail 5 nonce 352686</li>
- <li>detail 6 nonce 507372</li>
--<li>detail 7 nonce 811294</li>
- <li>detail 8 nonce 801716</li>
-+<li>detail 7 nonce 811294</li>
- </ol>
- <div id="status">done</div>
- <script>
++++ g3 run-011
+@@ -7,16 +7,16 @@
+ </head>
+ <body>
+ <ol id="list">
+-<li>item 1 nonce 84031</li>
+ <li>item 2 nonce 848691</li>
++<li>item 1 nonce 84031</li>
+ <li>item 3 nonce 777090</li>
+ <li>item 4 nonce 519842</li>
+ <li>item 5 nonce 288627</li>
+ <li>item 6 nonce 9262</li>
+ <li>item 7 nonce 537556</li>
+ <li>item 8 nonce 299589</li>
+-<li>detail 1 nonce 389363</li>
+ <li>detail 2 nonce 976586</li>
++<li>detail 1 nonce 389363</li>
+ <li>detail 3 nonce 892625</li>
+ <li>detail 4 nonce 356171</li>
+ <li>detail 5 nonce 829193</li>
 

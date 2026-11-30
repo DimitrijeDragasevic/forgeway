@@ -2,59 +2,54 @@
 
 **Question.** Does a browser produce the same result on every run of the same page, and which controls are needed to make it do so?
 
-**Status.** One accepted full run (`results/`) and its accepted repeat (`results/repeat/`), both of commit `5dfca3e`. "Results" gives their figures and the conditions they were made under.
+**Status.** One accepted full run (`results/`) and its accepted repeat (`results/repeat/`), both of commit `3810c564b232994d18afe0345cba331107dd41e6`, made alone under the machine lock on mains power. "Results" gives their figures and the conditions they were made under.
 
 ## Results
 
-Both runs are of commit `5dfca3ea169ebf3a35abc136f4e02a6281b310b7` with sources hash `07b65140dd1605eb3117a249d365e19ccf4f1bf112381503cacf2a8501062cee` (`source.txt` of each run). The results come from the harness at the final's commit `5dfca3e`, whose sources hash `results/source.txt` records as `07b65140dd1605eb3117a249d365e19ccf4f1bf112381503cacf2a8501062cee`. Later commits changed no measured behaviour. Among them, `417c17e` and `5c2a658` changed only pipe handling and shellcheck warnings in the scripts and added `test/pipe_guard.py` (the `host-slept` check in `run.sh` gives the same verdict, "not slept", on `results/host-power.txt` and `results/repeat/host-power.txt`), and `a84ca8c` changed a comment in `harness/analyze.js`; others edited only `results/` and this README. `git log 5dfca3e..HEAD -- measurements/browser-determinism` lists every commit since the final. The sources hash of the current tree therefore differs from the recorded one. Versions are in `versions.txt`: Ubuntu 24.04.5 on Linux 6.8 aarch64, Node 22.11.0, Playwright 1.65.1, both Chromium builds 159.0.8154.6. Times are host local time (UTC+1), on 2026-11-25.
+Both runs are of commit `3810c564b232994d18afe0345cba331107dd41e6` with sources hash `4585bd3ee7f95cabfa3f4f008cf2036df3517108d6c87662b4f43bc40f1ea7d8` and the guest-quiet helper hashes recorded in `source.txt` of each run (no uncommitted change in the sources or the helper). Versions are in `versions.txt`: Ubuntu 24.04.5 on Linux 6.8.0-151 aarch64, Node 22.11.0, Playwright 1.65.1, both Chromium builds 159.0.8154.6. Times are host local time (UTC+1).
 
-| run | window (`source.txt`) | files |
+| run | window (`host-power.txt`) | files |
 |---|---|---|
-| first run | 01:24:37 .. 04:02:55 | `results/` |
-| repeat | 14:02:39 .. 16:42:40 | `results/repeat/`; it replays the first run's recordings, checked against `har-hash.json` (`repeat/comparison.md`) |
+| first run | 2026-11-29 21:27:57 .. 2026-11-30 00:06:00 | `results/` |
+| repeat | 2026-11-30 00:06:23 .. 02:41:16 | `results/repeat/`; it replays the first run's recordings, checked against `har-hash.json` (`repeat/comparison.md`) |
+
+A start of the first run at about 21:27 before this one was rejected by `run.sh` within seconds, in its offline test of the replay queue (`test/replay-queue.js:57`, "no earlier than the recorded delay": answer A went out at 99 ms against a recorded 100 ms, one millisecond early; the same file passed 20 of 20 started again alone on the idle host). The run was started again with the same sources and was accepted. The rejected output is kept untracked in `.rejected/`.
 
 ### Run conditions
 
-Neither run had the host to itself or on mains power from start to end. The power source at start and end and the machine samples are in each run's `host-power.txt`; the rest was read from `pmset -g log` on the day of the runs:
-
-```
-pmset -g log | awk '$1" "$2 >= "2026-11-25 01:24:37" && $1" "$2 <= "2026-11-25 04:02:55"' > window.txt   # the repeat: 14:02:39 .. 16:42:40
-awk '$4=="Sleep" || $4=="Wake" || $4=="DarkWake"' window.txt                  # host sleep and wake entries
-grep -E 'Using (Batt|AC)' window.txt                                           # power source, as marked in assertion summaries
-grep 'NoDisplaySleepAssertion' window.txt | grep 'Google Chrome'               # Chrome video wake locks (Created / Released)
-```
-
-- **First run.** It started on AC power (100%, charged) and was on battery from 02:52:58 (the first `Using Batt` line in the window) to its end (89%, discharging, `host-power.txt`). The host was in use: Chrome held video wake locks at 01:31:52–01:34:35, 02:33:32–02:33:53, 02:38:52–02:41:20 and 02:44:25–02:44:31. No Sleep, Wake or DarkWake entry in the window. 314 machine samples, at most 31 s apart: the first, taken before the VM had started, shows no machine running, and the other 313 show only `mf-browser-determinism`. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
-- **Repeat.** It started on AC power (94%, charging) and ended on AC power (100%, charged, `host-power.txt`). `pmset -g log` marks AC at 15:51:51, battery at 15:57:54 and AC again at 15:58:13, so the host was on battery for a short interval that began between 15:51:51 and 15:57:54 and ended by 15:58:13. The host was in use: Chrome held video wake locks at 14:00:12–14:08:10 (taken before the run started, so the window shows only its release), 14:25:30–14:33:59, 14:35:00–14:45:35 and 15:16:11–15:16:42. No Sleep, Wake or DarkWake entry in the window. 318 machine samples, at most 31 s apart: the first shows no machine running, and the other 317 show only `mf-browser-determinism`. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded.
-- **Guest package jobs.** Both runs predate the masking of Ubuntu's automatic package jobs and the check of the guest's package state (see "How to run"), so their `host-power.txt` holds no guest verdict. A later read of the guest's apt logs, apt periodic stamps and dpkg log found the first run qualified: at about 01:19 UTC (02:19 host time) apt-daily refreshed the package lists and downloaded upgrades, and changed no package. It found the repeat void as a run on a fixed guest: from 13:44:52 to 13:45:17 UTC (14:44:52 to 14:45:17 host time) apt-daily-upgrade ran unattended-upgrade, which upgraded 9 packages, installed 6 (kernel 6.8.0-151) and removed 6 (kernel 6.8.0-147), 21 package changes about 42 minutes into the repeat. Its figures after that time come from a guest whose packages differ from the first run's.
+- **Power and sleep.** Both runs started and ended on AC power (80%, AC attached, not charging; `host-power.txt`), after 5 minutes of continuous mains power. `pmset -g log` shows no Sleep entry in either window (`host-power.txt`, "host Sleep entries").
+- **Alone.** `run.sh` checked that no other `mf-*` machine was running at the start, at the end and in the samples taken about every 30 s: 313 samples in the first run and 307 in the repeat, the first of each before the VM started and the others showing only `mf-browser-determinism` (`host-power.txt`, "machines running"). The machine lock `mf-vm.lock` was held from before the first run to after the repeat, so no other final ran in between. Docker Desktop's machine and the Colima machines were not stopped and not started by the runs and were not part of the check; their load was not recorded. The results record no host load average; `uptime` read before the first run printed load averages of 1.37, 1.88 and 2.65 (not in `results/`).
+- **Guest package jobs.** Ubuntu's automatic package units were masked before provisioning in both runs, and the guest's package state was the same at the end as at the start in both: `host-power.txt` of each run holds "guest package state from the measurement's start to its end ...: unchanged". The earlier repeat (commit `5dfca3e`, 2026-11-25) is void as a run on a fixed guest: from 14:44:52 to 14:45:17 host time on that day apt-daily-upgrade ran unattended-upgrade, which upgraded 9 packages, installed 6 (kernel 6.8.0-151) and removed 6 (kernel 6.8.0-147), 21 package changes about 42 minutes into that repeat. The earlier first run qualified (apt-daily refreshed lists at about 02:19 host time and changed no package) but was made partly on battery. The results of both earlier runs are replaced here; they are in git history at `0159528` (`results/`, `results/repeat/`).
+- **Leak check.** `run.sh` ran its leak check on both outputs before accepting them (patterns listed under "Leak check" below); it found no match.
 
 ### What the runs measured
 
-Each cell is runs identical to run 0 / largest group / distinct outcomes, over 100 runs. "first → repeat" is given where the two runs differ.
+Each cell is runs identical to run 0 / largest group / distinct outcomes, over 100 runs. Columns "first run" and "repeat" are this commit's runs; the last column is the earlier first run (`5dfca3e`, `0159528:results/`) for comparison, with its figures as that README gave them.
 
-| figure | first run | repeat | source (in each run's directory) |
-|---|---|---|---|
-| cells, runs per cell, failed runs | 235, 100, 0 | 235, 100, 0 | `checks.txt`; `table.md`, main table |
-| `analyze.js` checks | 502 ok, 0 failed, 0 notes | 502 ok, 0 failed, 0 notes | `checks.txt` |
-| release-gap checks before the long cells | 9 ok, 0 failed | 9 ok, 0 failed | `controls-checks.txt` |
-| cells left out after the tryout | `app` r3 (R+X) in modes 4v, 4 and 5: every try stalled on `learn.json`; R+X was 1 of 40 live visits | the same 3 | `checks.txt`; `table.md`, "Cells left out of the long runs" |
-| tried cells, of them tried twice | 414, 0 | 414, 0 | `table.md`, "Cells left out of the long runs" |
-| order series in 4v, 4 and 5 | every try stalled only for `app`'s single R+X order; every try passed for every other order (`app`: 6 none and 31 R; `slow`: 40; the other pages: 1 each) | the same | `table.md`, "Order series" |
-| distinct recorded orders of 40 live visits | `static`, `timers`, `random` 1; `slow` 40; `app` 38 (visits: none 6, R 33, X 0, R+X 1) | the first run's recordings | `har/recordings.md` |
-| `static`, every mode, all four | 100 / 100 / 1 | the same | `table.md`, main table |
-| `timers`, all four: mode 4; modes 5 and 5h | 100 / 100 / 1; 99 / 99 / 2 and 98 / 98 / 2 | 100 / 100 / 1; 100 / 100 / 1 and 100 / 100 / 1 | `table.md`, main table |
-| `timers`, screenshot: modes 3h, 3, 3s, 4v | 7 / 10 / 24, 2 / 9 / 23, 12 / 13 / 14, 9 / 23 / 16 | 14 / 23 / 16, 22 / 22 / 16, 16 / 22 / 11, 14 / 15 / 28 | `table.md`, main table |
-| `random`, all four: modes 3h, 3, 3s, 5, 5h | 100 / 100 / 1 | the same | `table.md`, main table |
-| `random`, all four: modes 4v, 4f, 4 (no injected random) | 1 / 1 / 100 | the same | `table.md`, main table |
-| `slow`, all four, recordings with one outcome in every run: modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4, 5 | 8 of 8 | the same | `table.md`, "Spread over recordings" |
-| `slow`, all four, largest group over 8 recordings: modes 2, 3h, 5h (Playwright's HAR replay) | 68–88, 74–88, 75–86 | 76–91, 73–87, 76–90 | `table.md`, "Spread over recordings" |
-| `app`, all four, recordings with one outcome in every run: modes 4v, 4, 5; mode 5h | 7 of 7 (r3 left out); 8 of 8 | the same | `table.md`, "Spread over recordings" |
-| `app`, request order, no controls: modes 1, 1s | 53 / 53 / 2, 60 / 60 / 2 | 60 / 60 / 2, 70 / 70 / 2 | `table.md`, main table |
-| `app`, request order, largest group over 8 recordings: modes 3h, 3, 3s | 65–80, 52–99, 56–95 | 61–71, 50–98, 57–98 | `table.md`, "Spread over recordings" |
-| `app`, serialised page, modes without an injected clock or virtual time (1, 2, 2o, 2ot, 1s, 2os, 4f) | 1 / 1 / 100 in every cell | the same | `table.md`, main table and "Spread over recordings" |
+| figure | first run | repeat | earlier first run (`5dfca3e`) | source (in each run's directory) |
+|---|---|---|---|---|
+| cells, runs per cell, failed runs | 232, 100, 0 | 232, 100, 0 | 235, 100, 0 | `checks.txt`; `table.md`, main table |
+| `analyze.js` checks | 496 ok, 0 failed, 0 notes | 496 ok, 0 failed, 0 notes | 502 ok, 0 failed, 0 notes | `checks.txt` |
+| release-gap checks before the long cells | 9 ok, 0 failed | 9 ok, 0 failed | 9 ok, 0 failed | `controls-checks.txt` |
+| cells left out after the tryout | `app` r3 (X) and r4 (R+X) in modes 4v, 4 and 5 (6 cells): every try stalled on `learn.json`; X was 1 of 40 live visits, R+X 2 of 40 | the same 6 | `app` r3 (R+X) in modes 4v, 4 and 5 (3 cells); R+X was 1 of 40 | `checks.txt`; `table.md`, "Cells left out of the long runs" |
+| tried cells, of them tried twice | 420, 0 | 420, 0 | 414, 0 | `table.md`, "Cells left out of the long runs" |
+| order series in 4v, 4 and 5 | every try stalled only for `app`'s X (1) and R+X (2) orders; every try passed for every other order (`app`: 5 none and 32 R; `slow`: 40; the other pages: 1 each) | the same | stalls only for `app`'s one R+X order | `table.md`, "Order series" |
+| distinct recorded orders of 40 live visits | `static`, `timers`, `random` 1; `slow` 40; `app` 40 (visits: none 5, R 32, X 1, R+X 2) | the first run's recordings | `app` 38 (none 6, R 33, X 0, R+X 1) | `har/recordings.md` |
+| `static`, every mode, all four | 100 / 100 / 1 | the same | the same | `table.md`, main table |
+| `timers`, all four: modes 4, 5, 5h | 100 / 100 / 1 in each | the same | 100 / 100 / 1; 99 / 99 / 2 and 98 / 98 / 2 | `table.md`, main table |
+| `timers`, screenshot: modes 3h, 3, 3s, 4v | 21 / 21 / 16, 13 / 19 / 15, 31 / 32 / 9, 14 / 15 / 16 | 14 / 17 / 19, 13 / 17 / 20, 9 / 24 / 14, 8 / 20 / 13 | 7 / 10 / 24, 2 / 9 / 23, 12 / 13 / 14, 9 / 23 / 16 | `table.md`, main table |
+| `random`, all four: modes 3h, 3, 3s, 5, 5h | 100 / 100 / 1 | the same | the same | `table.md`, main table |
+| `random`, all four: modes 4v, 4f, 4 (no injected random) | 1 / 1 / 100 | the same | the same | `table.md`, main table |
+| `slow`, all four, recordings with one outcome in every run: modes 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4, 5 | 8 of 8 | the same | the same | `table.md`, "Spread over recordings" |
+| `slow`, all four, largest group over 8 recordings: modes 2, 3h, 5h (Playwright's HAR replay) | 75–86, 73–86, 73–84 | 76–92, 74–83, 76–87 | 68–88, 74–88, 75–86 | `table.md`, "Spread over recordings" |
+| `app`, all four, recordings with one outcome in every run: modes 4v, 4, 5; mode 5h | 6 of 6 (r3 and r4 left out); 8 of 8 | the same | 7 of 7 (r3 left out); 8 of 8 | `table.md`, "Spread over recordings" |
+| `app`, request order, no controls: modes 1, 1s | 33 / 67 / 2, 62 / 62 / 2 | 58 / 58 / 2, 46 / 54 / 2 | 53 / 53 / 2, 60 / 60 / 2 | `table.md`, main table |
+| `app`, request order, largest group over 8 recordings: modes 3h, 3, 3s | 66–78, 62–82, 56–81 | 62–76, 64–86, 54–87 | 65–80, 52–99, 56–95 | `table.md`, "Spread over recordings" |
+| `app`, serialised page, modes without an injected clock or virtual time (1, 2, 2o, 2ot, 1s, 2os, 4f) | 1 / 1 / 100 in every cell | the same | the same | `table.md`, main table and "Spread over recordings" |
 
 - The two values of `app`'s request order with no controls differ in where the request for `bg.png` falls against the request for `learn.json` (`examples/app-1s-live/requests/g2-vs-g1.diff`, first run).
-- In the first run, `app`'s console took a second value in two cells (1s live and 2 r1, 99 / 99 / 2 each); in both, the one differing run logged Chromium's line `info: Autofocus processing was blocked because a document already has a focused element.` (`examples/app-1s-live/console/g2-vs-g1.diff`, `examples/app-2-r1/console/g2-vs-g1.diff`). The repeat's examples are not committed.
+- `app`'s console took a second value in one cell of the first run (`3h` r7, 99 / 99 / 2): the one differing run logged Chromium's line `info: Autofocus processing was blocked because a document already has a focused element.` (`examples/app-3h-r7/console/g2-vs-g1.diff`).
+- `timers` mode 4v differs in its serialised page and screenshot (page 1 / 3 / 85 in the first run, 1 / 3 / 87 in the repeat). Mode 4 (virtual time with frame control) has one outcome of 100 in both runs.
 
 ### Controls
 
@@ -62,12 +57,12 @@ From `controls.json` of each run; "first / repeat" where the two differ.
 
 | control | full build | shell build |
 |---|---|---|
-| `page.clock` `install(T)` then `pauseAt(T+100)` at once: `performance.now()` at load, 5 launches | 2, 1, 1, 1, 1 / 1, 0, 1, 1, 1 | 1, 2, 1, 1, 1 / 3, 1, 0, 1, 1 |
-| `install(T)`, 50 ms of host time, `pauseAt(T+100)`: `performance.now()` at load | 51 / 52 | 56 / 55 |
+| `page.clock` `install(T)` then `pauseAt(T+100)` at once: `performance.now()` at load, 5 launches | 1, 3, 0, 1, 1 / 0, 2, 1, 1, 1 | 1, 1, 1, 0, 1 / 1, 0, 0, 1, 0 |
+| `install(T)`, 50 ms of host time, `pauseAt(T+100)`: `performance.now()` at load | 61 / 52 | 61 / 60 |
 | `pauseAt(T)` alone: `performance.now()` and `Date.now() - T`, 5 launches | 0/0 in every launch | 0/0 in every launch |
 | `routeFromHAR` and the ordered replay on `static` | title `static`, no replay failure | the same |
 | favicon under `routeFromHAR`: server hits / `request` event / `page.route` | 0 / 0 / 0 | 0 / 0 / 0 |
-| virtual time, no frame control, 1024 virtual ms on `timers` | `complete`, 10 intervals, 3 frames | `complete`, 10 intervals, 2 frames |
+| virtual time, no frame control, 1024 virtual ms on `timers` | `complete`, 10 intervals, 3 frames | `complete`, 10 intervals, 1 / 2 frames |
 | virtual time paused, no frame control: `page.screenshot()`; unforced click | returns; lands | returns; lands |
 | `HeadlessExperimental.beginFrame` with a screenshot | not found, with every flag set tried | works only with `--enable-begin-frame-control` and `--run-all-compositor-stages-before-draw` together, or `--deterministic-mode`; refused otherwise |
 | `page.screenshot()` | returns with every flag set tried | does not return in 10 s whenever `--enable-begin-frame-control` is set (alone, with the other flag, or through `--deterministic-mode`) |
@@ -81,30 +76,30 @@ Release-gap series on `slow`, runs consumed in release order out of 200, first /
 
 | build | recording | 0 ms | 1 ms | 2 ms |
 |---|---|---|---|---|
-| full | `r1` | 199 / 196 | 200 / 200 | 200 / 200 |
-| full | made-up | 186 / 188 | 197 / 197 | 200 / 200 |
-| shell | `r1` | 198 / 198 | 200 / 200 | 200 / 199 |
-| shell | made-up | 195 / 186 | 199 / 199 | 200 / 200 |
+| full | `r1` | 200 / 197 | 200 / 200 | 200 / 199 |
+| full | made-up | 190 / 187 | 200 / 199 | 199 / 200 |
+| shell | `r1` | 199 / 200 | 200 / 200 | 200 / 200 |
+| shell | made-up | 193 / 187 | 200 / 199 | 200 / 200 |
 
 ### Run against repeat
 
-`repeat/comparison.md` compares the two runs cell by cell on the three measures: of 235 cells, 148 have all three measures the same on every signal, and 965 of 1175 cell signals are the same. The cells left out after the tryout are the same three in both runs (`app` 4v r3, 4 r3, 5 r3), and the order series is the same (`table.md`, "Order series", of each run). Checks, release-gap checks and failed runs are as in the table above.
+`repeat/comparison.md` compares the two runs cell by cell on the three measures: of 232 cells, 142 have all three measures the same on every signal, and 944 of 1160 cell signals are the same. The cells left out after the tryout are the same six in both runs, and the order series is the same (`table.md`, "Order series", of each run). Checks, release-gap checks and failed runs are as in the table above.
 
 Cells with one outcome in every run, counted per signal from each run's `summary.json` (distinct outcomes 1, no failed run):
 
 | signal | in both runs | first run only | repeat only | in neither |
 |---|---|---|---|---|
-| screenshot | 187 | 0 | 2 (`timers` 5, 5h) | 46 |
-| serialised page | 148 | 0 | 2 (`timers` 5, 5h) | 85 |
-| request order | 151 | 0 | 1 (`app` 2ot r2: 98 / 98 / 2 → 100 / 100 / 1) | 83 |
-| console | 194 | 4 (`app` 2 r2, 2 r3, 3h r1; `timers` 4f) | 2 (`app` 1s live, 2 r1) | 35 |
-| all four | 121 | 0 | 2 (`timers` 5, 5h) | 112 |
+| screenshot | 186 | 0 | 0 | 46 |
+| serialised page | 147 | 0 | 0 | 85 |
+| request order | 144 | 0 | 1 (`app` 4f r2: 99 / 99 / 2 → 100 / 100 / 1) | 87 |
+| console | 195 | 1 (`timers` 2 r1: 100 / 100 / 1 → 1 / 99 / 2) | 1 (`app` 3h r7: 99 / 99 / 2 → 100 / 100 / 1) | 35 |
+| all four | 120 | 0 | 0 | 112 |
 
-Every console cell that changed between one and two outcomes did so by one or two runs of 100 (99 / 99 / 2 or 98 / 98 / 2 in the other run, `repeat/comparison.md`).
+The two console changes are one or two runs of 100 (`repeat/comparison.md`); the repeat's `timers` 2 r1 differing run has a different position of a `tick` line (`repeat/examples/timers-2-r1/console/g2-vs-g1.diff`).
 
 ### Which figures depend on host speed
 
-The figures that changed between the runs come from cells where real time decides an order or a frame: `slow` under Playwright's HAR replay (modes 2, 3h, 5h, which answer at once, so arrival order follows the host) and with no controls; `app`'s request order in every mode with real-time scripts (1, 1s, 2, 2o, 2ot, 3h, 3, 2os, 3s, 4f); `timers`' screenshot in 3h, 3, 3s (the Playwright clock advanced in slices with real waits between them) and in 4v; the release-gap series at 0 to 2 ms; and the clock rows that include host time. These are figures for this host under the conditions above, not constants of the controls. The 100 / 100 / 1 cells under the ordered replay with injected or virtual time (`slow` in 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4, 5; `app` in 4v, 4, 5 and 5h; `random` in 3h, 3, 3s, 5 and 5h; `timers` 4) were 100 / 100 / 1 in both runs, with the exceptions in the table above. The three left-out cells were judged after the ordered replay's bounded wait of 5000 ms of real time and were the same in both runs.
+The figures that changed between the runs come from cells where real time decides an order or a frame: `slow` under Playwright's HAR replay (modes 2, 3h, 5h, which answer at once, so arrival order follows the host) and with no controls; `app`'s request order in every mode with real-time scripts (1, 1s, 2, 2o, 2ot, 3h, 3, 2os, 3s, 4f); `timers`' screenshot in 3h, 3, 3s (the Playwright clock advanced in slices with real waits between them) and in 4v; the release-gap series at 0 to 2 ms; and the clock rows that include host time. These are figures for this host under the conditions above, not constants of the controls. The 100 / 100 / 1 cells under the ordered replay with injected or virtual time (`slow` in 2o, 2ot, 3, 2os, 3s, 4v, 4f, 4, 5; `app` in 4v, 4, 5 and 5h; `random` in 3h, 3, 3s, 5 and 5h; `timers` 4, 5 and 5h) were 100 / 100 / 1 in both runs, with the exceptions in the table above. The six left-out cells were judged after the ordered replay's bounded wait of 5000 ms of real time and were the same in both runs. The earlier first run (`5dfca3e`) differs from these two on the same kind of cells (for example `timers` 5 and 5h were 99 / 99 / 2 and 98 / 98 / 2 there, 100 / 100 / 1 in both runs here), which is the spread between runs of this host.
 
 ## What is run
 
@@ -366,7 +361,7 @@ A quick run applies the checks of a full run, except that it does not require 10
 - Five pages. `<img>` elements and their load events, iframes, WebSockets, workers, `fetch` timeouts and a recording made on another day are not tested.
 - One series of 40 live visits per page, made in one `run.sh` call on one day; the long cells replay up to 8 of its distinct orders per page, and the tryout tries the rest only a few times in modes 4v, 4 and 5. A class that did not occur in the series is not measured (`recordings.md` names it).
 - A page that makes a request only after virtual time has passed, such as a timer callback that fetches, is not among the pages. `app` makes a request (`learn.json`) only after its scripts have run, and stalls under virtual time with a recording that answered it before later scripts (see "Virtual time and the recorded order"). Whether a timer that fetches behaves the same is not tested.
-- Two full runs, on one day, on a host that was in use during both and on battery for part of each (see "Run conditions"). How the timing-dependent figures move on an idle host, under heavier load or on another host is not measured; the repeat shows only that they move between two runs on this one.
+- Two full runs, back to back, alone on a host on mains power (see "Run conditions"). How the timing-dependent figures move under heavier load or on another host is not measured; the repeat, and the earlier first run, show only that they move between runs on this one.
 - The three left-out cells were judged after a bounded wait of 5000 ms of real time. Whether a longer wait lets them pass is not tested.
 - The masking and the guest's package readings are proven only against stand-ins; they run for real only in the VM. A change to the guest made by something other than apt and dpkg (a snap refresh, for example) is not seen by the check.
 - A cause is stated only where a saved result or a cited source shows it.

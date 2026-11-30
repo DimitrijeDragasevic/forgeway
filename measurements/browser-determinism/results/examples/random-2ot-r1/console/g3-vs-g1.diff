@@ -1,20 +1,20 @@
 --- g1 run-000
 +++ g3 run-002
 @@ -1,8 +1,8 @@
--log: Math.random 0.9952753158072254
--log: Math.random 0.45191764816396374
--log: Date.now 1795568143599
--log: new Date 2026-11-25T00:55:43.599Z
--log: performance.now 7.199999999953434
--log: randomUUID 88af35a5-aa7b-4579-b30f-791c55480356
--log: getRandomValues 185,65,198,246,96,57,254,119
--log: Intl time 12:55:43 AM UTC
-+log: Math.random 0.23225540106290454
-+log: Math.random 0.8592674572849271
-+log: Date.now 1795568293556
-+log: new Date 2026-11-25T00:58:13.556Z
-+log: performance.now 8.300000000046566
-+log: randomUUID d57f6b4a-5da9-4488-b5ce-78270f93bf99
-+log: getRandomValues 68,216,66,204,73,50,62,126
-+log: Intl time 12:58:13 AM UTC
+-log: Math.random 0.4715773357906907
+-log: Math.random 0.097094327632549
+-log: Date.now 1795985981233
+-log: new Date 2026-11-29T20:59:41.233Z
+-log: performance.now 10.300000000046566
+-log: randomUUID 94e40feb-cc4e-4c08-869d-03646ea741f3
+-log: getRandomValues 89,95,124,213,223,149,199,235
+-log: Intl time 8:59:41 PM UTC
++log: Math.random 0.5373192678742488
++log: Math.random 0.9652393987344928
++log: Date.now 1795986133612
++log: new Date 2026-11-29T21:02:13.612Z
++log: performance.now 9.5
++log: randomUUID 1a9c63cf-bf11-4525-9dd1-69d013ed78cd
++log: getRandomValues 146,44,80,186,140,250,129,109
++log: Intl time 9:02:13 PM UTC
 

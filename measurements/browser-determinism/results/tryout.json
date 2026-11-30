@@ -1747,7 +1747,7 @@
    "page": "app",
    "mode": "2",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -1760,7 +1760,7 @@
    "page": "app",
    "mode": "2",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -1851,7 +1851,7 @@
    "page": "app",
    "mode": "2o",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -1864,7 +1864,7 @@
    "page": "app",
    "mode": "2o",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -1955,7 +1955,7 @@
    "page": "app",
    "mode": "2ot",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -1968,7 +1968,7 @@
    "page": "app",
    "mode": "2ot",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2059,7 +2059,7 @@
    "page": "app",
    "mode": "3h",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2072,7 +2072,7 @@
    "page": "app",
    "mode": "3h",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2163,7 +2163,7 @@
    "page": "app",
    "mode": "3",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2176,7 +2176,7 @@
    "page": "app",
    "mode": "3",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2267,7 +2267,7 @@
    "page": "app",
    "mode": "2os",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2280,7 +2280,7 @@
    "page": "app",
    "mode": "2os",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2371,7 +2371,7 @@
    "page": "app",
    "mode": "3s",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2384,7 +2384,7 @@
    "page": "app",
    "mode": "3s",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2475,6 +2475,21 @@
    "page": "app",
    "mode": "4v",
    "rec": "r3",
+   "class": "X",
+   "long": true,
+   "tries": 3,
+   "counts": {
+    "stall": 3
+   },
+   "tried": "stalled",
+   "reasons": [
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+   ]
+  },
+  {
+   "page": "app",
+   "mode": "4v",
+   "rec": "r4",
    "class": "R+X",
    "long": true,
    "tries": 3,
@@ -2483,21 +2498,8 @@
    },
    "tried": "stalled",
    "reasons": [
-    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it"
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
    ]
-  },
-  {
-   "page": "app",
-   "mode": "4v",
-   "rec": "r4",
-   "class": "R",
-   "long": true,
-   "tries": 3,
-   "counts": {
-    "passed": 3
-   },
-   "tried": "passed",
-   "reasons": []
   },
   {
    "page": "app",
@@ -2581,6 +2583,19 @@
    "page": "app",
    "mode": "4f",
    "rec": "r3",
+   "class": "X",
+   "long": true,
+   "tries": 3,
+   "counts": {
+    "passed": 3
+   },
+   "tried": "passed",
+   "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "4f",
+   "rec": "r4",
    "class": "R+X",
    "long": true,
    "tries": 3,
@@ -2593,19 +2608,6 @@
   {
    "page": "app",
    "mode": "4f",
-   "rec": "r4",
-   "class": "R",
-   "long": true,
-   "tries": 3,
-   "counts": {
-    "passed": 3
-   },
-   "tried": "passed",
-   "reasons": []
-  },
-  {
-   "page": "app",
-   "mode": "4f",
    "rec": "r5",
    "class": "R",
    "long": true,
@@ -2685,6 +2687,21 @@
    "page": "app",
    "mode": "4",
    "rec": "r3",
+   "class": "X",
+   "long": true,
+   "tries": 3,
+   "counts": {
+    "stall": 3
+   },
+   "tried": "stalled",
+   "reasons": [
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+   ]
+  },
+  {
+   "page": "app",
+   "mode": "4",
+   "rec": "r4",
    "class": "R+X",
    "long": true,
    "tries": 3,
@@ -2693,21 +2710,8 @@
    },
    "tried": "stalled",
    "reasons": [
-    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it"
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
    ]
-  },
-  {
-   "page": "app",
-   "mode": "4",
-   "rec": "r4",
-   "class": "R",
-   "long": true,
-   "tries": 3,
-   "counts": {
-    "passed": 3
-   },
-   "tried": "passed",
-   "reasons": []
   },
   {
    "page": "app",
@@ -2791,6 +2795,21 @@
    "page": "app",
    "mode": "5",
    "rec": "r3",
+   "class": "X",
+   "long": true,
+   "tries": 3,
+   "counts": {
+    "stall": 3
+   },
+   "tried": "stalled",
+   "reasons": [
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+   ]
+  },
+  {
+   "page": "app",
+   "mode": "5",
+   "rec": "r4",
    "class": "R+X",
    "long": true,
    "tries": 3,
@@ -2799,21 +2818,8 @@
    },
    "tried": "stalled",
    "reasons": [
-    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 6 answer(s) waited for it"
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
    ]
-  },
-  {
-   "page": "app",
-   "mode": "5",
-   "rec": "r4",
-   "class": "R",
-   "long": true,
-   "tries": 3,
-   "counts": {
-    "passed": 3
-   },
-   "tried": "passed",
-   "reasons": []
   },
   {
    "page": "app",
@@ -2897,7 +2903,7 @@
    "page": "app",
    "mode": "5h",
    "rec": "r3",
-   "class": "R+X",
+   "class": "X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -2910,7 +2916,7 @@
    "page": "app",
    "mode": "5h",
    "rec": "r4",
-   "class": "R",
+   "class": "R+X",
    "long": true,
    "tries": 3,
    "counts": {
@@ -4249,7 +4255,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r11",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4301,7 +4307,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r15",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4340,7 +4346,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r18",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4353,7 +4359,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r19",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4392,7 +4398,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r22",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4457,7 +4463,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r27",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4483,7 +4489,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r29",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4535,7 +4541,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r33",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4574,7 +4580,7 @@
    "page": "app",
    "mode": "4v",
    "rec": "r36",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4608,6 +4614,34 @@
    },
    "tried": "passed",
    "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "4v",
+   "rec": "r39",
+   "class": "R",
+   "long": false,
+   "tries": 3,
+   "counts": {
+    "passed": 3
+   },
+   "tried": "passed",
+   "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "4v",
+   "rec": "r40",
+   "class": "R+X",
+   "long": false,
+   "tries": 3,
+   "counts": {
+    "stall": 3
+   },
+   "tried": "stalled",
+   "reasons": [
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+   ]
   },
   {
    "page": "app",
@@ -4639,7 +4673,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r11",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4691,7 +4725,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r15",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4730,7 +4764,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r18",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4743,7 +4777,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r19",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4782,7 +4816,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r22",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4847,7 +4881,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r27",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4873,7 +4907,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r29",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4925,7 +4959,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r33",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4964,7 +4998,7 @@
    "page": "app",
    "mode": "4",
    "rec": "r36",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -4998,6 +5032,34 @@
    },
    "tried": "passed",
    "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "4",
+   "rec": "r39",
+   "class": "R",
+   "long": false,
+   "tries": 3,
+   "counts": {
+    "passed": 3
+   },
+   "tried": "passed",
+   "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "4",
+   "rec": "r40",
+   "class": "R+X",
+   "long": false,
+   "tries": 3,
+   "counts": {
+    "stall": 3
+   },
+   "tried": "stalled",
+   "reasons": [
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+   ]
   },
   {
    "page": "app",
@@ -5029,7 +5091,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r11",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5081,7 +5143,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r15",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5120,7 +5182,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r18",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5133,7 +5195,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r19",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5172,7 +5234,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r22",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5237,7 +5299,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r27",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5263,7 +5325,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r29",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5315,7 +5377,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r33",
-   "class": "R",
+   "class": "none",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5354,7 +5416,7 @@
    "page": "app",
    "mode": "5",
    "rec": "r36",
-   "class": "none",
+   "class": "R",
    "long": false,
    "tries": 3,
    "counts": {
@@ -5388,6 +5450,34 @@
    },
    "tried": "passed",
    "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "5",
+   "rec": "r39",
+   "class": "R",
+   "long": false,
+   "tries": 3,
+   "counts": {
+    "passed": 3
+   },
+   "tried": "passed",
+   "reasons": []
+  },
+  {
+   "page": "app",
+   "mode": "5",
+   "rec": "r40",
+   "class": "R+X",
+   "long": false,
+   "tries": 3,
+   "counts": {
+    "stall": 3
+   },
+   "tried": "stalled",
+   "reasons": [
+    "replay: GET http://127.0.0.1:8765/app/learn.json (xhr), next in recorded order, was not requested within 5000 ms while 1 answer(s) waited for it"
+   ]
   }
  ]
 }

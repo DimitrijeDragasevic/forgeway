@@ -1,19 +1,14 @@
---- g1 run-000
-+++ g3 run-003
-@@ -1,13 +1,13 @@
--log: arrived 1
- log: arrived 2
-+log: arrived 1
- log: arrived 3
- log: arrived 4
- log: arrived 5
- log: arrived 6
- log: arrived 7
+--- g1 run-001
++++ g3 run-010
+@@ -8,9 +8,9 @@
  log: arrived 8
--log: detail 1
+ log: detail 1
  log: detail 2
-+log: detail 1
++log: detail 5
  log: detail 3
  log: detail 4
- log: detail 5
+-log: detail 5
+ log: detail 6
+ log: detail 7
+ log: detail 8
 
