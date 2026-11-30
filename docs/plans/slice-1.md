@@ -15,8 +15,9 @@ Decisions 1–6 were settled by the owner on 2026-11-30.
 5. **Approval modes are `auto`, `ask` and `propose`, as §3.4 defines them, and the default is `ask`.** `shadow` is removed from the CLI. The `ApprovalMode::Shadow` variant in `mf-protocol` and its uses in the gate stay until slice 6 reworks the gate.
 6. **In `auto` mode Makefast merges its own pull requests once the checks pass** (§3.4). Slice 1 doesn't change merging.
 7. **The engine runs with the user's own environment**, minus the variables that change how the engine or its loader behaves: `LD_*`, `DYLD_*`, `TF_CLI_ARGS` and `TF_CLI_ARGS_*`. The engine is the customer's own tool, run with their own credentials, and an allowlist drops every credential it doesn't name (GCP, Azure, `KUBECONFIG`, SSH agents, third-party providers). Variable files are passed with `--var-file`. Engine commands time out after 30 minutes by default; the limit can be changed.
+8. **Confirmed services and databases go in a new `[app]` section** (`[[app.services]]` and `[[app.databases]]`, each pointing to a Dockerfile, a compose file and service, or an image). The older `[[services]]` and `[database]` keys are left as they are, still read by the worker and incident code, and `init` no longer writes them. Merging the two shapes waits for slice 2's decision on what describes the running system. Without a `makefast.toml`, commands use the directory name, mode `ask`, and no cloud, database or overrides.
 
-Decided by the orchestrator: decision 7.
+Decided by the orchestrator: decisions 7 and 8.
 
 ## Work items
 
