@@ -23,9 +23,9 @@ Decided by the orchestrator: decisions 7 and 8.
 
 | Item | Scope | Owner | Status |
 |---|---|---|---|
-| A | Engine and plan reader: sensitive-value leak, environment handling, timeout, var files, binary path, directory confinement, plan file permissions, reader cases (truncation, imports, unknown actions, attributes of creates and deletes), real-engine tests that run in CI, `docs/plan.md` | worker, branch `slice-1/a-engine-plan` | not started |
-| B | `init`: cloud question, Dockerfile and compose question and search, root-module and engine choice, mode wording per §3.4, removing the Postgres assumption, `init` tests, `docs/init.md` | worker, branch `slice-1/b-init` | not started |
-| C | Second GitHub adapter (`crates/mf-agent/src/git_driver.rs`) reads one page of comments: fix it, or replace it with `mf-forge-mcp`'s client | worker, branch `slice-1/c-agent-github` | not started |
+| A | Engine and plan reader: sensitive-value leak, environment handling, timeout, var files, binary path, directory confinement, plan file permissions, reader cases (truncation, imports, unknown actions, attributes of creates and deletes), real-engine tests that run in CI, `docs/plan.md` | worker, branch `slice-1/a-engine-plan` | in progress |
+| B | `init`: cloud question, Dockerfile and compose question and search, root-module and engine choice, mode wording per §3.4, removing the Postgres assumption, `init` tests, `docs/init.md` | worker, branch `slice-1/b-init` | in progress |
+| C | Second GitHub adapter (`crates/mf-agent/src/git_driver.rs`) reads one page of comments: fix it, or replace it with `mf-forge-mcp`'s client | worker, branch `slice-1/c-agent-github` | merged into `slice-1-audit` (`44e7ba5`); it keeps its own HTTP client (different proxy and CA settings) and shares the page size and marker rule |
 | D | Advisor review of A, B and C; fix rounds; merge into `slice-1-audit` | orchestrator | not started |
 | E | Prove the row: real `init` and `plan` with OpenTofu and Terraform on a sample repository; record the runs here; merge to `main`; mark §7 | orchestrator | not started |
 
