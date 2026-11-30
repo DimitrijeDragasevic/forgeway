@@ -63,7 +63,9 @@ LOAD_ARMS = {
     "keyed-c16-system": {"key": "client", "clients": 16, "warehouse": "system"},
 }
 FULL = {"startup_recs": 40, "startup_replays": 25, "load_recs": 2, "load_replays": 25, "load_n": 1000}
-QUICK = {"startup_recs": 2, "startup_replays": 3, "load_recs": 1, "load_replays": 2, "load_n": 100}
+# A quick run makes fewer runs, each as long as a full run's: with 100 requests a load run gave the service too few
+# chances to have all 16 requests in its handlers at once, and the in-flight check failed (README, In flight).
+QUICK = {"startup_recs": 2, "startup_replays": 3, "load_recs": 1, "load_replays": 2, "load_n": 1000}
 
 
 def log(*a):
@@ -302,7 +304,7 @@ class Bench:
         # Client c connects from port_base + c. The base moves on by 36 with every
         # load run and is never reused, so no run binds a port an earlier run's
         # connection may still hold in TIME_WAIT; the ports stay below Linux's
-        # ephemeral range (32768 up), which leaves room for 630 load runs (a
+        # ephemeral range (32768 up), which leaves room for 632 load runs (a
         # full bench makes 4 arms x 52).
         port_base = 10000 + self.port_n * 36
         if port_base + 36 > 32768:
@@ -430,8 +432,8 @@ def main():
     zones = analysis.zone_problems(os.path.realpath("/etc/localtime"), db_query("SHOW timezone")[0][0])
     if zones:
         raise RuntimeError("; ".join(zones) + " (vm/provision.sh sets both)")
-    jobs = analysis.package_jobs(subprocess.run(["pgrep", "-l", analysis.PACKAGE_JOB_PATTERN],
-                                                capture_output=True, text=True).stdout)
+    pg = subprocess.run(["pgrep", "-l", analysis.PACKAGE_JOB_PATTERN], capture_output=True, text=True)
+    jobs = analysis.package_jobs(pg.returncode, pg.stdout, pg.stderr)
     if jobs:
         raise RuntimeError("; ".join(jobs) + " (vm/provision.sh masks the guest's upgrade units)")
     fresh(WORK)

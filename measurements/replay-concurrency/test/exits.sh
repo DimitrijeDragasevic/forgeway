@@ -46,7 +46,9 @@
 #           process of the sample outlives run.sh, and its samples file is gone
 # Every rejection (3 to 9 and 12) leaves the output in staging, not in the results
 # directory, and no run leaves its census samples behind. The accepted full
-# run's host.txt names the commit and the hash.
+# run's host.txt names the commit and the hash; neither the hash nor the copy
+# into the VM takes in rejected/ or superseded/ (control: a change to the code
+# changes the hash).
 # A bench that finishes writes summary.json last, as bench.py does ($done).
 # macOS only, like run.sh. About a minute.
 set -uo pipefail
@@ -199,6 +201,28 @@ grep -q "^source commit: $(git -C "$repo" rev-parse HEAD)$" "$host" &&
   grep -q "^guest package state from the measurement's start to its end (.*): unchanged$" "$host" &&
   grep -q "fake bench" "$tmp/vm-clean/results/console.log" && [ ! -e "$tmp/vm-clean/results.incoming" ]
 expect "control: committed full run on mains power accepted, commit and hash recorded" 0 "$s" $?
+# The kept output under rejected/ and superseded/ is neither hashed nor copied in: a committed change to a REASON.txt
+# there leaves the source hash as it was, and the VM gets neither directory. A change to the code changes the hash.
+for d in rejected superseded; do
+  f=$(cd "$slice" && git ls-files -- "$d/*/REASON.txt")
+  echo "# changed" >> "$slice/${f%%$'\n'*}"
+done
+git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qam archive
+run archive "echo fake bench; $done"
+s=$?
+c=1
+if [ "$(sed -n 's/^source hash .*: //p' "$tmp/vm-archive/results/host.txt")" = "$hash" ] &&
+  [ -e "$tmp/vm-archive/rc/code/vm/bench.py" ] && [ ! -e "$tmp/vm-archive/rc/code/rejected" ] &&
+  [ ! -e "$tmp/vm-archive/rc/code/superseded" ]; then c=0; fi
+expect "kept output under rejected/ and superseded/ is neither in the source hash nor copied in" 0 "$s" "$c"
+echo "# changed" >> "$slice/vm/analysis.py"
+git -C "$repo" -c user.name=test -c user.email=test@example.invalid commit -qam code
+run code "echo fake bench; $done"
+s=$?
+c=1
+if [ "$(sed -n 's/^source hash .*: //p' "$tmp/vm-code/results/host.txt")" != "$hash" ]; then c=0; fi
+expect "control: a committed change to the code changes the source hash" 0 "$s" "$c"
+git -C "$repo" reset -q --hard HEAD~2
 
 # exit 3, and the control without the sleep entry
 run sleep "$(sleep_entry "$tmp/pmset-sleep"); sleep 1; echo fake bench; $done" --quick

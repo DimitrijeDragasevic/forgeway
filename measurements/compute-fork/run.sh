@@ -298,19 +298,68 @@ done
 for d in pcap console; do
   limactl copy -r "$VM:$GUEST_OUT/$d" "$STAGE/" || { echo "[run] $d/ is missing in the VM" >&2; rc=1; }
 done
-# The output is committed, so it must not name the local user (Lima names the
-# VM's user after the host's) nor carry the battery's id. The greps run in the C
-# locale: the host's grep finds no match after a byte that is not UTF-8 in a
-# UTF-8 locale, and every pattern is ASCII.
-if LC_ALL=C grep -rqiF "$(id -un)" "$STAGE"; then
-  echo "[run] the output contains the local user name:" >&2
-  LC_ALL=C grep -rliF "$(id -un)" "$STAGE" >&2
+# The output is committed, so it must not name the host, its user or its place.
+# Every output file is searched for 1 the local user name (Lima names the VM's
+# user after the host's), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/",
+# 5 the host's time zone name (readlink /etc/localtime, after zoneinfo/), 6 each
+# part of it after the region alone as a whole word (not next to a letter or
+# digit, so "Tokyo" is found in "in Tokyo." but not in "Tokyoites"; both
+# "Argentina" and "Buenos_Aires" of America/Argentina/Buenos_Aires), also with
+# spaces for underscores, and 7 the battery's name or id; 1, 2, 5 and 6 ignoring case. A
+# zone that names no place (no "/", or under Etc/) gives no 5 or 6; the output
+# may give a zone only as a UTC offset. A match is reported by file and pattern
+# number, never by the text it matched; a name that cannot be read, or a search
+# that fails, is reported as a check that did not run. Either rejects the run.
+# The greps run in the C locale: the host's grep finds no match after a byte
+# that is not UTF-8 in a UTF-8 locale, and every pattern is ASCII. Under C,
+# [[:alnum:]] is ASCII only, so a city next to a non-ASCII letter counts as a
+# whole word: stricter, never weaker.
+leak() { # N WHAT GREP-ARGS...
+  local n=$1 what=$2 files r=0
+  shift 2
+  files=$(LC_ALL=C grep -rl "$@" "$STAGE") || r=$?
+  ((r != 1)) || return 0
   rc=1
-fi
-if LC_ALL=C grep -rqE 'InternalBattery|\(id=[0-9]+\)' "$STAGE"; then
-  echo "[run] the output contains the battery's id" >&2
+  if ((r != 0)); then
+    echo "[run] the output could not be checked for pattern $n ($what): grep exited $r" >&2
+  else
+    echo "[run] the output contains pattern $n ($what), in:" >&2
+    printf '%s\n' "${files//"$STAGE"\//}" | sed 's/^/  /' >&2
+  fi
+}
+unread() { # PATTERNS WHAT
+  echo "[run] the output could not be checked for $1 ($2): it could not be read" >&2
   rc=1
-fi
+}
+word() { # TEXT: an ERE that matches TEXT only between non-alphanumerics or the ends of a line
+  local t
+  t=$(LC_ALL=C sed 's/[].+*?^$(){}|[\\]/\\&/g' <<<"$1")
+  printf '(^|[^[:alnum:]])%s($|[^[:alnum:]])' "$t"
+}
+if name=$(id -un 2>/dev/null) && [[ -n $name ]]; then leak 1 "the local user name" -iF -- "$name"
+else unread "pattern 1" "the local user name"; fi
+if name=$(scutil --get LocalHostName 2>/dev/null) && [[ -n $name ]]; then leak 2 "the host name" -iF -- "$name"
+else unread "pattern 2" "the host name"; fi
+leak 3 "a path under /Users/" -F -- /Users/
+leak 4 "a path under /home/" -F -- /home/
+tz=$(readlink /etc/localtime 2>/dev/null) || tz=''
+tz=${tz##*zoneinfo/}
+case $tz in
+  '' | /*) unread "patterns 5 and 6" "the host's time zone" ;;
+  Etc/*) ;; # no place
+  */*)
+    leak 5 "the host's time zone" -iF -- "$tz"
+    places=() parts=()
+    IFS=/ read -r -a parts <<<"${tz#*/}" || true
+    for p in ${parts[@]+"${parts[@]}"}; do
+      [[ -z $p ]] || places+=(-e "$(word "$p")" -e "$(word "${p//_/ }")")
+    done
+    if ((${#places[@]})); then leak 6 "the host's time zone places" -iE "${places[@]}"
+    else unread "pattern 6" "the host's time zone places"; fi
+    ;;
+  *) ;; # UTC, GMT: no place
+esac
+leak 7 "the battery's name or id" -E -- 'InternalBattery|\(id=[0-9]+\)'
 # What measure.sh counted: failed checks, copies that did not answer, and
 # diagnostic readings that are missing. It is the last line printed, after the
 # VM is stopped.
