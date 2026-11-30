@@ -6,14 +6,17 @@ Work happens on branch `slice-1-audit`. Its base (`33887b4`) is a first build of
 
 ## Decisions
 
-Settled by the owner on 2026-11-30.
+Decisions 1–6 were settled by the owner on 2026-11-30.
 
 1. **`init` asks which cloud** the project uses: a prompt in a terminal, `--cloud` otherwise. It never infers the cloud from file contents. What the files suggest may be preselected in the prompt, but it is never written without being confirmed.
 2. **Services and databases.** `init` asks the user to point to their Dockerfiles and compose files. If they don't know, it searches the repository and shows what it found for them to confirm. Nothing is assumed, so the old "Postgres on 5432 because `migrations/` exists" rule goes. Generating Dockerfiles when none exist is slice 5's job.
-3. **`makefast.toml` holds only what slice 1 uses:** `[project]`, `[approval]`, `[iac]`, and the services and databases the user confirmed. Later slices add their own sections when they are built. `init` creates no `.makefast/` state; each store and the signing key are created by the first command that needs them.
+3. **`makefast.toml` holds only what slice 1 uses:** `[project]`, `[approval]`, `[iac]`, and the services and databases the user confirmed. Later slices add their own sections when they are built. Neither `init` nor `plan` creates `.makefast/` state (stores or the signing key); later slices create what they need.
 4. **`makefast plan` shows the plan.** It exits non-zero only when the plan can't be produced. Risk scoring and policy checks are not part of `plan`; the checks of [§3.4](product-plan.md#34-approval-modes-ai-review-and-change-log) come in slice 6.
 5. **Approval modes are `auto`, `ask` and `propose`, as §3.4 defines them, and the default is `ask`.** `shadow` is removed from the CLI. The `ApprovalMode::Shadow` variant in `mf-protocol` and its uses in the gate stay until slice 6 reworks the gate.
 6. **In `auto` mode Makefast merges its own pull requests once the checks pass** (§3.4). Slice 1 doesn't change merging.
+7. **The engine runs with the user's own environment**, minus the variables that change how the engine or its loader behaves: `LD_*`, `DYLD_*`, `TF_CLI_ARGS` and `TF_CLI_ARGS_*`. The engine is the customer's own tool, run with their own credentials, and an allowlist drops every credential it doesn't name (GCP, Azure, `KUBECONFIG`, SSH agents, third-party providers). Variable files are passed with `--var-file`. Engine commands time out after 30 minutes by default; the limit can be changed.
+
+Decided by the orchestrator: decision 7.
 
 ## Work items
 
