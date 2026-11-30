@@ -13,7 +13,7 @@ Both runs are of commit `3810c564b232994d18afe0345cba331107dd41e6` with sources 
 | first run | 2026-11-29 21:27:57 .. 2026-11-30 00:06:00 | `results/` |
 | repeat | 2026-11-30 00:06:23 .. 02:41:16 | `results/repeat/`; it replays the first run's recordings, checked against `har-hash.json` (`repeat/comparison.md`) |
 
-A start of the first run at about 21:27 before this one was rejected by `run.sh` within seconds, in its offline test of the replay queue (`test/replay-queue.js:57`, "no earlier than the recorded delay": answer A went out at 99 ms against a recorded 100 ms, one millisecond early; the same file passed 20 of 20 started again alone on the idle host). The run was started again with the same sources and was accepted. The rejected output is kept untracked in `.rejected/`.
+A start of the first run at about 21:27 before this one was rejected by `run.sh` within seconds, in its offline test of the replay queue (the real-clock check at `test/replay-queue.js:63`, "no earlier than the recorded delay": answer A went out at 99 ms against a recorded 100 ms, one millisecond early; the same file passed 20 of 20 started again alone on the idle host). The run was started again with the same sources and was accepted. The check now allows 2 ms of timer rounding (`TIMER_ROUNDING_MS`, `test/replay-queue.js:26`), and `test/replay-queue.js:69` pins the 99 ms start as passing. The rejected output is kept untracked in `.rejected/`.
 
 ### Run conditions
 
