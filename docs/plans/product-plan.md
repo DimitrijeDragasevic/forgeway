@@ -277,7 +277,15 @@ Parts to write in Rust because no usable library exists: a reader for OpenTofu a
 
 ## 7. Build order
 
-Each slice ends with something a user can run. Status is updated here as slices land. The measurements in `fork-replay-measurements.md` come first; their results settle the design of slices 2 to 4.
+Each slice ends with something a user can run. Status is updated here as slices land. The measurements in `fork-replay-measurements.md` come first; their results settle the design of slices 2 to 4 (done 2026-11-30).
+
+Slices are built one at a time, in this order. Code for most slices already exists in `crates/`, written before this order was followed, and is not yet checked against these rows. So each slice:
+1. starts by checking the existing code against its "Done when": which parts run end to end, which are stubbed, and which tests prove behaviour;
+2. builds what is missing;
+3. proves the row with real runs;
+4. is reviewed, merged, and marked here.
+
+A slice is marked done only when its "Done when" has been run, not when code for it exists.
 
 | # | Slice | Done when | Status |
 |---|---|---|---|
