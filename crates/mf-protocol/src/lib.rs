@@ -58,6 +58,8 @@ pub enum StorageBackendPreference {
 pub struct MakefastConfig {
     pub project: ProjectConfig,
     #[serde(default)]
+    pub iac: IacConfig,
+    #[serde(default)]
     pub approval: ApprovalConfig,
     #[serde(default)]
     pub fork: ForkPolicyConfig,
@@ -82,6 +84,72 @@ pub struct ProjectConfig {
 
 fn default_branch_name() -> String {
     "main".to_string()
+}
+
+/// Infrastructure-as-code engine Makefast drives (`product-plan.md §3.2`). OpenTofu is
+/// the default; Terraform is always the customer's own binary and is never shipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IacEngineKind {
+    OpenTofu,
+    Terraform,
+}
+
+impl IacEngineKind {
+    /// Executable basename looked up on `PATH`.
+    pub fn binary_name(self) -> &'static str {
+        match self {
+            Self::OpenTofu => "tofu",
+            Self::Terraform => "terraform",
+        }
+    }
+
+    /// Value written in `makefast.toml` and accepted by `--engine`.
+    pub fn config_name(self) -> &'static str {
+        match self {
+            Self::OpenTofu => "opentofu",
+            Self::Terraform => "terraform",
+        }
+    }
+}
+
+impl std::fmt::Display for IacEngineKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OpenTofu => "OpenTofu",
+            Self::Terraform => "Terraform",
+        })
+    }
+}
+
+/// `[iac]` section of `makefast.toml`: which engine runs plans, where, and with which binary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IacConfig {
+    /// Engine chosen by the customer. When absent, `makefast plan` uses what the repository
+    /// indicates (lock file registry, `.tofu` files, version files) and otherwise OpenTofu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<IacEngineKind>,
+    /// Root module directory, relative to `makefast.toml`.
+    #[serde(default = "default_iac_dir")]
+    pub dir: String,
+    /// Path to the engine binary. When absent, the binary is looked up on `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+}
+
+fn default_iac_dir() -> String {
+    ".".to_string()
+}
+
+impl Default for IacConfig {
+    fn default() -> Self {
+        Self {
+            engine: None,
+            dir: default_iac_dir(),
+            binary: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

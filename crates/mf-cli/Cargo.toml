@@ -41,6 +41,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-postgres.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

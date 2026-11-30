@@ -1,6 +1,8 @@
-//! Production integration & security tests for `mf_cloud::iac_driver`:
-//! - Live `IacWorkspaceDriver` subprocess execution (`init`, `validate`, `plan`, `show -json`),
-//!   scrubbed environment verification, symlinked workspace rejection, and wall-clock timeout.
+//! Integration tests for `mf_cloud::iac_driver`:
+//! - `IacWorkspaceDriver` against a stand-in engine script: the command sequence, the scrubbed
+//!   environment, the plan file kept out of the workspace, the engine identity check,
+//!   symlinked workspace rejection and the wall-clock timeout. Real-engine runs are in
+//!   `engine_plan_reader_tests.rs`.
 //! - `.terraform.lock.hcl` parsing (`zh:<64hex>` + `h1:` hashes) and pre-decompression SHA-256 checks.
 //! - Decompression bomb (`> 128 MiB`), `..` traversal, leading `/`, embedded NUL, symlink (`'2'`),
 //!   and hardlink (`'1'`) tar entry rejection.
@@ -13,12 +15,11 @@ use std::time::Duration;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use mf_cloud::{
-    build_ustar_gzip_archive, discover_iac_binary, parse_terraform_lock_hcl,
-    safe_unpack_gzip_tar_or_entries, verify_provider_archive_sha256, ArchiveEntryInput, CloudError,
-    IacEngineKind, IacWorkspaceDriver, LockedProvider, MAX_PROVIDER_ARCHIVE_DECOMPRESSED_BYTES,
+    build_ustar_gzip_archive, parse_terraform_lock_hcl, safe_unpack_gzip_tar_or_entries,
+    verify_provider_archive_sha256, ArchiveEntryInput, CloudError, IacEngineKind,
+    IacWorkspaceDriver, LockedProvider, MAX_PROVIDER_ARCHIVE_DECOMPRESSED_BYTES,
 };
 use mf_protocol::sha256_hex;
-use serde_json::Value;
 use tempfile::TempDir;
 
 #[cfg(unix)]
@@ -28,140 +29,133 @@ fn write_executable_script(path: &Path, content: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod +x");
 }
 
+/// A stand-in `tofu` that records its arguments and environment and prints a one-resource plan.
 #[cfg(unix)]
-#[tokio::test]
-async fn iac_workspace_driver_executes_pipeline_scrubs_env_rejects_symlinks_and_enforces_timeout() {
-    let tmp = TempDir::new().expect("tempdir");
-    let bin_dir = tmp.path().join("bin");
-    let ws_dir = tmp.path().join("workspace");
-    fs::create_dir_all(&bin_dir).expect("mkdir bin");
-    fs::create_dir_all(&ws_dir).expect("mkdir ws");
-
-    fs::write(
-        ws_dir.join("main.tf"),
-        "resource \"aws_s3_bucket\" \"logs\" {\n  bucket = \"mf-prod-logs\"\n}\n",
-    )
-    .expect("write main.tf");
-
-    let trace_log = tmp.path().join("tofu-invocations.log");
-    let mock_tofu = bin_dir.join("tofu");
-    let mock_terraform = bin_dir.join("terraform");
-
-    let script = format!(
+fn stand_in_engine_script(trace: &Path, version_line: &str) -> String {
+    format!(
         r#"#!/bin/sh
 set -eu
-TRACE_FILE="{trace}"
-echo "CMD:$*" >> "$TRACE_FILE"
-echo "ENV:TF_IN_AUTOMATION=${{TF_IN_AUTOMATION:-}}:CHECKPOINT_DISABLE=${{CHECKPOINT_DISABLE:-}}:TF_VAR_region=${{TF_VAR_region:-}}:LD_PRELOAD=${{LD_PRELOAD:-}}:CARGO_PKG_NAME=${{CARGO_PKG_NAME:-}}" >> "$TRACE_FILE"
-
-SUBCMD="${{1:-}}"
-case "$SUBCMD" in
-  init)
-    mkdir -p .terraform
-    echo "initialized" > .terraform/init.marker
-    echo "OpenTofu initialized in offline backend=false mode"
-    ;;
-  validate)
-    printf '%s\n' '{{"format_version":"1.0","valid":true,"error_count":0,"warning_count":0,"diagnostics":[]}}'
-    ;;
+echo "CMD:$*" >> "{trace}"
+echo "ENV:TF_IN_AUTOMATION=${{TF_IN_AUTOMATION:-}}:CHECKPOINT_DISABLE=${{CHECKPOINT_DISABLE:-}}:TF_VAR_region=${{TF_VAR_region:-}}:LD_PRELOAD=${{LD_PRELOAD:-}}:CARGO_PKG_NAME=${{CARGO_PKG_NAME:-}}" >> "{trace}"
+case "${{1:-}}" in
+  version) echo "{version_line}"; echo "on darwin_arm64" ;;
+  init) mkdir -p .terraform ;;
   plan)
-    OUT_PATH=""
     for arg in "$@"; do
-      case "$arg" in
-        -out=*) OUT_PATH="${{arg#-out=}}" ;;
-      esac
+      case "$arg" in -out=*) printf 'TFPLAN' > "${{arg#-out=}}" ;; esac
     done
-    if [ -z "$OUT_PATH" ]; then
-      echo "missing -out flag" >&2
-      exit 2
-    fi
-    printf 'TFPLAN-BINARY-V1' > "$OUT_PATH"
-    echo "Saved plan to $OUT_PATH"
     ;;
   show)
-    PLAN_FILE="${{4:-}}"
-    if [ ! -f "$PLAN_FILE" ]; then
-      echo "missing plan file $PLAN_FILE" >&2
-      exit 3
-    fi
-    printf '%s\n' '{{"format_version":"1.2","terraform_version":"1.8.5","resource_changes":[{{"address":"aws_s3_bucket.logs","type":"aws_s3_bucket","change":{{"actions":["create"],"before":null,"after":{{"bucket":"mf-prod-logs"}}}}}}]}}'
+    [ -f "$4" ] || {{ echo "missing plan file $4" >&2; exit 3; }}
+    printf '%s\n' '{{"format_version":"1.2","terraform_version":"1.13.11","planned_values":{{}},"resource_changes":[{{"address":"terraform_data.a","change":{{"actions":["create"],"before":null,"after":{{}}}}}}]}}'
     ;;
-  *)
-    echo "unexpected subcommand $SUBCMD" >&2
-    exit 1
-    ;;
+  *) echo "unexpected subcommand $1" >&2; exit 1 ;;
 esac
 "#,
-        trace = trace_log.display()
+        trace = trace.display()
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn driver_runs_version_init_plan_show_with_scrubbed_env_and_no_plan_file_in_workspace() {
+    let tmp = TempDir::new().expect("tempdir");
+    let ws_dir = tmp.path().join("workspace");
+    fs::create_dir_all(&ws_dir).expect("mkdir ws");
+    let trace_log = tmp.path().join("trace.log");
+    let tofu = tmp.path().join("tofu");
+    write_executable_script(
+        &tofu,
+        &stand_in_engine_script(&trace_log, "OpenTofu v1.13.11"),
     );
 
-    write_executable_script(&mock_tofu, &script);
-    write_executable_script(&mock_terraform, "#!/bin/sh\nexit 0\n");
-
-    // Verify binary discovery for explicit OpenTofu and Terraform paths.
-    let (disc_tofu, disc_tofu_path) =
-        discover_iac_binary(Some(IacEngineKind::OpenTofu), Some(&mock_tofu)).unwrap();
-    assert_eq!(disc_tofu, IacEngineKind::OpenTofu);
-    assert_eq!(disc_tofu_path, mock_tofu);
-
-    let (disc_tf, _) = discover_iac_binary(None, Some(&mock_terraform)).unwrap();
-    assert_eq!(disc_tf, IacEngineKind::Terraform);
-
-    // Note: during `cargo test`, `CARGO_PKG_NAME` is present in the parent process env;
-    // verify `IacWorkspaceDriver` scrubs `CARGO_PKG_NAME` and blocks `LD_PRELOAD` injection!
+    // `cargo test` sets CARGO_PKG_NAME in this process; the driver must not pass it on.
     assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
 
-    let driver =
-        IacWorkspaceDriver::discover(&ws_dir, Some(IacEngineKind::OpenTofu), Some(&mock_tofu))
-            .expect("construct IacWorkspaceDriver")
-            .with_env("TF_VAR_region", "us-east-1")
-            .with_env("LD_PRELOAD", "/tmp/hijack.so")
-            .with_timeout(Duration::from_secs(10));
-
-    assert_eq!(driver.engine(), IacEngineKind::OpenTofu);
-    assert_eq!(driver.working_dir(), ws_dir.as_path());
-
-    let pipeline = driver
-        .run_full_plan_pipeline()
+    let out = IacWorkspaceDriver::locate(&ws_dir, IacEngineKind::OpenTofu, Some(&tofu))
+        .expect("driver")
+        .with_env("TF_VAR_region", "us-east-1")
+        .with_env("LD_PRELOAD", "/tmp/hijack.so")
+        .with_timeout(Duration::from_secs(10))
+        .plan_json()
         .await
-        .expect("full init -> validate -> plan -> show pipeline succeeds");
-    assert_eq!(pipeline.engine, IacEngineKind::OpenTofu);
-    assert!(pipeline.validation.valid);
-    assert_eq!(pipeline.validation.error_count, 0);
+        .expect("plan succeeds");
+    assert_eq!(out.engine, IacEngineKind::OpenTofu);
+    assert_eq!(out.engine_version, "1.13.11");
+    assert!(out.plan_json.contains("terraform_data.a"));
 
-    let plan_val: Value = serde_json::from_str(&pipeline.plan_json).expect("valid plan JSON");
-    assert_eq!(plan_val["format_version"], "1.2");
-    assert_eq!(
-        plan_val["resource_changes"][0]["address"],
-        "aws_s3_bucket.logs"
+    let trace = fs::read_to_string(&trace_log).expect("trace");
+    let cmds: Vec<&str> = trace
+        .lines()
+        .filter_map(|l| l.strip_prefix("CMD:"))
+        .collect();
+    assert_eq!(cmds.len(), 4, "{trace}");
+    assert_eq!(cmds[0], "version");
+    // The backend is initialised, so the plan is made against real state.
+    assert_eq!(cmds[1], "init -input=false -no-color");
+    assert!(cmds[2].starts_with("plan -input=false -lock=false -no-color -out="));
+    assert!(cmds[3].starts_with("show -json -no-color "));
+    let plan_path = cmds[2].trim_start_matches("plan -input=false -lock=false -no-color -out=");
+    assert!(
+        !Path::new(plan_path).starts_with(&ws_dir),
+        "plan file must not be written into the customer's directory: {plan_path}"
+    );
+    assert!(!Path::new(plan_path).exists(), "plan file is removed");
+    assert!(trace.lines().all(|l| !l.starts_with("ENV:")
+        || l == "ENV:TF_IN_AUTOMATION=1:CHECKPOINT_DISABLE=1:TF_VAR_region=us-east-1:LD_PRELOAD=:CARGO_PKG_NAME="));
+    let leftovers: Vec<String> = fs::read_dir(&ws_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(leftovers, vec![".terraform".to_string()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn driver_refuses_a_binary_that_is_not_the_chosen_engine() {
+    let tmp = TempDir::new().expect("tempdir");
+    let trace_log = tmp.path().join("trace.log");
+    let tofu_named_terraform = tmp.path().join("terraform");
+    write_executable_script(
+        &tofu_named_terraform,
+        &stand_in_engine_script(&trace_log, "OpenTofu v1.13.11"),
     );
 
-    let trace = fs::read_to_string(&trace_log).expect("read invocation trace");
-    assert!(trace.contains("CMD:init -backend=false -input=false -no-color"));
-    assert!(trace.contains("CMD:validate -json -no-color"));
-    assert!(trace.contains("plan -input=false -lock=false -no-color -out="));
-    assert!(trace.contains("show -json -no-color "));
-    assert!(trace.contains(
-        "ENV:TF_IN_AUTOMATION=1:CHECKPOINT_DISABLE=1:TF_VAR_region=us-east-1:LD_PRELOAD=:CARGO_PKG_NAME="
-    ));
+    let err = IacWorkspaceDriver::new(IacEngineKind::Terraform, &tofu_named_terraform, tmp.path())
+        .unwrap()
+        .plan_json()
+        .await
+        .expect_err("an OpenTofu binary must not stand in for Terraform");
+    assert!(
+        err.to_string()
+            .ends_with("is OpenTofu, but the chosen engine is Terraform"),
+        "{err}"
+    );
+    let trace = fs::read_to_string(&trace_log).unwrap();
+    assert!(!trace.contains("CMD:init"), "nothing runs after the check");
+}
 
-    // Reject symlinked workspace directory.
+#[cfg(unix)]
+#[tokio::test]
+async fn driver_rejects_symlinked_workspace_and_times_out_a_hung_engine() {
+    let tmp = TempDir::new().expect("tempdir");
+    let ws_dir = tmp.path().join("workspace");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let tofu = tmp.path().join("tofu");
+    write_executable_script(&tofu, "#!/bin/sh\nsleep 5\n");
+
     let symlink_ws = tmp.path().join("symlink-ws");
     std::os::unix::fs::symlink(&ws_dir, &symlink_ws).expect("symlink ws");
-    let sym_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &mock_tofu, &symlink_ws)
+    let sym_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &symlink_ws)
         .expect_err("symlinked workspace must be rejected");
     assert!(matches!(sym_err, CloudError::UnsafePath { .. }));
 
-    // Enforce wall-clock timeout on hung IaC subprocess.
-    let slow_tofu = bin_dir.join("slow-tofu");
-    write_executable_script(&slow_tofu, "#!/bin/sh\nsleep 5\n");
-    let slow_driver = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &slow_tofu, &ws_dir)
+    let timeout_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &ws_dir)
         .unwrap()
-        .with_timeout(Duration::from_millis(60));
-    let timeout_err = slow_driver
-        .init()
+        .with_timeout(Duration::from_millis(60))
+        .plan_json()
         .await
-        .expect_err("hung tofu init must time out");
+        .expect_err("hung engine must time out");
     assert!(matches!(timeout_err, CloudError::IacCommandTimeout { .. }));
 }
 

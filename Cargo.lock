@@ -2225,6 +2225,7 @@ dependencies = [
  "tokio-postgres",
  "tokio-rustls",
  "tokio-tungstenite",
+ "toml",
 ]
 
 [[package]]

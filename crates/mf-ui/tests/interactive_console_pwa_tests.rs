@@ -49,6 +49,7 @@ impl MockInteractiveConsole {
                 default_branch: "main".to_string(),
                 cloud: Some(CloudProvider::Aws),
             },
+            iac: Default::default(),
             approval: ApprovalConfig::default(),
             fork: ForkPolicyConfig::default(),
             database: None,

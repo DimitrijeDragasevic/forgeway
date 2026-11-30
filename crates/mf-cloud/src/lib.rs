@@ -10,6 +10,7 @@ pub mod flux;
 pub mod gcp;
 pub mod generator;
 pub mod iac_driver;
+pub mod plan_reader;
 pub mod validator;
 
 pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
@@ -17,6 +18,7 @@ pub use generator::{
     estimate_base_monthly_usd, generate_cloud_plan, write_cloud_plan, CloudUpOptions,
 };
 pub use iac_driver::*;
+pub use plan_reader::*;
 pub use validator::{validate_hcl_syntax_balance, validate_yaml_manifest};
 
 /// Errors produced by the `mf-cloud` OpenTofu & GitOps generation subsystem.
@@ -39,6 +41,16 @@ pub enum CloudError {
 
     #[error("IaC binary not found: {reason}")]
     IacBinaryNotFound { reason: String },
+
+    #[error("`{path}` is {found}, but the chosen engine is {expected}")]
+    IacBinaryMismatch {
+        path: String,
+        expected: String,
+        found: String,
+    },
+
+    #[error("unreadable plan JSON: {reason}")]
+    PlanJson { reason: String },
 
     #[error("IaC command `{command}` failed (exit={exit_code:?}): {stderr}")]
     IacCommandFailed {

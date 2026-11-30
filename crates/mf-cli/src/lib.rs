@@ -16,6 +16,9 @@
 //! - `mf-rollout` (Canary SLO `provider.web`, Merge Queue, cross-language TIA, Flaky Quarantine & FOCUS 1.2 FinOps)
 //! - `mf-telemetry` (OTLP Telemetry Gateway, Prometheus scraper, Perses dashboards, SLO alarms & AWS emulator)
 
+pub mod detect;
+pub mod iac_setup;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -916,6 +919,7 @@ pub fn detect_and_build_config(
             default_branch: "main".to_string(),
             cloud,
         },
+        iac: Default::default(),
         approval: ApprovalConfig {
             mode,
             require_distinct_approver: true,
