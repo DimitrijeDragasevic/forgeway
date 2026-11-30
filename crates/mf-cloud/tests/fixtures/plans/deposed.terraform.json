@@ -1,0 +1,153 @@
+{
+  "applyable": true,
+  "complete": true,
+  "configuration": {
+    "provider_config": {
+      "terraform": {
+        "full_name": "terraform.io/builtin/terraform",
+        "name": "terraform"
+      }
+    },
+    "root_module": {
+      "resources": [
+        {
+          "address": "terraform_data.db",
+          "expressions": {
+            "input": {
+              "constant_value": "v1"
+            }
+          },
+          "mode": "managed",
+          "name": "db",
+          "provider_config_key": "terraform",
+          "schema_version": 0,
+          "type": "terraform_data"
+        }
+      ]
+    }
+  },
+  "errored": false,
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "terraform_data.db",
+          "mode": "managed",
+          "name": "db",
+          "provider_name": "terraform.io/builtin/terraform",
+          "schema_version": 0,
+          "sensitive_values": {},
+          "type": "terraform_data",
+          "values": {
+            "id": "81ef631b-fa86-7a01-70c5-e1d10ee2e3ef",
+            "input": "v1",
+            "output": "v1",
+            "store": null,
+            "triggers_replace": null
+          }
+        }
+      ]
+    }
+  },
+  "prior_state": {
+    "format_version": "1.0",
+    "terraform_version": "1.17.2",
+    "values": {
+      "root_module": {
+        "resources": [
+          {
+            "address": "terraform_data.db",
+            "mode": "managed",
+            "name": "db",
+            "provider_name": "terraform.io/builtin/terraform",
+            "schema_version": 0,
+            "sensitive_values": {},
+            "type": "terraform_data",
+            "values": {
+              "id": "81ef631b-fa86-7a01-70c5-e1d10ee2e3ef",
+              "input": "v1",
+              "output": "v1",
+              "store": null,
+              "triggers_replace": null
+            }
+          },
+          {
+            "address": "terraform_data.db",
+            "deposed_key": "0badc0de",
+            "mode": "managed",
+            "name": "db",
+            "provider_name": "terraform.io/builtin/terraform",
+            "schema_version": 0,
+            "sensitive_values": {},
+            "type": "terraform_data",
+            "values": {
+              "id": "81ef631b-fa86-7a01-70c5-e1d10ee2e3ef",
+              "input": "v1",
+              "output": "v1",
+              "store": null,
+              "triggers_replace": null
+            }
+          }
+        ]
+      }
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "terraform_data.db",
+      "change": {
+        "actions": [
+          "no-op"
+        ],
+        "after": {
+          "id": "81ef631b-fa86-7a01-70c5-e1d10ee2e3ef",
+          "input": "v1",
+          "output": "v1",
+          "store": null,
+          "triggers_replace": null
+        },
+        "after_sensitive": {},
+        "after_unknown": {},
+        "before": {
+          "id": "81ef631b-fa86-7a01-70c5-e1d10ee2e3ef",
+          "input": "v1",
+          "output": "v1",
+          "store": null,
+          "triggers_replace": null
+        },
+        "before_sensitive": {}
+      },
+      "mode": "managed",
+      "name": "db",
+      "provider_name": "terraform.io/builtin/terraform",
+      "type": "terraform_data"
+    },
+    {
+      "address": "terraform_data.db",
+      "change": {
+        "actions": [
+          "delete"
+        ],
+        "after": null,
+        "after_sensitive": false,
+        "after_unknown": {},
+        "before": {
+          "id": "81ef631b-fa86-7a01-70c5-e1d10ee2e3ef",
+          "input": "v1",
+          "output": "v1",
+          "store": null,
+          "triggers_replace": null
+        },
+        "before_sensitive": {}
+      },
+      "deposed": "0badc0de",
+      "mode": "managed",
+      "name": "db",
+      "provider_name": "terraform.io/builtin/terraform",
+      "type": "terraform_data"
+    }
+  ],
+  "terraform_version": "1.17.2",
+  "timestamp": "2026-11-30T21:57:43Z"
+}
