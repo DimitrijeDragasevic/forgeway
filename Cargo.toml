@@ -63,6 +63,7 @@ hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "server", "http1", "http2"] }
 indicatif = "0.18"
 inquire = "0.9"
+libc = "0.2"
 mime_guess = "2"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs", "with-serde"] }
 p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pem", "jwk"] }

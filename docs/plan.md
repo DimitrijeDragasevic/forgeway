@@ -15,11 +15,13 @@ makefast plan --from-json plan.json             # read a saved `show -json` plan
 In the module directory, with the chosen engine:
 
 1. `version`: the binary must be the chosen engine. A Terraform binary never stands in for OpenTofu, or the other way round.
-2. `init -input=false`, with the configured backend, so the plan is made against the real state.
-3. `plan -input=false -lock=false [-var-file=…] -out=<file>`. The plan file is written to a new temporary directory that only the current user can open (mode `0700`), never to the repository, and it is deleted afterwards.
-4. `show -json <file>`, which Makefast reads and renders.
+2. `init -input=false`, with the configured backend, so the plan is made against the real state. `init` writes the `.terraform/` directory in the module directory. When the module has a `.terraform.lock.hcl`, `init` gets `-lockfile=readonly`, so it fails rather than change the file; without one, `init` creates it.
+3. `plan -input=false -lock=false [-var-file=…] -out=<file>`. The plan file is created with mode `0600` in a new temporary directory that only the current user can open (mode `0700`), never in the repository, and it is deleted afterwards.
+4. `show -json <file>`, which Makefast reads and renders. Output that is not JSON, such as text a wrapper script adds, is an error naming the command, showing at most its first line.
 
-Each command is stopped if it runs longer than the time limit (30 minutes by default).
+Each command runs in its own process group. If it runs longer than the time limit (30 minutes by default), the whole group is stopped: the engine and everything it started, such as provider plugins and the programs of an `external` data source.
+
+When an engine command fails, the error shows what it wrote to stderr, never its stdout. If stdout held a plan, the values that plan marks sensitive are hidden in that text.
 
 `plan` exits non-zero only when no plan can be produced (the engine fails, times out or is the wrong engine, or a setting is invalid). It does not score risk; a plan that destroys resources still exits zero.
 
@@ -95,7 +97,16 @@ Plan: 1 to create, 1 to update, 1 to replace, 0 to delete.
 
 A plan that only imports reports the imports, not "No changes".
 
-Sensitive values are never shown, in the text, in `--json` or in the pull request comment. When either the old or the new value of an attribute is marked sensitive, or anything above it is, both sides print as `(sensitive)`. A string that appears anywhere in the plan under a sensitive mark is also hidden where it is copied into an attribute the engine did not mark.
+A list element is labelled by its index in the new list (`ports[1]`); an element that only the old list had is labelled `ports[old 1]`. An element whose value is the same on both sides is not listed, even if only its sensitive mark changed.
+
+Values the engine marks sensitive are never shown, in the text, in `--json` or in the pull request comment. When either the old or the new value of an attribute is marked sensitive, or anything above it is, both sides print as `(sensitive)`; a resource that is sensitive as a whole prints one line, `(all attributes sensitive)`.
+
+The engine marks values, not copies of them: `terraform_data.output`, for example, holds an unmarked copy of `input`. Makefast hides such copies on a best-effort basis:
+
+- A string or number found under a sensitive mark anywhere in the plan, or in the value of a root variable declared `sensitive`, is hidden wherever else it appears: as a value, inside a longer string, as an object key or attribute name, and as an import ID.
+- An object nothing in which is marked, with exactly the keys of an object under a sensitive mark, is hidden whole as `(sensitive)`. This catches a copied map, even one keyed by a secret, but also hides an unrelated object that has the same keys.
+
+What is not hidden: booleans, and strings or numbers shorter than 4 characters (hiding every `true`, `on` or `80` would hide most of the plan); a secret used as a key and then copied into an object of another shape or into a string; and any transformed copy (encoded, upper-cased, cut). Hiding fails closed: an unrelated value that equals or contains a secret is hidden too, and secrets that overlap in one string are hidden together.
 
 Long strings are shortened around their first difference and shown with their length, so two long values that differ only near the end still print differently.
 

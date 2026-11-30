@@ -6,9 +6,9 @@
 //! downloaded and no cloud account is needed.
 //!
 //! Two kinds of test share the scenarios:
-//! - fixture tests read the plans the engines made when the fixtures in
+//! - the fixture test reads the plans the engines made when the fixtures in
 //!   `tests/fixtures/plans/` were last regenerated (engine versions in `versions.txt`
-//!   there), and always run;
+//!   there), and always runs;
 //! - live tests make the same plans with the engines named by `MAKEFAST_TEST_TOFU` and
 //!   `MAKEFAST_TEST_TERRAFORM`, through `IacWorkspaceDriver`. When a variable is unset they
 //!   print why and pass, unless `MAKEFAST_REQUIRE_ENGINES=1`, which CI sets, makes them fail.
@@ -23,9 +23,10 @@ use std::process::Command;
 use mf_cloud::{read_plan_json, IacEngineKind, IacWorkspaceDriver, PlanSummary};
 use serde_json::Value;
 
-/// Every value the `sensitive` scenario marks sensitive, on either side of its change,
-/// contains this; no rendered output may.
-const SECRET_MARKER: &str = "SECRET";
+/// Every string the `sensitive` scenario marks sensitive, on either side of its change,
+/// contains `SECRET`, and its sensitive numbers are these; no rendered output may hold any.
+/// Its sensitive booleans are not here: they cannot be hidden by value (`docs/plan.md`).
+const SECRET_MARKERS: [&str; 3] = ["SECRET", "4815162342", "4815162343"];
 
 struct Scenario {
     name: &'static str,
@@ -127,6 +128,25 @@ resource "terraform_data" "list_element" { input = ["visible-a", "SECRET-list-v1
 resource "terraform_data" "deleted_sensitive" {
   input = { token = sensitive("SECRET-deleted"), name = "visible-deleted" }
 }
+variable "pin" {
+  type      = number
+  default   = 4815162342
+  sensitive = true
+}
+variable "flag" {
+  type      = bool
+  default   = true
+  sensitive = true
+}
+variable "key" {
+  type      = string
+  default   = "SECRET-key-0001"
+  sensitive = true
+}
+resource "terraform_data" "number" { input = var.pin }
+resource "terraform_data" "boolean" { input = var.flag }
+resource "terraform_data" "map_key" { input = { (var.key) = "value-1" } }
+resource "terraform_data" "import_source" { input = sensitive("SECRET-import-id-0001") }
 output "rotating" {
   value     = var.rotating
   sensitive = true
@@ -161,6 +181,31 @@ resource "terraform_data" "list_element" { input = ["visible-a", sensitive("SECR
 resource "terraform_data" "created_sensitive" {
   input = { token = sensitive("SECRET-created"), name = "visible-created" }
 }
+variable "pin" {
+  type      = number
+  default   = 4815162343
+  sensitive = true
+}
+variable "flag" {
+  type      = bool
+  default   = false
+  sensitive = true
+}
+variable "key" {
+  type      = string
+  default   = "SECRET-key-0001"
+  sensitive = true
+}
+resource "terraform_data" "number" { input = var.pin }
+resource "terraform_data" "boolean" { input = var.flag }
+resource "terraform_data" "map_key" { input = { (var.key) = "value-2" } }
+resource "terraform_data" "import_source" { input = sensitive("SECRET-import-id-0001") }
+# OpenTofu refuses a sensitive import ID, so the ID is a plain copy of a sensitive value.
+import {
+  to = terraform_data.imported
+  id = "SECRET-import-id-0001"
+}
+resource "terraform_data" "imported" {}
 output "rotating" {
   value     = var.rotating
   sensitive = true
@@ -229,11 +274,11 @@ const SCENARIOS: &[Scenario] = &[
     - terraform_data.deleted                delete (no longer in configuration)
         id: "<id>"
         input.name: "gone"
-        input.ports[0]: 80
-        input.ports[1]: 443
+        input.ports[old 0]: 80
+        input.ports[old 1]: 443
         output.name: "gone"
-        output.ports[0]: 80
-        output.ports[1]: 443
+        output.ports[old 0]: 80
+        output.ports[old 1]: 443
     . terraform_data.forgotten              forget (removed from state, the object stays in the cloud; no longer in configuration)
    <- terraform_data.imported               import (id "imported-id")
     ~ terraform_data.long                   update in place
@@ -245,7 +290,7 @@ const SCENARIOS: &[Scenario] = &[
         output: "kept" -> (known after apply)
         triggers_replace: "v1" -> "v2"  (forces replacement)
     ~ terraform_data.tags                   update in place
-        input[0]: "a" -> (none)
+        input[old 0]: "a" -> (none)
         output: ["a", "b", "c"] -> (known after apply)
     ~ terraform_data.updated                update in place
         input: "v1" -> "v2"
@@ -257,6 +302,12 @@ const SCENARIOS: &[Scenario] = &[
 Plan: 1 to import, 1 to create, 4 to update, 1 to replace, 1 to delete, 1 to read, 1 to move, 1 to forget.
 "#,
     },
+    // `parent` marks an object with the keys `name` and `token`, so every wholly unmarked
+    // object with those keys is hidden whole as a possible copy: `deleted_sensitive.output`
+    // and the unmarked side of `nested.input` and `nested.output` (failing closed, as
+    // docs/plan.md says). Objects the engine marked in part, such as `created_sensitive.input`,
+    // keep their field names. `map_key.output` copies a map keyed by a secret and is hidden
+    // by its key set; `boolean.output` is the documented limit, a boolean copy shown.
     Scenario {
         name: "sensitive",
         before: &[("main.tf", SENSITIVE_BEFORE)],
@@ -265,6 +316,9 @@ Plan: 1 to import, 1 to create, 4 to update, 1 to replace, 1 to delete, 1 to rea
         expected_text: r#"    ~ terraform_data.becomes_sensitive      update in place
         input: (sensitive) -> (sensitive)
         output: (sensitive) -> (known after apply)
+    ~ terraform_data.boolean                update in place
+        input: (sensitive) -> (sensitive)
+        output: true -> (known after apply)
     + terraform_data.created_sensitive      create
         id: (known after apply)
         input.name: "visible-created"
@@ -274,14 +328,20 @@ Plan: 1 to import, 1 to create, 4 to update, 1 to replace, 1 to delete, 1 to rea
         id: "<id>"
         input.name: "visible-deleted"
         input.token: (sensitive)
-        output.name: "visible-deleted"
-        output.token: (sensitive)
+        output: (sensitive)
+   <- terraform_data.imported               import (id (sensitive))
     ~ terraform_data.list_element           update in place
         input[1]: (sensitive) -> (sensitive)
         output: ["visible-a", (sensitive)] -> (known after apply)
+    ~ terraform_data.map_key                update in place
+        input: (sensitive) -> (sensitive)
+        output: (sensitive) -> (known after apply)
     ~ terraform_data.nested                 update in place
-        input.token: (sensitive) -> (sensitive)
-        output: {"name": "visible-name", "token": (sensitive)} -> (known after apply)
+        input: (sensitive) -> (sensitive)
+        output: (sensitive) -> (known after apply)
+    ~ terraform_data.number                 update in place
+        input: (sensitive) -> (sensitive)
+        output: (sensitive) -> (known after apply)
     ~ terraform_data.parent                 update in place
         input: (sensitive) -> (sensitive)
     ~ terraform_data.rotated                update in place
@@ -294,7 +354,7 @@ Plan: 1 to import, 1 to create, 4 to update, 1 to replace, 1 to delete, 1 to rea
   Outputs:
     ~ rotating
 
-Plan: 1 to create, 6 to update, 0 to replace, 1 to delete, 1 output to change.
+Plan: 1 to import, 1 to create, 9 to update, 0 to replace, 1 to delete, 1 output to change.
 "#,
     },
     Scenario {
@@ -464,10 +524,12 @@ fn check_scenario(scenario: &Scenario, engine_slug: &str, plan_json: &str) {
 
     // No value marked sensitive on either side of a change is shown, in any form.
     for (form, rendered) in rendered_forms(&summary) {
-        assert!(
-            !rendered.contains(SECRET_MARKER),
-            "{label}: a sensitive value appears in the {form} output:\n{rendered}"
-        );
+        for marker in SECRET_MARKERS {
+            assert!(
+                !rendered.contains(marker),
+                "{label}: a sensitive value appears in the {form} output:\n{rendered}"
+            );
+        }
     }
 
     assert_eq!(
@@ -518,15 +580,6 @@ fn scenario(name: &str) -> &'static Scenario {
     SCENARIOS.iter().find(|s| s.name == name).unwrap()
 }
 
-fn check_fixtures(name: &str) {
-    let scenario = scenario(name);
-    for (_, slug, _) in ENGINES {
-        let path = fixture_path(name, slug);
-        let plan = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        check_scenario(scenario, slug, &plan);
-    }
-}
-
 async fn check_live(name: &str) {
     let scenario = scenario(name);
     for (engine, slug, var) in ENGINES {
@@ -555,40 +608,14 @@ fn sensitive_fixtures_hold_the_secrets_the_leak_check_looks_for() {
             "SECRET-list-v2",
             "SECRET-deleted",
             "SECRET-created",
+            "SECRET-key-0001",
+            "SECRET-import-id-0001",
+            "4815162342",
+            "4815162343",
         ] {
             assert!(plan.contains(secret), "sensitive.{slug}: {secret} missing");
         }
     }
-}
-
-#[test]
-fn engine_plan_with_module_data_import_move_forget_delete_and_replace_renders_each_change() {
-    check_fixtures("changes");
-}
-
-#[test]
-fn sensitive_values_never_render_in_text_markdown_or_json_for_any_mask_shape() {
-    check_fixtures("sensitive");
-}
-
-#[test]
-fn deposed_object_is_labelled_and_its_attributes_listed() {
-    check_fixtures("deposed");
-}
-
-#[test]
-fn replacement_that_forgets_the_old_object_is_not_called_a_delete() {
-    check_fixtures("replace_forget");
-}
-
-#[test]
-fn import_only_plan_reports_the_import_not_no_changes() {
-    check_fixtures("import_only");
-}
-
-#[test]
-fn plan_without_changes_says_no_changes() {
-    check_fixtures("no_changes");
 }
 
 #[tokio::test]
@@ -657,8 +684,9 @@ async fn regenerate_plan_fixtures() {
 }
 
 #[test]
-fn every_scenario_has_a_fixture_per_engine_and_a_fixture_test() {
-    // A scenario added without fixtures, or fixtures left from a removed scenario, fail here.
+fn every_fixture_plan_renders_as_its_scenario_pins_and_leaks_nothing() {
+    // Reads every plan in the fixtures directory, so a fixture no scenario checks, or a
+    // scenario without a fixture for each engine, fails here.
     let mut on_disk: Vec<String> = fs::read_dir(fixtures_dir())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -675,4 +703,12 @@ fn every_scenario_has_a_fixture_per_engine_and_a_fixture_test() {
         .collect();
     expected.sort();
     assert_eq!(on_disk, expected);
+    for scenario in SCENARIOS {
+        for (_, slug, _) in ENGINES {
+            let path = fixture_path(scenario.name, slug);
+            let plan =
+                fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            check_scenario(scenario, slug, &plan);
+        }
+    }
 }

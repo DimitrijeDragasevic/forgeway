@@ -60,6 +60,16 @@ pub enum CloudError {
     },
 
     #[error(
+        "`{command}` printed something that is not JSON{}. A wrapper script around the \
+         engine may be adding text to its output",
+        first_line.as_ref().map(|l| format!(" (first line: {l})")).unwrap_or_default()
+    )]
+    IacOutputNotJson {
+        command: String,
+        first_line: Option<String>,
+    },
+
+    #[error(
         "`{command}` did not finish within {timeout} and was stopped. Raise the limit with \
          `--timeout` or `timeout` under [iac] in makefast.toml"
     )]

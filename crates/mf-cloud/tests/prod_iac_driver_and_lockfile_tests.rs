@@ -1,8 +1,10 @@
 //! Integration tests for `mf_cloud::iac_driver`:
 //! - `IacWorkspaceDriver` against a stand-in engine script, which proves only what the driver
 //!   itself does: the arguments of each command (var files included), which environment
-//!   variables reach the engine, the plan file kept out of the workspace, the engine identity
-//!   check, symlinked workspace rejection and the timeout. What an engine does with a plan is
+//!   variables reach the engine, the plan file kept out of the workspace and private, the
+//!   engine identity check, symlinked workspace rejection, the timeout stopping everything
+//!   the engine started, and what of the engine's output reaches an error. What an engine
+//!   does with a plan is
 //!   proved against real engines in `engine_plan_reader_tests.rs` and the `plan` command
 //!   tests in `mf-cli`.
 //! - `.terraform.lock.hcl` parsing (`zh:<64hex>` + `h1:` hashes) and pre-decompression SHA-256 checks.
@@ -44,7 +46,11 @@ case "${{1:-}}" in
   init) mkdir -p .terraform ;;
   plan)
     for arg in "$@"; do
-      case "$arg" in -out=*) printf 'TFPLAN' > "${{arg#-out=}}" ;; esac
+      case "$arg" in
+        -out=*)
+          ls -l "${{arg#-out=}}" | cut -c1-10 | sed 's/^/MODE:/' >> "{trace}"
+          printf 'TFPLAN' > "${{arg#-out=}}" ;;
+      esac
     done
     ;;
   show)
@@ -117,6 +123,8 @@ async fn driver_runs_version_init_plan_show_with_user_env_and_no_plan_file_in_wo
         "plan file must not be written into the customer's directory: {plan_path}"
     );
     assert!(!Path::new(plan_path).exists(), "plan file is removed");
+    // The file exists, readable by the user alone, before the engine writes the plan in.
+    assert!(trace.contains("MODE:-rw-------\n"), "{trace}");
     let env_lines: Vec<&str> = trace.lines().filter(|l| l.starts_with("ENV:")).collect();
     assert_eq!(env_lines.len(), 4);
     assert!(
@@ -158,30 +166,278 @@ async fn driver_refuses_a_binary_that_is_not_the_chosen_engine() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn driver_rejects_symlinked_workspace_and_times_out_a_hung_engine() {
+async fn driver_rejects_a_symlinked_workspace() {
     let tmp = TempDir::new().expect("tempdir");
     let ws_dir = tmp.path().join("workspace");
     fs::create_dir_all(&ws_dir).unwrap();
     let tofu = tmp.path().join("tofu");
-    write_executable_script(&tofu, "#!/bin/sh\nsleep 5\n");
-
+    write_executable_script(&tofu, "#!/bin/sh\nexit 0\n");
     let symlink_ws = tmp.path().join("symlink-ws");
     std::os::unix::fs::symlink(&ws_dir, &symlink_ws).expect("symlink ws");
     let sym_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &symlink_ws)
         .expect_err("symlinked workspace must be rejected");
     assert!(matches!(sym_err, CloudError::UnsafePath { .. }));
+}
 
-    let timeout_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &ws_dir)
+/// True while a process with this pid exists (a zombie counts until it is reaped).
+#[cfg(unix)]
+fn process_exists(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
         .unwrap()
-        .with_timeout(Duration::from_millis(60))
+        .success()
+}
+
+/// Waits up to five seconds for the process to be gone.
+#[cfg(unix)]
+async fn process_gone(pid: &str) -> bool {
+    for _ in 0..100 {
+        if !process_exists(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn timeout_stops_the_engine_and_every_process_it_started() {
+    let tmp = TempDir::new().expect("tempdir");
+    let pid_file = tmp.path().join("child.pid");
+    let tofu = tmp.path().join("tofu");
+    // The shell forks the sleep and waits for it, so stopping the shell alone would leave
+    // the sleep running.
+    write_executable_script(
+        &tofu,
+        &format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nwait\n",
+            pid_file.display()
+        ),
+    );
+
+    let timeout_err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, tmp.path())
+        .unwrap()
+        .with_timeout(Duration::from_millis(1500))
         .plan_json()
         .await
         .expect_err("hung engine must time out");
-    assert!(matches!(timeout_err, CloudError::IacCommandTimeout { .. }));
     assert_eq!(
         timeout_err.to_string(),
-        "`tofu version` did not finish within 60ms and was stopped. Raise the limit with \
+        "`tofu version` did not finish within 1500ms and was stopped. Raise the limit with \
          `--timeout` or `timeout` under [iac] in makefast.toml"
+    );
+    let pid = fs::read_to_string(&pid_file).expect("the engine started its child");
+    assert!(
+        process_gone(pid.trim()).await,
+        "the engine's child {} still runs",
+        pid.trim()
+    );
+}
+
+/// A stand-in `tofu` whose `version` and `init` succeed and whose `plan` and `show` run the
+/// given shell code.
+#[cfg(unix)]
+fn scripted_engine(dir: &Path, trace: &Path, plan: &str, show: &str) -> std::path::PathBuf {
+    let tofu = dir.join("tofu");
+    write_executable_script(
+        &tofu,
+        &format!(
+            r#"#!/bin/sh
+echo "CMD:$*" >> "{trace}"
+case "$1" in
+  version) echo "OpenTofu v1.13.11" ;;
+  init) ;;
+  plan) {plan} ;;
+  show) {show} ;;
+esac
+"#,
+            trace = trace.display()
+        ),
+    );
+    tofu
+}
+
+#[cfg(unix)]
+async fn plan_error(tofu: std::path::PathBuf, dir: &Path) -> CloudError {
+    IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, dir)
+        .unwrap()
+        .plan_json()
+        .await
+        .expect_err("the plan fails")
+}
+
+/// A one-line plan whose `input` is marked sensitive and holds `secret`.
+fn plan_with_secret(secret: &str) -> String {
+    serde_json::json!({
+        "format_version": "1.2",
+        "resource_changes": [{
+            "address": "terraform_data.a",
+            "change": {
+                "actions": ["update"],
+                "before": {"input": secret},
+                "after": {"input": "other"},
+                "before_sensitive": {"input": true},
+                "after_sensitive": {"input": true}
+            }
+        }]
+    })
+    .to_string()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn engine_errors_carry_stderr_never_stdout_and_hide_the_secrets_of_a_printed_plan() {
+    let tmp = TempDir::new().expect("tempdir");
+    let trace = tmp.path().join("trace.log");
+    let plan_line = plan_with_secret("SHOWN-SECRET-VALUE");
+
+    // `show` prints the plan, then fails with stderr that quotes a sensitive value.
+    let err = plan_error(
+        scripted_engine(
+            tmp.path(),
+            &trace,
+            ":",
+            &format!("echo '{plan_line}'; echo 'Error: bad value SHOWN-SECRET-VALUE' >&2; exit 1"),
+        ),
+        tmp.path(),
+    )
+    .await
+    .to_string();
+    assert!(err.ends_with("Error: bad value (sensitive)"), "{err}");
+    assert!(!err.contains("format_version"), "{err}");
+
+    // `plan` fails with output on stdout only: stdout stays out of the error.
+    let err = plan_error(
+        scripted_engine(tmp.path(), &trace, "echo 'STDOUT-ONLY-TEXT'; exit 1", ":"),
+        tmp.path(),
+    )
+    .await
+    .to_string();
+    assert!(err.ends_with("(no error output)"), "{err}");
+    assert!(!err.contains("STDOUT-ONLY-TEXT"), "{err}");
+
+    // With no plan to say what is sensitive, stderr is shown as the engine wrote it.
+    let err = plan_error(
+        scripted_engine(
+            tmp.path(),
+            &trace,
+            "echo 'Error: Invalid reference' >&2; exit 1",
+            ":",
+        ),
+        tmp.path(),
+    )
+    .await
+    .to_string();
+    assert!(err.ends_with("Error: Invalid reference"), "{err}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn show_output_that_is_not_json_names_the_command_and_shows_only_its_first_line_hidden() {
+    let tmp = TempDir::new().expect("tempdir");
+    let trace = tmp.path().join("trace.log");
+    let plan_line = plan_with_secret("BANNER-SECRET-VALUE");
+
+    // A wrapper prints a banner, quoting a secret of the plan, before the plan.
+    let err = plan_error(
+        scripted_engine(
+            tmp.path(),
+            &trace,
+            ":",
+            &format!("echo 'wrapper: BANNER-SECRET-VALUE'; echo '{plan_line}'"),
+        ),
+        tmp.path(),
+    )
+    .await;
+    assert!(matches!(err, CloudError::IacOutputNotJson { .. }), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "`tofu show -json` printed something that is not JSON (first line: wrapper: \
+         (sensitive)). A wrapper script around the engine may be adding text to its output"
+    );
+
+    // Output that starts like JSON may be the plan itself: no line of it is shown.
+    let err = plan_error(
+        scripted_engine(
+            tmp.path(),
+            &trace,
+            ":",
+            &format!("echo '{plan_line}'; echo 'trailing text'"),
+        ),
+        tmp.path(),
+    )
+    .await;
+    assert_eq!(
+        err.to_string(),
+        "`tofu show -json` printed something that is not JSON. A wrapper script around the \
+         engine may be adding text to its output"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn init_only_reads_an_existing_lock_file_and_gets_the_backend_config_in_order() {
+    let tmp = TempDir::new().expect("tempdir");
+    let ws_dir = tmp.path().join("workspace");
+    fs::create_dir_all(&ws_dir).unwrap();
+    let trace_log = tmp.path().join("trace.log");
+    let tofu = tmp.path().join("tofu");
+    write_executable_script(
+        &tofu,
+        &stand_in_engine_script(&trace_log, "OpenTofu v1.13.11"),
+    );
+    let driver = || {
+        IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &ws_dir)
+            .unwrap()
+            .with_backend_config("backend.hcl")
+            .unwrap()
+            .with_backend_config("bucket=state-bucket")
+            .unwrap()
+    };
+    let init_line = || {
+        fs::read_to_string(&trace_log)
+            .unwrap()
+            .lines()
+            .filter_map(|l| l.strip_prefix("CMD:"))
+            .rfind(|l| l.starts_with("init"))
+            .unwrap()
+            .to_string()
+    };
+    let backend_args = format!(
+        "-backend-config={} -backend-config=bucket=state-bucket",
+        std::env::current_dir()
+            .unwrap()
+            .join("backend.hcl")
+            .display()
+    );
+
+    // No lock file: `init` may create one.
+    assert!(!driver().has_lock_file());
+    driver().plan_json().await.expect("plan");
+    assert_eq!(
+        init_line(),
+        format!("init -input=false -no-color {backend_args}")
+    );
+
+    // With one, `init` must not change it.
+    fs::write(ws_dir.join(".terraform.lock.hcl"), "").unwrap();
+    assert!(driver().has_lock_file());
+    driver().plan_json().await.expect("plan");
+    assert_eq!(
+        init_line(),
+        format!("init -input=false -no-color -lockfile=readonly {backend_args}")
+    );
+    // Backend settings go to `init` only.
+    let trace = fs::read_to_string(&trace_log).unwrap();
+    assert!(
+        trace
+            .lines()
+            .filter(|l| l.starts_with("CMD:plan") || l.starts_with("CMD:show"))
+            .all(|l| !l.contains("backend")),
+        "{trace}"
     );
 }
 

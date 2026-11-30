@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::process::Command;
 
+use crate::plan_reader::hide_plan_secrets;
 use crate::CloudError;
 
 /// Maximum permitted decompressed size for a provider archive (`128 MiB`), blocking
@@ -103,17 +104,18 @@ pub fn parse_engine_timeout(raw: &str) -> Result<Duration, CloudError> {
     Ok(Duration::from_secs(seconds))
 }
 
-/// Writes a duration the way [`parse_engine_timeout`] reads it (`30m`, `90s`).
+/// Writes a duration the way [`parse_engine_timeout`] reads it (`30m`, `90s`), or in
+/// milliseconds when it is not a whole number of seconds.
 pub fn format_engine_timeout(timeout: Duration) -> String {
     let secs = timeout.as_secs();
-    if secs > 0 && secs.is_multiple_of(3600) {
-        format!("{}h", secs / 3600)
-    } else if secs > 0 && secs.is_multiple_of(60) {
-        format!("{}m", secs / 60)
-    } else if secs > 0 {
-        format!("{secs}s")
-    } else {
+    if secs == 0 || timeout.subsec_nanos() != 0 {
         format!("{}ms", timeout.as_millis())
+    } else if secs.is_multiple_of(3600) {
+        format!("{}h", secs / 3600)
+    } else if secs.is_multiple_of(60) {
+        format!("{}m", secs / 60)
+    } else {
+        format!("{secs}s")
     }
 }
 
@@ -160,6 +162,68 @@ pub fn resolve_module_dir(repo_root: &Path, dir: &Path) -> Result<ModuleDir, Clo
             .join("/")
     };
     Ok(ModuleDir { path, relative })
+}
+
+/// Name of the dependency lock file `init` reads, or creates when it is missing.
+const LOCK_FILE: &str = ".terraform.lock.hcl";
+
+/// Stops an engine command's whole process group (the engine, its provider plugins, the
+/// programs an `external` data source runs) unless disarmed after the command exits: on a
+/// timeout, and when the run is abandoned because its future is dropped, as on Ctrl-C.
+struct ProcessGroupKiller {
+    group: Option<u32>,
+}
+
+impl ProcessGroupKiller {
+    fn new(group: Option<u32>) -> Self {
+        Self { group }
+    }
+
+    fn disarm(mut self) {
+        self.group = None;
+    }
+}
+
+impl Drop for ProcessGroupKiller {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.group.and_then(|g| libc::pid_t::try_from(g).ok()) {
+            // SAFETY: killpg only sends a signal; the group is the one the engine was
+            // started in, which still exists while any process in it runs.
+            unsafe {
+                libc::killpg(group, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// Creates an empty file only the current user can read, for the engine to write the plan
+/// into: the engine truncates an existing file and keeps its mode.
+fn create_private_file(path: &Path) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
+}
+
+/// The first line of text that should have been JSON, for an error message: cut to 200
+/// characters, with any secret of a plan it holds hidden. `None` when it is empty or
+/// starts like JSON, since it may then be a plan.
+fn shown_first_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    if line.starts_with('{') || line.starts_with('[') {
+        return None;
+    }
+    let line = hide_plan_secrets(line, text).unwrap_or_else(|| line.to_string());
+    let mut shown: String = line.chars().take(200).collect();
+    if shown.len() < line.len() {
+        shown.push('…');
+    }
+    Some(shown)
 }
 
 /// A temporary directory only the current user can open, for the binary plan file: the
@@ -256,6 +320,7 @@ pub struct IacWorkspaceDriver {
     timeout: Duration,
     extra_env: BTreeMap<String, String>,
     var_files: Vec<PathBuf>,
+    backend_config: Vec<String>,
 }
 
 impl IacWorkspaceDriver {
@@ -287,6 +352,7 @@ impl IacWorkspaceDriver {
             timeout: DEFAULT_ENGINE_TIMEOUT,
             extra_env: BTreeMap::new(),
             var_files: Vec::new(),
+            backend_config: Vec::new(),
         })
     }
 
@@ -318,6 +384,26 @@ impl IacWorkspaceDriver {
     pub fn with_var_file(mut self, path: impl AsRef<Path>) -> Result<Self, CloudError> {
         self.var_files.push(std::path::absolute(path.as_ref())?);
         Ok(self)
+    }
+
+    /// Adds a `-backend-config` to `init`, after any added before it. As with the engine's
+    /// own flag, a value containing `=` is a `key=value` setting and is passed as it is;
+    /// anything else is a file, and a relative path is made absolute against the current
+    /// directory.
+    pub fn with_backend_config(mut self, value: &str) -> Result<Self, CloudError> {
+        let value = if value.contains('=') {
+            value.to_string()
+        } else {
+            std::path::absolute(value)?.display().to_string()
+        };
+        self.backend_config.push(value);
+        Ok(self)
+    }
+
+    /// True when the module has a `.terraform.lock.hcl`. `init` then only reads it
+    /// (`-lockfile=readonly`); without one, `init` creates it.
+    pub fn has_lock_file(&self) -> bool {
+        self.working_dir.join(LOCK_FILE).is_file()
     }
 
     pub fn engine(&self) -> IacEngineKind {
@@ -355,18 +441,32 @@ impl IacWorkspaceDriver {
     }
 
     /// Produces the engine's JSON plan without changing any infrastructure:
-    /// `version` (identity check), `init -input=false`,
-    /// `plan -lock=false [-var-file=…] -out=<private temp file>`, then `show -json`. `init`
-    /// uses the configured backend, so the plan is made against the real state. The binary
-    /// plan file is written to a directory only the current user can open, never to the
-    /// customer's directory.
+    /// `version` (identity check), `init -input=false [-lockfile=readonly]
+    /// [-backend-config=…]`, `plan -lock=false [-var-file=…] -out=<private temp file>`, then
+    /// `show -json`. `init` uses the configured backend, so the plan is made against the
+    /// real state; it writes `.terraform/` in the module directory, and `.terraform.lock.hcl`
+    /// when there is none. The binary plan file is created with mode `0600` in a directory
+    /// only the current user can open, never in the customer's directory, and is deleted when
+    /// this returns or its future is dropped.
     pub async fn plan_json(&self) -> Result<IacPlanOutput, CloudError> {
         let engine_version = self.verify_engine().await?;
-        self.run_checked_command(&["init", "-input=false", "-no-color"])
-            .await?;
+        let mut init_args: Vec<String> = ["init", "-input=false", "-no-color"]
+            .map(String::from)
+            .to_vec();
+        if self.has_lock_file() {
+            init_args.push("-lockfile=readonly".to_string());
+        }
+        init_args.extend(
+            self.backend_config
+                .iter()
+                .map(|c| format!("-backend-config={c}")),
+        );
+        let init_args: Vec<&str> = init_args.iter().map(String::as_str).collect();
+        self.run_checked_command(&init_args).await?;
 
         let plan_dir = private_temp_dir()?;
         let plan_file = plan_dir.path().join("plan.tfplan");
+        create_private_file(&plan_file)?;
         let mut plan_args: Vec<String> = ["plan", "-input=false", "-lock=false", "-no-color"]
             .map(String::from)
             .to_vec();
@@ -383,7 +483,12 @@ impl IacWorkspaceDriver {
         let plan_json = self
             .run_checked_command(&["show", "-json", "-no-color", &plan_arg])
             .await?;
-        let _: Value = serde_json::from_str(&plan_json)?;
+        if serde_json::from_str::<Value>(&plan_json).is_err() {
+            return Err(CloudError::IacOutputNotJson {
+                command: format!("{} show -json", self.engine.binary_name()),
+                first_line: shown_first_line(&plan_json),
+            });
+        }
 
         Ok(IacPlanOutput {
             engine: self.engine,
@@ -392,14 +497,18 @@ impl IacWorkspaceDriver {
         })
     }
 
-    /// Runs a command and returns its stdout, or an error carrying its stderr.
+    /// Runs a command and returns its stdout, or an error carrying its stderr. Stdout never
+    /// goes into the error: from `show -json` it is the plan, sensitive values and all.
+    /// When it holds a plan anyway, the values the plan marks sensitive are hidden in the
+    /// stderr text; otherwise stderr is shown as the engine wrote it.
     async fn run_checked_command(&self, args: &[&str]) -> Result<String, CloudError> {
         let (exit_code, stdout, stderr) = self.run_raw_command(args).await?;
         if exit_code != Some(0) {
-            let detail = if stderr.trim().is_empty() {
-                stdout.trim().to_string()
+            let stderr = stderr.trim();
+            let detail = if stderr.is_empty() {
+                "(no error output)".to_string()
             } else {
-                stderr.trim().to_string()
+                hide_plan_secrets(stderr, &stdout).unwrap_or_else(|| stderr.to_string())
             };
             return Err(CloudError::IacCommandFailed {
                 command: format!("{} {}", self.engine.binary_name(), args.join(" ")),
@@ -425,13 +534,19 @@ impl IacWorkspaceDriver {
             .kill_on_drop(true)
             .env_clear()
             .envs(engine_environment(std::env::vars_os(), &self.extra_env));
+        // Its own process group, so everything it starts can be stopped with it.
+        #[cfg(unix)]
+        cmd.process_group(0);
 
-        let output = tokio::time::timeout(self.timeout, cmd.output())
+        let child = cmd.spawn()?;
+        let group = ProcessGroupKiller::new(child.id());
+        let output = tokio::time::timeout(self.timeout, child.wait_with_output())
             .await
             .map_err(|_| CloudError::IacCommandTimeout {
                 command: format!("{} {}", self.engine.binary_name(), args[0]),
                 timeout: format_engine_timeout(self.timeout),
             })??;
+        group.disarm();
 
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();

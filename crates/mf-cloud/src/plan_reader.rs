@@ -3,8 +3,9 @@
 //! terminal text or as GitHub Markdown.
 //!
 //! A value is never rendered when it is marked sensitive on either side of its change, at
-//! its own path or at any parent path; the summary only says that it changed. The JSON
-//! form of the summary holds the same rendered strings, never the engine's raw values.
+//! its own path or at any parent path; the summary only says that it changed. Unmarked
+//! copies of marked values are hidden as far as `Secrets` can find them. The JSON form of
+//! the summary holds the same rendered strings, never the engine's raw values.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -28,9 +29,9 @@ const MAX_MARKDOWN_BODY_CHARS: usize = 60_000;
 /// Lists longer than this product of lengths are compared by position, not by content.
 const MAX_LIST_DIFF_CELLS: usize = 1_000_000;
 
-/// A copy of a sensitive string inside a longer unmarked one is hidden only from this
-/// length up; shorter ones would hide unrelated text.
-const MIN_HIDDEN_SUBSTRING_CHARS: usize = 4;
+/// Copies of sensitive values are hidden only from this length up; shorter ones (`id`,
+/// `on`, `80`) would hide unrelated values and names all over the plan.
+const MIN_HIDDEN_COPY_CHARS: usize = 4;
 
 const SENSITIVE: &str = "(sensitive)";
 const KNOWN_AFTER_APPLY: &str = "(known after apply)";
@@ -101,7 +102,10 @@ impl ChangeAction {
 /// One attribute that differs between the current state and the plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttributeChange {
-    /// Attribute path, e.g. `tags.Name` or `ingress[0].port`.
+    /// Attribute path, e.g. `tags.Name` or `ingress[0].port`. List indices are positions in
+    /// the new list; a removed element is `ingress[old 1]`. A secret key prints as
+    /// `[(sensitive)]`. `(all attributes sensitive)`, with no values, when the engine marks
+    /// the whole resource sensitive.
     pub path: String,
     /// Rendered value before; `None` when there was none (a create, an added key or list
     /// element), `(sensitive)` when it is sensitive.
@@ -128,6 +132,7 @@ pub struct ResourceChange {
     /// True when an `import` block brings this resource under management.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub importing: bool,
+    /// The import ID, rendered: quoted, or `(sensitive)` when it is a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub import_id: Option<String>,
     /// Why the engine chose this action, in plain words, when it says.
@@ -280,7 +285,10 @@ fn read_resource_change(
             .get("importing")
             .and_then(|i| i.get("id"))
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(|id| match secrets.hide(id) {
+                Some(id) => Value::String(id).to_string(),
+                None => SENSITIVE.to_string(),
+            }),
         reason: rc
             .get("action_reason")
             .and_then(Value::as_str)
@@ -481,12 +489,10 @@ fn values_equal(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
-/// The two sides hold the same value with the same sensitivity and nothing unknown.
+/// The two sides hold the same value and nothing is unknown. A list element whose value
+/// stays the same is not a change, even when its sensitivity does.
 fn sides_equal(b: &Side, a: &Side) -> bool {
-    values_equal(b.value, a.value)
-        && !mask_has_true(a.unknown)
-        && (b.is_sensitive() || mask_has_true(b.sensitive))
-            == (a.is_sensitive() || mask_has_true(a.sensitive))
+    values_equal(b.value, a.value) && !mask_has_true(a.unknown)
 }
 
 /// What one side of an attribute line shows.
@@ -510,14 +516,27 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// Every string the plan marks sensitive, on either side of any change. Engines mark
-/// sensitivity per attribute, so a copy of a secret in an unmarked attribute (as
-/// `terraform_data` copies `input` into `output`) is not marked; these strings are hidden
-/// wherever they appear.
+/// What the plan marks sensitive, on either side of any change, plus the values of root
+/// module variables declared `sensitive`. Engines mark sensitivity per attribute, so a copy
+/// of a secret in an unmarked attribute (as `terraform_data` copies `input` into `output`)
+/// is not marked. Copies are hidden two ways:
+/// - strings and numbers (compared in their JSON form) wherever they appear: as a value,
+///   inside a longer string, as an object key or attribute path step, and as an import ID;
+/// - an unmarked object whose key set is that of an object under a sensitive mark is hidden
+///   whole, which catches a copied map even when it is keyed by a secret and its values
+///   have since changed. Keys are not collected one by one, so field names stay readable.
+///
+/// Limits: booleans and values shorter than [`MIN_HIDDEN_COPY_CHARS`] are never collected
+/// (hiding every `true` or `80` would hide half the plan); a secret key copied into an
+/// object of another shape or into a string, and a transformed copy (upper-cased, encoded,
+/// cut), are not recognised. Hiding fails closed: an unrelated value that equals or
+/// contains a secret, or an unrelated object with the same keys, is hidden too.
 #[derive(Default)]
 struct Secrets {
     /// Longest first, so a secret that contains another is hidden whole.
     strings: Vec<String>,
+    /// Key sets of objects under a sensitive mark.
+    key_sets: BTreeSet<BTreeSet<String>>,
 }
 
 impl Secrets {
@@ -534,11 +553,33 @@ impl Secrets {
             .into_iter()
             .flat_map(|m| m.values());
         let mut secrets = Self::default();
-        for change in resource_changes.chain(output_changes) {
+        // A resource's own attribute names are not a copied object's key set; an output's
+        // value may be.
+        let roots = resource_changes
+            .map(|c| (c, false))
+            .chain(output_changes.map(|c| (c, true)));
+        for (change, root_is_value) in roots {
             secrets.walk(
                 Side::root(change.get("before"), change.get("before_sensitive"), None),
                 Side::root(change.get("after"), change.get("after_sensitive"), None),
+                root_is_value,
             );
+        }
+        // A sensitive variable may reach the plan only through something unmarked, such as
+        // an import ID.
+        let declared = plan
+            .get("configuration")
+            .and_then(|c| c.get("root_module"))
+            .and_then(|m| m.get("variables"))
+            .and_then(Value::as_object);
+        if let (Some(declared), Some(values)) =
+            (declared, plan.get("variables").and_then(Value::as_object))
+        {
+            for (name, decl) in declared {
+                if decl.get("sensitive") == Some(&Value::Bool(true)) {
+                    secrets.add_values(values.get(name).and_then(|v| v.get("value")), true);
+                }
+            }
         }
         secrets
             .strings
@@ -547,10 +588,25 @@ impl Secrets {
         secrets
     }
 
-    fn walk(&mut self, b: Side, a: Side) {
+    /// The secrets in the plan that `raw` holds, when it holds one: the whole text, or one
+    /// of its lines (a wrapper may print around the engine's output).
+    fn from_plan_text(raw: &str) -> Option<Self> {
+        std::iter::once(raw)
+            .chain(raw.lines())
+            .find_map(
+                |candidate| match serde_json::from_str::<Value>(candidate.trim()) {
+                    Ok(Value::Object(obj)) if obj.contains_key("format_version") => {
+                        Some(Self::collect(&obj))
+                    }
+                    _ => None,
+                },
+            )
+    }
+
+    fn walk(&mut self, b: Side, a: Side, is_value: bool) {
         if b.is_sensitive() || a.is_sensitive() {
-            self.add_strings(b.value);
-            self.add_strings(a.value);
+            self.add_values(b.value, is_value);
+            self.add_values(a.value, is_value);
             return;
         }
         let keys: BTreeSet<&String> = b
@@ -560,42 +616,166 @@ impl Secrets {
             .flatten()
             .collect();
         for key in keys {
-            self.walk(b.key(key), a.key(key));
+            self.walk(b.key(key), a.key(key), true);
         }
         for i in 0..b.list_len().unwrap_or(0).max(a.list_len().unwrap_or(0)) {
-            self.walk(b.index(i), a.index(i));
+            self.walk(b.index(i), a.index(i), true);
         }
     }
 
-    fn add_strings(&mut self, value: Option<&Value>) {
+    /// Collects the strings and numbers in `value`, and the key set of each object in it
+    /// (of `value` itself only when `is_value`, not when it is a whole resource).
+    fn add_values(&mut self, value: Option<&Value>, is_value: bool) {
         match value {
-            Some(Value::String(s)) if !s.is_empty() => self.strings.push(s.clone()),
-            Some(Value::Object(m)) => m.values().for_each(|v| self.add_strings(Some(v))),
-            Some(Value::Array(a)) => a.iter().for_each(|v| self.add_strings(Some(v))),
+            Some(Value::String(s)) => self.add(s),
+            Some(Value::Number(n)) => self.add(&n.to_string()),
+            Some(Value::Object(m)) => {
+                if is_value && !m.is_empty() {
+                    self.key_sets.insert(m.keys().cloned().collect());
+                }
+                m.values().for_each(|v| self.add_values(Some(v), true));
+            }
+            Some(Value::Array(a)) => a.iter().for_each(|v| self.add_values(Some(v), true)),
             _ => {}
         }
     }
 
+    /// True for an unmarked object (`mask` marks nothing in it) with the key set of an
+    /// object under a sensitive mark. An object the engine marked in part is the engine's
+    /// own account of what in it is sensitive, not an unnoticed copy.
+    fn is_copied_object(&self, value: Option<&Value>, mask: Option<&Value>) -> bool {
+        match value {
+            Some(Value::Object(m))
+                if !m.is_empty() && !self.key_sets.is_empty() && !mask_has_true(mask) =>
+            {
+                let keys: BTreeSet<String> = m.keys().cloned().collect();
+                self.key_sets.contains(&keys)
+            }
+            _ => false,
+        }
+    }
+
+    fn add(&mut self, secret: &str) {
+        if secret.chars().count() >= MIN_HIDDEN_COPY_CHARS {
+            self.strings.push(secret.to_string());
+        }
+    }
+
     /// The string with every secret in it hidden; `None` when the whole string is one.
+    /// Matches of all secrets are found in the original string and overlapping or touching
+    /// ones merged, so two secrets that overlap are both hidden.
     fn hide(&self, s: &str) -> Option<String> {
         if self.strings.iter().any(|secret| secret == s) {
             return None;
         }
-        let mut out = s.to_string();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
         for secret in &self.strings {
-            if secret.chars().count() >= MIN_HIDDEN_SUBSTRING_CHARS && out.contains(secret.as_str())
-            {
-                out = out.replace(secret.as_str(), SENSITIVE);
+            let mut from = 0;
+            while let Some(at) = s[from..].find(secret.as_str()) {
+                let start = from + at;
+                ranges.push((start, start + secret.len()));
+                // Overlapping matches of the same secret count too.
+                from = start + s[start..].chars().next().map_or(1, char::len_utf8);
             }
         }
+        if ranges.is_empty() {
+            return Some(s.to_string());
+        }
+        ranges.sort_unstable();
+        let mut out = String::with_capacity(s.len());
+        let mut shown_to = 0;
+        let mut iter = ranges.into_iter().peekable();
+        while let Some((start, mut end)) = iter.next() {
+            while let Some(&(next_start, next_end)) = iter.peek() {
+                if next_start > end {
+                    break;
+                }
+                end = end.max(next_end);
+                iter.next();
+            }
+            out.push_str(&s[shown_to..start]);
+            out.push_str(SENSITIVE);
+            shown_to = end;
+        }
+        out.push_str(&s[shown_to..]);
         Some(out)
     }
+
+    /// `text` with every secret hidden; `(sensitive)` when the whole text is one.
+    fn hide_text(&self, text: &str) -> String {
+        self.hide(text).unwrap_or_else(|| SENSITIVE.to_string())
+    }
+
+    /// A number in its JSON form, or `(sensitive)` when it is, or contains, a secret.
+    fn hide_number(&self, n: &serde_json::Number) -> String {
+        let shown = n.to_string();
+        match self.hide(&shown) {
+            Some(hidden) if hidden == shown => shown,
+            _ => SENSITIVE.to_string(),
+        }
+    }
+
+    /// An object key as it appears in rendered JSON: quoted, or `(sensitive)` unquoted when
+    /// the whole key is a secret.
+    fn render_key(&self, key: &str) -> String {
+        match self.hide(key) {
+            Some(k) => Value::String(k).to_string(),
+            None => SENSITIVE.to_string(),
+        }
+    }
+}
+
+/// `text` with the secrets of the plan in `plan_text` hidden, when `plan_text` holds a
+/// plan; `None` when it does not. Used for engine error text, which may quote values.
+pub(crate) fn hide_plan_secrets(text: &str, plan_text: &str) -> Option<String> {
+    Secrets::from_plan_text(plan_text).map(|secrets| secrets.hide_text(text))
 }
 
 struct Differ<'s> {
     secrets: &'s Secrets,
     replace_paths: Vec<String>,
     out: Vec<AttributeChange>,
+}
+
+/// Shown in place of attribute lines when the engine marks a resource's whole value sensitive.
+const ALL_ATTRIBUTES_SENSITIVE: &str = "(all attributes sensitive)";
+
+/// An attribute path twice: `raw` as the engine names it, to match `replace_paths`, and
+/// `shown` as printed, with secret keys hidden and removed list elements marked `old`.
+#[derive(Clone, Default)]
+struct AttrPath {
+    raw: String,
+    shown: String,
+}
+
+impl AttrPath {
+    fn key(&self, key: &str, secrets: &Secrets) -> Self {
+        let shown = match secrets.hide(key) {
+            Some(k) if k == key => join_key(&self.shown, key),
+            Some(k) => format!("{}[{}]", self.shown, Value::String(k)),
+            None => format!("{}[{SENSITIVE}]", self.shown),
+        };
+        Self {
+            raw: join_key(&self.raw, key),
+            shown,
+        }
+    }
+
+    /// An element of the new list, at its index there.
+    fn new_index(&self, j: usize) -> Self {
+        Self {
+            raw: format!("{}[{j}]", self.raw),
+            shown: format!("{}[{j}]", self.shown),
+        }
+    }
+
+    /// An element removed from the list, at its index in the old list.
+    fn old_index(&self, i: usize) -> Self {
+        Self {
+            raw: format!("{}[{i}]", self.raw),
+            shown: format!("{}[old {i}]", self.shown),
+        }
+    }
 }
 
 fn changed_attributes(change: &Value, secrets: &Secrets) -> Vec<AttributeChange> {
@@ -614,26 +794,36 @@ fn changed_attributes(change: &Value, secrets: &Secrets) -> Vec<AttributeChange>
         change.get("after_sensitive"),
         change.get("after_unknown"),
     );
-    differ.diff(String::new(), before, after);
+    differ.diff(AttrPath::default(), before, after);
     differ.out
 }
 
 impl Differ<'_> {
-    fn push(&mut self, path: String, before: Shown, after: Shown) {
+    fn push(&mut self, path: AttrPath, before: Shown, after: Shown) {
         let (before, after) = render_pair(&before, &after, self.secrets);
         let forces_replacement = self
             .replace_paths
             .iter()
-            .any(|rp| path_within(&path, rp) || path_within(rp, &path));
+            .any(|rp| path_within(&path.raw, rp) || path_within(rp, &path.raw));
         self.out.push(AttributeChange {
-            path,
+            path: path.shown,
             before,
             after,
             forces_replacement,
         });
     }
 
-    fn diff(&mut self, path: String, b: Side, a: Side) {
+    fn diff(&mut self, path: AttrPath, b: Side, a: Side) {
+        // The whole resource is sensitive: one line saying so, with no values either side.
+        if path.raw.is_empty() && (b.is_sensitive() || a.is_sensitive()) {
+            self.out.push(AttributeChange {
+                path: ALL_ATTRIBUTES_SENSITIVE.to_string(),
+                before: None,
+                after: None,
+                forces_replacement: !self.replace_paths.is_empty(),
+            });
+            return;
+        }
         // Sensitive on either side, here or above: show that it changed, never the value.
         if b.is_sensitive() || a.is_sensitive() {
             let changed = !values_equal(b.value, a.value)
@@ -655,6 +845,24 @@ impl Differ<'_> {
             self.push(path, Shown::of(&b), Shown::Unknown);
             return;
         }
+        // A copy of a sensitive object, found by its key set: hidden whole. A resource's
+        // own attributes are not such a copy.
+        if !path.raw.is_empty()
+            && (self.secrets.is_copied_object(b.value, b.sensitive)
+                || self.secrets.is_copied_object(a.value, a.sensitive))
+        {
+            if !values_equal(b.value, a.value) || mask_has_true(a.unknown) {
+                let shown = |s: &Side| {
+                    if s.has_value() {
+                        Shown::Sensitive
+                    } else {
+                        Shown::Absent
+                    }
+                };
+                self.push(path, shown(&b), shown(&a));
+            }
+            return;
+        }
 
         let (bk, ak) = (b.object_keys(), a.object_keys());
         let objects = (bk.is_some() || b.is_empty_side())
@@ -666,7 +874,7 @@ impl Differ<'_> {
                 return self.leaf(path, b, a);
             }
             for key in keys {
-                self.diff(join_key(&path, key), b.key(key), a.key(key));
+                self.diff(path.key(key, self.secrets), b.key(key), a.key(key));
             }
             return;
         }
@@ -686,7 +894,7 @@ impl Differ<'_> {
         self.leaf(path, b, a);
     }
 
-    fn leaf(&mut self, path: String, b: Side, a: Side) {
+    fn leaf(&mut self, path: AttrPath, b: Side, a: Side) {
         if !values_equal(b.value, a.value) {
             self.push(path, Shown::of(&b), Shown::of(&a));
         }
@@ -696,7 +904,10 @@ impl Differ<'_> {
     /// first of three tags is one change, not three. Within a run of differences, a removed
     /// object is paired with the added object sharing most fields with it, the rest are
     /// paired in order, and each pair is compared attribute by attribute.
-    fn diff_list(&mut self, path: &str, b: Side, a: Side, bl: usize, al: usize) {
+    ///
+    /// Elements are labelled by their index in the new list; a removed element, which has
+    /// none, by its index in the old list, marked `old` (`rules[old 2]`).
+    fn diff_list(&mut self, path: &AttrPath, b: Side, a: Side, bl: usize, al: usize) {
         let steps = if bl.saturating_mul(al) > MAX_LIST_DIFF_CELLS {
             positional_steps(bl, al)
         } else {
@@ -717,7 +928,7 @@ impl Differ<'_> {
         }
     }
 
-    fn diff_run(&mut self, path: &str, b: Side, a: Side, removed: &[usize], added: &[usize]) {
+    fn diff_run(&mut self, path: &AttrPath, b: Side, a: Side, removed: &[usize], added: &[usize]) {
         let mut partner: Vec<Option<usize>> = vec![None; removed.len()];
         let mut taken = vec![false; added.len()];
         for (r, &i) in removed.iter().enumerate() {
@@ -745,14 +956,14 @@ impl Differ<'_> {
             match partner[r] {
                 Some(k) => {
                     let j = added[k];
-                    self.diff(format!("{path}[{j}]"), b.index(i), a.index(j));
+                    self.diff(path.new_index(j), b.index(i), a.index(j));
                 }
-                None => self.diff(format!("{path}[{i}]"), b.index(i), none),
+                None => self.diff(path.old_index(i), b.index(i), none),
             }
         }
         for k in free {
             let j = added[k];
-            self.diff(format!("{path}[{j}]"), none, a.index(j));
+            self.diff(path.new_index(j), none, a.index(j));
         }
     }
 }
@@ -883,9 +1094,9 @@ fn render_shown(shown: &Shown, secrets: &Secrets) -> Option<String> {
 }
 
 /// Renders a value as compact JSON, with any part its mask marks sensitive, and any
-/// string the plan marks sensitive elsewhere, replaced by `(sensitive)`.
+/// string, number or object the plan marks sensitive elsewhere, replaced by `(sensitive)`.
 fn render_masked(value: &Value, mask: Option<&Value>, secrets: &Secrets) -> String {
-    if mask == Some(&Value::Bool(true)) {
+    if mask == Some(&Value::Bool(true)) || secrets.is_copied_object(Some(value), mask) {
         return SENSITIVE.to_string();
     }
     match value {
@@ -899,7 +1110,7 @@ fn render_masked(value: &Value, mask: Option<&Value>, secrets: &Secrets) -> Stri
                     let child = mask.and_then(Value::as_object).and_then(|mm| mm.get(k));
                     format!(
                         "{}: {}",
-                        Value::String(k.clone()),
+                        secrets.render_key(k),
                         render_masked(v, child, secrets)
                     )
                 })
@@ -919,6 +1130,7 @@ fn render_masked(value: &Value, mask: Option<&Value>, secrets: &Secrets) -> Stri
         }
         Value::Object(_) => "{}".to_string(),
         Value::Array(_) => "[]".to_string(),
+        Value::Number(n) => secrets.hide_number(n),
         other => other.to_string(),
     }
 }
@@ -1054,7 +1266,7 @@ impl PlanSummary {
             };
             let mut notes: Vec<String> = r.action.note().map(str::to_string).into_iter().collect();
             if let Some(id) = &r.import_id {
-                notes.push(format!("id {}", Value::String(id.clone())));
+                notes.push(format!("id {id}"));
             }
             if let Some(key) = &r.deposed {
                 notes.push(format!(
@@ -1095,7 +1307,11 @@ impl PlanSummary {
                 } else {
                     ""
                 };
-                let _ = writeln!(out, "        {}: {value}{forces}", a.path);
+                if a.before.is_none() && a.after.is_none() {
+                    let _ = writeln!(out, "        {}{forces}", a.path);
+                } else {
+                    let _ = writeln!(out, "        {}: {value}{forces}", a.path);
+                }
             }
             if r.attributes.len() > MAX_ATTRIBUTES_PER_RESOURCE {
                 let _ = writeln!(
@@ -1237,10 +1453,9 @@ mod tests {
         assert_eq!(
             conn,
             [
-                // Too short to hide inside other text.
+                // Too short to hide.
                 ("note", s("\"abc\""), s("\"abcd\"")),
-                // The whole value is a secret, whatever its length.
-                ("pin", s(SENSITIVE), s("\"x\"")),
+                ("pin", s("\"ab\""), s("\"x\"")),
                 (
                     "url",
                     s("\"postgres://app:(sensitive)@db\""),
@@ -1282,8 +1497,9 @@ mod tests {
             ),
             [
                 // The first rule is removed; the second keeps its port, changes its range.
-                ("l[0].cidr".to_string(), s("\"0.0.0.0/0\""), None),
-                ("l[0].port".to_string(), s("80"), None),
+                // Two different elements never share a label.
+                ("l[old 0].cidr".to_string(), s("\"0.0.0.0/0\""), None),
+                ("l[old 0].port".to_string(), s("80"), None),
                 (
                     "l[0].cidr".to_string(),
                     s("\"10.0.0.0/8\""),
@@ -1291,6 +1507,233 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn list_element_whose_value_stays_and_only_its_sensitivity_changes_is_not_a_change() {
+        let raw = plan(json!([update(
+            "terraform_data.rules",
+            json!({"rules": [{"pw": "same"}, {"pw": "x"}]}),
+            json!({"rules": [{"pw": "same"}, {"pw": "y"}]}),
+            json!({
+                "before_sensitive": {"rules": [{}, {}]},
+                "after_sensitive": {"rules": [{"pw": true}, {}]}
+            })
+        )]));
+        assert_eq!(
+            attributes(&raw),
+            [("rules[1].pw".to_string(), s("\"x\""), s("\"y\""))]
+        );
+    }
+
+    fn attribute_lines(
+        summary: &PlanSummary,
+        address: &str,
+    ) -> Vec<(String, Option<String>, Option<String>)> {
+        summary
+            .resources
+            .iter()
+            .find(|r| r.address == address)
+            .unwrap_or_else(|| panic!("{address} not in the summary"))
+            .attributes
+            .iter()
+            .map(|a| (a.path.clone(), a.before.clone(), a.after.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn copies_of_sensitive_numbers_are_hidden_but_booleans_cannot_be() {
+        let raw = plan(json!([
+            update(
+                "terraform_data.secret",
+                json!({"pin": 4815162342_u64, "flag": true}),
+                json!({"pin": 4815162343_u64, "flag": false}),
+                json!({
+                    "before_sensitive": {"pin": true, "flag": true},
+                    "after_sensitive": {"pin": true, "flag": true}
+                })
+            ),
+            update(
+                "terraform_data.copy",
+                json!({"count": 4815162342_u64, "note": "pin is 4815162342", "enabled": true}),
+                json!({"count": 4815162343_u64, "note": "pin is 4815162343", "enabled": false}),
+                json!({})
+            ),
+        ]));
+        let summary = read_plan_json(&raw).unwrap();
+        assert_eq!(
+            attribute_lines(&summary, "terraform_data.copy"),
+            [
+                ("count".to_string(), s(SENSITIVE), s(SENSITIVE)),
+                // The documented limit: a boolean cannot be hidden by value.
+                ("enabled".to_string(), s("true"), s("false")),
+                (
+                    "note".to_string(),
+                    s("\"pin is (sensitive)\""),
+                    s("\"pin is (sensitive)\"")
+                ),
+            ]
+        );
+        for form in [
+            summary.render_text(),
+            summary.render_markdown(),
+            serde_json::to_string(&summary).unwrap(),
+        ] {
+            assert!(!form.contains("481516234"), "{form}");
+        }
+    }
+
+    #[test]
+    fn copy_of_a_sensitive_object_is_hidden_whole_by_its_key_set_and_field_names_stay() {
+        let raw = plan(json!([
+            update(
+                "terraform_data.secret",
+                json!({"input": {"KEYSECRET-0001": "v1"}, "db": {"name": "n1", "token": "t1"}}),
+                json!({"input": {"KEYSECRET-0001": "v2"}, "db": {"name": "n2", "token": "t2"}}),
+                json!({
+                    "before_sensitive": {"input": true, "db": true},
+                    "after_sensitive": {"input": true, "db": true}
+                })
+            ),
+            update(
+                "terraform_data.copy",
+                // A copy of the map keyed by a secret, its value since changed.
+                json!({"output": {"KEYSECRET-0001": "v0"},
+                       // Same keys as `db` but unrelated: hidden too, failing closed.
+                       "labels": {"name": "a", "token": "b"},
+                       // Same keys, but the engine marked part of it: its own account.
+                       "marked": {"name": "a", "token": "b"},
+                       // A different key set: shown, field names and all.
+                       "tags": {"name": "a", "team": "x"}}),
+                json!({"output": {"KEYSECRET-0001": "v9"},
+                       "labels": {"name": "a", "token": "c"},
+                       "marked": {"name": "z", "token": "c"},
+                       "tags": {"name": "b", "team": "x"}}),
+                json!({
+                    "before_sensitive": {"marked": {"token": true}},
+                    "after_sensitive": {"marked": {"token": true}}
+                })
+            ),
+        ]));
+        let summary = read_plan_json(&raw).unwrap();
+        assert_eq!(
+            attribute_lines(&summary, "terraform_data.copy"),
+            [
+                ("labels".to_string(), s(SENSITIVE), s(SENSITIVE)),
+                ("marked.name".to_string(), s("\"a\""), s("\"z\"")),
+                ("marked.token".to_string(), s(SENSITIVE), s(SENSITIVE)),
+                ("output".to_string(), s(SENSITIVE), s(SENSITIVE)),
+                ("tags.name".to_string(), s("\"a\""), s("\"b\"")),
+            ]
+        );
+        for form in [
+            summary.render_text(),
+            summary.render_markdown(),
+            serde_json::to_string(&summary).unwrap(),
+        ] {
+            assert!(!form.contains("KEYSECRET"), "{form}");
+        }
+        // Inside a rendered value too, as when the other side is unknown.
+        let secrets = Secrets::collect(
+            serde_json::from_str::<Value>(&raw)
+                .unwrap()
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(
+            render_masked(
+                &json!({"copy": {"KEYSECRET-0001": "x"}, "port": 8080}),
+                None,
+                &secrets
+            ),
+            r#"{"copy": (sensitive), "port": 8080}"#
+        );
+    }
+
+    #[test]
+    fn overlapping_secrets_in_one_value_are_both_hidden() {
+        let secrets = Secrets {
+            strings: vec!["SECRETOVER".into(), "abcdefSECRET".into(), "prod".into()],
+            ..Secrets::default()
+        };
+        assert_eq!(
+            secrets.hide("abcdefSECRETOVERghijkl").as_deref(),
+            Some("(sensitive)ghijkl")
+        );
+        assert_eq!(
+            secrets.hide("x-SECRETOVER-SECRETOVER").as_deref(),
+            Some("x-(sensitive)-(sensitive)")
+        );
+        // A common word marked sensitive hides more than it should; that fails closed.
+        assert_eq!(
+            secrets.hide("production-db").as_deref(),
+            Some("(sensitive)uction-db")
+        );
+    }
+
+    #[test]
+    fn import_id_that_is_a_secret_is_hidden() {
+        let mut imported = update(
+            "terraform_data.imported",
+            json!(null),
+            json!({"input": "x"}),
+            json!({}),
+        );
+        imported["change"]["actions"] = json!(["no-op"]);
+        imported["change"]["before"] = json!({"input": "x"});
+        imported["change"]["importing"] = json!({"id": "IMPORT-SECRET-ID-123"});
+        let mut raw: Value = serde_json::from_str(&plan(json!([imported]))).unwrap();
+        // Only the variable declaration says it is sensitive.
+        raw["variables"] = json!({"secret_id": {"value": "IMPORT-SECRET-ID-123"}});
+        raw["configuration"] =
+            json!({"root_module": {"variables": {"secret_id": {"sensitive": true}}}});
+        let summary = read_plan_json(&raw.to_string()).unwrap();
+        assert_eq!(summary.resources[0].import_id.as_deref(), Some(SENSITIVE));
+        for form in [
+            summary.render_text(),
+            serde_json::to_string(&summary).unwrap(),
+        ] {
+            assert!(!form.contains("IMPORT-SECRET"), "{form}");
+        }
+        assert!(summary.render_text().contains("import (id (sensitive))"));
+    }
+
+    #[test]
+    fn wholly_sensitive_resource_prints_one_line_without_values() {
+        let raw = plan(json!([update(
+            "terraform_data.all",
+            json!({"input": "a"}),
+            json!({"input": "b"}),
+            json!({"before_sensitive": true, "after_sensitive": true})
+        )]));
+        let summary = read_plan_json(&raw).unwrap();
+        assert_eq!(
+            attributes(&raw),
+            [(ALL_ATTRIBUTES_SENSITIVE.to_string(), None, None)]
+        );
+        assert!(
+            summary
+                .render_text()
+                .contains("\n        (all attributes sensitive)\n"),
+            "{}",
+            summary.render_text()
+        );
+    }
+
+    #[test]
+    fn engine_text_is_hidden_with_the_secrets_of_a_plan_printed_around_it() {
+        let plan_line = plan(json!([update(
+            "terraform_data.secret",
+            json!({"input": "LEFTOVER-SECRET-VALUE"}),
+            json!({"input": "new-value"}),
+            json!({"before_sensitive": {"input": true}, "after_sensitive": {"input": true}})
+        )]));
+        let stdout = format!("wrapper says hello\n{plan_line}\n");
+        assert_eq!(
+            hide_plan_secrets("Error: LEFTOVER-SECRET-VALUE is wrong", &stdout).as_deref(),
+            Some("Error: (sensitive) is wrong")
+        );
+        assert_eq!(hide_plan_secrets("Error", "not a plan"), None);
     }
 
     #[test]
