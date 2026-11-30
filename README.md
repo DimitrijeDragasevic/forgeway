@@ -37,7 +37,7 @@ Production Copy-on-Write (CoW) stateful system fork, deterministic L7/browser/CI
 ./scripts/cargo-safe.sh test --workspace
 (cd ui && npm ci && npm run typecheck && npm test && npm run build)
 
-# Write makefast.toml for a repository: asks in a terminal; without one, records only what flags give (docs/init.md)
+# Write makefast.toml for a repository: asks in a terminal; without one, records the flags plus what is unambiguous (a lone root module, the engine its evidence agrees on, origin's default branch) (docs/init.md)
 ./target/debug/makefast --root ./my-service init
 ./target/debug/makefast --root ./my-service --no-prompt init --cloud aws --compose-file docker-compose.yml --mode ask
 

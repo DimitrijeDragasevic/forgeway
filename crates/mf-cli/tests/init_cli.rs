@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use mf_cli::iac_setup::{mode_description, mode_name, INIT_MODES};
@@ -249,17 +249,50 @@ fn conflicting_engine_evidence_is_refused_without_a_terminal() {
     assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::OpenTofu));
 }
 
+/// Runs init with a terminal that declines every root module it offers, and returns them.
+/// Any `makefast.toml` from an earlier run is removed first.
+fn roots_offered(root: &Path) -> Vec<String> {
+    let mut p = Scripted {
+        clouds: [None].into(),
+        roots: [None].into(),
+        containers: [ContainerAnswer::None].into(),
+        ..Default::default()
+    };
+    let cfg = root.join("makefast.toml");
+    let _ = fs::remove_file(&cfg);
+    init_with(root, InitFlags::default(), Some(&mut p)).unwrap();
+    fs::remove_file(&cfg).unwrap();
+    p.roots_offered.concat()
+}
+
+/// A module block calling `infra` from two directories down, as `examples/basic` would.
+const CALLS_INFRA_FROM_TWO_DOWN: &str = "module \"shop\" {\n  source = \"../../infra\"\n}\n";
+
 #[test]
-fn examples_fixtures_and_called_modules_are_not_chosen_as_the_root() {
+fn directories_named_as_examples_fixtures_or_shared_modules_are_not_root_modules() {
+    // Each excluded directory is caught by its segment alone: none sits below `test`.
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("examples/basic/main.tf", AWS_ROOT),
+        ("example/main.tf", AWS_ROOT),
+        ("fixtures/simple/main.tf", AWS_ROOT),
+        ("test-fixtures/simple/main.tf", AWS_ROOT),
+        ("testdata/basic/main.tf", AWS_ROOT),
+        ("modules/db/main.tf", AWS_ROOT),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+    assert_eq!(roots_offered(repo.path()), vec!["infra".to_string()]);
+}
+
+#[test]
+fn a_module_called_by_a_root_module_is_not_a_root_module() {
     let repo = tree(&[
         (
             "infra/main.tf",
             "module \"net\" {\n  source = \"../shared/network\"\n}\n",
         ),
         ("shared/network/main.tf", "resource \"aws_vpc\" \"x\" {}\n"),
-        ("modules/db/main.tf", "variable \"x\" {}\n"),
-        ("examples/basic/main.tf", AWS_ROOT),
-        ("test/fixtures/simple/main.tf", AWS_ROOT),
     ]);
     let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
     assert_eq!(parse(&text).iac.dir, "infra", "{out}");
@@ -267,7 +300,95 @@ fn examples_fixtures_and_called_modules_are_not_chosen_as_the_root() {
 }
 
 #[test]
-fn a_directory_named_test_is_a_root_module_unless_it_holds_tests() {
+fn test_files_above_a_module_do_not_make_it_a_fixture() {
+    let repo = tree(&[
+        ("services/api/main_test.go", "package api\n"),
+        ("services/api/deploy/plan.tftest.hcl", "run \"plan\" {}\n"),
+        ("services/api/deploy/terraform/main.tf", AWS_ROOT),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(
+        parse(&text).iac.dir,
+        "services/api/deploy/terraform",
+        "{out}"
+    );
+}
+
+#[test]
+fn a_directory_below_test_or_tests_is_a_fixture_and_its_call_does_not_demote() {
+    // No test files anywhere: only sitting below `test` or `tests` excludes these.
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("test/fixture/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
+        ("tests/integration/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+    assert!(
+        out.contains("test/fixture  (module, a test fixture (under test)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("tests/integration  (module, a test fixture (under tests)"),
+        "{out}"
+    );
+    assert_eq!(roots_offered(repo.path()), vec!["infra".to_string()]);
+}
+
+#[test]
+fn examples_and_fixtures_calling_the_root_module_do_not_demote_it() {
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("examples/basic/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
+        ("fixtures/full/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
+        ("testdata/basic/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+}
+
+#[test]
+fn a_test_directory_calling_the_root_module_is_a_second_candidate() {
+    let repo = tree(&[
+        ("main.tf", AWS_ROOT),
+        ("test/main.tf", "module \"shop\" {\n  source = \"..\"\n}\n"),
+    ]);
+    let err = init_no_prompt(repo.path(), InitFlags::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("2 root modules were found: ., test") && err.contains("--iac-dir"),
+        "{err}"
+    );
+    assert_eq!(
+        roots_offered(repo.path()),
+        vec![".".to_string(), "test".to_string()]
+    );
+}
+
+#[test]
+fn a_call_from_a_shared_module_demotes_the_module_it_calls() {
+    let repo = tree(&[
+        (
+            "infra/main.tf",
+            "module \"app\" {\n  source = \"../modules/app\"\n}\n",
+        ),
+        (
+            "modules/app/main.tf",
+            "module \"net\" {\n  source = \"../../lib/net\"\n}\n",
+        ),
+        ("lib/net/main.tf", "resource \"aws_vpc\" \"x\" {}\n"),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+    assert!(
+        out.contains("lib/net  (module, called by modules/app/main.tf"),
+        "{out}"
+    );
+}
+
+#[test]
+fn environments_named_test_and_prod_are_both_candidates() {
     let repo = tree(&[
         ("envs/prod/main.tf", AWS_ROOT),
         ("envs/test/main.tf", AWS_ROOT),
@@ -276,45 +397,13 @@ fn a_directory_named_test_is_a_root_module_unless_it_holds_tests() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("envs/prod") && err.contains("envs/test"),
-        "both are offered: {err}"
+        err.contains("2 root modules were found: envs/prod, envs/test"),
+        "{err}"
     );
-
-    let repo = tree(&[
-        ("infra/main.tf", AWS_ROOT),
-        ("test/infra_test.go", "package test\n"),
-        ("test/fixture/main.tf", AWS_ROOT),
-        ("infra/tests/plan.tftest.hcl", "run \"plan\" {}\n"),
-        ("infra/tests/setup/main.tf", AWS_ROOT),
-        ("testdata/basic/main.tf", AWS_ROOT),
-    ]);
-    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
-    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
-    assert!(
-        out.contains("a test fixture (under test, which holds tests)"),
-        "{out}"
+    assert_eq!(
+        roots_offered(repo.path()),
+        vec!["envs/prod".to_string(), "envs/test".to_string()]
     );
-    assert!(
-        out.contains("a test fixture (under infra/tests, which holds tests)"),
-        "{out}"
-    );
-}
-
-#[test]
-fn examples_and_fixtures_that_call_the_root_module_do_not_demote_it() {
-    let repo = tree(&[
-        ("infra/main.tf", AWS_ROOT),
-        (
-            "examples/basic/main.tf",
-            "module \"shop\" {\n  source = \"../../infra\"\n}\n",
-        ),
-        (
-            "test/fixtures/full/main.tf",
-            "module \"shop\" {\n  source = \"../../../infra\"\n}\n",
-        ),
-    ]);
-    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
-    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
 }
 
 #[test]
@@ -411,7 +500,7 @@ fn several_root_modules_are_asked_about_or_refused_without_iac_dir() {
 
 /// A temporary directory holding `repo/` and, beside it, files outside the repository that
 /// exist, so a path that escapes is refused for escaping and not for being missing.
-fn repo_beside_outside(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+fn repo_beside_outside(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
     let parent = tree(files);
     let repo = parent.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
@@ -601,6 +690,42 @@ fn pointed_paths_must_be_files_inside_the_root_once_symlinks_are_resolved() {
 
 #[cfg(unix)]
 #[test]
+fn makefast_toml_is_written_whole_keeps_its_mode_on_force_and_leaves_no_temporary_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = tree(&[("README.md", "hi")]);
+    let cfg = repo.path().join("makefast.toml");
+    let entries = || {
+        let mut names: Vec<_> = fs::read_dir(repo.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let only_these = vec!["README.md".to_string(), "makefast.toml".to_string()];
+
+    let (text, _) = init_run(repo.path(), InitFlags::default(), false, None).unwrap();
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), text);
+    assert_eq!(entries(), only_these);
+
+    let err = init_run(repo.path(), InitFlags::default(), false, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already exists"), "{err}");
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), text, "left as it was");
+    assert_eq!(entries(), only_these);
+
+    fs::write(&cfg, "old\n").unwrap();
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o444)).unwrap();
+    init_run(repo.path(), InitFlags::default(), true, None).unwrap();
+    let meta = fs::metadata(&cfg).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o444);
+    assert_eq!(fs::read_to_string(&cfg).unwrap(), text);
+    assert_eq!(entries(), only_these);
+}
+
+#[cfg(unix)]
+#[test]
 fn makefast_toml_is_never_written_through_a_symlink_even_with_force() {
     let (parent, repo) =
         repo_beside_outside(&[("repo/README.md", "hi"), ("outside/theirs.toml", "keep\n")]);
@@ -756,6 +881,110 @@ fn compose_entries_the_reader_cannot_follow_are_named_not_misread() {
         err.contains("compose file `compose.yaml`") && err.contains("empty name"),
         "{err}"
     );
+}
+
+#[test]
+fn a_compose_service_whose_dockerfile_cannot_be_recorded_says_why() {
+    let compose = "services:
+  missing:
+    build: ./ctx
+  up:
+    build: ..
+  out:
+    build:
+      context: .
+      dockerfile: ../outside/Dockerfile
+";
+    let (_parent, repo) = repo_beside_outside(&[
+        ("repo/compose.yaml", compose),
+        ("outside/Dockerfile", "FROM scratch\n"),
+        ("Dockerfile", "FROM scratch\n"),
+    ]);
+    let flags = InitFlags {
+        compose_files: vec!["compose.yaml".to_string()],
+        ..Default::default()
+    };
+    let (text, out) = init_no_prompt(&repo, flags).unwrap();
+    let app = parse(&text).app;
+    let services: Vec<_> = app
+        .services
+        .iter()
+        .map(|s| (s.name.as_str(), s.dockerfile.as_deref()))
+        .collect();
+    assert_eq!(
+        services,
+        vec![("missing", None), ("up", None), ("out", None)]
+    );
+    for expected in [
+        "Note: `missing` builds from ctx/Dockerfile, which does not exist, so no Dockerfile is recorded",
+        "Note: `up` builds from ../Dockerfile, which is outside the repository, so no Dockerfile is recorded",
+        "Note: `out` builds from ../outside/Dockerfile, which is outside the repository, so no Dockerfile is recorded",
+    ] {
+        assert!(out.contains(expected), "missing `{expected}` in:\n{out}");
+    }
+}
+
+#[test]
+fn a_service_without_an_image_is_never_a_database_by_its_name() {
+    let repo = tree(&[(
+        "compose.yaml",
+        "services:\n  redis: {}\n  db: {}\n  postgres:\n    build: .\n  database:\n    image: registry.acme.dev/store:3\n",
+    )]);
+    let flags = InitFlags {
+        compose_files: vec!["compose.yaml".to_string()],
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    let app = parse(&text).app;
+    let services: Vec<&str> = app.services.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(services, vec!["redis", "db", "postgres"]);
+    let dbs: Vec<(&str, &str)> = app
+        .databases
+        .iter()
+        .map(|d| (d.name.as_str(), d.engine.as_str()))
+        .collect();
+    assert_eq!(
+        dbs,
+        vec![("database", "unknown")],
+        "an image and the name `database`"
+    );
+}
+
+#[test]
+fn a_service_only_an_override_defines_records_the_override_as_its_compose_file() {
+    let repo = tree(&[
+        ("compose.yaml", "services:\n  web:\n    image: acme/web:1\n"),
+        (
+            "compose.override.yaml",
+            "services:\n  web:\n    image: acme/web:dev\n  cache:\n    image: redis:7\n  worker:\n    image: acme/worker:1\n",
+        ),
+    ]);
+    let flags = InitFlags {
+        compose_files: ["compose.yaml", "compose.override.yaml"]
+            .map(String::from)
+            .to_vec(),
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    let app = parse(&text).app;
+    let services: Vec<_> = app
+        .services
+        .iter()
+        .map(|s| (s.name.as_str(), s.compose_file.as_deref()))
+        .collect();
+    assert_eq!(
+        services,
+        vec![
+            ("web", Some("compose.yaml")),
+            ("worker", Some("compose.override.yaml"))
+        ]
+    );
+    let dbs: Vec<_> = app
+        .databases
+        .iter()
+        .map(|d| (d.name.as_str(), d.compose_file.as_deref()))
+        .collect();
+    assert_eq!(dbs, vec![("cache", Some("compose.override.yaml"))]);
 }
 
 #[test]
@@ -1102,6 +1331,84 @@ fn makefast(root: &Path, args: &[&str]) -> std::process::Output {
         .env("PATH", "")
         .output()
         .unwrap()
+}
+
+/// What `tofu show -json <planfile>` prints for a plan that creates one `terraform_data`.
+const SAVED_PLAN: &str = r#"{
+  "format_version": "1.2",
+  "terraform_version": "1.8.0",
+  "planned_values": {
+    "root_module": {
+      "resources": [
+        {
+          "address": "terraform_data.marker",
+          "mode": "managed",
+          "type": "terraform_data",
+          "name": "marker",
+          "provider_name": "terraform.io/builtin/terraform",
+          "schema_version": 0,
+          "values": { "input": "v1", "triggers_replace": null },
+          "sensitive_values": {}
+        }
+      ]
+    }
+  },
+  "resource_changes": [
+    {
+      "address": "terraform_data.marker",
+      "mode": "managed",
+      "type": "terraform_data",
+      "name": "marker",
+      "provider_name": "terraform.io/builtin/terraform",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": { "input": "v1", "triggers_replace": null },
+        "after_unknown": { "id": true, "output": true },
+        "before_sensitive": false,
+        "after_sensitive": {}
+      }
+    }
+  ]
+}
+"#;
+
+#[test]
+fn binary_plan_from_a_saved_plan_succeeds_and_creates_no_state_directory() {
+    // Decision 3: neither init nor plan creates `.makefast/` state.
+    let repo = tree(SAMPLE);
+    let init = makefast(repo.path(), &["--no-prompt", "init"]);
+    assert!(init.status.success(), "{init:?}");
+    let plan_path = repo.path().join("plan.json");
+    fs::write(&plan_path, SAVED_PLAN).unwrap();
+
+    let out = makefast(
+        repo.path(),
+        &[
+            "--no-prompt",
+            "plan",
+            "--from-json",
+            plan_path.to_str().unwrap(),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{out:?}");
+    assert!(
+        stdout.contains("plan for deploy/terraform") && stdout.contains("terraform_data.marker"),
+        "{stdout}"
+    );
+    assert!(!repo.path().join(".makefast").exists());
+}
+
+#[test]
+fn binary_rejects_shadow_as_an_init_mode() {
+    // Decision 5: `shadow` is removed from the CLI.
+    let repo = tree(&[]);
+    let out = makefast(repo.path(), &["--no-prompt", "init", "--mode", "shadow"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ask, auto, propose"), "{stderr}");
+    assert!(!repo.path().join("makefast.toml").exists());
 }
 
 #[test]

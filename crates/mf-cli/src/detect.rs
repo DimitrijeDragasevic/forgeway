@@ -39,8 +39,7 @@ const SKIPPED_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
-/// Path segments whose OpenTofu/Terraform directories are never planned on their own. A
-/// directory merely named `test` is not among them: it is often an environment.
+/// Path segments whose OpenTofu/Terraform directories are never root modules, and why.
 const NOT_ROOT_SEGMENTS: &[(&str, &str)] = &[
     ("modules", "under a modules directory"),
     ("examples", "an example"),
@@ -50,19 +49,9 @@ const NOT_ROOT_SEGMENTS: &[(&str, &str)] = &[
     ("testdata", "a test fixture"),
 ];
 
-/// Test files whose directory's subdirectories are fixtures: Terratest (`*_test.go`) and the
-/// native test files of OpenTofu and Terraform.
-fn is_test_file(name: &str) -> bool {
-    [
-        "_test.go",
-        ".tftest.hcl",
-        ".tftest.json",
-        ".tofutest.hcl",
-        ".tofutest.json",
-    ]
-    .iter()
-    .any(|ext| name.ends_with(ext))
-}
+/// Directory names whose subdirectories are test fixtures. A directory with one of these
+/// names is itself a candidate root module (`envs/test` is often an environment).
+const TEST_DIRS: &[&str] = &["test", "tests"];
 
 /// One kind of thing `init` reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -138,9 +127,15 @@ pub struct ComposeService {
     /// to exist or to stay inside the root once symlinks are resolved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dockerfile: Option<String>,
-    /// What the reader could not follow: an inline Dockerfile, or `extends`.
+    /// Whether it has a `build` key, whatever the reader made of it.
+    pub builds: bool,
+    /// What the reader could not follow: an inline Dockerfile, `extends`, or a Dockerfile
+    /// given as an absolute path or outside the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The override file that defines it, when the base file does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defined_in: Option<String>,
 }
 
 /// A compose file and the services it declares.
@@ -321,8 +316,6 @@ pub fn scan_repository(root: &Path) -> RepoScan {
     let mut iac: BTreeMap<String, Vec<String>> = BTreeMap::new();
     // Directory called as a local module -> the files that call it.
     let mut called: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // Directories holding Terratest or native test files.
-    let mut test_dirs: BTreeSet<String> = BTreeSet::new();
     let mut evidence = Vec::new();
     let mut cloud_evidence: Vec<CloudEvidence> = Vec::new();
     let mut dockerfiles = Vec::new();
@@ -335,9 +328,6 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         let relative = rel(path);
         let parent_rel = parent_of(&relative);
 
-        if is_test_file(name) {
-            test_dirs.insert(parent_rel.clone());
-        }
         if is_iac_file(name) {
             iac.entry(parent_rel.clone())
                 .or_default()
@@ -514,7 +504,7 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         .into_iter()
         .map(|(dir, mut files)| {
             files.sort();
-            let not_root_because = not_root_reason(&dir, &called, &test_dirs);
+            let not_root_because = not_root_reason(&dir, &called);
             IacDir {
                 root_module: not_root_because.is_none(),
                 dir,
@@ -539,15 +529,16 @@ pub fn scan_repository(root: &Path) -> RepoScan {
     }
 }
 
-/// Why `dir` is not a root module, or `None` when it is one. A module counts as called only
-/// when a caller is not itself an example or test fixture: a Terratest fixture that calls
-/// the real root module does not make it a child.
-fn not_root_reason(
-    dir: &str,
-    called: &BTreeMap<String, Vec<String>>,
-    test_dirs: &BTreeSet<String>,
-) -> Option<String> {
-    if let Some(why) = excluded_by_path(dir, test_dirs) {
+/// Why `dir` is not a root module, or `None` when it is one. One rule set:
+///
+/// - a directory with a segment in [`NOT_ROOT_SEGMENTS`], or strictly below a directory
+///   named `test` or `tests`, is never a candidate;
+/// - a directory another directory calls through a local `module` source is not a root,
+///   unless every such caller is an example, fixture or test directory (a segment in
+///   [`NOT_ROOT_SEGMENTS`] other than `modules`, or named `test`/`tests`, or below one).
+///   Calls from `modules/` count.
+fn not_root_reason(dir: &str, called: &BTreeMap<String, Vec<String>>) -> Option<String> {
+    if let Some(why) = excluded_by_path(dir) {
         return Some(why);
     }
     called
@@ -555,26 +546,38 @@ fn not_root_reason(
         .iter()
         .find(|caller| {
             let caller_dir = parent_of(caller);
-            caller_dir != dir && excluded_by_path(&caller_dir, test_dirs).is_none()
+            caller_dir != dir && !is_example_or_test(&caller_dir)
         })
         .map(|caller| format!("called by {caller}"))
 }
 
-/// Why a directory is an example, a test fixture or a shared module, from its path alone.
-fn excluded_by_path(dir: &str, test_dirs: &BTreeSet<String>) -> Option<String> {
-    if let Some(why) = dir.split('/').find_map(|seg| {
+/// Why a directory is not a candidate root module, from its path alone.
+fn excluded_by_path(dir: &str) -> Option<String> {
+    let segments: Vec<&str> = dir.split('/').collect();
+    if let Some(why) = segments.iter().find_map(|seg| {
         NOT_ROOT_SEGMENTS
             .iter()
-            .find(|(name, _)| *name == seg)
+            .find(|(name, _)| name == seg)
             .map(|(_, why)| why.to_string())
     }) {
         return Some(why);
     }
-    // Below (not in) a directory with test files, other than the repository root.
-    test_dirs
+    // Strictly below a `test` or `tests` directory: every segment but the last.
+    segments[..segments.len() - 1]
         .iter()
-        .find(|t| *t != "." && dir.starts_with(&format!("{t}/")))
-        .map(|t| format!("a test fixture (under {t}, which holds tests)"))
+        .position(|seg| TEST_DIRS.contains(seg))
+        .map(|i| format!("a test fixture (under {})", segments[..=i].join("/")))
+}
+
+/// Whether a calling directory is an example, a test fixture or a test directory, whose
+/// calls do not make the module it calls a child.
+fn is_example_or_test(dir: &str) -> bool {
+    dir.split('/').any(|seg| {
+        TEST_DIRS.contains(&seg)
+            || NOT_ROOT_SEGMENTS
+                .iter()
+                .any(|(name, _)| *name != "modules" && *name == seg)
+    })
 }
 
 /// Reads one compose file, given relative to `root`, and lists its services. A file that is
@@ -603,6 +606,8 @@ pub fn read_compose_overlay(root: &Path, base: &str, overrides: &[String]) -> Co
             return file;
         }
     };
+    // Services the base file does not define -> the override file that first does.
+    let mut defined_in: Vec<(serde_yaml_ng::Value, String)> = Vec::new();
     for over in overrides {
         match load_services(root, over) {
             Ok(layer) => {
@@ -610,6 +615,7 @@ pub fn read_compose_overlay(root: &Path, base: &str, overrides: &[String]) -> Co
                     match services.get_mut(&key) {
                         Some(existing) => merge_yaml(existing, value),
                         None => {
+                            defined_in.push((key.clone(), over.clone()));
                             services.insert(key, value);
                         }
                     }
@@ -639,7 +645,12 @@ pub fn read_compose_overlay(root: &Path, base: &str, overrides: &[String]) -> Co
                 .push(format!("service `{name}` is not a mapping"));
             continue;
         }
-        file.services.push(read_service(&compose_dir, name, spec));
+        let mut service = read_service(&compose_dir, name, spec);
+        service.defined_in = defined_in
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, over)| over.clone());
+        file.services.push(service);
     }
     file
 }
@@ -649,27 +660,38 @@ fn read_service(compose_dir: &str, name: &str, spec: &serde_yaml_ng::Value) -> C
         .get("image")
         .and_then(|i| i.as_str())
         .map(str::to_string);
+    let build = spec.get("build");
     let mut note = None;
-    let dockerfile = match spec.get("build") {
-        Some(serde_yaml_ng::Value::String(context)) => {
-            join_relative(compose_dir, &format!("{context}/Dockerfile"))
-        }
-        Some(build) if build.is_mapping() => {
-            if build.get("dockerfile_inline").is_some() {
-                note = Some("builds from an inline Dockerfile (dockerfile_inline)".to_string());
-                None
+    let mut dockerfile = None;
+    if let Some(build) = build {
+        if build.get("dockerfile_inline").is_some() {
+            note = Some("builds from an inline Dockerfile (dockerfile_inline)".to_string());
+        } else {
+            let context = build.get("context").and_then(|c| c.as_str()).unwrap_or(".");
+            let file = build
+                .get("dockerfile")
+                .and_then(|d| d.as_str())
+                .unwrap_or("Dockerfile");
+            let written = if context == "." {
+                file.to_string()
             } else {
-                let context = build.get("context").and_then(|c| c.as_str()).unwrap_or(".");
-                match build.get("dockerfile").and_then(|d| d.as_str()) {
-                    Some(d) if Path::new(d).is_absolute() => None,
-                    Some(d) => join_relative(compose_dir, &format!("{context}/{d}")),
-                    None => join_relative(compose_dir, &format!("{context}/Dockerfile")),
+                format!("{context}/{file}")
+            };
+            if Path::new(context).is_absolute() || Path::new(file).is_absolute() {
+                note = Some(format!(
+                    "builds from {written}, an absolute path, so no Dockerfile is recorded"
+                ));
+            } else {
+                dockerfile = join_relative(compose_dir, &format!("{context}/{file}"));
+                if dockerfile.is_none() {
+                    note = Some(format!(
+                        "builds from {written}, which is outside the repository, so no Dockerfile is recorded"
+                    ));
                 }
             }
         }
-        _ => None,
-    };
-    if note.is_none() && image.is_none() && spec.get("build").is_none() {
+    }
+    if note.is_none() && image.is_none() && build.is_none() {
         if let Some(extends) = spec.get("extends") {
             let from = extends
                 .as_str()
@@ -684,7 +706,9 @@ fn read_service(compose_dir: &str, name: &str, spec: &serde_yaml_ng::Value) -> C
         name: name.to_string(),
         image,
         dockerfile,
+        builds: build.is_some(),
         note,
+        defined_in: None,
     }
 }
 
@@ -703,10 +727,22 @@ fn load_services(root: &Path, relative: &str) -> Result<serde_yaml_ng::Mapping, 
         doc.apply_merge()
             .map_err(|err| format!("has a YAML merge key that cannot be applied ({err})"))?;
     }
-    match doc.get("services") {
-        Some(serde_yaml_ng::Value::Mapping(m)) => Ok(m.clone()),
-        _ => Err("has no `services` mapping".to_string()),
+    let mut services = match doc.get("services") {
+        Some(serde_yaml_ng::Value::Mapping(m)) => m.clone(),
+        _ => return Err("has no `services` mapping".to_string()),
+    };
+    // `build: ./api` is short for `build: {context: ./api}`; written out, an override's
+    // `build` mapping merges over it field by field, as `docker compose` merges it.
+    for spec in services.values_mut() {
+        if let Some(build) = spec.get_mut("build") {
+            if let serde_yaml_ng::Value::String(context) = build {
+                let mut long = serde_yaml_ng::Mapping::new();
+                long.insert("context".into(), context.clone().into());
+                *build = serde_yaml_ng::Value::Mapping(long);
+            }
+        }
     }
+    Ok(services)
 }
 
 const MAX_MERGE_ROUNDS: usize = 16;
@@ -1506,6 +1542,126 @@ mod tests {
             "{:?}",
             file.error
         );
+    }
+
+    #[test]
+    fn a_mapping_build_in_an_override_merges_over_a_string_build_as_its_context() {
+        let repo = compose_tree(&[
+            ("compose.yaml", "services:\n  api:\n    build: ./api\n"),
+            (
+                "compose.override.yaml",
+                "services:\n  api:\n    build:\n      dockerfile: Dockerfile.dev\n",
+            ),
+        ]);
+        let file = read_compose_overlay(
+            repo.path(),
+            "compose.yaml",
+            &["compose.override.yaml".to_string()],
+        );
+        assert_eq!(file.error, None);
+        assert_eq!(
+            file.services[0].dockerfile.as_deref(),
+            Some("api/Dockerfile.dev")
+        );
+    }
+
+    #[test]
+    fn a_service_only_an_override_defines_is_attributed_to_that_override() {
+        let repo = compose_tree(&[
+            ("compose.yaml", "services:\n  web:\n    image: acme/web:1\n"),
+            (
+                "compose.override.yaml",
+                "services:\n  web:\n    image: acme/web:dev\n  cache:\n    image: redis:7\n",
+            ),
+        ]);
+        let file = read_compose_overlay(
+            repo.path(),
+            "compose.yaml",
+            &["compose.override.yaml".to_string()],
+        );
+        let defined_in: Vec<_> = file
+            .services
+            .iter()
+            .map(|s| (s.name.as_str(), s.defined_in.as_deref()))
+            .collect();
+        assert_eq!(
+            defined_in,
+            vec![("web", None), ("cache", Some("compose.override.yaml"))]
+        );
+    }
+
+    #[test]
+    fn a_dockerfile_written_as_absolute_or_outside_the_repository_is_noted_not_recorded() {
+        let body = "services:\n  up:\n    build: ..\n  abs:\n    build: /srv/app\n  out:\n    build:\n      context: .\n      dockerfile: ../outside/Dockerfile\n";
+        let repo = compose_tree(&[("compose.yaml", body)]);
+        let file = read_compose_file(repo.path(), "compose.yaml");
+        for svc in &file.services {
+            assert_eq!(svc.dockerfile, None, "{}", svc.name);
+            assert!(svc.builds, "{}", svc.name);
+        }
+        let notes: Vec<_> = file.services.iter().map(|s| s.note.as_deref()).collect();
+        assert_eq!(
+            notes,
+            vec![
+                Some("builds from ../Dockerfile, which is outside the repository, so no Dockerfile is recorded"),
+                Some("builds from /srv/app/Dockerfile, an absolute path, so no Dockerfile is recorded"),
+                Some("builds from ../outside/Dockerfile, which is outside the repository, so no Dockerfile is recorded"),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_examples_fixtures_shared_modules_and_dirs_below_test_are_excluded_by_path() {
+        for (dir, why) in [
+            ("examples/basic", "an example"),
+            ("example", "an example"),
+            ("fixtures/simple", "a test fixture"),
+            ("test-fixtures/simple", "a test fixture"),
+            ("testdata/basic", "a test fixture"),
+            ("modules/db", "under a modules directory"),
+            ("test/fixture", "a test fixture (under test)"),
+            ("infra/tests/setup", "a test fixture (under infra/tests)"),
+        ] {
+            assert_eq!(excluded_by_path(dir).as_deref(), Some(why), "{dir}");
+        }
+        for dir in [
+            ".",
+            "infra",
+            "test",
+            "tests",
+            "envs/test",
+            "services/api/deploy/terraform",
+        ] {
+            assert_eq!(excluded_by_path(dir), None, "{dir}");
+        }
+    }
+
+    #[test]
+    fn calls_demote_unless_they_come_from_an_example_fixture_or_test_directory() {
+        let called = |caller: &str| {
+            BTreeMap::from([("infra".to_string(), vec![format!("{caller}/main.tf")])])
+        };
+        for caller in ["live/prod", "modules/app", "envs/prod"] {
+            assert_eq!(
+                not_root_reason("infra", &called(caller)).as_deref(),
+                Some(format!("called by {caller}/main.tf").as_str()),
+                "{caller}"
+            );
+        }
+        for caller in [
+            "examples/basic",
+            "example",
+            "fixtures/full",
+            "test-fixtures/a",
+            "testdata/x",
+            "test",
+            "tests",
+            "envs/test",
+            "test/fixture",
+            "envs/test/x",
+        ] {
+            assert_eq!(not_root_reason("infra", &called(caller)), None, "{caller}");
+        }
     }
 
     #[test]

@@ -362,31 +362,93 @@ fn check_target(cfg_path: &Path, force: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Writes without following a symlink that appeared since [`check_target`]: a new file is
-/// created exclusively, and `--force` replaces the directory entry by renaming a fresh file
-/// over it.
+/// Writes `makefast.toml` whole or not at all, and never through a symlink that appeared
+/// since [`check_target`]. The text goes to a temporary file first. Without `--force` it is
+/// hard-linked into place, which fails if anything (even a dangling symlink) took the name;
+/// on a filesystem that refuses hard links it is created with `create_new` instead, and
+/// removed if writing fails. With `--force` the temporary file takes the old file's
+/// permissions and is renamed over the directory entry.
 fn write_config(root: &Path, cfg_path: &Path, text: &str, force: bool) -> anyhow::Result<()> {
-    if !force {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(cfg_path)
-            .map_err(|e| anyhow::anyhow!("cannot create {}: {e}", cfg_path.display()))?;
-        file.write_all(text.as_bytes())?;
-        return Ok(());
+    let fail = |e: std::io::Error| anyhow::anyhow!("cannot write {}: {e}", cfg_path.display());
+    let tmp = TempFile::create(root, text).map_err(fail)?;
+    if force {
+        check_target(cfg_path, true)?;
+        if let Ok(meta) = fs::metadata(cfg_path) {
+            fs::set_permissions(&tmp.path, meta.permissions()).map_err(fail)?;
+        }
+        return tmp.rename_to(cfg_path).map_err(fail);
     }
-    check_target(cfg_path, true)?;
-    let tmp = root.join(format!(".makefast.toml.{}.tmp", std::process::id()));
-    let written = fs::OpenOptions::new()
+    match fs::hard_link(&tmp.path, cfg_path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => anyhow::bail!(
+            "{} already exists (pass --force to overwrite)",
+            cfg_path.display()
+        ),
+        Err(_) => {
+            drop(tmp);
+            write_new(cfg_path, text).map_err(fail)
+        }
+    }
+}
+
+/// Creates `path` exclusively and writes `text`, removing the file it created if the write
+/// fails.
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&tmp)
-        .and_then(|mut f| f.write_all(text.as_bytes()));
-    if let Err(e) = written.and_then(|()| fs::rename(&tmp, cfg_path)) {
-        let _ = fs::remove_file(&tmp);
-        anyhow::bail!("cannot write {}: {e}", cfg_path.display());
+        .open(path)?;
+    file.write_all(text.as_bytes()).inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
+}
+
+/// Numbers the temporary files this process creates.
+static NEXT_TEMP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn temp_name(n: u32) -> String {
+    format!(".makefast.toml.{}.{n}.tmp", std::process::id())
+}
+
+/// A temporary file next to `makefast.toml` that this process created, removed on drop
+/// unless renamed into place.
+struct TempFile {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl TempFile {
+    /// Tries fresh names (`.makefast.toml.<pid>.<n>.tmp`) until one can be created
+    /// exclusively, so a file that already has the name is never written or removed.
+    fn create(dir: &Path, text: &str) -> std::io::Result<Self> {
+        for _ in 0..100 {
+            let n = NEXT_TEMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = dir.join(temp_name(n));
+            match write_new(&path, text) {
+                Ok(()) => return Ok(TempFile { path, keep: false }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "no free temporary file name",
+        ))
     }
-    Ok(())
+
+    fn rename_to(mut self, target: &Path) -> std::io::Result<()> {
+        fs::rename(&self.path, target)?;
+        self.keep = true;
+        Ok(())
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// What `init` recorded and why, for a person.
@@ -497,7 +559,11 @@ pub fn resolve_inside(root: &Path, path: &str, kind: PathKind) -> Result<String,
     let target = root
         .join(&normalized)
         .canonicalize()
-        .map_err(|_| "does not exist".to_string())?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "does not exist".to_string(),
+            std::io::ErrorKind::PermissionDenied => "cannot be read: permission denied".to_string(),
+            _ => format!("cannot be resolved: {e}"),
+        })?;
     let Ok(inside) = target.strip_prefix(&canonical_root) else {
         return Err("leads outside the repository through a symlink".to_string());
     };
@@ -860,23 +926,33 @@ const DATABASE_IMAGES: &[(&str, &str)] = &[
 ];
 
 /// The engine an image runs, from its name: `postgres:16`, `bitnami/postgresql`,
-/// `mysql/mysql-server:8`, `registry:5000/library/redis:7@sha256:...`. An image written as
-/// `${VAR:-postgres:16}` is read by its default; one with no default names no engine.
+/// `mysql/mysql-server:8`, `registry:5000/library/redis:7@sha256:...`. Compose
+/// interpolation is read as far as the file says: `${VAR:-postgres:16}` by its default,
+/// `${REGISTRY:?set it}/postgres:16` by the part that is written out. When the image's name
+/// depends on a value the file does not hold, it names no engine.
 pub fn database_engine_of_image(image: &str) -> Option<&'static str> {
-    let image = interpolation_default(image)?;
+    let image = interpolate(image)?;
     let without_digest = image.split('@').next()?;
     let last = without_digest.rsplit('/').next()?;
     let repo = last.split(':').next()?.to_ascii_lowercase();
+    if repo.contains(UNKNOWN_VALUE) {
+        return None;
+    }
     DATABASE_IMAGES
         .iter()
         .find(|(name, _)| *name == repo)
         .map(|(_, engine)| *engine)
 }
 
-/// `value` with each compose interpolation replaced by its default (`${VAR:-x}` and
-/// `${VAR-x}` become `x`, `$$` becomes `$`). `None` when a variable has no default, since its
-/// value is not in the file.
-fn interpolation_default(value: &str) -> Option<String> {
+/// Stands in for a variable whose value the compose file does not hold.
+const UNKNOWN_VALUE: char = '\u{0}';
+
+/// `value` with each compose interpolation replaced: `${VAR:-x}` and `${VAR-x}` by their
+/// default `x`, `$$` by `$`, and `$VAR`, `${VAR}`, `${VAR:?msg}`, `${VAR?msg}`,
+/// `${VAR:+x}` and `${VAR+x}` by [`UNKNOWN_VALUE`], since their value is not in the file.
+/// `None` when the interpolation is malformed.
+fn interpolate(value: &str) -> Option<String> {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = String::new();
     let mut rest = value;
     while let Some(pos) = rest.find('$') {
@@ -888,14 +964,19 @@ fn interpolation_default(value: &str) -> Option<String> {
         } else if let Some(inner) = after.strip_prefix('{') {
             let end = inner.find('}')?;
             let expr = &inner[..end];
-            let default = expr
-                .split_once(":-")
-                .or_else(|| expr.split_once('-'))
-                .map(|(_, d)| d)?;
-            out.push_str(default);
+            let op = expr.trim_start_matches(is_name);
+            match op.strip_prefix(":-").or_else(|| op.strip_prefix('-')) {
+                Some(default) => out.push_str(default),
+                None => out.push(UNKNOWN_VALUE),
+            }
             rest = &inner[end + 1..];
         } else {
-            return None;
+            let name_len = after.len() - after.trim_start_matches(is_name).len();
+            if name_len == 0 {
+                return None;
+            }
+            out.push(UNKNOWN_VALUE);
+            rest = &after[name_len..];
         }
     }
     out.push_str(rest);
@@ -903,9 +984,9 @@ fn interpolation_default(value: &str) -> Option<String> {
 }
 
 /// Turns Dockerfiles and compose services into candidates. A compose service that builds
-/// a listed Dockerfile becomes one entry with both. A compose service is a database when its
-/// image (or, without one, its name) names a known engine, or when it is called `db` or
-/// `database`. Services a compose file could not express are added to `notes`.
+/// a listed Dockerfile becomes one entry with both. A compose service that does not build is
+/// a database when its image names a known engine, or when it has an image and is called
+/// `db` or `database`. Services a compose file could not express are added to `notes`.
 fn candidates(
     root: &Path,
     project: &str,
@@ -930,11 +1011,11 @@ fn candidates(
             notes.push(format!("{}: {why}, so it is not recorded", file.path));
         }
         for svc in &file.services {
-            let engine = match &svc.image {
-                Some(image) => database_engine_of_image(image),
-                None => database_engine_of_image(&svc.name),
-            };
-            let is_database = svc.dockerfile.is_none()
+            let compose_file = svc.defined_in.clone().unwrap_or_else(|| file.path.clone());
+            // Only an image says what a service runs; a name alone never makes a database.
+            let engine = svc.image.as_deref().and_then(database_engine_of_image);
+            let is_database = !svc.builds
+                && svc.image.is_some()
                 && (engine.is_some() || matches!(svc.name.as_str(), "db" | "database"));
             if is_database {
                 out.push(Candidate {
@@ -942,17 +1023,23 @@ fn candidates(
                         name: unique(&svc.name),
                         engine: engine.unwrap_or(UNKNOWN_ENGINE).to_string(),
                         image: svc.image.clone(),
-                        compose_file: Some(file.path.clone()),
+                        compose_file: Some(compose_file),
                         compose_service: Some(svc.name.clone()),
                     }),
                     note: svc.note.clone(),
                 });
                 continue;
             }
-            let dockerfile = svc
-                .dockerfile
-                .as_deref()
-                .and_then(|d| resolve_inside(root, d, PathKind::File).ok());
+            let mut note = svc.note.clone();
+            let dockerfile = svc.dockerfile.as_deref().and_then(|d| {
+                resolve_inside(root, d, PathKind::File)
+                    .map_err(|why| {
+                        note = Some(format!(
+                            "builds from {d}, which {why}, so no Dockerfile is recorded"
+                        ));
+                    })
+                    .ok()
+            });
             if let Some(d) = &dockerfile {
                 built.insert(d.clone());
             }
@@ -960,11 +1047,11 @@ fn candidates(
                 entry: Entry::Service(AppService {
                     name: unique(&svc.name),
                     dockerfile,
-                    compose_file: Some(file.path.clone()),
+                    compose_file: Some(compose_file),
                     compose_service: Some(svc.name.clone()),
                     image: svc.image.clone(),
                 }),
-                note: svc.note.clone(),
+                note,
             });
         }
     }
@@ -1234,6 +1321,86 @@ mod tests {
             database_engine_of_image("${DB_IMAGE:-ghcr.io/acme/api}"),
             None
         );
+    }
+
+    #[test]
+    fn interpolations_without_a_default_name_no_engine_of_their_own() {
+        for image in [
+            "${IMG:?need-postgres}",
+            "${IMG?need-postgres}",
+            "${IMG:+postgres}",
+            "${IMG+postgres}",
+            "postgres${SUFFIX}",
+            "${IMG:?need}:16",
+        ] {
+            assert_eq!(database_engine_of_image(image), None, "{image}");
+        }
+        assert_eq!(
+            database_engine_of_image("${REGISTRY:?set it}/library/postgres:${TAG:?}"),
+            Some("postgres"),
+            "the written-out part names the engine"
+        );
+        assert_eq!(
+            database_engine_of_image("$$postgres"),
+            None,
+            "`$$` is a literal `$`"
+        );
+        assert_eq!(
+            database_engine_of_image("${IMG:-postgres"),
+            None,
+            "unclosed"
+        );
+    }
+
+    #[test]
+    fn a_file_already_holding_a_temporary_name_is_neither_written_nor_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let next = NEXT_TEMP.load(std::sync::atomic::Ordering::Relaxed);
+        let theirs: Vec<_> = (next..next + 3)
+            .map(|n| dir.path().join(temp_name(n)))
+            .collect();
+        for path in &theirs {
+            fs::write(path, "theirs\n").unwrap();
+        }
+        let ours = TempFile::create(dir.path(), "ours\n").unwrap();
+        assert!(!theirs.contains(&ours.path));
+        assert_eq!(fs::read_to_string(&ours.path).unwrap(), "ours\n");
+        let ours_path = ours.path.clone();
+        drop(ours);
+        assert!(!ours_path.exists(), "the file it created is removed");
+        for path in &theirs {
+            assert_eq!(fs::read_to_string(path).unwrap(), "theirs\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paths_that_cannot_be_resolved_report_the_real_reason() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("Dockerfile"), "FROM scratch\n").unwrap();
+        symlink("loop.b", root.join("loop.a")).unwrap();
+        symlink("loop.a", root.join("loop.b")).unwrap();
+        fs::create_dir(root.join("sealed")).unwrap();
+        fs::write(root.join("sealed/Dockerfile"), "FROM scratch\n").unwrap();
+        fs::set_permissions(root.join("sealed"), fs::Permissions::from_mode(0o000)).unwrap();
+
+        let why = |path: &str| resolve_inside(root, path, PathKind::File).unwrap_err();
+        assert_eq!(why("absent/Dockerfile"), "does not exist");
+        assert!(
+            why("loop.a").starts_with("cannot be resolved: "),
+            "{}",
+            why("loop.a")
+        );
+        assert!(
+            why("Dockerfile/x").starts_with("cannot be resolved: "),
+            "a path through a regular file: {}",
+            why("Dockerfile/x")
+        );
+        let sealed = why("sealed/Dockerfile");
+        fs::set_permissions(root.join("sealed"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(sealed, "cannot be read: permission denied");
     }
 
     #[test]

@@ -7,7 +7,11 @@ directory; init does not create it.
 
 It refuses to replace an existing `makefast.toml` unless given `--force`, and refuses a
 `makefast.toml` that is a symlink, live or dangling, even with `--force`, since writing would
-change a file somewhere else. `--force` replaces the file by renaming a new one over it.
+change a file somewhere else. The file is written whole or not at all: the text goes to a new temporary file
+(`.makefast.toml.<pid>.<n>.tmp`, never one that already exists), which is hard-linked into
+place, or with `--force` given the old file's permissions and renamed over it. On a
+filesystem without hard links, `makefast.toml` is created exclusively and removed if
+writing it fails.
 
 ```bash
 makefast --root ./shop init                       # in a terminal: asks
@@ -25,15 +29,18 @@ The scan reads files only. It skips `.git`, `.terraform`, `.terragrunt-cache`, `
 `node_modules`, `target`, `vendor`, `.venv`, `venv` and `__pycache__`, does not follow
 symlinks, and says so when it stops early.
 
-- **OpenTofu/Terraform directories** (`.tf`, `.tofu`, `.tf.json`, `.tofu.json`). A directory is
-  not a root module when:
-  - it sits under `modules/`, `examples/`, `example/`, `fixtures/`, `test-fixtures/` or
-    `testdata/`;
-  - it sits below a directory that holds tests (`*_test.go`, as Terratest writes them, or
-    `*.tftest.hcl`, `*.tftest.json`, `*.tofutest.hcl`, `*.tofutest.json`). A directory named
-    `test` or `envs/test` is not a fixture by its name alone;
-  - another module calls it through a local `source = "./..."`. A call from an example or a
-    test fixture does not count, since those call the real module.
+- **OpenTofu/Terraform directories** (`.tf`, `.tofu`, `.tf.json`, `.tofu.json`). Every one is
+  a candidate root module except:
+  - a directory with a path segment named `modules`, `examples`, `example`, `fixtures`,
+    `test-fixtures` or `testdata`;
+  - a directory strictly below one named `test` or `tests`. A directory itself named `test`
+    or `tests` (`test/`, `envs/test`) is a candidate;
+  - a directory another directory's `module` block calls through a local `source`. Calls
+    from `modules/` count. A call does not count when the caller has a segment named
+    `examples`, `example`, `fixtures`, `test-fixtures` or `testdata`, is named `test` or
+    `tests`, or sits below one, since those call the real module.
+
+  Test files (`*_test.go`, `*.tftest.hcl` and the like) play no part.
 - **Engine evidence**: `.tofu` files, `.opentofu-version`, `.terraform-version`,
   `.tool-versions`, and which registry `.terraform.lock.hcl` locks providers from.
 - **Clouds named in the configuration**: `aws`, `google`/`google-beta` and `azurerm`
@@ -56,7 +63,7 @@ symlinks, and says so when it stops early.
 | Root module, whenever at least one is found, or none of them (no `[iac]` is written). A lone one is preselected | `--iac-dir` | the lone root module, and the summary says so. Several are **refused**, listing them; with none, no `[iac]` is written |
 | Engine, OpenTofu or Terraform, once a root module is chosen. Preselected when the evidence agrees | `--engine` | the engine the evidence agrees on, and the summary names it; else OpenTofu. Evidence that disagrees is **refused**, naming each piece |
 | Where the Dockerfiles and compose files are: the user gives paths, asks for a search, or says there are none. Either way the entries found are shown for confirmation | `--dockerfile`, `--compose-file` (repeatable) | **nothing recorded**. The summary lists what was found and not recorded |
-| Database engine, for a compose service called `db` or `database` whose image names no known engine | none | `"unknown"` |
+| Database engine, for a compose service with an image, called `db` or `database`, whose image names no known engine | none | `"unknown"` |
 | Approval mode | `--mode ask\|auto\|propose` | `ask` |
 
 When the default branch is not set, `default_branch` reads as `main`: the worker starts its
@@ -69,8 +76,7 @@ branches from `main`. Agents still never write to `main`, `master`, `trunk`, `pr
 Each must exist, and must stay inside `--root` once symlinks are resolved: `../x`, an
 absolute path, and a symlink (or a path through a symlinked directory) that leads outside
 are refused. A path is recorded as what it resolves to, so two spellings of one file are one
-entry. A compose service whose build context leads outside `--root` is recorded without its
-Dockerfile.
+entry.
 
 Typed paths are checked when they are typed, the same way init reads them, and asked again
 until they pass. A Dockerfile is recognised by its name (`Dockerfile`, `Dockerfile.*`,
@@ -89,10 +95,21 @@ that the flags do not cover are listed as found and not recorded.
   such as `compose.prod.yaml`, are read on their own.
 - YAML merge keys (`<<: *anchor`) are applied. A file whose merge keys cannot be applied is
   reported as unreadable.
-- An image written as `${VAR:-postgres:16}` is classified by its default; one with no
-  default names no engine.
+- A service that builds is a service. One that does not build is a database when its image
+  names a known engine (see `engine` below), or when it has an image and is called `db` or
+  `database`. A service without an image is never a database by its name: `redis: {}` is a
+  service.
+- An image is read as far as the file says: `${VAR:-postgres:16}` and `${VAR-postgres:16}` by
+  their default, `${REGISTRY:?msg}/postgres:16` by the part written out. When the image's
+  name rests on a value the file does not hold (`${IMG}`, `${IMG:?need-postgres}`,
+  `${IMG:+postgres}`), it names no engine.
+- A `build` mapping in an override merges over a `build` string in the base, the string being
+  the context: `build: ./api` overridden by `build: {dockerfile: Dockerfile.dev}` builds
+  `api/Dockerfile.dev`.
+- A service defined only in an override file records that file as its `compose_file`.
 - A service that builds from `dockerfile_inline`, or that `extends` another without its own
-  image or build, is recorded without a Dockerfile, and the summary says why.
+  image or build, is recorded without a Dockerfile, and the summary says why. So is one whose
+  Dockerfile is missing, is an absolute path, or lies outside `--root`.
 - A service that is not a mapping, or whose name is not a string, is not recorded, and the
   summary names it. A service with an empty name makes the file unreadable; a given file that
   is unreadable is refused, naming it.
@@ -170,7 +187,7 @@ database. Paths are relative to `makefast.toml`.
 
 | `[[app.databases]]` key | Meaning |
 |---|---|
-| `name` | Compose service name |
+| `name` | Compose service name (see [Compose files](#compose-files) for which services are databases) |
 | `engine` | From the last segment of the image name: `postgres` (also `postgresql`, `postgis`, `timescaledb`), `mysql` (also `mysql-server`, `percona-server`), `mariadb`, `mongodb` (also `mongo`, `mongodb-community-server`, `mongodb-enterprise-server`, `percona-server-mongodb`), `redis` (also `redis-stack`, `redis-stack-server`), `valkey`, `cockroachdb`, `clickhouse`, `cassandra`, `couchdb`, `neo4j`; else the answer, or `unknown` |
 | `image` | Image it runs |
 | `compose_file`, `compose_service` | Compose file and service that run it |
