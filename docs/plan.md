@@ -1,0 +1,112 @@
+# `makefast plan`
+
+`makefast plan` runs the repository's own OpenTofu or Terraform plan and shows what it would create, change, replace and destroy. It changes no infrastructure and takes no state lock.
+
+```bash
+makefast plan                                   # the module in [iac].dir, else the repository root
+makefast plan --dir infra/prod --var-file prod.tfvars
+makefast plan --json                            # machine-readable summary
+makefast plan --github-pr 42                    # also post or update a comment on pull request 42
+makefast plan --from-json plan.json             # read a saved `show -json` plan instead of running the engine
+```
+
+## What runs
+
+In the module directory, with the chosen engine:
+
+1. `version`: the binary must be the chosen engine. A Terraform binary never stands in for OpenTofu, or the other way round.
+2. `init -input=false`, with the configured backend, so the plan is made against the real state.
+3. `plan -input=false -lock=false [-var-file=…] -out=<file>`. The plan file is written to a new temporary directory that only the current user can open (mode `0700`), never to the repository, and it is deleted afterwards.
+4. `show -json <file>`, which Makefast reads and renders.
+
+Each command is stopped if it runs longer than the time limit (30 minutes by default).
+
+`plan` exits non-zero only when no plan can be produced (the engine fails, times out or is the wrong engine, or a setting is invalid). It does not score risk; a plan that destroys resources still exits zero.
+
+## Choosing the engine
+
+The first of these that applies:
+
+1. `--engine opentofu|terraform` (`tofu` is accepted for `opentofu`).
+2. `engine` under `[iac]`.
+3. What the module directory points to: the provider registry in `.terraform.lock.hcl`, `.tofu` files, or a `.opentofu-version`, `.terraform-version` or `.tool-versions` file.
+4. OpenTofu.
+
+The binary is `--iac-binary`, else `binary` under `[iac]`, else `tofu` or `terraform` found on `PATH`.
+
+## Options
+
+| Flag | `[iac]` key | Meaning |
+| :--- | :--- | :--- |
+| `--dir <path>` | `dir` | Root module, relative to `--root` (default `.`). It must resolve, after symlinks and `..`, to a directory inside the repository. |
+| `--engine <name>` | `engine` | `opentofu` or `terraform`. |
+| `--iac-binary <path>` | `binary` | Engine binary. |
+| `--var-file <path>` (repeatable) | `var_files = ["…"]` | Variable files passed to `plan` with `-var-file`, in order: the `[iac]` files first, then the flags, so a flag's values win. |
+| `--timeout <duration>` | `timeout` | Limit for each engine command: a whole number with `s`, `m` or `h`, such as `90s`, `45m`, `2h`. Default `30m`. |
+
+Paths from flags are relative to the current directory. Paths in `makefast.toml` are relative to the file's directory. Flags override `[iac]` values, except `--var-file`, which adds to `var_files`.
+
+```toml
+[iac]
+engine = "terraform"
+dir = "infra/prod"
+var_files = ["infra/common.tfvars", "infra/prod.tfvars"]
+timeout = "45m"
+```
+
+A key under `[iac]` that Makefast does not know is ignored with a warning on stderr, so a misspelling such as `var_file` is visible without making the file unreadable.
+
+## Environment
+
+The engine runs with the user's own environment, so the credentials its backend and providers read (`AWS_*`, `GOOGLE_*`, `ARM_*`, `KUBECONFIG`, `TF_TOKEN_*`, `TF_HTTP_*`, an SSH agent and so on) reach it. These are removed, because they change how the engine is loaded or add arguments to its commands:
+
+- `LD_*` and `DYLD_*`
+- `TF_CLI_ARGS` and `TF_CLI_ARGS_<command>`
+
+Makefast also sets `TF_IN_AUTOMATION=1` and `CHECKPOINT_DISABLE=1`, and sets `PATH` to the system directories if it is unset.
+
+## Output
+
+Each changed resource is listed with its action, the reason the engine gives, and the attributes that change:
+
+```text
+    + terraform_data.created                create
+        id: (known after apply)
+        input.name: "new"
+  -/+ terraform_data.replaced               replace
+        triggers_replace: "v1" -> "v2"  (forces replacement)
+    ~ module.child.terraform_data.inner     update in place
+        input: "c1" -> "c2"
+
+Plan: 1 to create, 1 to update, 1 to replace, 0 to delete.
+```
+
+| Symbol | Action |
+| :--- | :--- |
+| `+` | create |
+| `~` | update in place |
+| `-/+` | replace (`+/.` when the old object is removed from state instead of destroyed) |
+| `-` | delete (deposed objects, left over from a replacement that did not finish, are labelled) |
+| `<=` | read a data source |
+| `->` | move |
+| `<-` | import (an import with changes says "import, then …") |
+| `.` | forget: removed from state, the object stays in the cloud |
+| `?` | an action list the reader does not recognise, shown as the engine wrote it |
+
+A plan that only imports reports the imports, not "No changes".
+
+Sensitive values are never shown, in the text, in `--json` or in the pull request comment. When either the old or the new value of an attribute is marked sensitive, or anything above it is, both sides print as `(sensitive)`. A string that appears anywhere in the plan under a sensitive mark is also hidden where it is copied into an attribute the engine did not mark.
+
+Long strings are shortened around their first difference and shown with their length, so two long values that differ only near the end still print differently.
+
+## Pull request comment
+
+With `--github-pr <number>`, the plan is posted as a comment on that pull request, or the earlier comment for the same directory is updated. The token is read from `GITHUB_TOKEN`; the repository from `--github-repo` or `GITHUB_REPOSITORY`; the API from `--github-api-url`, `GITHUB_API_URL` or `https://api.github.com`.
+
+## Untrusted pull requests
+
+Running `plan` on a branch runs code that branch controls: `[iac].binary` names the program to run, and the engine itself can run programs during a plan (the `external` data source, provider binaries, backend configuration). The engine identity check stops a mistaken binary, not a hostile one. Plan untrusted pull requests, such as those from forks, only in an isolated runner that holds no credentials.
+
+## Testing against real engines
+
+`crates/mf-cloud/tests/engine_plan_reader_tests.rs` and `crates/mf-cli/tests/plan_command_tests.rs` run OpenTofu and Terraform from `MAKEFAST_TEST_TOFU` and `MAKEFAST_TEST_TERRAFORM`. Without them those tests skip; with `MAKEFAST_REQUIRE_ENGINES=1`, as in CI, a missing engine fails them. The plan fixtures in `crates/mf-cloud/tests/fixtures/plans/` were generated by the engine versions in `versions.txt` there, which also gives the command that regenerates them.

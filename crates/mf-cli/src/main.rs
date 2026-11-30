@@ -25,8 +25,9 @@ use mf_cli::iac_setup::{
 };
 use mf_cli::MakefastEngine;
 use mf_cloud::{
-    generate_cloud_plan, read_plan_json, render_node_autoscaling_manifest, write_cloud_plan,
-    CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
+    format_engine_timeout, generate_cloud_plan, parse_engine_timeout, read_plan_json,
+    render_node_autoscaling_manifest, resolve_module_dir, write_cloud_plan, CloudUpOptions,
+    IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec, DEFAULT_ENGINE_TIMEOUT,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -53,8 +54,8 @@ use mf_gate::{
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
-    CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IncidentReproStatus,
-    MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
+    CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IacConfig,
+    IncidentReproStatus, MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
     StorageBackendPreference,
 };
 use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
@@ -238,7 +239,8 @@ enum Commands {
 
     /// Run the OpenTofu or Terraform plan and show what it creates, changes and destroys.
     Plan {
-        /// Root module to plan, relative to `--root` (default: `[iac].dir`).
+        /// Root module to plan, relative to `--root` (default: `[iac].dir`). It must be
+        /// inside the repository.
         #[arg(long)]
         dir: Option<String>,
         /// Engine to run (default: `[iac].engine`, else what the directory points to, else OpenTofu).
@@ -247,6 +249,14 @@ enum Commands {
         /// Path to the engine binary (default: `[iac].binary`, else found on PATH).
         #[arg(long)]
         iac_binary: Option<PathBuf>,
+        /// Variable file for the plan; repeat for more. Added after `[iac].var_files`, so its
+        /// values win.
+        #[arg(long = "var-file", value_name = "PATH")]
+        var_files: Vec<PathBuf>,
+        /// Limit for each engine command, such as `45m` or `2h` (default: `[iac].timeout`,
+        /// else 30m).
+        #[arg(long)]
+        timeout: Option<String>,
         /// Read a saved `show -json` plan instead of running the engine.
         #[arg(long)]
         from_json: Option<PathBuf>,
@@ -1420,6 +1430,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             dir,
             engine,
             iac_binary,
+            var_files,
+            timeout,
             from_json,
             github_pr,
             github_repo,
@@ -1427,16 +1439,49 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         } => {
             let cfg_path = cli.root.join("makefast.toml");
             let config = if cfg_path.is_file() {
-                Some(MakefastConfig::from_toml_str(&fs::read_to_string(
-                    &cfg_path,
-                )?)?)
+                let raw = fs::read_to_string(&cfg_path)?;
+                for key in IacConfig::unknown_keys(&raw) {
+                    eprintln!(
+                        "warning: {} has an unknown key `{key}` under [iac]; it is ignored",
+                        cfg_path.display()
+                    );
+                }
+                Some(MakefastConfig::from_toml_str(&raw)?)
             } else {
                 None
             };
-            let dir = dir
-                .or_else(|| config.as_ref().map(|c| c.iac.dir.clone()))
+            let iac = config.as_ref().map(|c| &c.iac);
+            let mut dir = dir
+                .or_else(|| iac.map(|c| c.dir.clone()))
                 .unwrap_or_else(|| ".".to_string());
-            let plan_dir = cli.root.join(&dir);
+
+            // Check everything the engine run needs before running anything.
+            let engine_run = match &from_json {
+                Some(_) => None,
+                None => {
+                    let module = resolve_module_dir(&cli.root, Path::new(&dir))?;
+                    dir = module.relative.clone();
+                    let timeout = match timeout.or_else(|| iac.and_then(|c| c.timeout.clone())) {
+                        Some(raw) => parse_engine_timeout(&raw)?,
+                        None => DEFAULT_ENGINE_TIMEOUT,
+                    };
+                    // Paths from makefast.toml are relative to it; paths from flags are
+                    // relative to the current directory, like any other command argument.
+                    let var_files: Vec<PathBuf> = iac
+                        .into_iter()
+                        .flat_map(|c| c.var_files.iter().map(|f| cli.root.join(f)))
+                        .chain(var_files)
+                        .collect();
+                    if let Some(missing) = var_files.iter().find(|f| !f.is_file()) {
+                        anyhow::bail!("variable file `{}` is not a file", missing.display());
+                    }
+                    let binary = iac_binary.or_else(|| {
+                        iac.and_then(|c| c.binary.as_ref())
+                            .map(|b| cli.root.join(b))
+                    });
+                    Some((module.path, timeout, var_files, binary))
+                }
+            };
 
             // Read the GitHub settings before running the engine so a missing one fails fast.
             let github = match github_pr {
@@ -1476,19 +1521,24 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     (summary, label)
                 }
                 None => {
+                    let (plan_dir, timeout, var_files, binary) =
+                        engine_run.expect("checked above when there is no saved plan");
                     let choice =
                         resolve_plan_engine(engine.map(Into::into), config.as_ref(), &plan_dir);
-                    let binary = iac_binary.or_else(|| {
-                        config
-                            .as_ref()
-                            .and_then(|c| c.iac.binary.as_ref())
-                            .map(|b| cli.root.join(b))
-                    });
                     if !cli.json {
-                        eprintln!("Using {} ({})", choice.engine, choice.reason);
+                        eprintln!(
+                            "Using {} ({}), time limit {} per command",
+                            choice.engine,
+                            choice.reason,
+                            format_engine_timeout(timeout)
+                        );
                     }
-                    let driver =
-                        IacWorkspaceDriver::locate(&plan_dir, choice.engine, binary.as_deref())?;
+                    let mut driver =
+                        IacWorkspaceDriver::locate(&plan_dir, choice.engine, binary.as_deref())?
+                            .with_timeout(timeout);
+                    for file in var_files {
+                        driver = driver.with_var_file(file)?;
+                    }
                     let spinner = maybe_tty_spinner(
                         !cli.no_prompt && !cli.json,
                         &format!("Running {} plan in {dir}...", choice.engine.binary_name()),

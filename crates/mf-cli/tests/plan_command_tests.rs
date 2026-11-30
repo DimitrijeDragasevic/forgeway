@@ -1,0 +1,331 @@
+//! `makefast plan` end to end: the binary is run as a user would run it.
+//!
+//! Tests marked "real engine" run OpenTofu and Terraform from `MAKEFAST_TEST_TOFU` and
+//! `MAKEFAST_TEST_TERRAFORM`; without them they skip, unless `MAKEFAST_REQUIRE_ENGINES=1`
+//! (set in CI), which makes a missing engine a failure. The others use a stand-in engine
+//! script, because what they prove happens before an engine would do any work.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use tempfile::TempDir;
+
+const ENGINES: [(&str, &str); 2] = [
+    ("tofu", "MAKEFAST_TEST_TOFU"),
+    ("terraform", "MAKEFAST_TEST_TERRAFORM"),
+];
+
+fn engines() -> Vec<(&'static str, PathBuf)> {
+    ENGINES
+        .iter()
+        .filter_map(|(name, var)| match std::env::var_os(var) {
+            Some(p) if !p.is_empty() => Some((*name, PathBuf::from(p))),
+            _ => {
+                assert!(
+                    std::env::var("MAKEFAST_REQUIRE_ENGINES").as_deref() != Ok("1"),
+                    "MAKEFAST_REQUIRE_ENGINES=1 but {var} is not set"
+                );
+                eprintln!("skipping {name}: set {var} to the path of its binary");
+                None
+            }
+        })
+        .collect()
+}
+
+/// `makefast` with no inherited engine settings that would change what these tests see.
+fn makefast(cwd: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_makefast"));
+    cmd.current_dir(cwd)
+        .env_remove("TF_CLI_ARGS")
+        .env_remove("TF_CLI_ARGS_plan")
+        .env_remove("TF_CLI_ARGS_init")
+        .env_remove("TF_WORKSPACE")
+        .env("CHECKPOINT_DISABLE", "1");
+    cmd
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "status {:?}\n--- stdout\n{}--- stderr\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+#[cfg(unix)]
+fn stand_in_engine(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    write(path, script);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A state backend that serves no state and records each request's `Authorization`
+/// header. The engine reads state over HTTP during `init` and `plan`.
+struct StateServer {
+    url: String,
+    authorizations: Arc<Mutex<Vec<Option<String>>>>,
+}
+
+impl StateServer {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/state", listener.local_addr().unwrap());
+        let authorizations = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&authorizations);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() {
+                    continue;
+                }
+                let mut auth = None;
+                let mut body_len = 0usize;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header == "\r\n" {
+                        break;
+                    }
+                    let (name, value) = header.split_once(':').unwrap_or((&header, ""));
+                    match name.to_ascii_lowercase().as_str() {
+                        "authorization" => auth = Some(value.trim().to_string()),
+                        "content-length" => body_len = value.trim().parse().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; body_len];
+                let _ = reader.read_exact(&mut body);
+                seen.lock().unwrap().push(auth);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        Self {
+            url,
+            authorizations,
+        }
+    }
+}
+
+/// Real engine. The engine must get the user's credentials (here the HTTP backend's
+/// password, which the old allowlist dropped) and must not get `TF_CLI_ARGS_plan`, which
+/// would turn this plan into a destroy plan.
+#[test]
+fn engine_gets_backend_credentials_but_not_cli_args_variables() {
+    for (engine, bin) in engines() {
+        let server = StateServer::start();
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path();
+        write(
+            &repo.join("main.tf"),
+            &format!(
+                "terraform {{\n  backend \"http\" {{\n    address = \"{}\"\n  }}\n}}\n\
+                 resource \"terraform_data\" \"a\" {{\n  input = \"hello\"\n}}\n",
+                server.url
+            ),
+        );
+        let out = makefast(repo)
+            .args(["plan", "--no-prompt", "--engine", engine, "--iac-binary"])
+            .arg(&bin)
+            .env("TF_HTTP_USERNAME", "makefast")
+            .env("TF_HTTP_PASSWORD", "backend-password")
+            .env("TF_CLI_ARGS_plan", "-destroy")
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(out.status.success(), "{engine}: {shown}");
+        assert!(shown.contains("+ terraform_data.a"), "{engine}: {shown}");
+        assert!(
+            shown.contains("Plan: 1 to create, 0 to update, 0 to replace, 0 to delete."),
+            "{engine}: {shown}"
+        );
+
+        let expected = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("makefast:backend-password")
+        );
+        let seen = server.authorizations.lock().unwrap().clone();
+        assert!(!seen.is_empty(), "{engine}: the backend was never read");
+        assert!(
+            seen.iter()
+                .all(|auth| auth.as_deref() == Some(expected.as_str())),
+            "{engine}: {seen:?}"
+        );
+    }
+}
+
+/// Real engine. `[iac].var_files` and `binary` are relative to `makefast.toml`; `--var-file`
+/// and `--iac-binary` are relative to the current directory; flag files come last, so their
+/// values win; a variable that no file sets makes the plan fail.
+#[cfg(unix)]
+#[test]
+fn var_files_from_config_and_flags_reach_the_plan_in_order() {
+    for (engine, bin) in engines() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        let cwd = tmp.path().join("elsewhere");
+        fs::create_dir_all(&cwd).unwrap();
+        write(
+            &repo.join("infra/main.tf"),
+            "variable \"stage\" {}\nvariable \"region\" {}\n\
+             resource \"terraform_data\" \"where\" {\n  input = \"${var.stage}/${var.region}\"\n}\n",
+        );
+        write(
+            &repo.join("vars/common.tfvars"),
+            "stage = \"dev\"\nregion = \"eu\"\n",
+        );
+        write(&cwd.join("prod.tfvars"), "stage = \"prod\"\n");
+        std::os::unix::fs::symlink(&bin, cwd.join("engine")).unwrap();
+        write(
+            &repo.join("makefast.toml"),
+            &format!(
+                "[project]\nname = \"vars\"\n\n[iac]\nengine = \"{}\"\ndir = \"infra\"\n\
+                 var_files = [\"vars/common.tfvars\"]\n",
+                if engine == "tofu" {
+                    "opentofu"
+                } else {
+                    "terraform"
+                }
+            ),
+        );
+
+        let out = makefast(&cwd)
+            .args(["--root", "../repo", "plan", "--no-prompt", "--json"])
+            .args(["--iac-binary", "engine", "--var-file", "prod.tfvars"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(out.status.success(), "{engine}: {shown}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["dir"], "infra", "{engine}");
+        let attributes = json["plan"]["resources"][0]["attributes"]
+            .as_array()
+            .unwrap();
+        let input = attributes.iter().find(|a| a["path"] == "input");
+        assert_eq!(input.unwrap()["after"], "\"prod/eu\"", "{engine}: {shown}");
+
+        // Without the config's file, `region` has no value and no plan can be made.
+        write(
+            &repo.join("makefast.toml"),
+            "[project]\nname = \"vars\"\n\n[iac]\ndir = \"infra\"\n",
+        );
+        let out = makefast(&cwd)
+            .args([
+                "--root",
+                "../repo",
+                "plan",
+                "--no-prompt",
+                "--engine",
+                engine,
+            ])
+            .args(["--iac-binary", "engine", "--var-file", "prod.tfvars"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "{engine}: {shown}");
+        assert!(shown.contains("region"), "{engine}: {shown}");
+    }
+}
+
+/// The time limit from `--timeout` overrides `[iac].timeout` and stops a command that runs
+/// past it, and the error says how to raise it.
+#[cfg(unix)]
+#[test]
+fn timeout_flag_stops_an_engine_command_that_runs_too_long() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path();
+    stand_in_engine(&repo.join("bin/tofu"), "#!/bin/sh\nexec sleep 30\n");
+    write(
+        &repo.join("makefast.toml"),
+        "[project]\nname = \"slow\"\n\n[iac]\nengine = \"opentofu\"\ntimeout = \"1h\"\n",
+    );
+    let started = std::time::Instant::now();
+    let out = makefast(repo)
+        .args([
+            "plan",
+            "--no-prompt",
+            "--iac-binary",
+            "bin/tofu",
+            "--timeout",
+            "1s",
+        ])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "{shown}"
+    );
+    assert!(!out.status.success(), "{shown}");
+    assert!(shown.contains("time limit 1s per command"), "{shown}");
+    assert!(
+        shown.contains(
+            "`tofu version` did not finish within 1s and was stopped. Raise the limit with \
+             `--timeout` or `timeout` under [iac] in makefast.toml"
+        ),
+        "{shown}"
+    );
+
+    let out = makefast(repo)
+        .args([
+            "plan",
+            "--no-prompt",
+            "--iac-binary",
+            "bin/tofu",
+            "--timeout",
+            "30",
+        ])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(!out.status.success(), "{shown}");
+    assert!(shown.contains("add a unit: s, m or h"), "{shown}");
+}
+
+/// A module directory outside the repository is refused before any engine runs, whether
+/// it comes from `--dir` or `[iac].dir`. An unknown `[iac]` key is warned about, not fatal.
+#[cfg(unix)]
+#[test]
+fn module_dir_outside_the_repository_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(tmp.path().join("outside")).unwrap();
+    let trace = tmp.path().join("ran");
+    stand_in_engine(
+        &repo.join("bin/tofu"),
+        &format!("#!/bin/sh\ntouch {}\n", trace.display()),
+    );
+    for (config, flag) in [("", Some("../outside")), ("dir = \"../outside\"\n", None)] {
+        write(
+            &repo.join("makefast.toml"),
+            &format!("[project]\nname = \"x\"\n\n[iac]\nvar_file = \"a\"\n{config}"),
+        );
+        let mut cmd = makefast(&repo);
+        cmd.args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"]);
+        if let Some(dir) = flag {
+            cmd.args(["--dir", dir]);
+        }
+        let out = cmd.output().unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "{shown}");
+        assert!(shown.contains("outside the repository"), "{shown}");
+        assert!(
+            shown.contains("has an unknown key `var_file` under [iac]; it is ignored"),
+            "{shown}"
+        );
+        assert!(!trace.exists(), "no engine may run: {shown}");
+    }
+}

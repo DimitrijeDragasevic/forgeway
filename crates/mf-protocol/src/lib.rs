@@ -122,9 +122,10 @@ impl std::fmt::Display for IacEngineKind {
     }
 }
 
-/// `[iac]` section of `makefast.toml`: which engine runs plans, where, and with which binary.
+/// `[iac]` section of `makefast.toml`: which engine runs plans, where, with which binary,
+/// variable files and time limit. Unknown keys are ignored like everywhere else in the
+/// file; [`IacConfig::unknown_keys`] lists them so a command can warn about a misspelling.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IacConfig {
     /// Engine chosen by the customer. When absent, `makefast plan` uses what the repository
     /// indicates (lock file registry, `.tofu` files, version files) and otherwise OpenTofu.
@@ -133,9 +134,36 @@ pub struct IacConfig {
     /// Root module directory, relative to `makefast.toml`.
     #[serde(default = "default_iac_dir")]
     pub dir: String,
-    /// Path to the engine binary. When absent, the binary is looked up on `PATH`.
+    /// Path to the engine binary, relative to `makefast.toml`. When absent, the binary is
+    /// looked up on `PATH`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
+    /// Variable files passed to `plan` with `-var-file`, in order, relative to
+    /// `makefast.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub var_files: Vec<String>,
+    /// Limit for each engine command, such as `45m` or `2h` (default 30 minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+}
+
+impl IacConfig {
+    const KEYS: [&'static str; 5] = ["engine", "dir", "binary", "var_files", "timeout"];
+
+    /// Keys under `[iac]` in `raw` (a whole `makefast.toml`) that this section does not
+    /// read, sorted. Empty when the text does not parse or has no `[iac]` table.
+    pub fn unknown_keys(raw: &str) -> Vec<String> {
+        let Ok(doc) = raw.parse::<toml::Table>() else {
+            return Vec::new();
+        };
+        let Some(iac) = doc.get("iac").and_then(toml::Value::as_table) else {
+            return Vec::new();
+        };
+        iac.keys()
+            .filter(|k| !Self::KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect()
+    }
 }
 
 fn default_iac_dir() -> String {
@@ -148,6 +176,8 @@ impl Default for IacConfig {
             engine: None,
             dir: default_iac_dir(),
             binary: None,
+            var_files: Vec::new(),
+            timeout: None,
         }
     }
 }
@@ -1024,6 +1054,26 @@ pub fn now_utc_rfc3339() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_iac_key_is_listed_and_does_not_make_the_file_unreadable() {
+        let raw = r#"
+[project]
+name = "infra"
+
+[iac]
+engine = "terraform"
+var_file = "prod.tfvars"
+timeout = "45m"
+var_files = ["common.tfvars", "prod.tfvars"]
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("readable despite the typo");
+        assert_eq!(cfg.iac.engine, Some(IacEngineKind::Terraform));
+        assert_eq!(cfg.iac.var_files, ["common.tfvars", "prod.tfvars"]);
+        assert_eq!(cfg.iac.timeout.as_deref(), Some("45m"));
+        assert_eq!(IacConfig::unknown_keys(raw), ["var_file"]);
+        assert!(IacConfig::unknown_keys("[project]\nname = \"x\"\n").is_empty());
+    }
 
     #[test]
     fn parses_makefast_toml_and_resolves_overrides() {
