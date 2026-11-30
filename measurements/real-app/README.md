@@ -122,8 +122,10 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
   start restarted, or its state could not be read (`guest_rebooted`,
   `packages_changed`, `postgres_restarted`, `guard_unreadable`; see [Ubuntu's own
   upgrades](#ubuntus-own-upgrades));
-- a crash during the stage, or a journal that cannot be read after it
-  (`core_dump_during_stage`, `core_journal_unreadable`; see [Core dumps](#core-dumps));
+- a crash during the stage, or during the rest of the run outside its windows, a
+  journal that cannot be read for either count, or a core dump handler not kept to the
+  stage's end (`core_dump_during_stage`, `core_dump_during_run`,
+  `core_journal_unreadable`, `core_handler_not_kept`; see [Core dumps](#core-dumps));
 - for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
   directory changed during the run. That check covers only Lima's `mf-*` machines;
@@ -230,7 +232,13 @@ the scrub and `appdata.py` see what it holds. `net.sh data` itself refuses unles
 guard's table is loaded and its hash is the one `net.sh close` wrote to
 `/var/lib/mf/guard.sha256` (the first close makes that folder, and a close that cannot
 write the hash fails), so the disk is never mounted on an open route, whatever its
-caller ran first. A disk that cannot be found or mounted
+caller ran first. A close removes that hash first and writes it only once the guard is
+loaded, the old connections are flushed and the nftables unit is set to start at boot,
+so a close that fails at any step leaves
+the state open and the next load closes again. `mf.py install` runs only inside a
+window, which `net.sh window` reads open only with the guard's table removed and the
+window's table loaded: a guard changed since its close, which `net.sh state` reads
+open, is no window. A disk that cannot be found or mounted
 stops the run before the scrub, with the guard loaded, as a state that cannot be read
 or is neither closed nor open does, and as a close that fails does; that scrub
 (`mf.py scrub RUN`) keeps the run's own folder and removes every other, and the
@@ -361,18 +369,29 @@ tests below prove `run.sh`'s side.
 A core dump is a copy of a crashed process's memory, so one of the application, its
 database or the browser holds the subject's data. Ubuntu 26.04 has apport, which writes
 reports and cores to `/var/crash`, and no systemd-coredump. The guest keeps none and
-still records every crash, by program name only:
+records each crash the kernel dumps, by program name only. That is not every crash: a
+process that is not dumpable (a setuid program, or one that turned dumping off), a
+fatal signal the process handles itself, and a crash inside one of stage B's microVMs
+(its own kernel, where `fc-init.sh` allows no core) leave no line. The counts cover
+every process in the VM, not only the subject's, since a program's name does not say
+whose data its memory held: a system daemon's crash (a watchdog's abort, say) rejects
+the run too, and any crash during the probe below fails it as `probe_not_logged_once`.
 
 - the scrub (`remove_core_dumps` in `guest/mf.py`) removes every entry in `/var/crash`,
   `/var/lib/systemd/coredump` and `/var/lib/apport/coredump` without opening it. It
   runs under the closed route, after `net.sh data` has mounted the data disk, before
-  every window and the stage and in the cleanup. For each entry it prints `core dump
-  removed: program P, modified TIME` (the program from the file's name: apport's
-  `_usr_bin_sleep.0.crash` is `sleep`, systemd-coredump's `core.node.…` is `node`, any
-  other name `unnamed`; TIME is its mtime in UTC), then `scrub core dumps: removed N`.
-  `run.sh` keeps the per-file lines in `core-dumps.txt` in the run's private folder and
-  shows only the count. An entry that cannot be removed, or a store that is not empty
-  afterwards, fails the scrub, which stops the run with the route closed;
+  every window and the stage and in the cleanup, as the scrub's last step. For each
+  entry it prints `core dump removed: program P, modified TIME` (the program from the
+  file's name: apport's `_usr_bin_sleep.0.crash` is `sleep`, systemd-coredump's
+  `core.node.…` is `node`, any other name `unnamed`; TIME is its mtime in UTC), then
+  `scrub core dumps: removed N`. `run.sh` keeps the per-file lines in `core-dumps.txt`
+  in the run's private folder and shows only the count. An entry gone before its
+  removal is skipped. An entry that cannot be removed, or a store that is not empty
+  afterwards, fails the scrub once every other entry and every other step of the scrub
+  has run, so that the subject's data still goes; any failed step fails the scrub with
+  the first step's error, and the failure stops the run with the route closed. Stage
+  B's scrub (`stage_b.py scrub`) does the same with its own steps: a copy's tree that
+  cannot be removed stops neither the others nor `mf.py`'s scrub, which runs after them;
 - right after `aptquiet.py quiet`, before any window, `run.sh` runs `guest/corequiet.py
   quiet`. It masks, then stops, apport's five units (`apport.service`, `apport-autoreport.path`,
   `.service` and `.timer`, `apport-forward.socket`), because apport's start and stop
@@ -392,40 +411,72 @@ still records every crash, by program name only:
   `probe_stored`) stops the run, naming it, before any window. The probe runs before
   any count below starts, so none counts it. Crashes between the boot and this point
   can still land in `/var/crash`; the scrub removes them;
+- right after the probe, `run.sh` takes the run's cursor (`corequiet.py cursor`); one
+  that cannot be read stops the run before any window;
 - each window's open takes the journal's cursor, and its close counts the handler's
   lines since (`corequiet.py since`, `cores-window-LABEL.txt` in the private folder).
-  A crash in the window stops the run, naming only the program (`a core dump during
-  the install window: program node`), and so does a journal that cannot be read;
+  A crash in the window stops the run, naming only the program through the vocabulary's
+  filter (`a core dump during the install window: program node`; a name outside the
+  vocabulary is `[line withheld]`), and so does a journal that cannot be read. The Neon
+  setup's window is the exception: as stage B tolerates a failed Neon setup, a crash
+  there is stated and counted and the run goes on;
+- at the stage's start, right before its cursor, `corequiet.py check` reads the pattern
+  back and requires systemd-coredump not installed: `setup.sh` and `setup-b.sh` install
+  packages with their recommends, and an install of systemd-coredump sets the pattern
+  to its own, so that a stage crash would be stored and not counted. A pattern changed
+  or that package installed (`pattern_not_handler`, `coredump_installed`,
+  `coredump_state_unreadable`) stops the run before the stage; its output is
+  `core-check-start.txt` in the private folder;
 - the stage takes the cursor right before its unit starts and counts after it ends.
   A crash rejects the run (`core_dump_during_stage`), and the terminal names the
-  programs; a journal that cannot be read rejects it as `core_journal_unreadable`.
-  `host.txt` states the count, or `unreadable`.
+  programs through the filter; a journal that cannot be read, or that no longer holds
+  the cursor's entry, rejects it as `core_journal_unreadable`. `host.txt` states the
+  count, or `unreadable`. Then `corequiet.py check` runs again (`core-check-end.txt`);
+  a failure rejects the run (`core_handler_not_kept`), and `host.txt` states `kept` or
+  `not kept`;
+- after the stage's files are fetched, the crashes since the run's cursor, less the
+  stage's and those the Neon window tolerated, are the run's crashes outside its windows
+  and the stage: between two windows (a dump copied in, a scrub) or a crash whose
+  handler line was logged only after its window's or the stage's count. More than 0
+  rejects the run (`core_dump_during_run`), a journal that cannot be read rejects it as
+  `core_journal_unreadable`, and `host.txt` states the count, or `unreadable`. The
+  cleanup's scrub runs after this count, and nothing counts it.
 
-`appdata.py`'s refusal of a window while `/var/crash` or `/var/lib/systemd/coredump`
-holds anything stays as the backstop. `setup.sh` needs no change: `quiet` runs at the
-start of every run, before any setup.
+`appdata.py`'s refusal of a window while any of the three stores holds anything stays
+as the backstop.
 
 `tests/test_corequiet.py` runs `corequiet.py` on a scratch folder with stand-ins for
-`systemctl` and `journalctl`: the order of the mask, the stop and the pattern; the
-handler, which reads no byte of the core and names the program cleaned and cut; the
-probe, its process run with no core size and ended by SIGSEGV, logged once and stored
-nowhere, a dump left before the run no probe failure, and each reason; a journal that
-cannot be read; the crashes since a cursor, which is refused when it holds a character
-no cursor has. Its static guards fail `run.sh` without `quiet`, with it only
-in a comment or a string, after the first window, in a function called late, or with
-its failure ignored; `corequiet.py` with the stop or the mask after the pattern, or
-any step of `quiet` removed; and `mf.py`'s scrub without the removal. Each guard is
-proved to catch its mutant. `CoreDumpScrub` in `tests/test_stage.py` tests the removal:
-every store emptied unread, each entry named by its program and time and by no other
-part of its name, a link removed with its target kept, an entry that cannot be removed
-and a store not emptied each failing the scrub, and the scrub's stores holding every
-store the window's check refuses.
+`systemctl`, `journalctl` and `dpkg-query`: the order of the mask, the stop and the
+pattern; the handler, which reads no byte of the core, logs with no standard output or
+error open, and names the program cleaned and cut; the probe, its process run with no
+core size and ended by SIGSEGV, logged once and stored nowhere, a dump left before the
+run no probe failure, and each reason; a journal that cannot be read; the crashes since
+a cursor, the cursor's own entry not counted, a cursor the journal no longer holds
+failing, and one with a character no cursor has refused; `check` passing on the
+handler's pattern with no systemd-coredump, and failing on a changed pattern, the
+package installed or part installed, or its state unreadable, changing nothing. Its
+static guards fail `run.sh` without `quiet`, with it only in a comment or a string,
+after the first window, in a function called late, or with its failure ignored;
+`corequiet.py` with the stop or the mask after the pattern, or any step of `quiet`
+removed; and `mf.py`'s scrub without the removal, or with it before another step. Each
+guard is proved to catch its mutant. `CoreDumpScrub` in `tests/test_stage.py` tests the
+removal: every store emptied unread, each entry named by its program and time and by no
+other part of its name, a link removed with its target kept, an entry gone before its
+removal skipped, a stuck entry failing the scrub only after the others are removed, a
+store not emptied failing it, and the window's check refusing every store the scrub
+empties; `ScrubSteps` that a failed step, a core dump among them, fails the scrub with
+the first error only after every later step, the subject's data included, has run. The
+full runs (`tests/fullrun.sh`) prove `run.sh`'s side: the checks at the stage's start
+and end, a crash in a window, in the Neon window, in the stage and between them, and a
+journal unreadable at each count.
 
 ## Method
 
 Stage A runs in the VM as a systemd unit (`mf-stage-a-<run id>`), detached from the
 ssh session, so a dropped connection does not stop it. `run.sh` refuses to start one
-while another runs, and reads the exit status from a file that carries the run's id.
+while another runs: it lists the stage units before anything in the VM is touched and
+again at the stage's start, and a list it cannot read refuses the run too. It reads
+the exit status from a file that carries the run's id.
 Every timed section starts after `btrfs subvolume sync` and `sync`; cold sections
 also drop the page cache.
 
@@ -973,8 +1024,9 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   the machine samples (this slice's machines by name, others as a count), whether the
   guest changed from the stage's start to its end ([Ubuntu's own
   upgrades](#ubuntus-own-upgrades)), the core dump probe's counts at the run's start,
-  the core dumps the scrubs before the stage removed and the crashes during the stage
-  ([Core dumps](#core-dumps)); for stages
+  the core dumps the scrubs before the stage removed, the crashes during the stage and
+  during the rest of the run outside its windows, and whether the core dump handler
+  was kept from the stage's start to its end ([Core dumps](#core-dumps)); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
   copied into the VM; the guest-quiet helper's two SHA-256s ("shared helper for the
   guest packages", `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, counted in the
@@ -1568,7 +1620,7 @@ a full run repeats.
 replaced: `mf.py install-needed` returns 10 and 11 from `main`, which is the process's
 exit; an install or a network build that fails after a good install, and an install
 cut off while writing its record, each leave the install needed; an install refused
-with the route closed keeps the earlier one current; the source, the node version
+outside a window (`net.sh window` closed) keeps the earlier one current; the source, the node version
 and the install command each make a kept install stale; a new install removes the
 earlier window file and empties the home; only the install window uses the install's
 home, and every build and server run the run-time home, which the stage makes for the
@@ -1680,8 +1732,10 @@ kept data disk that is not mounted before its checks, and refuses when that disk
 a dump or a run's private file, or cannot be found or mounted (`net.sh data` alone
 mounts it or fails). `net.sh state` reads open with no guard table, with a table but no
 hash, and with a table whose hash is not the one close wrote, and closed after a close
-reloads it, and
-`net.sh close` on a guest without the users makes both, with the arguments of
+reloads it; a close whose flush of the old connections fails leaves it open, both
+after a window and over the guard as an earlier close left it. `net.sh window` reads
+open only with the window's table loaded and no guard table, and closed with neither,
+with a changed guard, and with both. `net.sh close` on a guest without the users makes both, with the arguments of
 `setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
 `postgres` exists, makes none where both do, and fails with no guard loaded when one
 cannot be made. `net.sh data` refuses to mount with no guard table, with a table but no
@@ -1744,13 +1798,19 @@ outside one. Its scenarios:
   and a disk the cleanup cannot mount, or a guard only the cleanup cannot load (with
   the close's command, no mount, and the scrub still run), is an unfinished cleanup
   (exit 3); on an existing VM (the fake's `net.sh state` and `net.sh data` are the
-  slice's own, run on the fake VM's guard table and hash; each `limactl start` inserts
+  slice's own, run on the fake VM's guard table and hash, and its `net.sh open` mounts
+  the kept disk only through that `net.sh data`, so that, as a test requires, it
+  refuses with no guard loaded and mounts after a close; each `limactl start` inserts
   the rules `lima.yaml`'s boot provision inserts, and a test requires it to insert
-  one), each run is made with the guard as the last close left it and with those
-  rules inserted: a full stage A run on a stopped VM and quick runs of stages A, B, C
-  and D on running ones are accepted, and the cleanup of a run stopped before its
+  one; a stopped VM whose setup has run mounts its kept disk at boot, as `setup.sh`'s
+  fstab line does), each run is made with the guard as the last close left it and with
+  those rules inserted: a full stage A run on a stopped VM and quick runs of stages A,
+  B, C and D on running ones are accepted, and the cleanup of a run stopped before its
   first scrub mounts the kept disk and scrubs, each with the guard reloaded by a close
-  before the disk's first mount where the rules were inserted; a
+  before the disk's first mount where the rules were inserted; a disk mounted at boot
+  is not mounted again, and the guard is reloaded before the run's first `net.sh data`;
+  where a test says the guard stays loaded, the fake VM's guard table is there at the
+  end with the hash its close wrote; a
   route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
@@ -1770,8 +1830,11 @@ outside one. Its scenarios:
   accepted, and after a rejected run, whose rejection is still written and printed; a
   `limactl stop` that hangs, ended at the limit with the VM left running; the route
   not closing, after a window and as the guard's load on a booted VM (the run is
-  refused, and the cleanup's close, or its load, fails too, stated once); closing the
-  route the fault test left open failing; the stage's unit not stopping while it
+  refused, and the cleanup's close, or its load, fails too, stated once), and a
+  window's close failing on a VM the run started, which the cleanup still stops;
+  closing the route the fault test left open failing (the fault deletes the guard's
+  table, so the cleanup states the failure once, does not mount the data disk on the
+  open route, still scrubs and stops the VM); the stage's unit not stopping while it
   still runs (a unit that has ended and is gone, after a stage without an exit file
   or with another run's, is no failure: exit 1); the cleanup's fetch of the run's
   files failing; the run's folder in the VM not removed after an accepted run; and a
@@ -1785,7 +1848,10 @@ outside one. Its scenarios:
   folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
   failing, the route check failing, an earlier stage still
-  running, a stage without an exit file, an exit file from another run, the fetch
+  running or stage units that cannot be listed (before anything in the VM is touched:
+  no close, copy or scrub), a stage started after the run's first look or units that
+  cannot be listed then (at the stage's start: no stage unit starts), a stage without
+  an exit file, an exit file from another run, the fetch
   of the run's files after the stage failing (no acceptance is written), and a quick
   run whose check for an install fails (neither answer), before anything is
   installed;
@@ -1822,9 +1888,16 @@ outside one. Its scenarios:
   that cannot be removed stops the run before any window, with the VM stopped (exit 3,
   as the cleanup's scrub fails too); a probe stored on disk stops the run before any
   window or install; a crash in the install window stops the run naming the program,
-  counted from that window's cursor; a crash during the stage rejects the run
+  counted from that window's cursor, while one in the Neon setup's window is stated
+  and the stage still runs; a crash during the stage rejects the run
   (`core_dump_during_stage`) and a journal unreadable after it as
-  `core_journal_unreadable`, each stated in `host.txt`.
+  `core_journal_unreadable`, each stated in `host.txt`; a crash between the install's
+  close and the stage, or logged only after the stage's count, rejects the run
+  (`core_dump_during_run`), and a journal unreadable for that count as
+  `core_journal_unreadable`; a journal unreadable at the run's start, a window's open
+  or close, or the stage's start stops the run before what it guards; the handler's
+  check fails before the stage (no stage runs) or after it (`core_handler_not_kept`,
+  `not kept` in `host.txt`).
 
 Every scenario also fails on a shell error, on a command the stand-ins do not know,
 on any terminal line other than a fixed message or a time-stamped line from the VM,

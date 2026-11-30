@@ -1,5 +1,7 @@
-"""Keeps core dumps off the guest's disks while every crash is still recorded, by program
-name, in the journal (README, "Core dumps").
+"""Keeps core dumps off the guest's disks and records each crash the kernel dumps, by
+program name, in the journal. Not every crash is dumped: a process that is not dumpable,
+a fatal signal the process handles itself and a crash inside a microVM leave no line
+(README, "Core dumps").
 
   corequiet.py quiet          stops and masks apport (APPORT_UNITS), whose start and stop
                               rewrite the kernel's core_pattern; then sets core_pattern to
@@ -14,14 +16,20 @@ name, in the journal (README, "Core dumps").
                               pattern_not_handler, journal_unreadable,
                               probe_not_logged_once, probe_stored), and exits 1 if there
                               is one.
-  corequiet.py handle NAME    the handler PATTERN names, which the kernel runs for each
+  corequiet.py check          at the stage's start and end, after every setup: changes
+                              nothing; requires the pattern read back as PATTERN and
+                              systemd-coredump not installed (its install sets the
+                              pattern to its own). Prints one line, then each reason
+                              (pattern_not_handler, coredump_installed,
+                              coredump_state_unreadable), and exits 1 if there is one.
+  corequiet.py handle NAME   the handler PATTERN names, which the kernel runs for each
                               crash with the core on standard input: reads none of it and
                               writes one journal line, "core dump of program NAME" (or a
                               kernel log line when the journal's socket cannot take it).
   corequiet.py cursor         prints the journal's cursor now.
   corequiet.py since CURSOR   prints "cores N", the handler's lines after CURSOR, then
                               "program NAME" for each; exits 1 when the journal cannot be
-                              read.
+                              read or no longer holds CURSOR's entry.
 
 A crash's NAME is the kernel's name for the process (%e), with each character outside
 letters, digits and ._+- written _, cut to 64 characters ("unnamed" when empty).
@@ -44,9 +52,11 @@ APPORT_UNITS = ("apport.service", "apport-autoreport.path", "apport-autoreport.s
 PATTERN = "|/usr/bin/python3 -I /opt/mf/corequiet.py handle %e"
 PATTERN_FILE = "proc/sys/kernel/core_pattern"
 SYSCTL_FILE = "etc/sysctl.d/60-mf-core.conf"
-# apport's reports and cores, systemd-coredump's cores; appdata.py's check refuses a
-# window while the first two hold anything, and mf.py's scrub empties all three.
+# apport's reports and cores, systemd-coredump's cores, apport's core folder;
+# appdata.py's check (CORE_DIRS, the same three) refuses a window while any holds
+# anything, and mf.py's scrub empties all three.
 STORES = ("var/crash", "var/lib/systemd/coredump", "var/lib/apport/coredump")
+COREDUMP_PACKAGE = "systemd-coredump"
 JOURNAL_SOCKET = "run/systemd/journal/socket"
 IDENT = "mf-core"
 MESSAGE = re.compile(r"core dump of program (\S+)")
@@ -95,11 +105,17 @@ def handle(argv):
     return 0
 
 
+def lines(out):
+    """journalctl's JSON entries, one a line: split on "\n" only, since a message's U+2028
+    or U+2029 is printed raw and str.splitlines() would split the entry there."""
+    return [line for line in out.split("\n") if line]
+
+
 def cursor():
     """The journal's cursor now, or None when it cannot be read."""
     rc, out = command(["journalctl", "--no-pager", "-q", "-n", "1", "-o", "json"])
     try:
-        c = json.loads(out.splitlines()[-1])["__CURSOR"]
+        c = json.loads(lines(out)[-1])["__CURSOR"]
     except (IndexError, KeyError, TypeError, ValueError):
         return None
     return c if rc == 0 and isinstance(c, str) and CURSOR.fullmatch(c) else None
@@ -107,17 +123,26 @@ def cursor():
 
 def crashes(after):
     """The programs of the handler's lines after the cursor, in order; None when the
-    journal cannot be read. A line it did not write in its form is unnamed."""
-    rc, out = command(["journalctl", "--no-pager", "-q", "-o", "json", f"--after-cursor={after}",
-                       f"SYSLOG_IDENTIFIER={IDENT}"])
+    journal cannot be read, or no longer holds the cursor's own entry (vacuumed since: the
+    lines between it and the oldest entry kept would be missed). A line it did not write
+    in its form is unnamed. The read starts at the cursor's entry, which must come first,
+    and the handler's lines are picked here, so the count does not depend on how
+    journalctl's --after-cursor treats an entry that is not a match."""
+    rc, out = command(["journalctl", "--no-pager", "-q", "-o", "json", "--output-fields=SYSLOG_IDENTIFIER,MESSAGE",
+                       f"--cursor={after}"])
     if rc != 0:
         return None
+    try:
+        entries = [json.loads(line) for line in lines(out)]
+    except ValueError:
+        return None
+    if not entries or not all(isinstance(e, dict) for e in entries) or entries[0].get("__CURSOR") != after:
+        return None
     names = []
-    for line in out.splitlines():
-        try:
-            msg = json.loads(line).get("MESSAGE")
-        except (ValueError, AttributeError):
-            return None
+    for e in entries[1:]:
+        if e.get("SYSLOG_IDENTIFIER") != IDENT:
+            continue
+        msg = e.get("MESSAGE")
         m = MESSAGE.fullmatch(msg) if isinstance(msg, str) else None
         names.append(clean(m.group(1)) if m else "unnamed")
     return names
@@ -219,11 +244,38 @@ def quiet():
     return 1 if reasons else 0
 
 
+def coredump_state():
+    """systemd-coredump as dpkg has it: absent, installed (in any state but not-installed
+    and config-files) or unknown."""
+    rc, out = command(["dpkg-query", "-W", "--showformat=${db:Status-Status}", COREDUMP_PACKAGE])
+    word = out.strip()
+    if (rc == 1 and not word) or (rc == 0 and word in ("not-installed", "config-files")):
+        return "absent"
+    if rc == 0 and re.fullmatch(r"[a-z-]+", word):
+        return "installed"
+    return "unknown"
+
+
+def check():
+    """Changes nothing: the pattern still the handler's, and systemd-coredump not
+    installed (its install sets the kernel's pattern to its own)."""
+    handler = read_pattern() == PATTERN
+    package = coredump_state()
+    reasons = [] if handler else ["pattern_not_handler"]
+    reasons += {"absent": [], "installed": ["coredump_installed"], "unknown": ["coredump_state_unreadable"]}[package]
+    print(f"cores: handler set {int(handler)}, systemd-coredump {package}")
+    for r in reasons:
+        print(r)
+    return 1 if reasons else 0
+
+
 def main(argv):
     if argv[1:2] == ["handle"]:
         return handle(argv[2:])
     if argv[1:] == ["quiet"]:
         return quiet()
+    if argv[1:] == ["check"]:
+        return check()
     if argv[1:] == ["cursor"]:
         c = cursor()
         if c is None:
@@ -238,7 +290,7 @@ def main(argv):
         for n in names:
             print(f"program {n}")
         return 0
-    print("usage: corequiet.py quiet|handle NAME|cursor|since CURSOR", file=sys.stderr)
+    print("usage: corequiet.py quiet|check|handle NAME|cursor|since CURSOR", file=sys.stderr)
     return 2
 
 

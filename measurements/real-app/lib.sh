@@ -230,9 +230,10 @@ guard_reasons() {
 # CENSUS (stage B's census samples, ../lib/vm-census.sh; empty for the other stages,
 # which take none), GUARD_START and GUARD_END (the guest's state at the stage's start and
 # end, guard_reasons; unset, no guard is judged), GQ (../lib/guest-quiet.sh's reasons at
-# the stage's end; empty when the guest's package state did not change), CORES_STAGE (the
-# journal's crashes during the stage, corequiet.py since: a count, or unreadable; unset or
-# 0, none).
+# the stage's end; empty when the guest's package state did not change), CORES_STAGE and
+# CORES_OUTSIDE (the journal's crashes, corequiet.py since, during the stage and during
+# the rest of the run outside its windows: a count, or unreadable; unset or 0, none),
+# CORE_HANDLER_END (kept when corequiet.py check passed after the stage; unset, not judged).
 reject_reasons() {
   [[ $STAGE_RC == 0 ]] || echo stage_failed
   [[ $LEAK_RC == 0 ]] || echo leak_check_failed
@@ -243,11 +244,10 @@ reject_reasons() {
   [[ -z $FAULT ]] || echo fault_injected
   [[ -z ${GUARD_START:-} ]] || guard_reasons "$GUARD_START" "${GUARD_END:-}"
   [[ -z ${GQ:-} ]] || echo guest_package_state_changed
-  case ${CORES_STAGE:-0} in
-    0) ;;
-    unreadable) echo core_journal_unreadable ;;
-    *) echo core_dump_during_stage ;;
-  esac
+  [[ ${CORES_STAGE:-0} == unreadable || ${CORES_STAGE:-0} == 0 ]] || echo core_dump_during_stage
+  [[ ${CORES_OUTSIDE:-0} == unreadable || ${CORES_OUTSIDE:-0} == 0 ]] || echo core_dump_during_run
+  [[ ${CORES_STAGE:-0} != unreadable && ${CORES_OUTSIDE:-0} != unreadable ]] || echo core_journal_unreadable
+  [[ ${CORE_HANDLER_END-kept} == kept ]] || echo core_handler_not_kept
   if [[ $MODE == full ]]; then
     local j
     j=$(judge_samples "$SAMPLES" "$VM")
