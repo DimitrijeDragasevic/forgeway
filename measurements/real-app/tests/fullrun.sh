@@ -650,6 +650,39 @@ result "$([[ $RC == 3 && $TERM_OUT == *"[run] loading the guard before the scrub
   && $TERM_OUT == *"the cleanup did not complete"* && $TERM_OUT != *"the data disk was not mounted"* && $(at_line cleanup-guard-fail 'net\.sh data') == 0 \
   && $(at_line cleanup-guard-fail 'py scrub$') -gt 0 ]] && echo 1 || echo 0)" \
   "cleanup-guard-fail: a guard the cleanup cannot load is stated as unfinished (exit 3) with the close's command; the disk is not mounted and the scrub still runs"
+# An existing VM's guard as the last close left it (FAKE_GUARD=closed) and as a boot since
+# leaves it, with lima.yaml's ssh rule inserted (booted; every limactl start inserts it, so
+# a stopped VM has it once started). The class guard: each run on an existing VM is made
+# in both, so a path that holds only on a VM just made, whose guard is not yet loaded,
+# fails here. On a booted guard, net.sh state reads open and net.sh data refuses until a
+# close reloads it, so the run closes before its first mount.
+result "$([[ $(grep -c '^ *nft insert rule inet mfguard ' "$S/lima.yaml") -ge 1 ]] && echo 1 || echo 0)" \
+  "existing-vm: lima.yaml's boot provision inserts a rule into a loaded guard, as fake-host.sh's FAKE_GUARD=booted models"
+for guard in closed booted; do
+  for c in "a-full:stopped:full::" "a-quick:running:quick:created:--quick" "b-quick:running:stage-b/quick:stage-b-created:--stage b --quick" \
+    "c-quick:running:stage-c/quick:stage-c:--stage c --quick" "d-quick:running:stage-d/quick:stage-c:--stage d --quick"; do
+    IFS=: read -r name vm out from args <<<"$c"
+    label=existing-$name-$guard vars=(FAKE_VM="$vm" FAKE_GUARD="$guard" MF_S1_REPO="$S1R")
+    [[ $name != [cd]-quick ]] || vars+=(FAKE_VM_NAME=mf-real-app-cd)
+    if [[ -n $from ]]; then rm -rf "$WORK/fake/vm-$label"; cp -R "$WORK/fake/$from/vm" "$WORK/fake/vm-$label"; vars+=(FAKE_VM_DIR="$WORK/fake/vm-$label"); fi
+    # shellcheck disable=SC2086  # the stage's arguments, split
+    fullrun "$label" "${vars[@]}" -- $args
+    c=$(at_line "$label" 'net\.sh close') d=$(at_line "$label" 'net\.sh data')
+    result "$([[ $RC == 0 && $TERM_OUT == *"accepted; results in results/sample/$out"* && $d -gt 0 \
+      && ( $vm == running && $guard == closed || ( $c -gt 0 && $c -lt $d ) ) ]] && guard_order "$label" && echo 1 || echo 0)" \
+      "$label: a run on an existing $vm VM whose guard is $guard is accepted$( [[ $vm == stopped || $guard == booted ]] && echo ", the guard reloaded by a close before the data disk's first mount")"
+    rm -rf "$S/results/sample/${out%/*}" "$WORK/fake/vm-$label"
+  done
+  # The cleanup on such a VM: a run stopped before its first scrub has the cleanup close
+  # (reload) the guard, mount the kept disk, then scrub.
+  label=existing-cleanup-$guard
+  fullrun "$label" FAKE_VM=running FAKE_GUARD="$guard" FAKE_DATA=kept FAKE_APT=quiet_fail
+  last() { grep -nE "$1" "$WORK/fake/$label/calls.log" | tail -n 1 | cut -d: -f1; }
+  c=$(last 'net\.sh close') d=$(last 'net\.sh data') s=$(last 'py scrub$')
+  result "$([[ $RC == 1 && $TERM_OUT != *"did not complete"* && ${s:-0} -gt ${d:-0} && ${d:-0} -gt 0 \
+    && ( $guard == closed || ${c:-0} -gt 0 && $c -lt $d ) ]] && guard_order "$label" && echo 1 || echo 0)" \
+    "$label: on an existing running VM whose guard is $guard, a run stopped before its first scrub has the cleanup mount the kept disk under the guard as close left it, then scrub"
+done
 for c in state-fail:state_fail:"reading the route's state failed" state-odd:state_odd:"the route's state is not one net.sh states"; do
   IFS=: read -r label fault msg <<<"$c"
   fullrun "$label" FAKE_SETUP=needed FAKE_NET="$fault"
@@ -785,11 +818,19 @@ result "$([[ $(incomplete "stopping the VM was ended at the cleanup's time limit
 rm -rf "$S/results/sample/full"
 # Every other cleanup step that fails is stated too, and counts as an unfinished cleanup;
 # a route that may still be open above all.
-fullrun close-fail FAKE_NET=close_fail
+# A window's close that fails, on a running VM whose guard is as its last close left it,
+# so that the first close is the window's; then the first close, the guard's load, on a
+# stopped VM, whose boot changed the guard.
+fullrun close-fail FAKE_VM=running FAKE_NET=close_fail
 result "$([[ $(incomplete "closing the route out failed (exit 1); the VM may still have a route out") == 1 \
-  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running \
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* \
   && $TERM_OUT != *"loading the guard before the scrub"* ]] && echo 1 || echo 0)" \
-  "close-fail: a route that cannot be closed refuses the run, and the cleanup's failed close is stated once, with the command; the exit is 3"
+  "close-fail: a window's route that cannot be closed refuses the run, and the cleanup's failed close is stated once, with the command; the exit is 3"
+fullrun close-fail-booted FAKE_NET=close_fail
+result "$([[ $(incomplete "loading the guard before the scrub failed (exit 1); the VM may still have a route out") == 1 \
+  && $TERM_OUT == *"[run] closing the route failed"* && $TERM_OUT == *"net.sh close"* && $VM_END != Running \
+  && $TERM_OUT != *"closing the route out"* && $(at_line close-fail-booted 'net\.sh (open|data)') == 0 ]] && echo 1 || echo 0)" \
+  "close-fail-booted: a booted guard that cannot be reloaded refuses the run before any mount or window, and the cleanup's failed load is stated once, with the command; the exit is 3"
 fullrun fault-close-fail MF_FAULT=route_open FAKE_CLEANUP=fault_close_fail
 result "$([[ $(incomplete "closing the route the fault test left open failed (exit 1); the VM may still have a route out") == 1 \
   && $VM_END == Stopped ]] && echo 1 || echo 0)" \
