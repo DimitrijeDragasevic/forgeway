@@ -164,10 +164,12 @@ slept=
 } > "$STAGE/host.txt"
 
 # The output is committed, so it must not name the host, its user or its place. The search covers every file in
-# staging; the names of its files and directories and the targets of its symbolic links; the decompressed bytes of each
-# gzip file (named *.gz, or starting with gzip's magic bytes), whose tar headers in the recordings archive carry account
-# names; and the members of each tar archive (ustar magic) among those, their names, link targets and gzip files
-# included, up to 8 archives deep (deeper counts as unread: a gzip file can decompress to itself). A gzip file that does not decompress in full (gzip -t fails: truncated, or bytes after its
+# staging; the names of its files and directories and the targets of its symbolic links, each after a "/" (so a first
+# component such as an archive member's home/... counts as a path under /home/; a name may hold a newline); the
+# decompressed bytes of each gzip file (named *.gz, or starting with gzip's magic bytes; an empty file holds nothing),
+# whose tar headers in the recordings archive carry account names; and the members of each tar archive (ustar magic)
+# among those, and of each archive concatenated after it, their names, link targets and gzip files included, up to 8
+# archives deep (deeper counts as unread: a gzip file can decompress to itself). A gzip file that does not decompress in full (gzip -t fails: truncated, or bytes after its
 # end) or a tar archive that does not unpack counts as a check that did not run, so its unread part cannot pass. Other
 # archive formats are not opened (the bench writes none). The patterns are 1 the local user name (Lima names the VM's
 # user after the host's), 2 the host's LocalHostName, 3 "/Users/", 4 "/home/", 5 the host's time zone name (readlink
@@ -191,20 +193,24 @@ unopened() { echo "the output could not be checked: $1 could not be read in full
 # view DIR LABEL PREFIX: lists DIR's paths and link targets for the search, and opens each regular file under it,
 # named PREFIX and its path
 view() {
-  local dir=$1 label=$2 n=$nv list p
+  local dir=$1 label=$2 n=$nv p
   nv=$((nv + 1)); LABEL[n]="the file names and link targets in $label"
-  if ! list=$(cd "$dir" && find . -mindepth 1); then unopened "the file list of $label"; return 0; fi
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
+  # NUL-separated, so a name with a newline in it is one path; each name and link target is listed after a "/", so a
+  # first component such as an archive member's home/... is found as a path under /home/
+  if ! (cd "$dir" && find . -mindepth 1 -print0) > "$V/l.$n"; then rm -f "$V/l.$n"; unopened "the file list of $label"; return 0; fi
+  while IFS= read -r -d '' p; do
     p=${p#./}
-    if [ -L "$dir/$p" ]; then printf '%s -> %s\n' "$p" "$(readlink "$dir/$p")"; else printf '%s\n' "$p"; fi
+    if [ -L "$dir/$p" ]; then printf '/%s -> /%s\n' "$p" "$(readlink "$dir/$p")"; else printf '/%s\n' "$p"; fi
     [ -L "$dir/$p" ] || [ ! -f "$dir/$p" ] || open_file "$dir/$p" "$3$p"
-  done <<<"$list" > "$V/o/$n"
+  done < "$V/l.$n" > "$V/o/$n"
+  rm -f "$V/l.$n"
 }
-# open_file FILE LABEL: a gzip file's decompressed bytes are searched and opened in turn; a tar archive is unpacked
-# and viewed. More than 8 archives deep counts as unread (a gzip file can decompress to itself).
+# open_file FILE LABEL: a gzip file's decompressed bytes are searched and opened in turn; a tar archive, and each one
+# concatenated after it, is unpacked and viewed. An empty file holds nothing to open. More than 8 archives deep counts
+# as unread (a gzip file can decompress to itself).
 open_file() {
   local f=$1 label=$2 n=$nv m
+  [ -s "$f" ] || return 0
   if [ "$depth" -ge 8 ]; then unopened "$label (more than 8 archives deep)"; return 0; fi
   depth=$((depth + 1))
   m=$(LC_ALL=C od -An -tx1 -N2 "$f" 2>/dev/null) || m=
@@ -216,7 +222,7 @@ open_file() {
   elif [ "$(LC_ALL=C dd if="$f" bs=1 skip=257 count=5 2>/dev/null)" = ustar ]; then
     nv=$((nv + 1)); LABEL[n]="$label: "
     mkdir "$V/x/$n"
-    if tar -xf "$f" -C "$V/x/$n" 2>/dev/null && chmod -R u+rwX "$V/x/$n"; then view "$V/x/$n" "$label" "${LABEL[n]}"
+    if tar --ignore-zeros -xf "$f" -C "$V/x/$n" 2>/dev/null && chmod -R u+rwX "$V/x/$n"; then view "$V/x/$n" "$label" "${LABEL[n]}"
     else unopened "$label"; fi
   fi
   depth=$((depth - 1))

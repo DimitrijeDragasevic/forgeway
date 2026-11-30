@@ -132,11 +132,13 @@ too, and prints the reasons (exit 12, after the sleep and limit checks).
 `host.txt` ends with the verdict line.
 
 The output is committed, so before it is accepted `run.sh` searches every
-staged file; the staged file names and link targets; the decompressed contents
-of each gzip file (named `*.gz`, or starting with gzip's magic bytes), such as
-the recordings archive; and, in each tar archive among those, its members'
-names, link targets and contents, gzip files and tar archives in turn (up to 8
-deep). It searches them for the local user name (Lima names the VM's user
+staged file; the staged file names and link targets (each after a `/`, so a
+first component such as a member's `home/...` counts as a path under
+`/home/`; a name may hold a newline); the decompressed contents of each gzip file
+(named `*.gz`, or starting with gzip's magic bytes; an empty file holds
+nothing), such as the recordings archive; and, in each tar archive among
+those and each one concatenated after it, its members' names, link targets
+and contents, gzip files and tar archives in turn (up to 8 deep). It searches them for the local user name (Lima names the VM's user
 after the host's), the host's LocalHostName, `/Users/`, `/home/`, the host's
 time zone name (from `/etc/localtime`), each part of the zone after its region
 (the city, and a three-part zone's middle part) as a whole word, also with
@@ -146,8 +148,8 @@ zone pattern, and the output may give a zone only as a UTC offset. A match
 keeps the output in staging and lists each file under its pattern's number,
 never the matched text. A check that did not run does the same (exit 13, after
 the checks above): a name that cannot be read, a search that fails, a gzip
-file that does not decompress in full (truncated, or with bytes after its end)
-and a tar archive that does not unpack, each named by file only. Other archive
+file that does not decompress in full (truncated, or with bytes after its end,
+or a `*.gz` file that is not gzip) and a tar archive that does not unpack, each named by file only. Other archive
 formats are not opened. The search runs in the C locale: in a UTF-8 locale the
 host's grep finds no match on a line after a byte that is not valid UTF-8, and
 every pattern is ASCII.
@@ -185,10 +187,13 @@ bytes and after a byte that is not UTF-8, each file listed under its pattern
 only, while the same output's near misses (the city inside longer words, the
 battery's name with its id removed) are listed under none; for a city with an
 underscore written either way; for both later parts of a three-part zone; for
-a link's target, a file's name and a gzip file inside a tar.gz; and, as a check
-that did not run, for a zone, user name or host name that cannot be read
-(stand-ins), a failing search (a grep stand-in), a truncated gzip file, one
-with bytes after its end, and a truncated one inside a tar.gz. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
+a link's target, a file's name, a gzip file inside a tar.gz, archive members
+under `home/` and `Users/`, a gzip file in the second of two concatenated tars
+and one whose name holds a newline; and, as a check that did not run, for a
+zone, user name or host name that cannot be read (stand-ins), a failing search
+(a grep stand-in), a truncated gzip file, one with bytes after its end, a
+truncated one inside a tar.gz, a `*.gz` file that is not gzip and a tar that
+does not unpack, while an empty `*.gz` file is not counted as unread. The shared helper's own tests are `../lib/test-guest-quiet.py`. It also runs `test/pipe_guard.py`,
 which fails on any shell pipeline in this slice's `.sh` files whose last stage
 stops reading early (among them `| grep -q`, `| grep -m`, `| head`, `| sed q`, `| awk exit`,
 `| read`; the full list is in the docstring of `test/pipe_guard.py`): under `pipefail` such a pipeline fails with status 141 when the writer

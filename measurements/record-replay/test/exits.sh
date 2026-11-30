@@ -23,15 +23,17 @@
 #   exit 13 when the output names the local user, the host, a home path, the
 #          host's time zone or a part of it after the region (a three-part
 #          zone's middle part too), or the battery's id, in a file, a file's
-#          name, a link's target, a gzip file's decompressed bytes or a gzip
-#          file inside a tar.gz, also after a byte that is not UTF-8, each
-#          file listed under its pattern's number; and when a check cannot
-#          run: the time zone, the user name or the host name cannot be read,
-#          grep fails, or a gzip file (at the top or inside a tar.gz) is
-#          truncated or has bytes after its end (control: the same output's
-#          near misses, the city inside longer words and the battery's name
-#          with its id removed, are listed under no pattern, and every arm
-#          above exits without 13). The time zone, user name, host name and
+#          name (an archive member's first component, a name with a newline),
+#          a link's target, a gzip file's decompressed bytes or a gzip file
+#          inside a tar.gz or the second of two concatenated tars, also after
+#          a byte that is not UTF-8, each file listed under its pattern's
+#          number; and when a check cannot run: the time zone, the user name
+#          or the host name cannot be read, grep fails, a gzip file (at the
+#          top or inside a tar.gz) is truncated or has bytes after its end, a
+#          *.gz file is not gzip, or a tar does not unpack (control: the same
+#          output's near misses, the city inside longer words and the
+#          battery's name with its id removed, are listed under no pattern,
+#          an empty *.gz is not unread, and every arm above exits without 13). The time zone, user name, host name and
 #          the failing grep are stand-ins', never the machine's.
 # Each arm's guest is a stand-in (../lib/guest-quiet-standins) in its own
 # directory, its units not yet masked. run.sh runs from a committed copy of this
@@ -329,6 +331,40 @@ c=1
 if [ ! -e "$vm/results-quick" ] && [ "$(listed 6 "$tmp/out-leaks-ar")" = "leaks/last.txt leaks/mid.txt " ] &&
   [ "$(listed 5 "$tmp/out-leaks-ar")" = "" ]; then c=0; fi
 expect "each part of a three-part time zone after its region found as a whole word" 13 "$s" "$c"
+# archives and names the scan must not miss or misread: a tar that does not unpack and a *.gz file that is not gzip
+# (each unread, so the run is rejected), an empty *.gz (nothing to read, so not unread), archive members whose first
+# component is home or Users (paths under /home/ and /Users/), a gzip file in the second of two concatenated tars, and a
+# gzip file whose name holds a newline
+d="$tmp/leaks-more"; mkdir -p "$d/out" "$d/h/home/a" "$d/h/Users/a" "$d/c1" "$d/c2" "$d/t"
+head -c 4096 /dev/zero > "$d/t/f"
+mtar() { COPYFILE_DISABLE=1 tar --no-mac-metadata --uid 0 --gid 0 --uname x --gname x "$@"; }
+mtar -cf "$d/full.tar" -C "$d/t" f
+head -c 700 "$d/full.tar" > "$d/out/bad.tar"
+echo "not compressed" > "$d/out/plain.gz"
+: > "$d/out/empty.gz"
+echo x > "$d/h/home/a/f"; echo x > "$d/h/Users/a/f"
+mtar -czf "$d/out/home.tar.gz" -C "$d/h" home Users
+echo x > "$d/c1/a.txt"; printf 'owner %s\n' "$user" | gzip -c > "$d/c2/note.gz"
+mtar -cf "$d/c1.tar" -C "$d/c1" a.txt; mtar -cf "$d/c2.tar" -C "$d/c2" note.gz
+cat "$d/c1.tar" "$d/c2.tar" > "$d/out/cat.tar"
+printf 'owner %s\n' "$user" | gzip -c > "$d/out/nl"$'\n'"x.gz"
+guest leaks-more; vm="$tmp/vm-leaks-more"; mkdir "$vm"
+RR_TEST_VM="$vm" RR_TEST_PMSET_LOG=/dev/null RR_TEST_BENCH="mkdir -p ~/rr/out/leaks && cp -R $d/out/. ~/rr/out/leaks/" \
+  "$rr/run.sh" --quick > "$tmp/out-leaks-more" 2>&1
+s=$?
+o="$tmp/out-leaks-more"
+c=1
+# the newline name's label is listed over two lines, which ends what listed reads of its pattern: both pattern 1 files
+# are matched by line (only the user name is in them)
+if [ ! -e "$vm/results-quick" ] &&
+  grep -qxF "the output could not be checked: leaks/bad.tar could not be read in full" "$o" &&
+  grep -qxF "the output could not be checked: leaks/plain.gz could not be read in full" "$o" &&
+  ! grep -qF "leaks/empty.gz" "$o" &&
+  [ "$(listed 3 "$o")" = "the file names and link targets in leaks/home.tar.gz (decompressed) " ] &&
+  [ "$(listed 4 "$o")" = "the file names and link targets in leaks/home.tar.gz (decompressed) " ] &&
+  grep -qxF "the output contains pattern 1 (the local user name), in:" "$o" &&
+  grep -qxF "  leaks/cat.tar: note.gz (decompressed)" "$o" && grep -qxF "  leaks/nl" "$o"; then c=0; fi
+expect "a tar that does not unpack and a *.gz that is not gzip reject the run, an empty *.gz does not; a member under home/ or Users/, a gzip file in a second concatenated tar and one with a newline in its name are found" 13 "$s" "$c"
 unset MF_GUEST_QUIET_ROOT
 
 # exit 2: a test variable without RR_TEST_VM. limactl is replaced by a stand-in
