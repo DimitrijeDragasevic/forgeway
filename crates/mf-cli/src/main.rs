@@ -18,11 +18,8 @@ use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
     prove_routes_with_live_browser, RecordedBrowserSession,
 };
-use mf_cli::detect::{default_branch, scan_repository};
-use mf_cli::iac_setup::{
-    plan_comment_marker, render_makefast_toml, render_plan_comment, resolve_plan_engine,
-    InitChoices,
-};
+use mf_cli::iac_setup::{plan_comment_marker, render_plan_comment, resolve_plan_engine};
+use mf_cli::init::{InitFlags, InquirePrompter, Prompter};
 use mf_cli::MakefastEngine;
 use mf_cloud::{
     generate_cloud_plan, read_plan_json, render_node_autoscaling_manifest, write_cloud_plan,
@@ -211,20 +208,35 @@ impl From<SandboxBackendArg> for AgentSandboxBackend {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Find the infrastructure tooling this repository uses and write `makefast.toml`.
+    /// Find what this repository holds, ask about what cannot be read from it, and write a
+    /// minimal `makefast.toml`. See docs/init.md.
     Init {
         /// Project name (default: the directory name).
         #[arg(long)]
         name: Option<String>,
-        /// Default approval mode for changes Makefast makes.
+        /// Branch pull requests merge into (default: read from the git repository).
+        #[arg(long)]
+        default_branch: Option<String>,
+        /// Cloud the project runs in. Never inferred: without this flag or an answer at the
+        /// prompt, the cloud is left unset.
+        #[arg(long, value_enum)]
+        cloud: Option<CloudArg>,
+        /// Approval mode for changes Makefast makes (default: ask).
         #[arg(long, value_enum)]
         mode: Option<ModeArg>,
         /// Infrastructure engine (default: what the repository points to, else OpenTofu).
         #[arg(long, value_enum)]
         engine: Option<EngineArg>,
-        /// Root module to plan, relative to `--root` (default: the one detected).
+        /// Root module to plan, relative to `--root` (default: the only root module found).
         #[arg(long)]
         iac_dir: Option<String>,
+        /// A Dockerfile to record as a service, relative to `--root`. Repeatable.
+        #[arg(long = "dockerfile", value_name = "PATH")]
+        dockerfiles: Vec<String>,
+        /// A compose file whose services and databases to record, relative to `--root`.
+        /// Repeatable.
+        #[arg(long = "compose-file", value_name = "PATH")]
+        compose_files: Vec<String>,
         /// Overwrite an existing `makefast.toml`.
         #[arg(long)]
         force: bool,
@@ -1124,165 +1136,41 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Commands::Init {
             name,
+            default_branch,
+            cloud,
             mode,
             engine,
             iac_dir,
+            dockerfiles,
+            compose_files,
             force,
         } => {
-            fs::create_dir_all(&cli.root)?;
-            let cfg_path = cli.root.join("makefast.toml");
-            if cfg_path.exists() && !force {
-                anyhow::bail!(
-                    "{} already exists (pass --force to overwrite)",
-                    cfg_path.display()
-                );
-            }
-
-            let scan = scan_repository(&cli.root);
-            if !cli.json {
-                if scan.is_empty() {
-                    println!("Found nothing to report in {}.", cli.root.display());
-                } else {
-                    println!("Found in {}:", cli.root.display());
-                    print!("{}", scan.render_report());
-                }
-                if scan.engine_evidence.len() > 1 && scan.engine_hint().is_none() {
-                    println!("  The repository points to both OpenTofu and Terraform:");
-                    for e in &scan.engine_evidence {
-                        println!("    {}", e.reason);
-                    }
-                }
-                println!();
-            }
-
-            let (engine, engine_reason) = match engine {
-                Some(e) => (IacEngineKind::from(e), "chosen with --engine".to_string()),
-                None => match scan.engine_hint() {
-                    Some(hint) => (hint.engine, hint.reason.clone()),
-                    None if interactive_tty => {
-                        let picked = inquire::Select::new(
-                            "Which engine runs your plans?",
-                            vec!["OpenTofu", "Terraform"],
-                        )
-                        .prompt()?;
-                        let engine = if picked == "Terraform" {
-                            IacEngineKind::Terraform
-                        } else {
-                            IacEngineKind::OpenTofu
-                        };
-                        (engine, "chosen at the prompt".to_string())
-                    }
-                    None => (
-                        IacEngineKind::OpenTofu,
-                        "nothing in the repository chose one, so the default is used".to_string(),
-                    ),
-                },
-            };
-
-            let roots: Vec<String> = scan.root_modules().iter().map(|d| d.dir.clone()).collect();
-            let mut notes = Vec::new();
-            let iac_dir = match iac_dir {
-                Some(dir) => {
-                    if !cli.root.join(&dir).is_dir() {
-                        anyhow::bail!(
-                            "--iac-dir `{dir}` is not a directory under {}",
-                            cli.root.display()
-                        );
-                    }
-                    dir
-                }
-                None if roots.len() > 1 && interactive_tty => {
-                    inquire::Select::new("Which root module should `makefast plan` plan?", roots)
-                        .prompt()?
-                }
-                None if roots.len() > 1 => {
-                    notes.push(format!(
-                        "{} root modules were found; `makefast plan` will plan `{}`. Change `dir` under [iac] or pass --iac-dir to choose another.",
-                        roots.len(),
-                        roots[0]
-                    ));
-                    roots[0].clone()
-                }
-                None => roots.first().cloned().unwrap_or_else(|| ".".to_string()),
-            };
-
-            let default_name = cli
-                .root
-                .canonicalize()
-                .ok()
-                .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
-                .unwrap_or_else(|| "service".to_string());
-            let name = match name {
-                Some(n) => n,
-                None if interactive_tty => inquire::Text::new("Project name:")
-                    .with_default(&default_name)
-                    .prompt()?,
-                None => default_name,
-            };
-            let mode: ApprovalMode = match mode {
-                Some(m) => m.into(),
-                None if interactive_tty => {
-                    let picked = inquire::Select::new(
-                        "Approval mode for changes Makefast makes:",
-                        vec![
-                            "ask: wait for a person to approve",
-                            "auto: apply without asking",
-                            "propose: open a pull request and apply nothing",
-                        ],
-                    )
-                    .prompt()?;
-                    if picked.starts_with("auto") {
-                        ApprovalMode::Auto
-                    } else if picked.starts_with("propose") {
-                        ApprovalMode::Propose
-                    } else {
-                        ApprovalMode::Ask
-                    }
-                }
-                None => ApprovalMode::Ask,
-            };
-
-            let choices = InitChoices {
+            let flags = InitFlags {
                 name,
-                default_branch: default_branch(&cli.root),
-                cloud: scan.cloud,
-                engine,
+                default_branch,
+                cloud: cloud.map(Into::into),
+                engine: engine.map(Into::into),
                 iac_dir,
-                mode,
+                mode: mode.map(Into::into),
+                dockerfiles,
+                compose_files,
             };
-            let text = render_makefast_toml(&choices)?;
-            fs::write(&cfg_path, &text)?;
-
-            if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "config_path": cfg_path,
-                        "detected": scan,
-                        "project": choices.name,
-                        "default_branch": choices.default_branch,
-                        "engine": choices.engine,
-                        "engine_reason": engine_reason,
-                        "iac_dir": choices.iac_dir,
-                        "mode": choices.mode,
-                        "notes": notes,
-                    }))?
-                );
+            let mut prompter = InquirePrompter {
+                root: cli.root.clone(),
+            };
+            let prompter: Option<&mut dyn Prompter> = if interactive_tty {
+                Some(&mut prompter)
             } else {
-                println!("Wrote {}", cfg_path.display());
-                println!("  Project:        {}", choices.name);
-                println!("  Engine:         {} ({engine_reason})", choices.engine);
-                println!("  Plans:          {}", choices.iac_dir);
-                println!(
-                    "  Approval mode:  {}",
-                    serde_json::to_value(choices.mode)?
-                        .as_str()
-                        .unwrap_or("ask")
-                );
-                for note in notes {
-                    println!("  Note: {note}");
-                }
-            }
+                None
+            };
+            mf_cli::init::run(
+                &cli.root,
+                flags,
+                force,
+                prompter,
+                cli.json,
+                &mut io::stdout(),
+            )?;
             Ok(ExitCode::SUCCESS)
         }
 

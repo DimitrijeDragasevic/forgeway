@@ -4,26 +4,42 @@
 use std::path::Path;
 
 use mf_cloud::PlanSummary;
-use mf_protocol::{ApprovalMode, CloudProvider, IacEngineKind, MakefastConfig};
+use mf_protocol::{AppConfig, ApprovalMode, CloudProvider, IacEngineKind, MakefastConfig};
 
 use crate::detect::scan_repository;
 
-/// The answers `init` records in `makefast.toml`.
-#[derive(Debug, Clone)]
+/// The answers `init` records in `makefast.toml`. Each was given as a flag, confirmed at a
+/// prompt, or (for the name, branch and engine) is a default `init` reports as such.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitChoices {
     pub name: String,
     pub default_branch: String,
+    /// Only a cloud the user named; `None` leaves it unset.
     pub cloud: Option<CloudProvider>,
-    pub engine: IacEngineKind,
-    pub iac_dir: String,
+    /// `None` when there is no root module to plan, so no `[iac]` section is written.
+    pub iac: Option<IacChoice>,
     pub mode: ApprovalMode,
+    /// The services and databases the user confirmed.
+    pub app: AppConfig,
+}
+
+/// The `[iac]` answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IacChoice {
+    pub engine: IacEngineKind,
+    /// Root module, relative to `makefast.toml`.
+    pub dir: String,
 }
 
 fn toml_string(value: &str) -> String {
     toml::Value::String(value.to_string()).to_string()
 }
 
-fn mode_name(mode: ApprovalMode) -> &'static str {
+/// The approval modes `init` offers, in prompt order (the default first).
+pub const INIT_MODES: [ApprovalMode; 3] =
+    [ApprovalMode::Ask, ApprovalMode::Auto, ApprovalMode::Propose];
+
+pub fn mode_name(mode: ApprovalMode) -> &'static str {
     match mode {
         ApprovalMode::Shadow => "shadow",
         ApprovalMode::Ask => "ask",
@@ -32,7 +48,19 @@ fn mode_name(mode: ApprovalMode) -> &'static str {
     }
 }
 
-/// Renders a commented `makefast.toml` and checks it parses back to the same choices.
+/// What a mode does, as product-plan §3.4 defines it. Used by the prompt and the written file.
+pub fn mode_description(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Auto => "opens the pull request and merges it itself once the checks pass",
+        ApprovalMode::Ask => "opens the pull request and waits for a person to approve",
+        ApprovalMode::Propose => "reports what it would change and opens nothing until told to",
+        ApprovalMode::Shadow => "runs the checks and posts evidence without gating the merge",
+    }
+}
+
+/// Renders a commented `makefast.toml` holding `[project]`, `[iac]` (when a root module was
+/// chosen), `[approval]` and `[app]` (when anything was confirmed), and checks it parses back
+/// to the same choices.
 pub fn render_makefast_toml(choices: &InitChoices) -> anyhow::Result<String> {
     let mut out = String::from(
         "# Written by `makefast init`. Edit freely; `makefast init --force` rewrites it.\n\n",
@@ -43,37 +71,65 @@ pub fn render_makefast_toml(choices: &InitChoices) -> anyhow::Result<String> {
         "default_branch = {}\n",
         toml_string(&choices.default_branch)
     ));
-    if let Some(cloud) = choices.cloud {
-        let cloud = match cloud {
-            CloudProvider::Aws => "aws",
-            CloudProvider::Gcp => "gcp",
-            CloudProvider::Azure => "azure",
-        };
-        out.push_str(&format!("cloud = \"{cloud}\"\n"));
+    match choices.cloud {
+        Some(cloud) => {
+            let cloud = match cloud {
+                CloudProvider::Aws => "aws",
+                CloudProvider::Gcp => "gcp",
+                CloudProvider::Azure => "azure",
+            };
+            out.push_str(&format!("cloud = \"{cloud}\"\n"));
+        }
+        None => out.push_str("# cloud = \"aws\"  # or \"gcp\" or \"azure\"; not set\n"),
     }
-    out.push_str("\n[iac]\n");
-    out.push_str("# \"opentofu\" or \"terraform\". Makefast runs your own binary for it.\n");
-    out.push_str(&format!("engine = \"{}\"\n", choices.engine.config_name()));
-    out.push_str("# The root module `makefast plan` plans, relative to this file.\n");
-    out.push_str(&format!("dir = {}\n", toml_string(&choices.iac_dir)));
-    out.push_str(&format!(
-        "# binary = \"/path/to/{}\"  # default: found on PATH\n",
-        choices.engine.binary_name()
-    ));
+    if let Some(iac) = &choices.iac {
+        out.push_str("\n[iac]\n");
+        out.push_str("# \"opentofu\" or \"terraform\". Makefast runs your own binary for it.\n");
+        out.push_str(&format!("engine = \"{}\"\n", iac.engine.config_name()));
+        out.push_str("# The root module `makefast plan` plans, relative to this file.\n");
+        out.push_str(&format!("dir = {}\n", toml_string(&iac.dir)));
+        out.push_str(&format!(
+            "# binary = \"/path/to/{}\"  # default: found on PATH\n",
+            iac.engine.binary_name()
+        ));
+    }
     out.push_str("\n[approval]\n");
-    out.push_str("# auto: apply without asking. ask: wait for a person to approve.\n");
-    out.push_str("# propose: open a pull request and apply nothing.\n");
+    out.push_str("# How Makefast handles a change it makes. Checks run in every mode.\n");
+    for mode in INIT_MODES {
+        out.push_str(&format!(
+            "#   {:<8} {}\n",
+            format!("{}:", mode_name(mode)),
+            mode_description(mode)
+        ));
+    }
     out.push_str(&format!("mode = \"{}\"\n", mode_name(choices.mode)));
-    out.push_str("\n# Override the mode per kind of change or per environment, for example:\n");
-    out.push_str("# [approval.overrides]\n# production = \"ask\"\n# dependencies = \"auto\"\n");
+    if !choices.app.is_empty() {
+        #[derive(serde::Serialize)]
+        struct AppOnly<'a> {
+            app: &'a AppConfig,
+        }
+        out.push_str("\n# Services and databases confirmed during `makefast init`.\n");
+        out.push_str(&toml::to_string(&AppOnly { app: &choices.app })?);
+    }
 
     let parsed = MakefastConfig::from_toml_str(&out)?;
+    let read_back = InitChoices {
+        name: parsed.project.name,
+        default_branch: parsed.project.default_branch,
+        cloud: parsed.project.cloud,
+        iac: choices
+            .iac
+            .as_ref()
+            .and(parsed.iac.engine)
+            .map(|engine| IacChoice {
+                engine,
+                dir: parsed.iac.dir,
+            }),
+        mode: parsed.approval.mode,
+        app: parsed.app,
+    };
     anyhow::ensure!(
-        parsed.project.name == choices.name
-            && parsed.iac.engine == Some(choices.engine)
-            && parsed.iac.dir == choices.iac_dir
-            && parsed.approval.mode == choices.mode
-            && parsed.project.cloud == choices.cloud,
+        &read_back == choices,
         "internal error: the written makefast.toml does not read back as the chosen settings"
     );
     Ok(out)
@@ -159,21 +215,57 @@ pub fn render_plan_comment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mf_protocol::{AppDatabase, AppService};
 
+    /// `render_makefast_toml` checks the read-back itself; this proves it holds for values
+    /// that need escaping, with and without the optional sections.
     #[test]
-    fn written_config_reads_back_with_awkward_names() {
-        let choices = InitChoices {
-            name: "svc \"quoted\" \\ name".to_string(),
-            default_branch: "trunk".to_string(),
+    fn written_file_reads_back_as_the_choices_with_awkward_values() {
+        let full = InitChoices {
+            name: "svc \"quoted\" \\ name ü".to_string(),
+            default_branch: "release/2026".to_string(),
             cloud: Some(CloudProvider::Azure),
-            engine: IacEngineKind::Terraform,
-            iac_dir: "infra/live prod".to_string(),
+            iac: Some(IacChoice {
+                engine: IacEngineKind::Terraform,
+                dir: "infra/live prod".to_string(),
+            }),
             mode: ApprovalMode::Propose,
+            app: AppConfig {
+                services: vec![AppService {
+                    name: "web \"x\"".to_string(),
+                    dockerfile: Some("app dir/Dockerfile".to_string()),
+                    compose_file: Some("compose.yaml".to_string()),
+                    compose_service: Some("web".to_string()),
+                    image: None,
+                }],
+                databases: vec![AppDatabase {
+                    name: "db".to_string(),
+                    engine: "postgres".to_string(),
+                    image: Some("postgres:16".to_string()),
+                    compose_file: Some("compose.yaml".to_string()),
+                    compose_service: Some("db".to_string()),
+                }],
+            },
         };
-        let text = render_makefast_toml(&choices).unwrap();
+        let text = render_makefast_toml(&full).unwrap();
         let cfg = MakefastConfig::from_toml_str(&text).unwrap();
-        assert_eq!(cfg.project.default_branch, "trunk");
-        assert!(cfg.approval.overrides.is_empty());
+        assert_eq!(cfg.app, full.app);
+        assert_eq!(cfg.iac.dir, "infra/live prod");
+
+        let bare = InitChoices {
+            cloud: None,
+            iac: None,
+            app: AppConfig::default(),
+            ..full
+        };
+        let text = render_makefast_toml(&bare).unwrap();
+        let cfg = MakefastConfig::from_toml_str(&text).unwrap();
+        assert_eq!(cfg.project.cloud, None);
+        assert_eq!(cfg.iac.engine, None);
+        assert!(
+            !text.contains("[iac]") && !text.contains("[[app."),
+            "{text}"
+        );
     }
 
     #[test]

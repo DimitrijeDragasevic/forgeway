@@ -18,6 +18,7 @@
 
 pub mod detect;
 pub mod iac_setup;
+pub mod init;
 
 use std::fs;
 use std::path::{Path, PathBuf};
