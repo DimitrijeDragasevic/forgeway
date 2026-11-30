@@ -531,7 +531,7 @@ pub fn build_gitlab_commit_status_payload(
 }
 
 /// GitHub's page size when a list request names none.
-const GITHUB_DEFAULT_PAGE_SIZE: usize = 30;
+pub const GITHUB_DEFAULT_PAGE_SIZE: usize = 30;
 
 /// Most comment pages read when looking for a marked comment (3,000 comments).
 pub const MAX_GITHUB_COMMENT_PAGES: usize = 100;
