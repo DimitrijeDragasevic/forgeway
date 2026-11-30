@@ -32,15 +32,21 @@ symlinks, and says so when it stops early.
 - **OpenTofu/Terraform directories** (`.tf`, `.tofu`, `.tf.json`, `.tofu.json`). Every one is
   a candidate root module except:
   - a directory with a path segment named `modules`, `examples`, `example`, `fixtures`,
-    `test-fixtures` or `testdata`;
-  - a directory strictly below one named `test` or `tests`. A directory itself named `test`
-    or `tests` (`test/`, `envs/test`) is a candidate;
+    `test-fixtures` or `testdata`. No other name excludes a directory: `test/fixture` and
+    `live/test/us-east-1` are both candidates;
   - a directory another directory's `module` block calls through a local `source`. Calls
     from `modules/` count. A call does not count when the caller has a segment named
     `examples`, `example`, `fixtures`, `test-fixtures` or `testdata`, is named `test` or
     `tests`, or sits below one, since those call the real module.
 
-  Test files (`*_test.go`, `*.tftest.hcl` and the like) play no part.
+  Test files (`*_test.go`, `*.tftest.hcl` and the like) play no part. A test layout such as
+  `test/fixture` beside `infra` is therefore a second candidate: `init` asks, or without a
+  terminal refuses, and `--iac-dir infra` settles it.
+
+  Known limit: a deployable directory whose own path has one of the excluded segments, such
+  as `services/example/terraform` or `platform/modules/prod`, is never offered, and a lone
+  sibling such as `services/api/terraform` is then recorded as the only root module. The
+  excluded directory is listed among the modules found, and `--iac-dir` records it.
 - **Engine evidence**: `.tofu` files, `.opentofu-version`, `.terraform-version`,
   `.tool-versions`, and which registry `.terraform.lock.hcl` locks providers from.
 - **Clouds named in the configuration**: `aws`, `google`/`google-beta` and `azurerm`

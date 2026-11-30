@@ -1353,6 +1353,24 @@ mod tests {
     }
 
     #[test]
+    fn an_unforced_write_never_replaces_a_file_that_appeared_after_the_check() {
+        // Called directly, as if the file appeared between `check_target` and the write.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("makefast.toml");
+        fs::write(&cfg, "theirs\n").unwrap();
+        let err = write_config(dir.path(), &cfg, "ours\n", false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already exists"), "{err}");
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "theirs\n");
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec!["makefast.toml"], "no temporary file is left");
+    }
+
+    #[test]
     fn a_file_already_holding_a_temporary_name_is_neither_written_nor_removed() {
         let dir = tempfile::tempdir().unwrap();
         let next = NEXT_TEMP.load(std::sync::atomic::Ordering::Relaxed);

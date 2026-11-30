@@ -315,27 +315,6 @@ fn test_files_above_a_module_do_not_make_it_a_fixture() {
 }
 
 #[test]
-fn a_directory_below_test_or_tests_is_a_fixture_and_its_call_does_not_demote() {
-    // No test files anywhere: only sitting below `test` or `tests` excludes these.
-    let repo = tree(&[
-        ("infra/main.tf", AWS_ROOT),
-        ("test/fixture/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
-        ("tests/integration/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
-    ]);
-    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
-    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
-    assert!(
-        out.contains("test/fixture  (module, a test fixture (under test)"),
-        "{out}"
-    );
-    assert!(
-        out.contains("tests/integration  (module, a test fixture (under tests)"),
-        "{out}"
-    );
-    assert_eq!(roots_offered(repo.path()), vec!["infra".to_string()]);
-}
-
-#[test]
 fn examples_and_fixtures_calling_the_root_module_do_not_demote_it() {
     let repo = tree(&[
         ("infra/main.tf", AWS_ROOT),
@@ -345,25 +324,6 @@ fn examples_and_fixtures_calling_the_root_module_do_not_demote_it() {
     ]);
     let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
     assert_eq!(parse(&text).iac.dir, "infra", "{out}");
-}
-
-#[test]
-fn a_test_directory_calling_the_root_module_is_a_second_candidate() {
-    let repo = tree(&[
-        ("main.tf", AWS_ROOT),
-        ("test/main.tf", "module \"shop\" {\n  source = \"..\"\n}\n"),
-    ]);
-    let err = init_no_prompt(repo.path(), InitFlags::default())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("2 root modules were found: ., test") && err.contains("--iac-dir"),
-        "{err}"
-    );
-    assert_eq!(
-        roots_offered(repo.path()),
-        vec![".".to_string(), "test".to_string()]
-    );
 }
 
 #[test]
@@ -387,22 +347,110 @@ fn a_call_from_a_shared_module_demotes_the_module_it_calls() {
     );
 }
 
-#[test]
-fn environments_named_test_and_prod_are_both_candidates() {
-    let repo = tree(&[
-        ("envs/prod/main.tf", AWS_ROOT),
-        ("envs/test/main.tf", AWS_ROOT),
-    ]);
+/// Without a terminal init refuses, naming exactly `expected` as the root modules and
+/// writing nothing; in one, it offers exactly `expected`.
+fn assert_candidates(files: &[(&str, &str)], expected: &[&str]) {
+    let repo = tree(files);
     let err = init_no_prompt(repo.path(), InitFlags::default())
         .unwrap_err()
         .to_string();
-    assert!(
-        err.contains("2 root modules were found: envs/prod, envs/test"),
-        "{err}"
+    let listed = format!(
+        "{} root modules were found: {}.",
+        expected.len(),
+        expected.join(", ")
     );
-    assert_eq!(
-        roots_offered(repo.path()),
-        vec!["envs/prod".to_string(), "envs/test".to_string()]
+    assert!(err.contains(&listed) && err.contains("--iac-dir"), "{err}");
+    assert!(!repo.path().join("makefast.toml").exists());
+    assert_eq!(roots_offered(repo.path()), expected);
+}
+
+/// A module block calling `stacks/app` from three directories down.
+const CALLS_STACK_FROM_THREE_DOWN: &str =
+    "module \"app\" {\n  source = \"../../../stacks/app\"\n}\n";
+
+#[test]
+fn a_test_directory_calling_the_root_module_is_a_second_candidate() {
+    assert_candidates(
+        &[
+            ("main.tf", AWS_ROOT),
+            ("test/main.tf", "module \"shop\" {\n  source = \"..\"\n}\n"),
+        ],
+        &[".", "test"],
+    );
+}
+
+#[test]
+fn a_fixture_below_test_is_a_second_candidate_and_iac_dir_settles_it() {
+    let files = [
+        ("infra/main.tf", AWS_ROOT),
+        ("test/fixture/main.tf", CALLS_INFRA_FROM_TWO_DOWN),
+    ];
+    assert_candidates(&files, &["infra", "test/fixture"]);
+    let repo = tree(&files);
+    let flags = InitFlags {
+        iac_dir: Some("infra".to_string()),
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra");
+}
+
+#[test]
+fn environments_named_test_are_candidates_flat_or_nested() {
+    assert_candidates(
+        &[
+            ("envs/prod/main.tf", AWS_ROOT),
+            ("envs/test/main.tf", AWS_ROOT),
+        ],
+        &["envs/prod", "envs/test"],
+    );
+    assert_candidates(
+        &[
+            ("live/prod/us-east-1/main.tf", AWS_ROOT),
+            ("live/test/us-east-1/main.tf", AWS_ROOT),
+        ],
+        &["live/prod/us-east-1", "live/test/us-east-1"],
+    );
+    let mut files = Vec::new();
+    for env in ["dev", "test", "prod"] {
+        for part in ["network", "app"] {
+            files.push((format!("environments/{env}/{part}/main.tf"), AWS_ROOT));
+        }
+    }
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+    assert_candidates(
+        &files,
+        &[
+            "environments/dev/app",
+            "environments/dev/network",
+            "environments/prod/app",
+            "environments/prod/network",
+            "environments/test/app",
+            "environments/test/network",
+        ],
+    );
+}
+
+#[test]
+fn a_call_from_a_test_environment_alone_does_not_make_the_stack_the_root() {
+    assert_candidates(
+        &[
+            ("environments/test/app/main.tf", CALLS_STACK_FROM_THREE_DOWN),
+            ("stacks/app/main.tf", AWS_ROOT),
+        ],
+        &["environments/test/app", "stacks/app"],
+    );
+}
+
+#[test]
+fn a_stack_called_by_a_prod_environment_is_demoted_and_both_environments_are_candidates() {
+    assert_candidates(
+        &[
+            ("envs/prod/app/main.tf", CALLS_STACK_FROM_THREE_DOWN),
+            ("envs/test/app/main.tf", CALLS_STACK_FROM_THREE_DOWN),
+            ("stacks/app/main.tf", AWS_ROOT),
+        ],
+        &["envs/prod/app", "envs/test/app"],
     );
 }
 

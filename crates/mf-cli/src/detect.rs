@@ -49,8 +49,9 @@ const NOT_ROOT_SEGMENTS: &[(&str, &str)] = &[
     ("testdata", "a test fixture"),
 ];
 
-/// Directory names whose subdirectories are test fixtures. A directory with one of these
-/// names is itself a candidate root module (`envs/test` is often an environment).
+/// Directory names whose module calls, and those of the directories below them, do not make
+/// the module they call a child: a test calls the real module. They exclude nothing by
+/// name, since `live/test/us-east-1` is as likely an environment as `test/fixture` a fixture.
 const TEST_DIRS: &[&str] = &["test", "tests"];
 
 /// One kind of thing `init` reports.
@@ -531,8 +532,8 @@ pub fn scan_repository(root: &Path) -> RepoScan {
 
 /// Why `dir` is not a root module, or `None` when it is one. One rule set:
 ///
-/// - a directory with a segment in [`NOT_ROOT_SEGMENTS`], or strictly below a directory
-///   named `test` or `tests`, is never a candidate;
+/// - a directory with a segment in [`NOT_ROOT_SEGMENTS`] is never a candidate, and no
+///   other name excludes one;
 /// - a directory another directory calls through a local `module` source is not a root,
 ///   unless every such caller is an example, fixture or test directory (a segment in
 ///   [`NOT_ROOT_SEGMENTS`] other than `modules`, or named `test`/`tests`, or below one).
@@ -553,20 +554,12 @@ fn not_root_reason(dir: &str, called: &BTreeMap<String, Vec<String>>) -> Option<
 
 /// Why a directory is not a candidate root module, from its path alone.
 fn excluded_by_path(dir: &str) -> Option<String> {
-    let segments: Vec<&str> = dir.split('/').collect();
-    if let Some(why) = segments.iter().find_map(|seg| {
+    dir.split('/').find_map(|seg| {
         NOT_ROOT_SEGMENTS
             .iter()
-            .find(|(name, _)| name == seg)
+            .find(|(name, _)| *name == seg)
             .map(|(_, why)| why.to_string())
-    }) {
-        return Some(why);
-    }
-    // Strictly below a `test` or `tests` directory: every segment but the last.
-    segments[..segments.len() - 1]
-        .iter()
-        .position(|seg| TEST_DIRS.contains(seg))
-        .map(|i| format!("a test fixture (under {})", segments[..=i].join("/")))
+    })
 }
 
 /// Whether a calling directory is an example, a test fixture or a test directory, whose
@@ -1611,7 +1604,7 @@ mod tests {
     }
 
     #[test]
-    fn only_examples_fixtures_shared_modules_and_dirs_below_test_are_excluded_by_path() {
+    fn only_examples_fixtures_and_shared_modules_are_excluded_by_path() {
         for (dir, why) in [
             ("examples/basic", "an example"),
             ("example", "an example"),
@@ -1619,8 +1612,6 @@ mod tests {
             ("test-fixtures/simple", "a test fixture"),
             ("testdata/basic", "a test fixture"),
             ("modules/db", "under a modules directory"),
-            ("test/fixture", "a test fixture (under test)"),
-            ("infra/tests/setup", "a test fixture (under infra/tests)"),
         ] {
             assert_eq!(excluded_by_path(dir).as_deref(), Some(why), "{dir}");
         }
@@ -1630,6 +1621,9 @@ mod tests {
             "test",
             "tests",
             "envs/test",
+            "test/fixture",
+            "infra/tests/setup",
+            "live/test/us-east-1",
             "services/api/deploy/terraform",
         ] {
             assert_eq!(excluded_by_path(dir), None, "{dir}");
