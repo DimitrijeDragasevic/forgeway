@@ -2232,6 +2232,7 @@ dependencies = [
 name = "mf-cloud"
 version = "1.0.0"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "flate2",
  "hex",

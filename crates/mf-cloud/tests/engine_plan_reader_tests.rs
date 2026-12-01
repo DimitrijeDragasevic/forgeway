@@ -147,6 +147,13 @@ resource "terraform_data" "number" { input = var.pin }
 resource "terraform_data" "boolean" { input = var.flag }
 resource "terraform_data" "map_key" { input = { (var.key) = "value-1" } }
 resource "terraform_data" "import_source" { input = sensitive("SECRET-import-id-0001") }
+resource "terraform_data" "was_each" {
+  for_each = toset([nonsensitive(var.key)])
+  input    = "visible-each"
+}
+resource "terraform_data" "key_copy" {
+  input = { (nonsensitive(var.key)) = "visible-value", name = "visible-key-copy-v1" }
+}
 output "rotating" {
   value     = var.rotating
   sensitive = true
@@ -206,6 +213,22 @@ import {
   id = "SECRET-import-id-0001"
 }
 resource "terraform_data" "imported" {}
+# A collected secret as an instance key, before and after a move, and as an object key in
+# unmarked values that are not a copy of a sensitive object.
+resource "terraform_data" "each" {
+  for_each = toset([nonsensitive(var.key)])
+  input    = "visible-each"
+}
+moved {
+  from = terraform_data.was_each
+  to   = terraform_data.each
+}
+resource "terraform_data" "key_copy" {
+  input = { (nonsensitive(var.key)) = "visible-value", name = "visible-key-copy-v2" }
+}
+resource "terraform_data" "key_copy_in_list" {
+  input = [{ (nonsensitive(var.key)) = "visible-value", name = "visible-key-copy" }]
+}
 output "rotating" {
   value     = var.rotating
   sensitive = true
@@ -329,7 +352,16 @@ Plan: 1 to import, 1 to create, 4 to update, 1 to replace, 1 to delete, 1 to rea
         input.name: "visible-deleted"
         input.token: (sensitive)
         output: (sensitive)
+   -> terraform_data.each[(sensitive)]      move (moved from terraform_data.was_each[(sensitive)])
    <- terraform_data.imported               import (id (sensitive))
+    ~ terraform_data.key_copy               update in place
+        input.name: "visible-key-copy-v1" -> "visible-key-copy-v2"
+        output: {(sensitive): "visible-value", "name": "visible-key-copy-v1"} -> (known after apply)
+    + terraform_data.key_copy_in_list       create
+        id: (known after apply)
+        input[0][(sensitive)]: "visible-value"
+        input[0].name: "visible-key-copy"
+        output: (known after apply)
     ~ terraform_data.list_element           update in place
         input[1]: (sensitive) -> (sensitive)
         output: ["visible-a", (sensitive)] -> (known after apply)
@@ -354,7 +386,7 @@ Plan: 1 to import, 1 to create, 4 to update, 1 to replace, 1 to delete, 1 to rea
   Outputs:
     ~ rotating
 
-Plan: 1 to import, 1 to create, 9 to update, 0 to replace, 1 to delete, 1 output to change.
+Plan: 1 to import, 2 to create, 10 to update, 0 to replace, 1 to delete, 1 to move, 1 output to change.
 "#,
     },
     Scenario {

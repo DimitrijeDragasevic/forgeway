@@ -106,7 +106,7 @@ Values the engine marks sensitive are never shown, in the text, in `--json` or i
 
 The engine marks values, not copies of them: `terraform_data.output`, for example, holds an unmarked copy of `input`. Makefast hides such copies on a best-effort basis:
 
-- A string or number found under a sensitive mark anywhere in the plan, or in the value of a root variable declared `sensitive`, is hidden wherever else it appears: as a value, inside a longer string, as an object key or attribute name, and as an import ID.
+- A string or number found under a sensitive mark anywhere in the plan, or in the value of a root variable declared `sensitive`, is hidden wherever else it appears: as a value, inside a longer string, as an object key or attribute name, as an import ID, and in an instance key of a resource address (`aws_s3_bucket.logs[(sensitive)]`), including the address a resource moved from.
 - An object nothing in which is marked, with exactly the keys of an object under a sensitive mark, is hidden whole as `(sensitive)`. This catches a copied map, even one keyed by a secret, but also hides an unrelated object that has the same keys.
 
 What is not hidden: booleans, and strings or numbers shorter than 4 characters (hiding every `true`, `on` or `80` would hide most of the plan); a secret used as a key and then copied into an object of another shape or into a string; and any transformed copy (encoded, upper-cased, cut). Hiding fails closed: an unrelated value that equals or contains a secret is hidden too, and secrets that overlap in one string are hidden together.

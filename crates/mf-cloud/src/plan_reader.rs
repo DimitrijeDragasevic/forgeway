@@ -9,6 +9,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
+use std::sync::OnceLock;
+
+use aho_corasick::AhoCorasick;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -242,15 +245,15 @@ fn read_resource_change(
     let address = rc
         .get("address")
         .and_then(Value::as_str)
-        .ok_or_else(|| not_a_plan("resource change without an address"))?
-        .to_string();
+        .map(|a| secrets.hide_address(a))
+        .ok_or_else(|| not_a_plan("resource change without an address"))?;
     let change = rc
         .get("change")
         .ok_or_else(|| not_a_plan(&format!("`{address}` has no change")))?;
     let previous_address = rc
         .get("previous_address")
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(|a| secrets.hide_address(a));
     let importing = change.get("importing").is_some_and(|v| !v.is_null());
     let actions = action_list(change, &address)?;
     let Some(action) = classify_actions(&actions, previous_address.is_some(), importing) else {
@@ -521,7 +524,8 @@ impl<'a> Shown<'a> {
 /// of a secret in an unmarked attribute (as `terraform_data` copies `input` into `output`)
 /// is not marked. Copies are hidden two ways:
 /// - strings and numbers (compared in their JSON form) wherever they appear: as a value,
-///   inside a longer string, as an object key or attribute path step, and as an import ID;
+///   inside a longer string, as an object key or attribute path step, as an import ID, and
+///   as an instance key in a resource address;
 /// - an unmarked object whose key set is that of an object under a sensitive mark is hidden
 ///   whole, which catches a copied map even when it is keyed by a secret and its values
 ///   have since changed. Keys are not collected one by one, so field names stay readable.
@@ -533,10 +537,14 @@ impl<'a> Shown<'a> {
 /// contains a secret, or an unrelated object with the same keys, is hidden too.
 #[derive(Default)]
 struct Secrets {
-    /// Longest first, so a secret that contains another is hidden whole.
+    /// Each secret once. Every match is found, overlapping ones included, and overlapping
+    /// matches are hidden together, so a secret that contains another is hidden whole.
     strings: Vec<String>,
     /// Key sets of objects under a sensitive mark.
     key_sets: BTreeSet<BTreeSet<String>>,
+    /// Finds every secret in a string in one pass, built from `strings` on first use;
+    /// `None` when it cannot be built, and then every string is hidden.
+    matcher: OnceLock<Option<AhoCorasick>>,
 }
 
 impl Secrets {
@@ -581,9 +589,7 @@ impl Secrets {
                 }
             }
         }
-        secrets
-            .strings
-            .sort_by(|x, y| y.len().cmp(&x.len()).then_with(|| x.cmp(y)));
+        secrets.strings.sort_unstable();
         secrets.strings.dedup();
         secrets
     }
@@ -662,21 +668,23 @@ impl Secrets {
     }
 
     /// The string with every secret in it hidden; `None` when the whole string is one.
-    /// Matches of all secrets are found in the original string and overlapping or touching
-    /// ones merged, so two secrets that overlap are both hidden.
+    /// Every match of every secret is found in the original string, overlapping ones
+    /// included, and overlapping or touching matches are merged, so two secrets that
+    /// overlap are both hidden. One pass over the string, however many secrets there are.
     fn hide(&self, s: &str) -> Option<String> {
-        if self.strings.iter().any(|secret| secret == s) {
+        let matcher = self
+            .matcher
+            .get_or_init(|| AhoCorasick::new(&self.strings).ok())
+            .as_ref()?;
+        let mut ranges: Vec<(usize, usize)> = matcher
+            .find_overlapping_iter(s)
+            .map(|m| (m.start(), m.end()))
+            .collect();
+        if ranges
+            .iter()
+            .any(|&(start, end)| start == 0 && end == s.len())
+        {
             return None;
-        }
-        let mut ranges: Vec<(usize, usize)> = Vec::new();
-        for secret in &self.strings {
-            let mut from = 0;
-            while let Some(at) = s[from..].find(secret.as_str()) {
-                let start = from + at;
-                ranges.push((start, start + secret.len()));
-                // Overlapping matches of the same secret count too.
-                from = start + s[start..].chars().next().map_or(1, char::len_utf8);
-            }
         }
         if ranges.is_empty() {
             return Some(s.to_string());
@@ -722,6 +730,44 @@ impl Secrets {
             Some(k) => Value::String(k).to_string(),
             None => SENSITIVE.to_string(),
         }
+    }
+
+    /// A resource address with secrets hidden in its quoted instance keys (`for_each` keys,
+    /// of the resource or of a module call): `each[(sensitive)]` when the whole key is one.
+    /// Names outside quotes are configuration identifiers and stay as they are.
+    fn hide_address(&self, address: &str) -> String {
+        let mut out = String::with_capacity(address.len());
+        let mut rest = address;
+        while let Some(open) = rest.find("[\"") {
+            out.push_str(&rest[..=open]);
+            let quoted = &rest[open + 1..];
+            let mut escaped = false;
+            let close = quoted
+                .char_indices()
+                .skip(1)
+                .find(|&(_, c)| {
+                    let end = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    end
+                })
+                .map(|(i, _)| i);
+            let Some(close) = close else {
+                // Unterminated: hide what there is.
+                out.push_str(&self.hide_text(quoted));
+                return out;
+            };
+            let literal = &quoted[..=close];
+            match serde_json::from_str::<String>(literal) {
+                Ok(key) if self.hide(&key).as_deref() == Some(key.as_str()) => {
+                    out.push_str(literal)
+                }
+                Ok(key) => out.push_str(&self.render_key(&key)),
+                Err(_) => out.push_str(&self.hide_text(literal)),
+            }
+            rest = &quoted[close + 1..];
+        }
+        out.push_str(rest);
+        out
     }
 }
 
@@ -1669,6 +1715,85 @@ mod tests {
             secrets.hide("production-db").as_deref(),
             Some("(sensitive)uction-db")
         );
+    }
+
+    /// Hiding looks for every secret in one pass over each value, so a plan with thousands of
+    /// secrets reads in moments. Checking each secret against each value in turn took minutes.
+    #[test]
+    fn a_large_plan_with_thousands_of_secrets_reads_quickly_and_hides_them_all() {
+        const N: usize = 8_000;
+        let secret = |n: usize| format!("SECRET-{n:05}-value");
+        let filler = "visible text that holds no secret at all; ".repeat(20);
+        let changes: Vec<Value> = (0..N)
+            .map(|n| {
+                update(
+                    &format!("terraform_data.r[{n}]"),
+                    json!({"input": secret(n), "note": format!("{filler}old")}),
+                    json!({
+                        "input": secret(n),
+                        "note": format!("{filler}postgres://app:{}@db {filler}", secret(n)),
+                    }),
+                    json!({"before_sensitive": {"input": true}, "after_sensitive": {"input": true}}),
+                )
+            })
+            .collect();
+        let raw = plan(Value::Array(changes));
+
+        let started = std::time::Instant::now();
+        let summary = read_plan_json(&raw).unwrap();
+        let forms = [
+            summary.render_text(),
+            summary.render_markdown(),
+            serde_json::to_string(&summary).unwrap(),
+        ];
+        let took = started.elapsed();
+
+        assert_eq!(summary.resources.len(), N);
+        for form in &forms {
+            assert!(!form.contains("SECRET-"), "a secret is shown");
+        }
+        assert!(forms[0].contains("postgres://app:(sensitive)@db"));
+        // Generous for a debug build on a busy machine; the work takes well under a second.
+        assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+    }
+
+    #[test]
+    fn secrets_in_the_instance_keys_of_an_address_are_hidden_and_names_stay() {
+        let secrets = Secrets {
+            strings: vec!["tenant-SECRET".into(), "q\"]x".into()],
+            ..Secrets::default()
+        };
+        for (address, shown) in [
+            // No key, or a key without a secret: unchanged, quoting included.
+            ("aws_s3_bucket.logs", "aws_s3_bucket.logs"),
+            ("aws_s3_bucket.logs[0]", "aws_s3_bucket.logs[0]"),
+            (
+                r#"aws_s3_bucket.logs["a\"b"]"#,
+                r#"aws_s3_bucket.logs["a\"b"]"#,
+            ),
+            // The whole key is a secret.
+            (
+                r#"aws_s3_bucket.logs["tenant-SECRET"]"#,
+                "aws_s3_bucket.logs[(sensitive)]",
+            ),
+            // Part of the key is a secret, in a module call's key and the resource's.
+            (
+                r#"module.app["eu-tenant-SECRET"].aws_s3_bucket.logs["tenant-SECRET-logs"]"#,
+                r#"module.app["eu-(sensitive)"].aws_s3_bucket.logs["(sensitive)-logs"]"#,
+            ),
+            // A secret holding a quote and a bracket is found inside its escaped form.
+            (
+                r#"aws_s3_bucket.logs["q\"]x"]"#,
+                "aws_s3_bucket.logs[(sensitive)]",
+            ),
+            // Unterminated: what follows the opening quote is hidden as text.
+            (
+                r#"aws_s3_bucket.logs["tenant-SECRET"#,
+                r#"aws_s3_bucket.logs["(sensitive)"#,
+            ),
+        ] {
+            assert_eq!(secrets.hide_address(address), shown, "{address}");
+        }
     }
 
     #[test]

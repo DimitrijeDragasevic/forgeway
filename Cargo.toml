@@ -27,6 +27,7 @@ license = "Apache-2.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
+aho-corasick = "1"
 mf-protocol = { path = "crates/mf-protocol" }
 mf-gate = { path = "crates/mf-gate" }
 mf-fork = { path = "crates/mf-fork" }
