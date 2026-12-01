@@ -52,7 +52,7 @@ pub enum CloudError {
     #[error("unreadable plan JSON: {reason}")]
     PlanJson { reason: String },
 
-    #[error("IaC command `{command}` failed (exit={exit_code:?}): {stderr}")]
+    #[error("IaC command `{command}` failed ({}): {stderr}", describe_exit(.exit_code))]
     IacCommandFailed {
         command: String,
         exit_code: Option<i32>,
@@ -99,5 +99,35 @@ impl From<CloudError> for ProtocolError {
             CloudError::InvalidInput { .. } => ProtocolError::InvalidConfig(err.to_string()),
             other => ProtocolError::Operation(other.to_string()),
         }
+    }
+}
+
+/// How an engine command ended, in words: its exit code, or a signal when it has none.
+fn describe_exit(exit_code: &Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("exit code {code}"),
+        None => "ended by a signal".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_engine_command_states_its_exit_in_words() {
+        let failed = |exit_code| CloudError::IacCommandFailed {
+            command: "tofu plan".to_string(),
+            exit_code,
+            stderr: "Error: boom".to_string(),
+        };
+        assert_eq!(
+            failed(Some(1)).to_string(),
+            "IaC command `tofu plan` failed (exit code 1): Error: boom"
+        );
+        assert_eq!(
+            failed(None).to_string(),
+            "IaC command `tofu plan` failed (ended by a signal): Error: boom"
+        );
     }
 }
