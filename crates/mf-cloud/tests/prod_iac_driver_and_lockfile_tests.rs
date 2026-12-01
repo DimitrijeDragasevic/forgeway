@@ -376,12 +376,12 @@ async fn show_output_that_is_not_json_names_the_command_and_its_size_and_shows_n
     }
 }
 
-/// A run stopped through `with_stop` kills the engine's group and has reaped the engine by
-/// the time `plan_json` returns, so nothing the engine was still writing can land in the
-/// plan directory after it is removed. Stopped before `plan`, there was no plan file.
+/// A run stopped through `with_stop` fails with `IacStopped` naming the command, kills the
+/// engine and everything it started, and says whether a plan file was made: stopped in
+/// `plan`, the file and its directory are deleted; stopped in `init`, there was none.
 #[cfg(unix)]
 #[tokio::test]
-async fn stopping_a_run_reaps_the_engine_before_the_plan_file_is_deleted() {
+async fn stopping_a_run_kills_the_engine_group_and_says_whether_a_plan_file_was_made() {
     for (hang_in, command, plan_file) in [
         ("plan", "tofu plan", StoppedPlanFile::Deleted),
         ("init", "tofu init", StoppedPlanFile::NotMade),
@@ -427,7 +427,9 @@ esac
 
         stop.send(true).unwrap();
         let err = run.await.unwrap().expect_err("a stopped run fails");
-        // Checked at once: a killed engine not yet reaped would still answer `kill -0`.
+        // The engine has exited by the time `plan_json` returns. This does not reliably catch
+        // a missing wait in `ProcessGroupKiller::stop`: without it, tokio also reaps the
+        // engine when its handle is dropped, if the kill has landed by then.
         assert!(
             !process_exists(engine.trim()),
             "{hang_in}: engine not reaped"
