@@ -59,8 +59,26 @@ pub enum CloudError {
         stderr: String,
     },
 
-    #[error("IaC command `{command}` timed out after {timeout_ms}ms")]
-    IacCommandTimeout { command: String, timeout_ms: u64 },
+    #[error(
+        "`{command}` printed {bytes} bytes that are not JSON. A wrapper script around the \
+         engine may be adding text to its output"
+    )]
+    IacOutputNotJson { command: String, bytes: usize },
+
+    #[error("{0}")]
+    IacBackendConfig(String),
+
+    #[error("`{command}` was stopped")]
+    IacStopped {
+        command: String,
+        plan_file: StoppedPlanFile,
+    },
+
+    #[error(
+        "`{command}` did not finish within {timeout} and was stopped. Raise the limit with \
+         `--timeout` or `timeout` under [iac] in makefast.toml"
+    )]
+    IacCommandTimeout { command: String, timeout: String },
 
     #[error(".terraform.lock.hcl verification failed: {reason}")]
     LockfileVerification { reason: String },

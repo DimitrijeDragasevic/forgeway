@@ -122,9 +122,11 @@ impl std::fmt::Display for IacEngineKind {
     }
 }
 
-/// `[iac]` section of `makefast.toml`: which engine runs plans, where, and with which binary.
+/// `[iac]` section of `makefast.toml`: which engine runs plans, where, with which binary,
+/// variable files, backend settings and time limit. Unknown keys are ignored when the file
+/// is read, like everywhere else in it, so other commands are not affected;
+/// [`IacConfig::check_keys`] refuses them for `makefast plan`, which reads this section.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct IacConfig {
     /// Engine chosen by the customer. When absent, `makefast plan` uses what the repository
     /// indicates (lock file registry, `.tofu` files, version files) and otherwise OpenTofu.
@@ -133,9 +135,97 @@ pub struct IacConfig {
     /// Root module directory, relative to `makefast.toml`.
     #[serde(default = "default_iac_dir")]
     pub dir: String,
-    /// Path to the engine binary. When absent, the binary is looked up on `PATH`.
+    /// Path to the engine binary, relative to `makefast.toml`. When absent, the binary is
+    /// looked up on `PATH`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
+    /// Variable files passed to `plan` with `-var-file`, in order, relative to
+    /// `makefast.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub var_files: Vec<String>,
+    /// Backend settings passed to `init` with `-backend-config`, in order: a `key=value`
+    /// setting, or a file relative to `makefast.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backend_config: Vec<String>,
+    /// Limit for each engine command, such as `45m` or `2h` (default 30 minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+}
+
+impl IacConfig {
+    /// Every key this section reads.
+    pub const KEYS: [&'static str; 6] = [
+        "engine",
+        "dir",
+        "binary",
+        "var_files",
+        "backend_config",
+        "timeout",
+    ];
+
+    /// An error naming each key under `[iac]` in `raw` (a whole `makefast.toml`) that this
+    /// section does not read, with the closest known key when one is near.
+    pub fn check_keys(raw: &str) -> Result<(), String> {
+        let unknown = Self::unknown_keys(raw);
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let described: Vec<String> = unknown
+            .iter()
+            .map(|key| match Self::closest_key(key) {
+                Some(known) => format!("`{key}` (did you mean `{known}`?)"),
+                None => format!("`{key}`"),
+            })
+            .collect();
+        Err(format!(
+            "unknown key{} under [iac]: {}. The keys are {}",
+            if unknown.len() == 1 { "" } else { "s" },
+            described.join(", "),
+            Self::KEYS.join(", ")
+        ))
+    }
+
+    /// The known key nearest to `key` by edit distance, when it is at most a third of the
+    /// longer name away (at least 1): `var_file` gives `var_files`, `colour` nothing.
+    fn closest_key(key: &str) -> Option<&'static str> {
+        Self::KEYS
+            .iter()
+            .map(|known| (edit_distance(key, known), *known))
+            .filter(|(d, known)| *d <= (key.len().max(known.len()) / 3).max(1))
+            .min()
+            .map(|(_, known)| known)
+    }
+
+    /// Keys under `[iac]` in `raw` (a whole `makefast.toml`) that this section does not
+    /// read, sorted. Empty when the text does not parse or has no `[iac]` table.
+    pub fn unknown_keys(raw: &str) -> Vec<String> {
+        let Ok(doc) = raw.parse::<toml::Table>() else {
+            return Vec::new();
+        };
+        let Some(iac) = doc.get("iac").and_then(toml::Value::as_table) else {
+            return Vec::new();
+        };
+        iac.keys()
+            .filter(|k| !Self::KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Levenshtein distance between two strings, by characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = diagonal + usize::from(ca != *cb);
+            diagonal = row[j + 1];
+            row[j + 1] = substitution.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
 }
 
 fn default_iac_dir() -> String {
@@ -148,6 +238,9 @@ impl Default for IacConfig {
             engine: None,
             dir: default_iac_dir(),
             binary: None,
+            var_files: Vec::new(),
+            backend_config: Vec::new(),
+            timeout: None,
         }
     }
 }
@@ -1024,6 +1117,51 @@ pub fn now_utc_rfc3339() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_iac_key_is_listed_and_does_not_make_the_file_unreadable() {
+        let raw = r#"
+[project]
+name = "infra"
+
+[iac]
+engine = "terraform"
+var_file = "prod.tfvars"
+timeout = "45m"
+var_files = ["common.tfvars", "prod.tfvars"]
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("readable despite the typo");
+        assert_eq!(cfg.iac.engine, Some(IacEngineKind::Terraform));
+        assert_eq!(cfg.iac.var_files, ["common.tfvars", "prod.tfvars"]);
+        assert_eq!(cfg.iac.timeout.as_deref(), Some("45m"));
+        assert_eq!(IacConfig::unknown_keys(raw), ["var_file"]);
+        assert!(IacConfig::unknown_keys("[project]\nname = \"x\"\n").is_empty());
+    }
+
+    #[test]
+    fn unknown_iac_keys_are_refused_with_the_closest_known_key() {
+        let raw = "[iac]\nvar_file = \"a\"\nbackend_conf = \"b\"\ncolour = \"c\"\ndir = \".\"\n";
+        assert_eq!(
+            IacConfig::check_keys(raw).unwrap_err(),
+            "unknown keys under [iac]: `backend_conf` (did you mean `backend_config`?), \
+             `colour`, `var_file` (did you mean `var_files`?). The keys are engine, dir, \
+             binary, var_files, backend_config, timeout"
+        );
+        assert_eq!(
+            IacConfig::check_keys("[iac]\nengnie = \"terraform\"\n").unwrap_err(),
+            "unknown key under [iac]: `engnie` (did you mean `engine`?). The keys are engine, \
+             dir, binary, var_files, backend_config, timeout"
+        );
+        let known = "[iac]\nbackend_config = [\"bucket=b\", \"backend.hcl\"]\n";
+        assert_eq!(IacConfig::check_keys(known), Ok(()));
+        assert_eq!(
+            MakefastConfig::from_toml_str(&format!("[project]\nname = \"x\"\n{known}"))
+                .unwrap()
+                .iac
+                .backend_config,
+            ["bucket=b", "backend.hcl"]
+        );
+    }
 
     #[test]
     fn parses_makefast_toml_and_resolves_overrides() {

@@ -25,8 +25,9 @@ use mf_cli::iac_setup::{
 };
 use mf_cli::MakefastEngine;
 use mf_cloud::{
-    generate_cloud_plan, read_plan_json, render_node_autoscaling_manifest, write_cloud_plan,
-    CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
+    format_engine_timeout, generate_cloud_plan, parse_engine_timeout, read_plan_json,
+    render_node_autoscaling_manifest, resolve_module_dir, write_cloud_plan, CloudUpOptions,
+    IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec, DEFAULT_ENGINE_TIMEOUT,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -53,8 +54,8 @@ use mf_gate::{
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
-    CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IncidentReproStatus,
-    MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
+    CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IacConfig,
+    IncidentReproStatus, MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
     StorageBackendPreference,
 };
 use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
@@ -238,7 +239,8 @@ enum Commands {
 
     /// Run the OpenTofu or Terraform plan and show what it creates, changes and destroys.
     Plan {
-        /// Root module to plan, relative to `--root` (default: `[iac].dir`).
+        /// Root module to plan, relative to `--root` (default: `[iac].dir`). It must be
+        /// inside the repository.
         #[arg(long)]
         dir: Option<String>,
         /// Engine to run (default: `[iac].engine`, else what the directory points to, else OpenTofu).
@@ -247,6 +249,18 @@ enum Commands {
         /// Path to the engine binary (default: `[iac].binary`, else found on PATH).
         #[arg(long)]
         iac_binary: Option<PathBuf>,
+        /// Variable file for the plan; repeat for more. Added after `[iac].var_files`, so its
+        /// values win.
+        #[arg(long = "var-file", value_name = "PATH")]
+        var_files: Vec<PathBuf>,
+        /// Backend setting for `init`, `key=value` or a file; repeat for more. Added after
+        /// `[iac].backend_config`.
+        #[arg(long = "backend-config", value_name = "KEY=VALUE|PATH")]
+        backend_config: Vec<String>,
+        /// Limit for each engine command, such as `45m` or `2h` (default: `[iac].timeout`,
+        /// else 30m).
+        #[arg(long)]
+        timeout: Option<String>,
         /// Read a saved `show -json` plan instead of running the engine.
         #[arg(long)]
         from_json: Option<PathBuf>,
@@ -1420,6 +1434,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             dir,
             engine,
             iac_binary,
+            var_files,
+            backend_config,
+            timeout,
             from_json,
             github_pr,
             github_repo,
@@ -1427,16 +1444,69 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         } => {
             let cfg_path = cli.root.join("makefast.toml");
             let config = if cfg_path.is_file() {
-                Some(MakefastConfig::from_toml_str(&fs::read_to_string(
-                    &cfg_path,
-                )?)?)
+                let raw = fs::read_to_string(&cfg_path)?;
+                IacConfig::check_keys(&raw)
+                    .map_err(|e| anyhow::anyhow!("{}: {e}", cfg_path.display()))?;
+                Some(MakefastConfig::from_toml_str(&raw)?)
             } else {
                 None
             };
+            let iac = config.as_ref().map(|c| &c.iac);
             let dir = dir
-                .or_else(|| config.as_ref().map(|c| c.iac.dir.clone()))
+                .or_else(|| iac.map(|c| c.dir.clone()))
                 .unwrap_or_else(|| ".".to_string());
-            let plan_dir = cli.root.join(&dir);
+            // Confined and normalised with a saved plan too, since it names the comment.
+            let module = resolve_module_dir(&cli.root, Path::new(&dir))?;
+            let dir = module.relative.clone();
+
+            // Check everything the engine run needs before running anything.
+            let engine_run = match &from_json {
+                Some(_) => None,
+                None => {
+                    let timeout = match timeout.or_else(|| iac.and_then(|c| c.timeout.clone())) {
+                        Some(raw) => parse_engine_timeout(&raw)?,
+                        None => DEFAULT_ENGINE_TIMEOUT,
+                    };
+                    // Paths from makefast.toml are relative to it; paths from flags are
+                    // relative to the current directory, like any other command argument.
+                    let var_files: Vec<PathBuf> = iac
+                        .into_iter()
+                        .flat_map(|c| c.var_files.iter().map(|f| cli.root.join(f)))
+                        .chain(var_files)
+                        .collect();
+                    if let Some(missing) = var_files.iter().find(|f| !f.is_file()) {
+                        anyhow::bail!("variable file `{}` is not a file", missing.display());
+                    }
+                    // A value with `=` is a `key=value` setting, anything else a file, as
+                    // the engine reads `-backend-config`; files resolve like var files.
+                    // Each value is classified before a path is joined to it.
+                    use mf_cloud::BackendConfig;
+                    let backend_config: Vec<BackendConfig> = iac
+                        .into_iter()
+                        .flat_map(|c| {
+                            c.backend_config
+                                .iter()
+                                .map(|v| BackendConfig::parse(v, &cli.root))
+                        })
+                        .chain(
+                            backend_config
+                                .iter()
+                                .map(|v| BackendConfig::parse(v, Path::new(""))),
+                        )
+                        .collect();
+                    if let Some(BackendConfig::File(missing)) = backend_config
+                        .iter()
+                        .find(|c| matches!(c, BackendConfig::File(f) if !f.is_file()))
+                    {
+                        anyhow::bail!("backend config file `{}` is not a file", missing.display());
+                    }
+                    let binary = iac_binary.or_else(|| {
+                        iac.and_then(|c| c.binary.as_ref())
+                            .map(|b| cli.root.join(b))
+                    });
+                    Some((module.path, timeout, var_files, backend_config, binary))
+                }
+            };
 
             // Read the GitHub settings before running the engine so a missing one fails fast.
             let github = match github_pr {
@@ -1476,26 +1546,75 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     (summary, label)
                 }
                 None => {
+                    let (plan_dir, timeout, var_files, backend_config, binary) =
+                        engine_run.expect("checked above when there is no saved plan");
                     let choice =
                         resolve_plan_engine(engine.map(Into::into), config.as_ref(), &plan_dir);
-                    let binary = iac_binary.or_else(|| {
-                        config
-                            .as_ref()
-                            .and_then(|c| c.iac.binary.as_ref())
-                            .map(|b| cli.root.join(b))
-                    });
                     if !cli.json {
-                        eprintln!("Using {} ({})", choice.engine, choice.reason);
+                        eprintln!(
+                            "Using {} ({}), time limit {} per command",
+                            choice.engine,
+                            choice.reason,
+                            format_engine_timeout(timeout)
+                        );
                     }
-                    let driver =
-                        IacWorkspaceDriver::locate(&plan_dir, choice.engine, binary.as_deref())?;
+                    let mut driver =
+                        IacWorkspaceDriver::locate(&plan_dir, choice.engine, binary.as_deref())?
+                            .with_timeout(timeout);
+                    for file in var_files {
+                        driver = driver.with_var_file(file)?;
+                    }
+                    for config in backend_config {
+                        driver = driver.with_backend_config(config)?;
+                    }
+                    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+                    let driver = driver.with_stop(stop_rx);
+                    let had_lock_file = driver.has_lock_file();
                     let spinner = maybe_tty_spinner(
                         !cli.no_prompt && !cli.json,
                         &format!("Running {} plan in {dir}...", choice.engine.binary_name()),
                     );
-                    let out = driver.plan_json().await;
+                    let (out, signal) =
+                        mf_cli::iac_setup::run_until_stop_signal(driver.plan_json(), stop).await;
                     if let Some(pb) = spinner {
                         pb.finish_and_clear();
+                    }
+                    if let Some(code) = signal {
+                        use mf_cloud::{CloudError, StoppedPlanFile};
+                        let what = match &out {
+                            Err(CloudError::IacStopped { plan_file, .. }) => match plan_file {
+                                StoppedPlanFile::NotMade => {
+                                    "the engine was stopped before it made a plan file".to_string()
+                                }
+                                StoppedPlanFile::Deleted => {
+                                    "the engine was stopped and the plan file deleted".to_string()
+                                }
+                                StoppedPlanFile::Left(dir) => format!(
+                                    "the engine was stopped, but the plan file could not be \
+                                     deleted: remove {}",
+                                    dir.display()
+                                ),
+                            },
+                            Ok(_) => {
+                                "the engine had finished and the plan file is deleted".to_string()
+                            }
+                            Err(e) => format!("{e}"),
+                        };
+                        // The terminal may be gone (SIGHUP), so a failed write is ignored.
+                        let _ = io::Write::write_fmt(
+                            &mut io::stderr(),
+                            format_args!("Interrupted: {what}\n"),
+                        );
+                        std::process::exit(code);
+                    }
+                    // Only `init` knows whether the module needs one: built-in providers
+                    // need no lock file.
+                    if !cli.json && !had_lock_file && driver.has_lock_file() {
+                        eprintln!(
+                            "{} init created .terraform.lock.hcl in {dir}; commit it so later \
+                             runs use the same provider versions",
+                            choice.engine.binary_name()
+                        );
                     }
                     let out = out?;
                     let summary = read_plan_json(&out.plan_json)?;
