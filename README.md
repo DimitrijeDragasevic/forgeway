@@ -37,8 +37,9 @@ Production Copy-on-Write (CoW) stateful system fork, deterministic L7/browser/CI
 ./scripts/cargo-safe.sh test --workspace
 (cd ui && npm ci && npm run typecheck && npm test && npm run build)
 
-# Initialize Makefast in a repository (interactive TTY or headless --no-prompt)
-./target/debug/makefast --root ./my-service --no-prompt init --name my-service --mode ask
+# Write makefast.toml for a repository: asks in a terminal; without one, records the flags plus what is unambiguous (a lone root module, the engine its evidence agrees on, origin's default branch) (docs/init.md)
+./target/debug/makefast --root ./my-service init
+./target/debug/makefast --root ./my-service --no-prompt init --cloud aws --compose-file docker-compose.yml --mode ask
 
 # Start Control Plane (Postgres + OIDC JWKS), VPC Worker, Web Console, Flagd OFREP, REAPI Cache, or OTLP/ClickHouse Gateway
 ./target/debug/makefast serve --bind 127.0.0.1:8788 --database-url "$DATABASE_URL" --oidc-issuer "$OIDC_ISSUER" --oidc-audience makefast-cp --oidc-jwks-discovery

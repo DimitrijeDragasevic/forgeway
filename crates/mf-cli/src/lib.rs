@@ -18,6 +18,7 @@
 
 pub mod detect;
 pub mod iac_setup;
+pub mod init;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,11 +40,9 @@ use mf_gate::{
 };
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, ApprovalConfig, ApprovalMode, BrowserPolicyConfig, CloudProvider,
-    DashboardSnapshot, DatabaseSpec, ExternalCheckSignal, ForkHandle, ForkPolicyConfig, ForkSpec,
+    now_utc_rfc3339, sha256_hex, DashboardSnapshot, ExternalCheckSignal, ForkHandle, ForkSpec,
     GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig, MakefastOperations,
-    ProjectConfig, ProofBundleInput, ProofRunSummary, ProtocolError, ReplayPolicyConfig, RiskLevel,
-    SignedAuditReceipt,
+    ProofBundleInput, ProofRunSummary, ProtocolError, RiskLevel, SignedAuditReceipt,
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
@@ -92,7 +91,7 @@ impl MakefastEngine {
             let raw = fs::read_to_string(&config_path)?;
             MakefastConfig::from_toml_str(&raw)?
         } else {
-            detect_and_build_config(&root_dir, None, ApprovalMode::Shadow)
+            MakefastConfig::named(project_name_of(&root_dir))
         };
 
         let fork_manager = ForkManager::new(state_dir.join("fork-meta"))?;
@@ -855,80 +854,16 @@ fn load_or_create_signer(seed_path: &Path) -> anyhow::Result<ReceiptSigner> {
     }
 }
 
-/// Inspects a repository directory to build an initial `MakefastConfig`.
-pub fn detect_and_build_config(
-    repo_dir: &Path,
-    explicit_name: Option<&str>,
-    mode: ApprovalMode,
-) -> MakefastConfig {
-    let inferred_name = explicit_name
+/// The project name used when there is no `makefast.toml`: the directory's name. Nothing
+/// else is assumed, so no database, cloud or approval override (`docs/init.md`).
+fn project_name_of(root_dir: &Path) -> String {
+    root_dir
+        .canonicalize()
+        .ok()
+        .as_deref()
+        .unwrap_or(root_dir)
+        .file_name()
+        .and_then(|s| s.to_str())
         .map(ToOwned::to_owned)
-        .or_else(|| {
-            repo_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_else(|| "makefast-service".to_string());
-
-    let mut cloud = None;
-    let mut has_migrations = false;
-    if let Ok(entries) = fs::read_dir(repo_dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let s = name.to_string_lossy();
-            if s == "migrations" && entry.path().is_dir() {
-                has_migrations = true;
-            }
-            if s.ends_with(".tf") {
-                if let Ok(tf_body) = fs::read_to_string(entry.path()) {
-                    if tf_body.contains("aws_") {
-                        cloud = Some(CloudProvider::Aws);
-                    } else if tf_body.contains("google_") {
-                        cloud = Some(CloudProvider::Gcp);
-                    } else if tf_body.contains("azurerm_") {
-                        cloud = Some(CloudProvider::Azure);
-                    }
-                }
-            }
-        }
-    }
-
-    let mut overrides = std::collections::BTreeMap::new();
-    overrides.insert("dependencies".to_string(), ApprovalMode::Auto);
-    overrides.insert("staging".to_string(), ApprovalMode::Auto);
-    overrides.insert("production".to_string(), ApprovalMode::Ask);
-
-    let database = if has_migrations || repo_dir.join("pgdata").is_dir() {
-        Some(DatabaseSpec {
-            engine: "postgres".to_string(),
-            port: 5432,
-            data_dir: repo_dir
-                .join("pgdata")
-                .is_dir()
-                .then(|| "pgdata".to_string()),
-            migrations_dir: has_migrations.then(|| "migrations".to_string()),
-        })
-    } else {
-        None
-    };
-
-    MakefastConfig {
-        project: ProjectConfig {
-            name: inferred_name,
-            default_branch: "main".to_string(),
-            cloud,
-        },
-        iac: Default::default(),
-        approval: ApprovalConfig {
-            mode,
-            require_distinct_approver: true,
-            overrides,
-        },
-        fork: ForkPolicyConfig::default(),
-        database,
-        services: Vec::new(),
-        replay: ReplayPolicyConfig::default(),
-        browser: BrowserPolicyConfig::default(),
-    }
+        .unwrap_or_else(|| "makefast-service".to_string())
 }

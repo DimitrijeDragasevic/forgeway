@@ -51,6 +51,7 @@ impl MockInteractiveConsole {
             },
             iac: Default::default(),
             approval: ApprovalConfig::default(),
+            app: Default::default(),
             fork: ForkPolicyConfig::default(),
             database: None,
             services: Vec::new(),
