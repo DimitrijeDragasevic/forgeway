@@ -366,7 +366,7 @@ kill_runner_session() {
   if [ -n "$ps_out" ]; then
     local targets=""
     targets="$(
-      awk -v rpid="$RUNNER_PID" -v rsess="$rsess" -v spid="$self_pid" '
+      printf '%s\n' "$ps_out" | awk -v rpid="$RUNNER_PID" -v rsess="$rsess" -v spid="$self_pid" '
         {
           pid = $1 + 0
           ppid = $2 + 0
@@ -400,7 +400,7 @@ kill_runner_session() {
             if (hit) printf "%d %d\n", p, pgrp[p]
           }
         }
-      ' <<<"$ps_out"
+      '
     )"
     if [ -n "$targets" ]; then
       local tp tpg

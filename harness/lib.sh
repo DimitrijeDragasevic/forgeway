@@ -214,9 +214,9 @@ check_no_leftovers() {
 
   local ps_ok=0
   local ps_out=""
-  if ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sess= -o args= 2>/dev/null)" && [ -n "${ps_out//[[:space:]]/}" ]; then
+  if ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sess= -o args= 2>/dev/null | cut -c 1-4096)" && [ -n "${ps_out//[[:space:]]/}" ]; then
     ps_ok=1
-  elif ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sid= -o args= 2>/dev/null)" && [ -n "${ps_out//[[:space:]]/}" ]; then
+  elif ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sid= -o args= 2>/dev/null | cut -c 1-4096)" && [ -n "${ps_out//[[:space:]]/}" ]; then
     ps_ok=1
   fi
 
@@ -230,7 +230,7 @@ check_no_leftovers() {
   local darwin_sid_hits=""
   if [ "$ps_ok" -eq 1 ] && [ -n "$self_darwin_sid" ] && [[ "$runner_pid" =~ ^[0-9]+$ ]] && [ "$runner_pid" != "$self_darwin_sid" ]; then
     darwin_sid_hits="$(
-      perl -e '
+      printf '%s\n' "$ps_out" | perl -e '
         my $target = 0 + shift(@ARGV);
         while (<STDIN>) {
           if (/^\s*(\d+)\s/) {
@@ -239,7 +239,7 @@ check_no_leftovers() {
             print "$p " if $s == $target;
           }
         }
-      ' "$runner_pid" <<<"$ps_out" 2>/dev/null || true
+      ' "$runner_pid" 2>/dev/null || true
     )"
   fi
 
@@ -247,7 +247,7 @@ check_no_leftovers() {
   local proc_diag=""
   if [ "$ps_ok" -eq 1 ] && [ -n "$ps_out" ]; then
     proc_diag="$(
-      awk \
+      printf '%s\n' "$ps_out" | awk \
         -v rpid="$runner_pid" \
         -v rsess="$runner_sess" \
         -v spid="$self_pid" \
@@ -339,7 +339,7 @@ check_no_leftovers() {
             }
           }
         }
-      ' <<<"$ps_out"
+      '
     )"
   fi
 
@@ -371,7 +371,7 @@ check_no_leftovers() {
       if mount_out="$(LC_ALL=C "$mount_bin" 2>/dev/null)"; then
         local mount_hits=""
         mount_hits="$(
-          awk -v wdir="$work_clean" -v wreal="$work_real" '
+          printf '%s\n' "$mount_out" | awk -v wdir="$work_clean" -v wreal="$work_real" '
             function has_mnt(s, p,    idx, after, ch) {
               if (p == "") return 0
               idx = index(s, p)
@@ -388,7 +388,7 @@ check_no_leftovers() {
             has_mnt($0, wdir) || has_mnt($0, wreal) {
               printf "lingering mount: %s\n", $0
             }
-          ' <<<"$mount_out"
+          '
         )"
         if [ -n "$mount_hits" ]; then
           issues+="${mount_hits}"$'\n'
@@ -416,7 +416,7 @@ check_no_leftovers() {
     if lima_out="$(limactl list --format '{{.Name}}|{{.Status}}' 2>/dev/null)"; then
       local lima_hits=""
       lima_hits="$(
-        awk -F'|' '$1 ~ /^mf-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }' <<<"$lima_out"
+        printf '%s\n' "$lima_out" | awk -F'|' '$1 ~ /^mf-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }'
       )"
       if [ -n "$lima_hits" ]; then
         issues+="${lima_hits}"$'\n'
@@ -424,7 +424,7 @@ check_no_leftovers() {
     elif lima_out="$(limactl list 2>/dev/null)"; then
       local lima_hits2=""
       lima_hits2="$(
-        awk 'NR > 1 && $1 ~ /^mf-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }' <<<"$lima_out"
+        printf '%s\n' "$lima_out" | awk 'NR > 1 && $1 ~ /^mf-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }'
       )"
       if [ -n "$lima_hits2" ]; then
         issues+="${lima_hits2}"$'\n'
@@ -435,7 +435,7 @@ check_no_leftovers() {
   if [ "$ps_ok" -eq 1 ] && [ -n "$ps_out" ]; then
     local vm_proc_hits=""
     vm_proc_hits="$(
-      awk -v spid="$self_pid" '
+      printf '%s\n' "$ps_out" | awk -v spid="$self_pid" '
         {
           pid = $1 + 0
           ppid = $2 + 0
@@ -462,7 +462,7 @@ check_no_leftovers() {
             }
           }
         }
-      ' <<<"$ps_out"
+      '
     )"
     if [ -n "$vm_proc_hits" ]; then
       issues+="${vm_proc_hits}"$'\n'
