@@ -67,10 +67,18 @@ assert_Status_in_tsv() {
 }
 
 # ---------------------------------------------------------------------------
-# 1. Verify harness/proven starts at 0 and run.sh 0 exits 0 cleanly.
+# 1. Verify harness/proven is a valid non-negative integer with matching stages, and run.sh 0 exits 0 cleanly.
 # ---------------------------------------------------------------------------
-proven_val="$(cat "$PROVEN_FILE")"
-assert_ok "harness/proven is 0" [ "$proven_val" = "0" ]
+proven_val="$(tr -d '[:space:]' < "$PROVEN_FILE")"
+assert_ok "harness/proven is a non-negative integer" bash -c '[[ "$1" =~ ^[0-9]+$ ]]' _ "$proven_val"
+if [[ "$proven_val" =~ ^[0-9]+$ ]] && [ "$proven_val" -ge 1 ]; then
+  p_idx=1
+  while [ "$p_idx" -le "$proven_val" ]; do
+    assert_ok "stage s${p_idx}.sh exists for proven=$proven_val" [ -f "$HARNESS_DIR/stages/s${p_idx}.sh" ]
+    assert_ok "stage s${p_idx}.coverage.md exists for proven=$proven_val" [ -f "$HARNESS_DIR/stages/s${p_idx}.coverage.md" ]
+    p_idx=$((p_idx + 1))
+  done
+fi
 
 zero_out="$(bash "$RUN_SH" 0 2>&1)"
 zero_rc=$?
@@ -210,7 +218,7 @@ if [ -n "\$target_pid" ]; then
   exit 1
 fi
 echo "    1     0     1     1 /sbin/launchd"
-if /bin/ps -A -o pid= -o ppid= -o pgid= -o sess= -o args= 2>/dev/null; then
+if /bin/ps -A -o pid= -o ppid= -o pgid= -o sess= -o args= 2>/dev/null | cut -c 1-512; then
   :
 elif command -v perl >/dev/null 2>&1 && [ "\$(uname -s 2>/dev/null || true)" = "Darwin" ]; then
   perl -e '

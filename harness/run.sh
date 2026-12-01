@@ -355,9 +355,9 @@ kill_runner_session() {
   fi
 
   local ps_out=""
-  if ps_out="$(PATH="$CALLER_PATH:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sess= 2>/dev/null)" && [ -n "${ps_out//[[:space:]]/}" ]; then
+  if ps_out="$(PATH="$CALLER_PATH:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sess= 2>/dev/null)" && [[ "$ps_out" == *[![:space:]]* ]]; then
     :
-  elif ps_out="$(PATH="$CALLER_PATH:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sid= 2>/dev/null)" && [ -n "${ps_out//[[:space:]]/}" ]; then
+  elif ps_out="$(PATH="$CALLER_PATH:/usr/bin:/bin:/usr/sbin:/sbin" LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sid= 2>/dev/null)" && [[ "$ps_out" == *[![:space:]]* ]]; then
     :
   else
     ps_out=""

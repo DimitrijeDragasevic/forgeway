@@ -214,9 +214,9 @@ check_no_leftovers() {
 
   local ps_ok=0
   local ps_out=""
-  if ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sess= -o args= 2>/dev/null | cut -c 1-4096)" && [ -n "${ps_out//[[:space:]]/}" ]; then
+  if ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sess= -o args= 2>/dev/null | cut -c 1-4096)" && [[ "$ps_out" == *[![:space:]]* ]]; then
     ps_ok=1
-  elif ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sid= -o args= 2>/dev/null | cut -c 1-4096)" && [ -n "${ps_out//[[:space:]]/}" ]; then
+  elif ps_out="$(LC_ALL=C ps -A -o pid= -o ppid= -o pgid= -o sid= -o args= 2>/dev/null | cut -c 1-4096)" && [[ "$ps_out" == *[![:space:]]* ]]; then
     ps_ok=1
   fi
 
