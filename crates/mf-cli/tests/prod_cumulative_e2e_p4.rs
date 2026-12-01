@@ -1,6 +1,6 @@
 //! Production Cumulative E2E Test #4 (`P1 + P2 + P3 + P4` Together):
-//! - `P4`: Live OpenTofu `IacWorkspaceDriver` (`init` -> `validate -json` -> `plan` -> `show -json`) +
-//!   `.terraform.lock.hcl` `zh:` SHA-256 & tar-bomb verifier via `makefast plan --live-dir`;
+//! - `P4`: `.terraform.lock.hcl` `zh:` SHA-256 parsing and the tar-bomb archive verifier,
+//!   called directly (`makefast plan` is tested in `plan_command_tests.rs`);
 //!   `FirecrackerDriver` Unix-socket HTTP/1.1 snapshot restore via `makefast fork firecracker-restore`;
 //!   `NeonBranchClient` over TLS 1.3 via `makefast fork neon-branch`;
 //!   `ReapiCacheServer` CAS + ActionCache with untrusted PR `403` cache-poisoning defense;
@@ -11,7 +11,6 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,7 +37,7 @@ use mf_control::{
 use mf_drift::{execute_wasm_check, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL};
 use mf_forge_mcp::{GitHubAppCredentials, PrApprovalRecord, PROOF_COMMENT_MARKER};
 use mf_fork::{FirecrackerRestoreReport, NeonBranchHandle, PreparedNetnsPool};
-use mf_protocol::{sha256_hex, GateAction, IacBlastRadiusReport, ProofBundleInput};
+use mf_protocol::{sha256_hex, GateAction, ProofBundleInput};
 use mf_rollout::{start_flagd_ofrep_server, FlagEvaluator};
 use mf_runner::{
     ReapiActionResult, ReapiCacheConfig, ReapiCacheServer, ReapiDigest, ReapiOutputFile,
@@ -123,7 +122,7 @@ async fn prod_cumulative_p4_iac_driver_firecracker_neon_reapi_https_worker_and_p
         .expect("init");
     assert!(init.status.success());
 
-    // 2. Test P4 live `IacWorkspaceDriver` + `.terraform.lock.hcl` `zh:` SHA-256 & tar-bomb guard via `makefast plan --live-dir`!
+    // 2. `.terraform.lock.hcl` `zh:` SHA-256 parsing and the tar-bomb guard on provider archives.
     let tf_ws = temp.path().join("tf-workspace");
     std::fs::create_dir_all(&tf_ws).unwrap();
     let provider_tgz = build_ustar_gzip_archive(&[ArchiveEntryInput::regular_file(
@@ -157,59 +156,12 @@ provider "registry.opentofu.org/hashicorp/aws" {{
     .unwrap();
     assert_eq!(extracted.len(), 1);
 
-    let mock_tofu = temp.path().join("tofu");
-    std::fs::write(
-        &mock_tofu,
-        r#"#!/bin/sh
-case "$1" in
-  init)
-    exit 0
-    ;;
-  validate)
-    echo '{"valid":true,"error_count":0,"warning_count":0,"diagnostics":[]}'
-    exit 0
-    ;;
-  plan)
-    for arg in "$@"; do
-      case "$arg" in
-        -out=*) out_file="${arg#-out=}"; echo "PLAN_BIN" > "$out_file" ;;
-      esac
-    done
-    exit 0
-    ;;
-  show)
-    echo '{"format_version":"1.2","resource_changes":[{"address":"aws_s3_bucket.logs","type":"aws_s3_bucket","change":{"actions":["create"],"after":{"bucket":"acme-p4-logs"}}}]}'
-    exit 0
-    ;;
-esac
-exit 1
-"#,
+    // The gate and WASM checks below take a scored plan as input.
+    let iac_report = mf_gate::score_plan_json(
+        r#"{"format_version":"1.2","resource_changes":[{"address":"aws_s3_bucket.logs","type":"aws_s3_bucket","change":{"actions":["create"],"after":{"bucket":"acme-p4-logs"}}}]}"#,
+        Some("opentofu"),
     )
     .unwrap();
-    std::fs::set_permissions(&mock_tofu, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let plan_cli = Command::new(bin)
-        .args([
-            "--root",
-            repo_root.to_str().unwrap(),
-            "--no-prompt",
-            "--json",
-            "plan",
-            "--live-dir",
-            tf_ws.to_str().unwrap(),
-            "--iac-binary",
-            mock_tofu.to_str().unwrap(),
-            "--verify-lockfile",
-            lock_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("makefast plan --live-dir");
-    assert!(
-        plan_cli.status.success(),
-        "makefast plan --live-dir failed: {}",
-        String::from_utf8_lossy(&plan_cli.stderr)
-    );
-    let iac_report: IacBlastRadiusReport = serde_json::from_slice(&plan_cli.stdout).unwrap();
     assert_eq!(iac_report.actions.create, 1);
     assert!(iac_report.passed_policy);
 

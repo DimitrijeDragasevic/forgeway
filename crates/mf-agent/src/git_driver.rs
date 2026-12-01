@@ -12,6 +12,7 @@ use http::header::{
 use mf_forge_mcp::{
     build_check_run_payload, plan_pr_comment_upsert, CommentUpsertOutcome, CommentUpsertPlan,
     ForgeAdapter, ForgeBoxFuture, ForgeKind, ForgeMcpError, OpenedPullRequest,
+    GITHUB_DEFAULT_PAGE_SIZE, MAX_GITHUB_COMMENT_PAGES, PROOF_COMMENT_MARKER,
 };
 use mf_protocol::{GateAction, GateDecision, ProofBundleInput};
 use serde::Deserialize;
@@ -554,11 +555,26 @@ impl ForgeAdapter for HttpsGitHubForgeAdapter {
         Box::pin(async move {
             let (owner, name) = split_owner_repo(repo)?;
             let list_path = format!("/repos/{owner}/{name}/issues/{pr_number}/comments");
-            let list_val = self
-                .send_json(reqwest::Method::GET, &list_path, None)
-                .await?;
-            let items: Vec<RawIssueComment> = serde_json::from_value(list_val)?;
-            let pairs: Vec<(u64, String)> = items.into_iter().map(|c| (c.id, c.body)).collect();
+            let mut pairs: Vec<(u64, String)> = Vec::new();
+            // Read pages until a short page, or the page holding the marked comment, as
+            // `GitHubRestAdapter::list_issue_comments` does.
+            for page in 1..=MAX_GITHUB_COMMENT_PAGES {
+                let path = if page == 1 {
+                    list_path.clone()
+                } else {
+                    format!("{list_path}?page={page}")
+                };
+                let list_val = self.send_json(reqwest::Method::GET, &path, None).await?;
+                let items: Vec<RawIssueComment> = serde_json::from_value(list_val)?;
+                let full_page = items.len() >= GITHUB_DEFAULT_PAGE_SIZE;
+                let has_marker = items
+                    .iter()
+                    .any(|c| c.body.trim_start().starts_with(PROOF_COMMENT_MARKER));
+                pairs.extend(items.into_iter().map(|c| (c.id, c.body)));
+                if !full_page || has_marker {
+                    break;
+                }
+            }
             match plan_pr_comment_upsert(&pairs, rendered_body) {
                 CommentUpsertPlan::Create { body } => {
                     let val = self
