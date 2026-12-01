@@ -1,0 +1,44 @@
+harness_commit: 08e5ccb74df4b0773949f8c69bb747263f4608df
+binary_commit: 08e5ccb74df4b0773949f8c69bb747263f4608df
+binary_sha256: f98479bca98f51a504a18a27b4ac852930525649dec88e67ff5891f7e34a56e0
+os_arch: darwin/arm64
+mode: normal
+vm: 0
+stages: 1..1
+tool_git: git version 2.50.1 (Apple Git-155)
+tool_tofu: OpenTofu v1.13.11
+tool_terraform: Terraform v1.17.2
+check S1-01 [stage=1 kind=baseline] PASS — init without --force refused to overwrite existing makefast.toml and preserved its contents
+check S1-02 [stage=1 kind=new] PASS — bare --no-prompt init creates makefast.toml without creating .makefast/
+check S1-03 [stage=1 kind=new] PASS — bare --no-prompt init reported scan findings and wrote only [project], [iac] (opentofu, infra), and [approval] (ask)
+check S1-04 [stage=1 kind=new] PASS — init (opentofu) exited 0 and reported root module infra/, CI workflow, Dockerfile, and compose.yaml
+check S1-05 [stage=1 kind=new] PASS — makefast.toml (opentofu) has [project], [iac] (opentofu, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only
+check S1-06 [stage=1 kind=new] PASS — opentofu init creates makefast.toml without creating .makefast/
+check S1-07 [stage=1 kind=new] PASS — bare makefast plan (OpenTofu) exited 0, initialized infra/.terraform, and reported expected counts
+check S1-08 [stage=1 kind=new] PASS — bare makefast plan (OpenTofu) listed + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed
+check S1-09 [stage=1 kind=new] PASS — opentofu bare plan read infra/state/custom.tfstate so terraform_data.kept is a no-op
+check S1-10 [stage=1 kind=new] PASS — opentofu bare plan creates no .makefast/ state directory
+check S1-11 [stage=1 kind=new] PASS — plan (OpenTofu) on invalid HCL exited 1 with engine error naming main.tf
+check S1-12 [stage=1 kind=new] PASS — plan (OpenTofu) exited 1 naming OpenTofu / tofu when missing from PATH
+check S1-13 [stage=1 kind=new] PASS — opentofu plan with only terraform on PATH did not initialize infra/.terraform
+check S1-14 [stage=1 kind=new] PASS — opentofu plan with only terraform on PATH never printed terraform version 1.17.2
+check S1-15 [stage=1 kind=new] PASS — opentofu runs initialized infra/.terraform and left no makefast.tfplan in infra/
+check S1-16 [stage=1 kind=new] PASS — init (terraform) exited 0 and reported root module infra/, CI workflow, Dockerfile, and compose.yaml
+check S1-17 [stage=1 kind=new] PASS — makefast.toml (terraform) has [project], [iac] (terraform, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only
+check S1-18 [stage=1 kind=new] PASS — terraform init creates makefast.toml without creating .makefast/
+check S1-19 [stage=1 kind=new] PASS — bare makefast plan (Terraform) exited 0, initialized infra/.terraform, and reported expected counts
+check S1-20 [stage=1 kind=new] PASS — bare makefast plan (Terraform) listed + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed
+check S1-21 [stage=1 kind=new] PASS — terraform bare plan read infra/state/custom.tfstate so terraform_data.kept is a no-op
+check S1-22 [stage=1 kind=new] PASS — terraform bare plan creates no .makefast/ state directory
+check S1-23 [stage=1 kind=new] PASS — plan (Terraform) on invalid HCL exited 1 with engine error naming main.tf
+check S1-24 [stage=1 kind=new] PASS — plan (Terraform) exited 1 naming Terraform / terraform when missing from PATH
+check S1-25 [stage=1 kind=new] PASS — terraform plan with only tofu on PATH did not initialize infra/.terraform
+check S1-26 [stage=1 kind=new] PASS — terraform plan with only tofu on PATH never printed opentofu version 1.13.11
+check S1-27 [stage=1 kind=new] PASS — terraform runs initialized infra/.terraform and left no makefast.tfplan in infra/
+check S1-28 [stage=1 kind=new] PASS — makefast.toml (terraform) has [project], [iac] (terraform, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only
+check S1-29 [stage=1 kind=new] PASS — --json init emitted valid JSON with no banner, wrote matching makefast.toml, and created no .makefast/
+check S1-30 [stage=1 kind=new] PASS — dangling-symlink makefast.toml stopped bare plan naming makefast.toml without initializing infra/.terraform
+check S1-31 [stage=1 kind=new] PASS — module-dir .terraform-version selected Terraform ignoring examples/demo/, and conflicting .opentofu-version stopped plan before running an engine
+check S1-32 [stage=1 kind=new] PASS — live text and --json plan hid refreshed prior_state output and sensitive root variable values while keeping PUBLIC-CONTROL-7733
+leftovers: PASS
+verdict: PASS
