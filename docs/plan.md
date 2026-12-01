@@ -16,13 +16,18 @@ makefast plan --from-json plan.json             # read a saved `show -json` plan
 In the module directory, with the chosen engine:
 
 1. `version`: the binary must be the chosen engine. A Terraform binary never stands in for OpenTofu, or the other way round.
-2. `init -input=false [-backend-config=…]`, with the configured backend, so the plan is made against the real state. `init` writes the `.terraform/` directory in the module directory. When the module has a `.terraform.lock.hcl`, `init` gets `-lockfile=readonly`, so it fails rather than change the file; without one, `init` creates it, and `plan` says so.
+2. `init -input=false [-backend-config=…]`, with the configured backend, so the plan is made against the real state. Backend files are passed relative to the module directory. `init` writes the `.terraform/` directory in the module directory. When the module has a `.terraform.lock.hcl`, `init` gets `-lockfile=readonly`, so it fails rather than change the file; without one, `init` may create it, and when it does, `plan` says so afterwards.
 3. `plan -input=false -lock=false [-var-file=…] -out=<file>`. The plan file is created with mode `0600` in a new temporary directory that only the current user can open (mode `0700`), never in the repository, and it is deleted afterwards.
-4. `show -json <file>`, which Makefast reads and renders. Output that is not JSON, such as text a wrapper script adds, is an error naming the command, showing at most its first line.
+4. `show -json <file>`, which Makefast reads and renders. Output that is not JSON, such as text a wrapper script adds, is an error naming the command and the size of the output, showing none of it, since it may quote the plan's values.
 
-Each command runs in its own process group. If it runs longer than the time limit (30 minutes by default), the whole group is stopped: the engine and everything it started, such as provider plugins and the programs of an `external` data source. On SIGINT (Ctrl-C) or SIGTERM during the run, `plan` does the same, deletes the plan file and its directory, and exits with 130 or 143.
+Each command runs with stdin from `/dev/null`, in its own process group. If it runs longer than the time limit (30 minutes by default), the whole group is stopped: the engine and everything it started, such as provider plugins and the programs of an `external` data source. On SIGHUP, SIGINT (Ctrl-C), SIGQUIT or SIGTERM during the run, `plan` does the same, waits briefly for the engine to exit, deletes the plan file and its directory, and exits with 129, 130, 131 or 143. SIGKILL cannot be caught: it leaves the engine running and the plan file in its temporary directory.
 
-When an engine command fails, the error shows what it wrote to stderr, never its stdout. If stdout held a plan, the values that plan marks sensitive are hidden in that text.
+What these stops cannot reach:
+
+- A program the engine starts in a new session or process group (with `setsid`, for example) is outside the group, so it keeps running.
+- The engine is not in the terminal's foreground process group, so a program that asks for input on the terminal during `init`, such as `ssh` asking for a key's passphrase while fetching a module, stops and waits until the time limit or Ctrl-C. Use an SSH agent or a key without a passphrase.
+
+When an engine command fails, the error names the command, with each `-backend-config` value shown as `(hidden)`, since backend settings may hold credentials; `-var-file` paths are shown. It shows what the engine wrote to stderr, never its stdout. If stdout held a plan, the values that plan marks sensitive are hidden in that text. This relies on the plan being the engine's own JSON: a wrapper script that rewrites the engine's output (pretty-printing it, for example) is outside what the hiding covers, and stderr is then shown as it is.
 
 `plan` exits non-zero only when no plan can be produced (the engine fails, times out or is the wrong engine, or a setting is invalid). It does not score risk; a plan that destroys resources still exits zero.
 
@@ -45,7 +50,7 @@ The binary is `--iac-binary`, else `binary` under `[iac]`, else `tofu` or `terra
 | `--engine <name>` | `engine` | `opentofu` or `terraform`. |
 | `--iac-binary <path>` | `binary` | Engine binary. |
 | `--var-file <path>` (repeatable) | `var_files = ["…"]` | Variable files passed to `plan` with `-var-file`, in order: the `[iac]` files first, then the flags, so a flag's values win. |
-| `--backend-config <value>` (repeatable) | `backend_config = ["…"]` | Backend settings passed to `init` only, with `-backend-config`, in order: the `[iac]` values first, then the flags. As with the engine's flag, a value containing `=` is a `key=value` setting; anything else is a file, which must exist. |
+| `--backend-config <value>` (repeatable) | `backend_config = ["…"]` | Backend settings passed to `init` only, with `-backend-config`, in order: the `[iac]` values first, then the flags. As with the engine's flag, a value containing `=` is a `key=value` setting; anything else is a file, which must exist. A file whose path from the module directory contains `=` is refused, because the engine would read it as a setting. |
 | `--timeout <duration>` | `timeout` | Limit for each engine command: a whole number with `s`, `m` or `h`, such as `90s`, `45m`, `2h`. Default `30m`. |
 
 Paths from flags are relative to the current directory. Paths in `makefast.toml` are relative to the file's directory. Flags override `[iac]` values, except `--var-file` and `--backend-config`, which add to `var_files` and `backend_config`.

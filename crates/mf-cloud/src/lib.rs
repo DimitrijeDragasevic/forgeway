@@ -60,13 +60,18 @@ pub enum CloudError {
     },
 
     #[error(
-        "`{command}` printed something that is not JSON{}. A wrapper script around the \
-         engine may be adding text to its output",
-        first_line.as_ref().map(|l| format!(" (first line: {l})")).unwrap_or_default()
+        "`{command}` printed {bytes} bytes that are not JSON. A wrapper script around the \
+         engine may be adding text to its output"
     )]
-    IacOutputNotJson {
+    IacOutputNotJson { command: String, bytes: usize },
+
+    #[error("{0}")]
+    IacBackendConfig(String),
+
+    #[error("`{command}` was stopped")]
+    IacStopped {
         command: String,
-        first_line: Option<String>,
+        plan_file: StoppedPlanFile,
     },
 
     #[error(

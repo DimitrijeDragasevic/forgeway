@@ -141,37 +141,66 @@ pub fn plan_comment_marker(dir: &str) -> String {
     format!("<!-- makefast-plan:v1 dir={encoded} -->")
 }
 
-/// Runs `work` until it finishes or the process gets SIGINT or SIGTERM. On a signal `work`
-/// is dropped, which stops the engine's process group and deletes the plan file, and the
-/// signal's conventional exit code (130 or 143) is returned. Once a signal handler is
-/// installed the default action is gone, so after `work` finishes a later signal still
-/// ends the process with that code.
-pub async fn until_interrupted<F: Future>(work: F) -> Result<F::Output, i32> {
-    #[cfg(unix)]
-    {
+/// The signals that stop a run, read as the terminal and process managers send them:
+/// SIGHUP (terminal closed), SIGINT (Ctrl-C), SIGQUIT (Ctrl-\\) and SIGTERM. SIGKILL cannot
+/// be caught. Each maps to its conventional exit code, 128 plus its number, which POSIX
+/// fixes for these four.
+#[cfg(unix)]
+struct StopSignals {
+    hangup: tokio::signal::unix::Signal,
+    interrupt: tokio::signal::unix::Signal,
+    quit: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl StopSignals {
+    fn install() -> Option<Self> {
         use tokio::signal::unix::{signal, SignalKind};
-        if let (Ok(mut interrupt), Ok(mut terminate)) = (
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::terminate()),
-        ) {
-            let outcome = tokio::select! {
-                output = work => Ok(output),
-                _ = interrupt.recv() => Err(130),
-                _ = terminate.recv() => Err(143),
-            };
-            if outcome.is_ok() {
-                tokio::spawn(async move {
-                    let code = tokio::select! {
-                        _ = interrupt.recv() => 130,
-                        _ = terminate.recv() => 143,
-                    };
-                    std::process::exit(code);
-                });
-            }
-            return outcome;
+        Some(Self {
+            hangup: signal(SignalKind::hangup()).ok()?,
+            interrupt: signal(SignalKind::interrupt()).ok()?,
+            quit: signal(SignalKind::quit()).ok()?,
+            terminate: signal(SignalKind::terminate()).ok()?,
+        })
+    }
+
+    /// The exit code of the next signal.
+    async fn recv(&mut self) -> i32 {
+        tokio::select! {
+            _ = self.hangup.recv() => 128 + 1,
+            _ = self.interrupt.recv() => 128 + 2,
+            _ = self.quit.recv() => 128 + 3,
+            _ = self.terminate.recv() => 128 + 15,
         }
     }
-    Ok(work.await)
+}
+
+/// Runs `work`, which watches `stop`, to its end. On SIGHUP, SIGINT, SIGQUIT or SIGTERM,
+/// sets `stop` and still waits for `work`, so the engine is stopped and reaped and the plan
+/// file deleted before the process exits; the signal's exit code (129, 130, 131 or 143)
+/// comes back with the output. Once a handler is installed the signal's default action is
+/// gone, so after `work` finishes a later signal still ends the process with its code.
+pub async fn run_until_stop_signal<F: Future>(
+    work: F,
+    stop: tokio::sync::watch::Sender<bool>,
+) -> (F::Output, Option<i32>) {
+    #[cfg(unix)]
+    if let Some(mut signals) = StopSignals::install() {
+        let mut work = std::pin::pin!(work);
+        let code = tokio::select! {
+            biased;
+            output = &mut work => {
+                tokio::spawn(async move { std::process::exit(signals.recv().await) });
+                return (output, None);
+            }
+            code = signals.recv() => code,
+        };
+        let _ = stop.send(true);
+        return (work.await, Some(code));
+    }
+    let _ = stop;
+    (work.await, None)
 }
 
 /// The pull request comment body (without the marker, which the adapter adds).

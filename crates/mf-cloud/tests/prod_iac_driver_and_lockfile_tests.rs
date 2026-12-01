@@ -20,8 +20,8 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use mf_cloud::{
     build_ustar_gzip_archive, parse_terraform_lock_hcl, safe_unpack_gzip_tar_or_entries,
-    verify_provider_archive_sha256, ArchiveEntryInput, CloudError, IacEngineKind,
-    IacWorkspaceDriver, LockedProvider, MAX_PROVIDER_ARCHIVE_DECOMPRESSED_BYTES,
+    verify_provider_archive_sha256, ArchiveEntryInput, BackendConfig, CloudError, IacEngineKind,
+    IacWorkspaceDriver, LockedProvider, StoppedPlanFile, MAX_PROVIDER_ARCHIVE_DECOMPRESSED_BYTES,
 };
 use mf_protocol::sha256_hex;
 use tempfile::TempDir;
@@ -337,55 +337,133 @@ async fn engine_errors_carry_stderr_never_stdout_and_hide_the_secrets_of_a_print
     assert!(err.ends_with("Error: Invalid reference"), "{err}");
 }
 
+/// Text around a plan may quote its values (a plan starts with its variables), so none of
+/// output that is not JSON is shown: only the command and the size.
 #[cfg(unix)]
 #[tokio::test]
-async fn show_output_that_is_not_json_names_the_command_and_shows_only_its_first_line_hidden() {
+async fn show_output_that_is_not_json_names_the_command_and_its_size_and_shows_none_of_it() {
     let tmp = TempDir::new().expect("tempdir");
     let trace = tmp.path().join("trace.log");
-    let plan_line = plan_with_secret("BANNER-SECRET-VALUE");
+    let plan_line = plan_with_secret("WRAPPED-SECRET-VALUE");
 
-    // A wrapper prints a banner, quoting a secret of the plan, before the plan.
-    let err = plan_error(
-        scripted_engine(
-            tmp.path(),
-            &trace,
-            ":",
-            &format!("echo 'wrapper: BANNER-SECRET-VALUE'; echo '{plan_line}'"),
+    for (show, printed) in [
+        // A banner line before the plan.
+        (
+            format!("echo 'wrapper: banner'; echo '{plan_line}'"),
+            format!("wrapper: banner\n{plan_line}\n"),
         ),
-        tmp.path(),
-    )
-    .await;
-    assert!(matches!(err, CloudError::IacOutputNotJson { .. }), "{err}");
-    assert_eq!(
-        err.to_string(),
-        "`tofu show -json` printed something that is not JSON (first line: wrapper: \
-         (sensitive)). A wrapper script around the engine may be adding text to its output"
-    );
+        // Text before the plan on the same line.
+        (
+            format!("echo 'wrapper: {plan_line}'"),
+            format!("wrapper: {plan_line}\n"),
+        ),
+        // The plan, then trailing text.
+        (
+            format!("echo '{plan_line}'; echo 'trailing text'"),
+            format!("{plan_line}\ntrailing text\n"),
+        ),
+    ] {
+        let err = plan_error(scripted_engine(tmp.path(), &trace, ":", &show), tmp.path()).await;
+        assert!(matches!(err, CloudError::IacOutputNotJson { .. }), "{err}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "`tofu show -json` printed {} bytes that are not JSON. A wrapper script around \
+                 the engine may be adding text to its output",
+                printed.len()
+            )
+        );
+    }
+}
 
-    // Output that starts like JSON may be the plan itself: no line of it is shown.
-    let err = plan_error(
-        scripted_engine(
-            tmp.path(),
-            &trace,
-            ":",
-            &format!("echo '{plan_line}'; echo 'trailing text'"),
-        ),
-        tmp.path(),
-    )
-    .await;
-    assert_eq!(
-        err.to_string(),
-        "`tofu show -json` printed something that is not JSON. A wrapper script around the \
-         engine may be adding text to its output"
-    );
+/// A run stopped through `with_stop` kills the engine's group and has reaped the engine by
+/// the time `plan_json` returns, so nothing the engine was still writing can land in the
+/// plan directory after it is removed. Stopped before `plan`, there was no plan file.
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_run_reaps_the_engine_before_the_plan_file_is_deleted() {
+    for (hang_in, command, plan_file) in [
+        ("plan", "tofu plan", StoppedPlanFile::Deleted),
+        ("init", "tofu init", StoppedPlanFile::NotMade),
+    ] {
+        let tmp = TempDir::new().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let state = tmp.path();
+        let tofu = tmp.path().join("tofu");
+        write_executable_script(
+            &tofu,
+            &format!(
+                r#"#!/bin/sh
+case "$1" in
+  version) echo "OpenTofu v1.13.11" ;;
+  {hang_in})
+    for arg in "$@"; do
+      case "$arg" in -out=*) echo "${{arg#-out=}}" > "{dir}/plan.path" ;; esac
+    done
+    sleep 30 &
+    echo $! > "{dir}/child.pid"
+    echo $$ > "{dir}/engine.pid"
+    wait ;;
+esac
+"#,
+                dir = state.display()
+            ),
+        );
+        let (stop, stop_rx) = tokio::sync::watch::channel(false);
+        let driver = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &ws)
+            .unwrap()
+            .with_stop(stop_rx);
+        let run = tokio::spawn(async move { driver.plan_json().await });
+        let engine_pid = state.join("engine.pid");
+        for _ in 0..400 {
+            if engine_pid.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let engine = fs::read_to_string(&engine_pid).expect("the engine started");
+        let child = fs::read_to_string(state.join("child.pid")).unwrap();
+
+        stop.send(true).unwrap();
+        let err = run.await.unwrap().expect_err("a stopped run fails");
+        // Checked at once: a killed engine not yet reaped would still answer `kill -0`.
+        assert!(
+            !process_exists(engine.trim()),
+            "{hang_in}: engine not reaped"
+        );
+        match err {
+            CloudError::IacStopped {
+                command: c,
+                plan_file: f,
+            } => {
+                assert_eq!(c, command);
+                assert_eq!(f, plan_file);
+            }
+            other => panic!("{hang_in}: {other}"),
+        }
+        if hang_in == "plan" {
+            let path = fs::read_to_string(state.join("plan.path")).unwrap();
+            let path = Path::new(path.trim());
+            assert!(
+                !path.parent().unwrap().exists(),
+                "the plan directory is left"
+            );
+        }
+        assert!(process_gone(child.trim()).await, "the engine's child runs");
+    }
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn init_only_reads_an_existing_lock_file_and_gets_the_backend_config_in_order() {
     let tmp = TempDir::new().expect("tempdir");
-    let ws_dir = tmp.path().join("workspace");
+    // An `=` in the repository's path must not reach the engine: files are passed relative
+    // to the module directory.
+    let repo = tmp.path().join("env=prod");
+    let ws_dir = repo.join("workspace");
     fs::create_dir_all(&ws_dir).unwrap();
+    fs::write(repo.join("backend.hcl"), "").unwrap();
     let trace_log = tmp.path().join("trace.log");
     let tofu = tmp.path().join("tofu");
     write_executable_script(
@@ -395,9 +473,9 @@ async fn init_only_reads_an_existing_lock_file_and_gets_the_backend_config_in_or
     let driver = || {
         IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &ws_dir)
             .unwrap()
-            .with_backend_config("backend.hcl")
+            .with_backend_config(BackendConfig::parse("backend.hcl", &repo))
             .unwrap()
-            .with_backend_config("bucket=state-bucket")
+            .with_backend_config(BackendConfig::parse("bucket=state-bucket", &repo))
             .unwrap()
     };
     let init_line = || {
@@ -409,13 +487,7 @@ async fn init_only_reads_an_existing_lock_file_and_gets_the_backend_config_in_or
             .unwrap()
             .to_string()
     };
-    let backend_args = format!(
-        "-backend-config={} -backend-config=bucket=state-bucket",
-        std::env::current_dir()
-            .unwrap()
-            .join("backend.hcl")
-            .display()
-    );
+    let backend_args = "-backend-config=../backend.hcl -backend-config=bucket=state-bucket";
 
     // No lock file: `init` may create one.
     assert!(!driver().has_lock_file());
@@ -442,6 +514,26 @@ async fn init_only_reads_an_existing_lock_file_and_gets_the_backend_config_in_or
             .all(|l| !l.contains("backend")),
         "{trace}"
     );
+
+    // A file whose path from the module directory still has an `=` would be read as a
+    // setting, so it is refused; so is a missing file.
+    let elsewhere = tmp.path().join("team=ops");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::write(elsewhere.join("b.hcl"), "").unwrap();
+    for (value, message) in [
+        (
+            "b.hcl",
+            "its path from the module directory, `../../team=ops/b.hcl`, contains `=`",
+        ),
+        ("missing.hcl", "is not a file"),
+    ] {
+        let err = IacWorkspaceDriver::new(IacEngineKind::OpenTofu, &tofu, &ws_dir)
+            .unwrap()
+            .with_backend_config(BackendConfig::parse(value, &elsewhere))
+            .expect_err("refused");
+        assert!(matches!(err, CloudError::IacBackendConfig(_)), "{err}");
+        assert!(err.to_string().contains(message), "{err}");
+    }
 }
 
 #[test]

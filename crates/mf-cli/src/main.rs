@@ -1479,25 +1479,26 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                     // A value with `=` is a `key=value` setting, anything else a file, as
                     // the engine reads `-backend-config`; files resolve like var files.
-                    let is_setting = |v: &str| v.contains('=');
-                    let backend_config: Vec<String> = iac
+                    // Each value is classified before a path is joined to it.
+                    use mf_cloud::BackendConfig;
+                    let backend_config: Vec<BackendConfig> = iac
                         .into_iter()
                         .flat_map(|c| {
-                            c.backend_config.iter().map(|v| {
-                                if is_setting(v) {
-                                    v.clone()
-                                } else {
-                                    cli.root.join(v).display().to_string()
-                                }
-                            })
+                            c.backend_config
+                                .iter()
+                                .map(|v| BackendConfig::parse(v, &cli.root))
                         })
-                        .chain(backend_config)
+                        .chain(
+                            backend_config
+                                .iter()
+                                .map(|v| BackendConfig::parse(v, Path::new(""))),
+                        )
                         .collect();
-                    if let Some(missing) = backend_config
+                    if let Some(BackendConfig::File(missing)) = backend_config
                         .iter()
-                        .find(|v| !is_setting(v) && !Path::new(v).is_file())
+                        .find(|c| matches!(c, BackendConfig::File(f) if !f.is_file()))
                     {
-                        anyhow::bail!("backend config file `{missing}` is not a file");
+                        anyhow::bail!("backend config file `{}` is not a file", missing.display());
                     }
                     let binary = iac_binary.or_else(|| {
                         iac.and_then(|c| c.binary.as_ref())
@@ -1563,32 +1564,59 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     for file in var_files {
                         driver = driver.with_var_file(file)?;
                     }
-                    for value in &backend_config {
-                        driver = driver.with_backend_config(value)?;
+                    for config in backend_config {
+                        driver = driver.with_backend_config(config)?;
                     }
-                    if !cli.json && !driver.has_lock_file() {
-                        eprintln!(
-                            "No .terraform.lock.hcl in {dir}: {} init will create one",
-                            choice.engine.binary_name()
-                        );
-                    }
+                    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+                    let driver = driver.with_stop(stop_rx);
+                    let had_lock_file = driver.has_lock_file();
                     let spinner = maybe_tty_spinner(
                         !cli.no_prompt && !cli.json,
                         &format!("Running {} plan in {dir}...", choice.engine.binary_name()),
                     );
-                    let out = mf_cli::iac_setup::until_interrupted(driver.plan_json()).await;
+                    let (out, signal) =
+                        mf_cli::iac_setup::run_until_stop_signal(driver.plan_json(), stop).await;
                     if let Some(pb) = spinner {
                         pb.finish_and_clear();
                     }
-                    let out = match out {
-                        Ok(out) => out?,
-                        Err(code) => {
-                            eprintln!(
-                                "Interrupted: the engine was stopped and the plan file deleted"
-                            );
-                            std::process::exit(code);
-                        }
-                    };
+                    if let Some(code) = signal {
+                        use mf_cloud::{CloudError, StoppedPlanFile};
+                        let what = match &out {
+                            Err(CloudError::IacStopped { plan_file, .. }) => match plan_file {
+                                StoppedPlanFile::NotMade => {
+                                    "the engine was stopped before it made a plan file".to_string()
+                                }
+                                StoppedPlanFile::Deleted => {
+                                    "the engine was stopped and the plan file deleted".to_string()
+                                }
+                                StoppedPlanFile::Left(dir) => format!(
+                                    "the engine was stopped, but the plan file could not be \
+                                     deleted: remove {}",
+                                    dir.display()
+                                ),
+                            },
+                            Ok(_) => {
+                                "the engine had finished and the plan file is deleted".to_string()
+                            }
+                            Err(e) => format!("{e}"),
+                        };
+                        // The terminal may be gone (SIGHUP), so a failed write is ignored.
+                        let _ = io::Write::write_fmt(
+                            &mut io::stderr(),
+                            format_args!("Interrupted: {what}\n"),
+                        );
+                        std::process::exit(code);
+                    }
+                    // Only `init` knows whether the module needs one: built-in providers
+                    // need no lock file.
+                    if !cli.json && !had_lock_file && driver.has_lock_file() {
+                        eprintln!(
+                            "{} init created .terraform.lock.hcl in {dir}; commit it so later \
+                             runs use the same provider versions",
+                            choice.engine.binary_name()
+                        );
+                    }
+                    let out = out?;
                     let summary = read_plan_json(&out.plan_json)?;
                     (summary, format!("{} {}", out.engine, out.engine_version))
                 }

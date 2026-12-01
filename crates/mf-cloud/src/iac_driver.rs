@@ -17,7 +17,9 @@ use flate2::Compression;
 use mf_protocol::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::process::Command;
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, Command};
+use tokio::sync::watch;
 
 use crate::plan_reader::hide_plan_secrets;
 use crate::CloudError;
@@ -174,6 +176,9 @@ struct ProcessGroupKiller {
     group: Option<u32>,
 }
 
+/// How long a stopped engine may take to exit before its plan directory is removed anyway.
+const REAP_STOPPED_ENGINE_WITHIN: Duration = Duration::from_secs(2);
+
 impl ProcessGroupKiller {
     fn new(group: Option<u32>) -> Self {
         Self { group }
@@ -182,10 +187,8 @@ impl ProcessGroupKiller {
     fn disarm(mut self) {
         self.group = None;
     }
-}
 
-impl Drop for ProcessGroupKiller {
-    fn drop(&mut self) {
+    fn kill(&self) {
         #[cfg(unix)]
         if let Some(group) = self.group.and_then(|g| libc::pid_t::try_from(g).ok()) {
             // SAFETY: killpg only sends a signal; the group is the one the engine was
@@ -195,6 +198,88 @@ impl Drop for ProcessGroupKiller {
             }
         }
     }
+
+    /// Kills the group, then waits (briefly) until the engine has exited and been reaped,
+    /// so nothing it was writing lands in the plan directory after that is removed.
+    async fn stop(self, engine: &mut Child) {
+        self.kill();
+        let _ = engine.start_kill();
+        let _ = tokio::time::timeout(REAP_STOPPED_ENGINE_WITHIN, engine.wait()).await;
+        self.disarm();
+    }
+}
+
+impl Drop for ProcessGroupKiller {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// What became of the plan file when a run was stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoppedPlanFile {
+    /// Stopped before `plan`, so there was none.
+    NotMade,
+    Deleted,
+    /// Removing it failed; this is where it is.
+    Left(PathBuf),
+}
+
+/// A `-backend-config` value. As the engine reads its flag, a value containing `=` is a
+/// `key=value` setting and anything else is a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendConfig {
+    Setting(String),
+    File(PathBuf),
+}
+
+impl BackendConfig {
+    /// Reads `value` as the engine would; a file is taken relative to `base`.
+    pub fn parse(value: &str, base: &Path) -> Self {
+        if value.contains('=') {
+            Self::Setting(value.to_string())
+        } else {
+            Self::File(base.join(value))
+        }
+    }
+}
+
+/// `path` relative to `base`; both absolute and free of symlinks and `..`.
+fn relative_path(path: &Path, base: &Path) -> PathBuf {
+    let path: Vec<_> = path.components().collect();
+    let base: Vec<_> = base.components().collect();
+    let common = path.iter().zip(&base).take_while(|(a, b)| a == b).count();
+    let mut out = PathBuf::new();
+    for _ in common..base.len() {
+        out.push("..");
+    }
+    for part in &path[common..] {
+        out.push(part);
+    }
+    out
+}
+
+/// An engine command line for messages, with each `-backend-config` value hidden: backend
+/// settings are often credentials (`password=`, `access_key=`, `sas_token=`).
+fn shown_command(binary: &str, args: &[&str]) -> String {
+    let shown: Vec<&str> = args
+        .iter()
+        .map(|a| match a.starts_with("-backend-config=") {
+            true => "-backend-config=(hidden)",
+            false => a,
+        })
+        .collect();
+    format!("{binary} {}", shown.join(" "))
+}
+
+/// Resolves when `stop` is set; never when there is none or its sender is gone.
+async fn stop_requested(stop: Option<watch::Receiver<bool>>) {
+    if let Some(mut stop) = stop {
+        if stop.wait_for(|stopped| *stopped).await.is_ok() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await
 }
 
 /// Creates an empty file only the current user can read, for the engine to write the plan
@@ -208,22 +293,6 @@ fn create_private_file(path: &Path) -> std::io::Result<()> {
         options.mode(0o600);
     }
     options.open(path).map(drop)
-}
-
-/// The first line of text that should have been JSON, for an error message: cut to 200
-/// characters, with any secret of a plan it holds hidden. `None` when it is empty or
-/// starts like JSON, since it may then be a plan.
-fn shown_first_line(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    if line.starts_with('{') || line.starts_with('[') {
-        return None;
-    }
-    let line = hide_plan_secrets(line, text).unwrap_or_else(|| line.to_string());
-    let mut shown: String = line.chars().take(200).collect();
-    if shown.len() < line.len() {
-        shown.push('…');
-    }
-    Some(shown)
 }
 
 /// A temporary directory only the current user can open, for the binary plan file: the
@@ -321,6 +390,7 @@ pub struct IacWorkspaceDriver {
     extra_env: BTreeMap<String, String>,
     var_files: Vec<PathBuf>,
     backend_config: Vec<String>,
+    stop: Option<watch::Receiver<bool>>,
 }
 
 impl IacWorkspaceDriver {
@@ -353,6 +423,7 @@ impl IacWorkspaceDriver {
             extra_env: BTreeMap::new(),
             var_files: Vec::new(),
             backend_config: Vec::new(),
+            stop: None,
         })
     }
 
@@ -386,22 +457,53 @@ impl IacWorkspaceDriver {
         Ok(self)
     }
 
-    /// Adds a `-backend-config` to `init`, after any added before it. As with the engine's
-    /// own flag, a value containing `=` is a `key=value` setting and is passed as it is;
-    /// anything else is a file, and a relative path is made absolute against the current
-    /// directory.
-    pub fn with_backend_config(mut self, value: &str) -> Result<Self, CloudError> {
-        let value = if value.contains('=') {
-            value.to_string()
-        } else {
-            std::path::absolute(value)?.display().to_string()
+    /// Adds a `-backend-config` to `init`, after any added before it. A setting is passed as
+    /// it is. A file (relative to the current directory) must exist and is passed relative
+    /// to the module directory, where the engine runs, so that an `=` elsewhere in its
+    /// absolute path cannot make the engine read it as a setting; a file whose path from the
+    /// module directory still contains `=` is refused.
+    pub fn with_backend_config(mut self, config: BackendConfig) -> Result<Self, CloudError> {
+        let value = match config {
+            BackendConfig::Setting(setting) => setting,
+            BackendConfig::File(path) => {
+                if !path.is_file() {
+                    return Err(CloudError::IacBackendConfig(format!(
+                        "backend config file `{}` is not a file",
+                        path.display()
+                    )));
+                }
+                let relative = relative_path(
+                    &fs::canonicalize(&path)?,
+                    &fs::canonicalize(&self.working_dir)?,
+                )
+                .display()
+                .to_string();
+                if relative.contains('=') {
+                    return Err(CloudError::IacBackendConfig(format!(
+                        "backend config file `{}` cannot be passed to the engine: its path from \
+                         the module directory, `{relative}`, contains `=`, so the engine would \
+                         read it as a key=value setting. Move or rename it",
+                        path.display()
+                    )));
+                }
+                relative
+            }
         };
         self.backend_config.push(value);
         Ok(self)
     }
 
+    /// Stops the run when `stop` becomes true: the command running then is stopped with
+    /// everything it started, and [`Self::plan_json`] returns [`CloudError::IacStopped`]
+    /// once the engine has exited and the plan file is deleted.
+    pub fn with_stop(mut self, stop: watch::Receiver<bool>) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+
     /// True when the module has a `.terraform.lock.hcl`. `init` then only reads it
-    /// (`-lockfile=readonly`); without one, `init` creates it.
+    /// (`-lockfile=readonly`); without one, `init` creates it when the module uses a
+    /// provider that is not built in.
     pub fn has_lock_file(&self) -> bool {
         self.working_dir.join(LOCK_FILE).is_file()
     }
@@ -449,6 +551,29 @@ impl IacWorkspaceDriver {
     /// only the current user can open, never in the customer's directory, and is deleted when
     /// this returns or its future is dropped.
     pub async fn plan_json(&self) -> Result<IacPlanOutput, CloudError> {
+        let plan_dir = private_temp_dir()?;
+        match self
+            .plan_json_in(&plan_dir.path().join("plan.tfplan"))
+            .await
+        {
+            Err(CloudError::IacStopped { command, plan_file }) => {
+                let plan_file = match plan_file {
+                    StoppedPlanFile::NotMade => StoppedPlanFile::NotMade,
+                    _ => {
+                        let path = plan_dir.path().to_path_buf();
+                        match plan_dir.close() {
+                            Ok(()) => StoppedPlanFile::Deleted,
+                            Err(_) => StoppedPlanFile::Left(path),
+                        }
+                    }
+                };
+                Err(CloudError::IacStopped { command, plan_file })
+            }
+            other => other,
+        }
+    }
+
+    async fn plan_json_in(&self, plan_file: &Path) -> Result<IacPlanOutput, CloudError> {
         let engine_version = self.verify_engine().await?;
         let mut init_args: Vec<String> = ["init", "-input=false", "-no-color"]
             .map(String::from)
@@ -464,9 +589,15 @@ impl IacWorkspaceDriver {
         let init_args: Vec<&str> = init_args.iter().map(String::as_str).collect();
         self.run_checked_command(&init_args).await?;
 
-        let plan_dir = private_temp_dir()?;
-        let plan_file = plan_dir.path().join("plan.tfplan");
-        create_private_file(&plan_file)?;
+        create_private_file(plan_file)?;
+        // From here a stop leaves a plan file to delete.
+        let made = |e| match e {
+            CloudError::IacStopped { command, .. } => CloudError::IacStopped {
+                command,
+                plan_file: StoppedPlanFile::Deleted,
+            },
+            other => other,
+        };
         let mut plan_args: Vec<String> = ["plan", "-input=false", "-lock=false", "-no-color"]
             .map(String::from)
             .to_vec();
@@ -477,16 +608,18 @@ impl IacWorkspaceDriver {
         );
         plan_args.push(format!("-out={}", plan_file.display()));
         let plan_args: Vec<&str> = plan_args.iter().map(String::as_str).collect();
-        self.run_checked_command(&plan_args).await?;
+        self.run_checked_command(&plan_args).await.map_err(made)?;
 
         let plan_arg = plan_file.to_string_lossy().into_owned();
         let plan_json = self
             .run_checked_command(&["show", "-json", "-no-color", &plan_arg])
-            .await?;
+            .await
+            .map_err(made)?;
+        // None of it is shown: text around a plan may hold its values.
         if serde_json::from_str::<Value>(&plan_json).is_err() {
             return Err(CloudError::IacOutputNotJson {
                 command: format!("{} show -json", self.engine.binary_name()),
-                first_line: shown_first_line(&plan_json),
+                bytes: plan_json.len(),
             });
         }
 
@@ -511,7 +644,7 @@ impl IacWorkspaceDriver {
                 hide_plan_secrets(stderr, &stdout).unwrap_or_else(|| stderr.to_string())
             };
             return Err(CloudError::IacCommandFailed {
-                command: format!("{} {}", self.engine.binary_name(), args.join(" ")),
+                command: shown_command(self.engine.binary_name(), args),
                 exit_code,
                 stderr: detail,
             });
@@ -519,11 +652,20 @@ impl IacWorkspaceDriver {
         Ok(stdout)
     }
 
+    /// Runs one engine command in its own process group. On the time limit or a stop, the
+    /// whole group is killed and the engine reaped before this returns.
     async fn run_raw_command(
         &self,
         args: &[&str],
     ) -> Result<(Option<i32>, String, String), CloudError> {
         verify_safe_working_dir(&self.working_dir)?;
+        let command = shown_command(self.engine.binary_name(), &args[..1]);
+        if self.stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+            return Err(CloudError::IacStopped {
+                command,
+                plan_file: StoppedPlanFile::NotMade,
+            });
+        }
 
         let mut cmd = Command::new(&self.binary_path);
         cmd.args(args)
@@ -538,19 +680,59 @@ impl IacWorkspaceDriver {
         #[cfg(unix)]
         cmd.process_group(0);
 
-        let child = cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         let group = ProcessGroupKiller::new(child.id());
-        let output = tokio::time::timeout(self.timeout, child.wait_with_output())
-            .await
-            .map_err(|_| CloudError::IacCommandTimeout {
-                command: format!("{} {}", self.engine.binary_name(), args[0]),
-                timeout: format_engine_timeout(self.timeout),
-            })??;
-        group.disarm();
-
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        Ok((output.status.code(), stdout, stderr))
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            unreachable!("stdout and stderr are piped");
+        };
+        enum Ended {
+            Exited(std::io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)>),
+            TimedOut,
+            Stopped,
+        }
+        let ended = {
+            let run = async {
+                let mut out = Vec::new();
+                let mut err = Vec::new();
+                let (status, _, _) = tokio::try_join!(
+                    child.wait(),
+                    stdout.read_to_end(&mut out),
+                    stderr.read_to_end(&mut err)
+                )?;
+                Ok((status, out, err))
+            };
+            tokio::select! {
+                result = run => Ended::Exited(result),
+                _ = tokio::time::sleep(self.timeout) => Ended::TimedOut,
+                _ = stop_requested(self.stop.clone()) => Ended::Stopped,
+            }
+        };
+        match ended {
+            Ended::Exited(result) => {
+                group.disarm();
+                let (status, out, err) = result?;
+                Ok((
+                    status.code(),
+                    String::from_utf8_lossy(&out).into_owned(),
+                    String::from_utf8_lossy(&err).into_owned(),
+                ))
+            }
+            Ended::TimedOut => {
+                group.stop(&mut child).await;
+                Err(CloudError::IacCommandTimeout {
+                    command,
+                    timeout: format_engine_timeout(self.timeout),
+                })
+            }
+            Ended::Stopped => {
+                group.stop(&mut child).await;
+                Err(CloudError::IacStopped {
+                    command,
+                    plan_file: StoppedPlanFile::NotMade,
+                })
+            }
+        }
     }
 }
 

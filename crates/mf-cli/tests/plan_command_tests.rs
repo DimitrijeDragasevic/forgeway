@@ -264,8 +264,9 @@ fn eventually(seconds: u64, check: impl Fn() -> bool) -> bool {
 }
 
 /// A stand-in `tofu` that records each command line in `trace` and succeeds with an empty
-/// plan, except that `hang_in` (`version` or `plan`) forks a `sleep`, records its pid in
-/// `child.pid` and the `-out` path in `plan.path` next to `trace`, then waits for it.
+/// plan, except that `hang_in` (`version`, `init` or `plan`) forks a `sleep`, records its
+/// pid in `child.pid` and the `-out` path in `plan.path` next to `trace`, then waits for
+/// it. With a `make-lock` file next to `trace`, `init` writes `.terraform.lock.hcl`.
 #[cfg(unix)]
 fn recording_engine(path: &Path, trace: &Path, hang_in: &str) {
     let dir = trace.parent().unwrap().display();
@@ -285,6 +286,7 @@ if [ "$1" = "{hang_in}" ]; then
 fi
 case "$1" in
   version) echo "OpenTofu v1.13.11" ;;
+  init) if [ -f "{dir}/make-lock" ]; then : > .terraform.lock.hcl; fi ;;
   show) echo '{{"format_version":"1.2","resource_changes":[]}}' ;;
 esac
 "#,
@@ -360,43 +362,49 @@ fn timeout_stops_an_engine_command_and_its_children() {
     assert!(shown.contains("add a unit: s, m or h"), "{shown}");
 }
 
-/// SIGINT and SIGTERM during the engine's `plan` stop the engine and what it started,
-/// delete the plan file and its directory, and exit with 130 and 143.
+/// Runs `makefast plan` with an engine that hangs in `hang_in`, sends `signal` once the
+/// engine's child has started, and returns the output, the child's pid and the plan file
+/// path (when `plan` was reached).
+#[cfg(unix)]
+fn interrupt_plan(hang_in: &str, signal: &str) -> (Output, String, Option<PathBuf>) {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let trace = tmp.path().join("trace.log");
+    recording_engine(&repo.join("bin/tofu"), &trace, hang_in);
+    let child = makefast(&repo)
+        .args(["plan", "--no-prompt", "--engine", "opentofu"])
+        .args(["--iac-binary", "bin/tofu"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid_file = tmp.path().join("child.pid");
+    assert!(
+        eventually(20, || pid_file.exists()),
+        "the engine never reached `{hang_in}`"
+    );
+    let engine_child = fs::read_to_string(&pid_file).unwrap().trim().to_string();
+    let plan_file = fs::read_to_string(tmp.path().join("plan.path"))
+        .ok()
+        .map(|p| PathBuf::from(p.trim()));
+
+    let sent = Command::new("kill")
+        .args([format!("-{signal}"), child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    (child.wait_with_output().unwrap(), engine_child, plan_file)
+}
+
+/// SIGHUP, SIGINT, SIGQUIT and SIGTERM during the engine's `plan` stop the engine and what
+/// it started, delete the plan file and its directory, and exit with 128 + the signal.
 #[cfg(unix)]
 #[test]
 fn a_signal_during_the_plan_stops_the_engine_and_deletes_the_plan_file() {
-    for (signal, code) in [("INT", 130), ("TERM", 143)] {
-        let tmp = TempDir::new().unwrap();
-        let repo = tmp.path().join("repo");
-        fs::create_dir_all(&repo).unwrap();
-        let trace = tmp.path().join("trace.log");
-        recording_engine(&repo.join("bin/tofu"), &trace, "plan");
-        let child = makefast(&repo)
-            .args(["plan", "--no-prompt", "--engine", "opentofu"])
-            .args(["--iac-binary", "bin/tofu"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let pid_file = tmp.path().join("child.pid");
-        assert!(
-            eventually(20, || pid_file.exists()),
-            "the plan never started"
-        );
-        let engine_child = fs::read_to_string(&pid_file).unwrap();
-        let plan_file = PathBuf::from(
-            fs::read_to_string(tmp.path().join("plan.path"))
-                .unwrap()
-                .trim(),
-        );
-        assert!(plan_file.exists());
-
-        let sent = Command::new("kill")
-            .args([format!("-{signal}"), child.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(sent.success());
-        let out = child.wait_with_output().unwrap();
+    for (signal, code) in [("HUP", 129), ("INT", 130), ("QUIT", 131), ("TERM", 143)] {
+        let (out, engine_child, plan_file) = interrupt_plan("plan", signal);
+        let plan_file = plan_file.expect("the plan file path");
         let shown = text(&out);
         assert_eq!(out.status.code(), Some(code), "{signal}: {shown}");
         assert!(
@@ -409,16 +417,37 @@ fn a_signal_during_the_plan_stops_the_engine_and_deletes_the_plan_file() {
             "{signal}: the plan directory is left"
         );
         assert!(
-            eventually(5, || !process_exists(engine_child.trim())),
+            eventually(5, || !process_exists(&engine_child)),
             "{signal}: the engine's child still runs"
         );
     }
 }
 
+/// Stopped during `init`, before there is a plan file, the message does not claim one
+/// was deleted.
+#[cfg(unix)]
+#[test]
+fn a_signal_before_the_plan_says_no_plan_file_was_made() {
+    let (out, engine_child, plan_file) = interrupt_plan("init", "INT");
+    let shown = text(&out);
+    assert_eq!(out.status.code(), Some(130), "{shown}");
+    assert!(plan_file.is_none());
+    assert!(
+        shown.contains("Interrupted: the engine was stopped before it made a plan file"),
+        "{shown}"
+    );
+    assert!(!shown.contains("plan file deleted"), "{shown}");
+    assert!(
+        eventually(5, || !process_exists(&engine_child)),
+        "the engine's child still runs"
+    );
+}
+
 /// `[iac].backend_config` (files relative to `makefast.toml`) and `--backend-config` (files
 /// relative to the current directory) reach `init` only, in that order, with `key=value`
 /// settings passed as they are; a missing file stops the plan before the engine runs.
-/// Without a lock file the user is told `init` will create one.
+/// Files are passed relative to the module directory. The lock-file note is printed only
+/// when `init` created one.
 #[cfg(unix)]
 #[test]
 fn backend_config_from_config_and_flags_reaches_init_in_order() {
@@ -443,28 +472,31 @@ fn backend_config_from_config_and_flags_reaches_init_in_order() {
             .unwrap()
     };
 
+    let lock_note = "tofu init created .terraform.lock.hcl in .; commit it";
+    fs::write(tmp.path().join("make-lock"), "").unwrap();
     let out = run("flag.hcl");
     let shown = text(&out);
     assert!(out.status.success(), "{shown}");
-    assert!(
-        shown.contains("No .terraform.lock.hcl in .: tofu init will create one"),
-        "{shown}"
-    );
+    assert!(shown.contains(lock_note), "{shown}");
     let commands = fs::read_to_string(&trace).unwrap();
     let init = commands.lines().find(|l| l.starts_with("init")).unwrap();
     assert!(
         init.starts_with("init -input=false -no-color -backend-config="),
         "{init}"
     );
-    // Files are passed absolute; compare them after resolving symlinks and `..`.
+    // Files are passed relative to the module directory (here the repository); compare
+    // them after resolving symlinks and `..`.
     let backend: Vec<String> = init
         .split(' ')
         .filter_map(|a| a.strip_prefix("-backend-config="))
         .map(|v| match v.contains('=') {
             true => v.to_string(),
             false => {
-                assert!(Path::new(v).is_absolute(), "{init}");
-                fs::canonicalize(v).unwrap().display().to_string()
+                assert!(Path::new(v).is_relative(), "{init}");
+                fs::canonicalize(repo.join(v))
+                    .unwrap()
+                    .display()
+                    .to_string()
             }
         })
         .collect();
@@ -487,6 +519,13 @@ fn backend_config_from_config_and_flags_reaches_init_in_order() {
         "{commands}"
     );
 
+    // A second run finds the lock file there already, so says nothing about it.
+    fs::remove_file(&trace).unwrap();
+    let out = run("flag.hcl");
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(!shown.contains(".terraform.lock.hcl"), "{shown}");
+
     fs::remove_file(&trace).unwrap();
     let out = run("missing.hcl");
     let shown = text(&out);
@@ -496,6 +535,46 @@ fn backend_config_from_config_and_flags_reaches_init_in_order() {
         "{shown}"
     );
     assert!(!trace.exists(), "no engine may run: {shown}");
+}
+
+/// A backend `init` refuses: the error names the command it ran with each backend setting
+/// shown as `(hidden)`, so a password given with `--backend-config` is never printed, in
+/// text or with `--json`. Runs each real engine found.
+#[test]
+fn backend_settings_are_hidden_in_engine_errors() {
+    const PASSWORD: &str = "BACKEND-PASSWORD-7731";
+    for (name, bin) in engines() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        write(
+            &repo.join("main.tf"),
+            "terraform {\n  backend \"http\" {}\n}\n",
+        );
+        for json in [false, true] {
+            let mut cmd = makefast(&repo);
+            if json {
+                cmd.arg("--json");
+            }
+            let out = cmd
+                .args(["plan", "--no-prompt", "--engine", name])
+                .arg("--iac-binary")
+                .arg(&bin)
+                .args(["--backend-config", "address=http://127.0.0.1:9/state"])
+                .args(["--backend-config", "retry_max=0"])
+                .args(["--backend-config", "no_such_setting=1"])
+                .args(["--backend-config", &format!("password={PASSWORD}")])
+                .output()
+                .unwrap();
+            let shown = text(&out);
+            assert!(!out.status.success(), "{name}: {shown}");
+            assert!(
+                shown.contains("-backend-config=(hidden) -backend-config=(hidden)"),
+                "{name}: {shown}"
+            );
+            assert!(!shown.contains(PASSWORD), "{name} json={json}: {shown}");
+            assert!(!shown.contains("127.0.0.1"), "{name} json={json}: {shown}");
+        }
+    }
 }
 
 /// A module directory outside the repository is refused before any engine runs, whether
