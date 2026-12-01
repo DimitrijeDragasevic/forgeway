@@ -673,3 +673,905 @@ fn unknown_iac_key_stops_the_plan_and_suggests_the_known_key() {
     );
     assert!(!trace.exists(), "no engine may run: {shown}");
 }
+
+/// `Init-D3`: A `makefast.toml` that is a dangling symlink, symlink loop, directory, or
+/// unreadable file stops `plan` before any engine runs, naming `makefast.toml`, instead of
+/// silently falling back to defaults.
+#[cfg(unix)]
+#[test]
+fn broken_or_non_file_makefast_toml_stops_plan_before_engine_runs() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    // 1. Dangling symlink
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let trace = tmp.path().join("ran");
+        recording_engine(&repo.join("bin/tofu"), &trace, "none");
+        symlink("missing.toml", repo.join("makefast.toml")).unwrap();
+
+        let out = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "dangling symlink: {shown}");
+        assert!(shown.contains("makefast.toml"), "dangling symlink: {shown}");
+        assert!(!trace.exists(), "no engine may run: {shown}");
+    }
+
+    // 2. Symlink loop
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let trace = tmp.path().join("ran");
+        recording_engine(&repo.join("bin/tofu"), &trace, "none");
+        symlink("makefast.toml", repo.join("makefast.toml")).unwrap();
+
+        let out = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "symlink loop: {shown}");
+        assert!(shown.contains("makefast.toml"), "symlink loop: {shown}");
+        assert!(!trace.exists(), "no engine may run: {shown}");
+    }
+
+    // 3. Directory named `makefast.toml`
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(repo.join("makefast.toml")).unwrap();
+        let trace = tmp.path().join("ran");
+        recording_engine(&repo.join("bin/tofu"), &trace, "none");
+
+        let out = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "directory makefast.toml: {shown}");
+        assert!(
+            shown.contains("makefast.toml"),
+            "directory makefast.toml: {shown}"
+        );
+        assert!(!trace.exists(), "no engine may run: {shown}");
+    }
+
+    // 4. Unreadable `makefast.toml` (when non-root)
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        let trace = tmp.path().join("ran");
+        recording_engine(&repo.join("bin/tofu"), &trace, "none");
+        let cfg = repo.join("makefast.toml");
+        write(&cfg, "[project]\nname = \"x\"\n\n[iac]\ndir = \"infra\"\n");
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o000)).unwrap();
+        let root_bypass = fs::read_to_string(&cfg).is_ok();
+        if !root_bypass {
+            let out = makefast(&repo)
+                .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+                .output()
+                .unwrap();
+            fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+            let shown = text(&out);
+            assert!(!out.status.success(), "unreadable makefast.toml: {shown}");
+            assert!(
+                shown.contains("makefast.toml"),
+                "unreadable makefast.toml: {shown}"
+            );
+            assert!(!trace.exists(), "no engine may run: {shown}");
+        } else {
+            fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+}
+
+/// Stand-in engine reporting `banner` (`OpenTofu v1.13.11` or `Terraform v1.17.2`) and one
+/// planned `terraform_data.pet` create.
+#[cfg(unix)]
+fn engine_with_banner(path: &Path, trace: &Path, banner: &str, pet_value: &str) {
+    stand_in_engine(
+        path,
+        &format!(
+            r#"#!/bin/sh
+echo "$*" >> "{trace}"
+case "$1" in
+  version) echo "{banner}" ;;
+  init) ;;
+  plan) ;;
+  show) cat <<'JSON'
+{{"format_version":"1.2","terraform_version":"1.13.11","resource_changes":[{{"address":"terraform_data.pet","type":"terraform_data","name":"pet","change":{{"actions":["create"],"before":null,"after":{{"input":"{pet_value}"}},"after_unknown":{{}}}}}}]}}
+JSON
+  ;;
+esac
+"#,
+            trace = trace.display()
+        ),
+    );
+}
+
+/// `Plan-D4`: `resolve_plan_engine` inspects ONLY entries directly inside `plan_dir`
+/// (ignoring subdirectories like `examples/`, `fixtures/`, `.github/workflows/`, and
+/// comments inside version/lock files).
+#[cfg(unix)]
+#[test]
+fn engine_resolution_reads_only_module_directory_not_subdirectories_or_comments() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    let trace = tmp.path().join("trace.log");
+    engine_with_banner(&repo.join("bin/tofu"), &trace, "OpenTofu v1.13.11", "a");
+    engine_with_banner(
+        &repo.join("bin/terraform"),
+        &trace,
+        "Terraform v1.17.2",
+        "a",
+    );
+
+    write(
+        &repo.join("main.tf"),
+        "resource \"terraform_data\" \"a\" {}\n",
+    );
+    // Subdirectories inside `plan_dir` all point to Terraform, plus comment-only files in
+    // `plan_dir` itself: none of these may choose Terraform!
+    write(&repo.join("examples/demo/.terraform-version"), "1.9.0\n");
+    write(
+        &repo.join("fixtures/test/.terraform.lock.hcl"),
+        "provider \"registry.terraform.io/hashicorp/null\" {}\n",
+    );
+    write(
+        &repo.join(".github/workflows/ci.yml"),
+        "steps:\n  - uses: hashicorp/setup-terraform@v3\n",
+    );
+    write(&repo.join(".terraform-version"), "# commented out\n   \n");
+    write(
+        &repo.join(".tool-versions"),
+        "# terraform 1.9.0\nterraform-docs 0.19.0\n",
+    );
+    write(
+        &repo.join(".terraform.lock.hcl"),
+        "# registry.terraform.io/hashicorp/aws\n// registry.terraform.io/hashicorp/null\n/* registry.terraform.io/hashicorp/random */\n",
+    );
+
+    let out = makefast(&repo)
+        .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains("Using OpenTofu (nothing chose an engine, so the default is used)"),
+        "{shown}"
+    );
+
+    // Direct `.terraform-version` in `plan_dir` chooses Terraform.
+    write(&repo.join(".terraform-version"), "1.9.0 # pinned\n");
+    let out = makefast(&repo)
+        .args(["plan", "--no-prompt", "--iac-binary", "bin/terraform"])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains("Using Terraform (.terraform-version pins a Terraform version)"),
+        "{shown}"
+    );
+    fs::remove_file(repo.join(".terraform-version")).unwrap();
+
+    // Direct `.tool-versions` in `plan_dir` chooses Terraform / OpenTofu.
+    write(
+        &repo.join(".tool-versions"),
+        "nodejs 22.0.0\nterraform 1.9.0 # inline\n",
+    );
+    let out = makefast(&repo)
+        .args(["plan", "--no-prompt", "--iac-binary", "bin/terraform"])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(shown.contains("Using Terraform (.tool-versions"), "{shown}");
+    fs::remove_file(repo.join(".tool-versions")).unwrap();
+
+    // Direct `.terraform.lock.hcl` in `plan_dir` chooses Terraform.
+    write(
+        &repo.join(".terraform.lock.hcl"),
+        "provider \"registry.terraform.io/hashicorp/aws\" {\n  version = \"5.0.0\"\n}\n",
+    );
+    let out = makefast(&repo)
+        .args(["plan", "--no-prompt", "--iac-binary", "bin/terraform"])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains(
+            "Using Terraform (.terraform.lock.hcl locks providers from registry.terraform.io)"
+        ),
+        "{shown}"
+    );
+    fs::remove_file(repo.join(".terraform.lock.hcl")).unwrap();
+
+    // Direct `.tofu` file in `plan_dir` chooses OpenTofu.
+    write(&repo.join("extra.tofu"), "");
+    let out = makefast(&repo)
+        .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+        .output()
+        .unwrap();
+    let shown = text(&out);
+    assert!(out.status.success(), "{shown}");
+    assert!(
+        shown.contains("Using OpenTofu (extra.tofu uses the OpenTofu-only .tofu extension)"),
+        "{shown}"
+    );
+}
+
+/// `Plan-G3`: Conflicting engine evidence directly in the module directory stops `plan`
+/// before any engine runs, naming the conflicting evidence, unless `--engine` or
+/// `[iac].engine` settles it.
+#[cfg(unix)]
+#[test]
+fn conflicting_engine_evidence_in_module_directory_stops_plan_until_settled() {
+    // Case 1: `.tofu` file + `.terraform-version`
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        let trace = tmp.path().join("trace.log");
+        engine_with_banner(&repo.join("bin/tofu"), &trace, "OpenTofu v1.13.11", "a");
+        engine_with_banner(
+            &repo.join("bin/terraform"),
+            &trace,
+            "Terraform v1.17.2",
+            "a",
+        );
+        write(&repo.join("main.tofu"), "");
+        write(&repo.join(".terraform-version"), "1.9.0\n");
+
+        let out = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "conflict must fail: {shown}");
+        assert!(shown.contains("main.tofu"), "{shown}");
+        assert!(shown.contains(".terraform-version"), "{shown}");
+        assert!(shown.contains("--engine"), "{shown}");
+        assert!(!trace.exists(), "no engine may run on conflict: {shown}");
+
+        // `--engine` settles it.
+        let settled_flag = makefast(&repo)
+            .args([
+                "plan",
+                "--no-prompt",
+                "--engine",
+                "terraform",
+                "--iac-binary",
+                "bin/terraform",
+            ])
+            .output()
+            .unwrap();
+        assert!(settled_flag.status.success(), "{}", text(&settled_flag));
+
+        // `[iac].engine` in `makefast.toml` settles it too.
+        write(
+            &repo.join("makefast.toml"),
+            "[project]\nname = \"x\"\n\n[iac]\nengine = \"opentofu\"\n",
+        );
+        let settled_cfg = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        assert!(settled_cfg.status.success(), "{}", text(&settled_cfg));
+    }
+
+    // Case 2: Single `.terraform.lock.hcl` locking providers from BOTH registries!
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        let trace = tmp.path().join("trace.log");
+        engine_with_banner(&repo.join("bin/tofu"), &trace, "OpenTofu v1.13.11", "a");
+        write(
+            &repo.join(".terraform.lock.hcl"),
+            "provider \"registry.opentofu.org/hashicorp/null\" {}\n\
+             provider \"registry.terraform.io/hashicorp/aws\" {}\n",
+        );
+
+        let out = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(
+            !out.status.success(),
+            "dual-registry lockfile must fail: {shown}"
+        );
+        assert!(shown.contains("registry.opentofu.org"), "{shown}");
+        assert!(shown.contains("registry.terraform.io"), "{shown}");
+        assert!(!trace.exists(), "no engine may run on conflict: {shown}");
+    }
+
+    // Case 3: `.tool-versions` pinning BOTH `opentofu` and `terraform`!
+    {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        let trace = tmp.path().join("trace.log");
+        engine_with_banner(&repo.join("bin/tofu"), &trace, "OpenTofu v1.13.11", "a");
+        write(
+            &repo.join(".tool-versions"),
+            "opentofu 1.8.0\nterraform 1.9.0\n",
+        );
+
+        let out = makefast(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary", "bin/tofu"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(
+            !out.status.success(),
+            "dual .tool-versions must fail: {shown}"
+        );
+        assert!(shown.contains(".tool-versions"), "{shown}");
+        assert!(!trace.exists(), "no engine may run on conflict: {shown}");
+    }
+}
+
+/// `Plan-D5`: Missing or malformed `--github-repo` / `GITHUB_REPOSITORY` fails fast BEFORE
+/// the IaC binary is invoked.
+#[cfg(unix)]
+#[test]
+fn github_pr_missing_or_malformed_repo_fails_before_engine_runs() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let trace = tmp.path().join("ran");
+    stand_in_engine(
+        &repo.join("bin/tofu"),
+        &format!("#!/bin/sh\ntouch {}\nexit 0\n", trace.display()),
+    );
+
+    // Missing repo (neither flag nor env)
+    let missing = makefast(&repo)
+        .env_remove("GITHUB_REPOSITORY")
+        .env("GITHUB_TOKEN", "ghp_test_token")
+        .args([
+            "plan",
+            "--no-prompt",
+            "--iac-binary",
+            "bin/tofu",
+            "--github-pr",
+            "7",
+        ])
+        .output()
+        .unwrap();
+    let shown = text(&missing);
+    assert!(!missing.status.success(), "{shown}");
+    assert!(shown.contains("--github-repo"), "{shown}");
+    assert!(!trace.exists(), "engine must not run: {shown}");
+
+    // Malformed `--github-repo` values and malformed `GITHUB_REPOSITORY`
+    for bad in [
+        "not-owner-slash-repo",
+        "acme/infra/extra",
+        "acme/",
+        "/infra",
+        "acme /infra",
+        "acme/in fra",
+        "./infra",
+        "acme/..",
+    ] {
+        let out = makefast(&repo)
+            .env_remove("GITHUB_REPOSITORY")
+            .env("GITHUB_TOKEN", "ghp_test_token")
+            .args([
+                "plan",
+                "--no-prompt",
+                "--iac-binary",
+                "bin/tofu",
+                "--github-pr",
+                "7",
+                "--github-repo",
+                bad,
+            ])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(!out.status.success(), "bad repo `{bad}` must fail: {shown}");
+        assert!(
+            !trace.exists(),
+            "engine must not run for malformed repo `{bad}`: {shown}"
+        );
+        assert!(!repo.join(".terraform").exists());
+    }
+
+    let bad_env = makefast(&repo)
+        .env("GITHUB_REPOSITORY", "not-owner-slash-repo")
+        .env("GITHUB_TOKEN", "ghp_test_token")
+        .args([
+            "plan",
+            "--no-prompt",
+            "--iac-binary",
+            "bin/tofu",
+            "--github-pr",
+            "7",
+        ])
+        .output()
+        .unwrap();
+    let shown = text(&bad_env);
+    assert!(!bad_env.status.success(), "{shown}");
+    assert!(
+        !trace.exists(),
+        "engine must not run for bad GITHUB_REPOSITORY: {shown}"
+    );
+}
+
+#[derive(Default)]
+struct MockGitHubState {
+    comments: Vec<(u64, String)>,
+    requested_pages: Vec<usize>,
+    posts: usize,
+    patches: Vec<u64>,
+    fail_post_status: Option<u16>,
+    fail_pr_status: Option<u16>,
+}
+
+async fn start_mock_github(
+    state: Arc<Mutex<MockGitHubState>>,
+) -> (String, tokio::sync::oneshot::Sender<()>) {
+    use bytes::Bytes;
+    use http::{Request, Response, StatusCode};
+    use http_body_util::{BodyExt, Full};
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break };
+                    let state = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let svc = service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let state = Arc::clone(&state);
+                            async move {
+                                let method = req.method().as_str().to_string();
+                                let path = req.uri().path().to_string();
+                                let query = req.uri().query().unwrap_or("").to_string();
+                                let body_bytes = req.into_body().collect().await.unwrap().to_bytes();
+
+                                let reply = |code: u16, val: serde_json::Value| {
+                                    Ok::<_, std::convert::Infallible>(
+                                        Response::builder()
+                                            .status(StatusCode::from_u16(code).unwrap())
+                                            .header("content-type", "application/json")
+                                            .body(Full::new(Bytes::from(val.to_string())))
+                                            .unwrap(),
+                                    )
+                                };
+
+                                let mut st = state.lock().unwrap();
+                                match (method.as_str(), path.as_str()) {
+                                    ("GET", "/repos/acme/infra/pulls/7") => {
+                                        if let Some(code) = st.fail_pr_status {
+                                            return reply(
+                                                code,
+                                                serde_json::json!({ "message": "Resource not accessible by integration" }),
+                                            );
+                                        }
+                                        reply(
+                                            200,
+                                            serde_json::json!({
+                                                "number": 7,
+                                                "title": "Infra update",
+                                                "state": "open",
+                                                "html_url": "https://github.example/acme/infra/pull/7",
+                                                "head": { "ref": "feat/infra", "sha": "abcdef0123456789abcdef" },
+                                                "base": { "ref": "main", "sha": "111111222222333333" }
+                                            }),
+                                        )
+                                    }
+                                    ("GET", "/repos/acme/infra/issues/7/comments") => {
+                                        let page: usize = query
+                                            .split('&')
+                                            .find_map(|kv| kv.strip_prefix("page="))
+                                            .and_then(|p| p.parse().ok())
+                                            .unwrap_or(1);
+                                        st.requested_pages.push(page);
+                                        let start = (page - 1) * 30;
+                                        let items: Vec<serde_json::Value> = st
+                                            .comments
+                                            .iter()
+                                            .skip(start)
+                                            .take(30)
+                                            .map(|(id, body)| {
+                                                serde_json::json!({
+                                                    "id": id,
+                                                    "body": body,
+                                                    "html_url": format!("https://github.example/acme/infra/pull/7#issuecomment-{id}")
+                                                })
+                                            })
+                                            .collect();
+                                        reply(200, serde_json::Value::Array(items))
+                                    }
+                                    ("POST", "/repos/acme/infra/issues/7/comments") => {
+                                        if let Some(code) = st.fail_post_status {
+                                            return reply(
+                                                code,
+                                                serde_json::json!({ "message": "Resource not accessible by integration" }),
+                                            );
+                                        }
+                                        let payload: serde_json::Value =
+                                            serde_json::from_slice(&body_bytes).unwrap();
+                                        let body = payload["body"].as_str().unwrap().to_string();
+                                        let next_id = st
+                                            .comments
+                                            .iter()
+                                            .map(|(id, _)| *id)
+                                            .max()
+                                            .unwrap_or(0)
+                                            + 1;
+                                        st.posts += 1;
+                                        st.comments.push((next_id, body));
+                                        reply(
+                                            201,
+                                            serde_json::json!({
+                                                "id": next_id,
+                                                "html_url": format!("https://github.example/acme/infra/pull/7#issuecomment-{next_id}")
+                                            }),
+                                        )
+                                    }
+                                    ("PATCH", p)
+                                        if p.starts_with("/repos/acme/infra/issues/comments/") =>
+                                    {
+                                        if let Some(code) = st.fail_post_status {
+                                            return reply(
+                                                code,
+                                                serde_json::json!({ "message": "Resource not accessible by integration" }),
+                                            );
+                                        }
+                                        let id: u64 = p
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap()
+                                            .parse()
+                                            .unwrap();
+                                        let payload: serde_json::Value =
+                                            serde_json::from_slice(&body_bytes).unwrap();
+                                        let body = payload["body"].as_str().unwrap().to_string();
+                                        st.patches.push(id);
+                                        if let Some(existing) =
+                                            st.comments.iter_mut().find(|(cid, _)| *cid == id)
+                                        {
+                                            existing.1 = body;
+                                        }
+                                        reply(
+                                            200,
+                                            serde_json::json!({
+                                                "id": id,
+                                                "html_url": format!("https://github.example/acme/infra/pull/7#issuecomment-{id}")
+                                            }),
+                                        )
+                                    }
+                                    _ => reply(404, serde_json::json!({ "message": "Not Found" })),
+                                }
+                            }
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(io, svc)
+                            .await;
+                    });
+                }
+            }
+        }
+    });
+
+    (format!("http://{addr}"), tx)
+}
+
+/// `Plan-G1` (a): `makefast plan --github-pr` posts a comment with `plan_comment_marker(&dir)`
+/// and updates an existing marked comment beyond page 1 (>30 comments) while leaving comments
+/// for other `--dir` modules untouched.
+#[cfg(unix)]
+#[tokio::test]
+async fn github_pr_posts_and_updates_marked_comment_beyond_page_one_per_dir() {
+    use mf_cli::iac_setup::plan_comment_marker;
+
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join("infra/us")).unwrap();
+    fs::create_dir_all(repo.join("infra/eu")).unwrap();
+    let trace = tmp.path().join("trace.log");
+    engine_with_banner(&repo.join("bin/tofu"), &trace, "OpenTofu v1.13.11", "v1");
+
+    let eu_marker = plan_comment_marker("infra/eu");
+    let us_marker = plan_comment_marker("infra/us");
+    let eu_initial = format!("{eu_marker}\n### Makefast plan for `infra/eu`\n\neu plan");
+
+    // 35 existing comments (spanning page 1 and page 2):
+    // - comment #2 belongs to `infra/eu`
+    // - comment #5 quotes `us_marker` mid-body (must NOT be treated as Makefast's comment)
+    let mut comments: Vec<(u64, String)> = (1..=35)
+        .map(|i| (i, format!("human comment {i}")))
+        .collect();
+    comments[1].1 = eu_initial.clone();
+    comments[4].1 = format!("> quoting {us_marker} mid-line");
+
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        comments,
+        ..Default::default()
+    }));
+    let (api_url, stop) = start_mock_github(Arc::clone(&state)).await;
+
+    // 1st run for `infra/us`: creates comment #36 on page 2.
+    let repo_first = repo.clone();
+    let api_first = api_url.clone();
+    let first = tokio::task::spawn_blocking(move || {
+        makefast(&repo_first)
+            .env("GITHUB_TOKEN", "ghp_test_token")
+            .args([
+                "plan",
+                "--no-prompt",
+                "--dir",
+                "infra/us",
+                "--iac-binary",
+                "bin/tofu",
+                "--github-pr",
+                "7",
+                "--github-repo",
+                "acme/infra",
+                "--github-api-url",
+                &api_first,
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let shown = text(&first);
+    assert!(first.status.success(), "{shown}");
+    assert!(
+        shown.contains("Posted the plan on pull request #7: https://github.example/acme/infra/pull/7#issuecomment-36"),
+        "{shown}"
+    );
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.requested_pages, vec![1, 2]);
+        assert_eq!(st.posts, 1);
+        assert!(st.patches.is_empty());
+        assert_eq!(st.comments[1].1, eu_initial, "infra/eu comment untouched");
+        let (_, created_body) = st.comments.last().unwrap();
+        assert!(
+            created_body.starts_with(&format!("{us_marker}\n")),
+            "{created_body}"
+        );
+        assert!(created_body.contains("abcdef012345"), "{created_body}");
+        assert!(created_body.contains("\"v1\""), "{created_body}");
+    }
+
+    // 2nd run for `infra/us` with updated plan (`v2`): finds comment #36 on page 2 and PATCHes it.
+    engine_with_banner(&repo.join("bin/tofu"), &trace, "OpenTofu v1.13.11", "v2");
+    state.lock().unwrap().requested_pages.clear();
+    let repo_second = repo.clone();
+    let api_second = api_url.clone();
+    let second = tokio::task::spawn_blocking(move || {
+        makefast(&repo_second)
+            .env("GITHUB_TOKEN", "ghp_test_token")
+            .args([
+                "plan",
+                "--no-prompt",
+                "--json",
+                "--dir",
+                "infra/us",
+                "--iac-binary",
+                "bin/tofu",
+                "--github-pr",
+                "7",
+                "--github-repo",
+                "acme/infra",
+                "--github-api-url",
+                &api_second,
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let shown = text(&second);
+    assert!(second.status.success(), "{shown}");
+    let json: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(json["dir"], "infra/us");
+    assert_eq!(json["comment"]["pull_request"], 7);
+    assert_eq!(json["comment"]["comment_id"], 36);
+    assert_eq!(json["comment"]["created"], false);
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.requested_pages, vec![1, 2]);
+        assert_eq!(
+            st.posts, 1,
+            "must update existing comment, not post a second"
+        );
+        assert_eq!(st.patches, vec![36]);
+        assert_eq!(st.comments.len(), 36);
+        assert_eq!(
+            st.comments[1].1, eu_initial,
+            "infra/eu comment still untouched"
+        );
+        assert!(
+            st.comments[35].1.contains("\"v2\""),
+            "{}",
+            st.comments[35].1
+        );
+    }
+
+    let _ = stop.send(());
+}
+
+/// `Plan-D5` & `Plan-G1` (c): When GitHub returns `403` during comment posting (or PR lookup),
+/// `makefast plan --github-pr` STILL prints the rendered plan on `stdout` while writing the
+/// GitHub error to `stderr` and exiting non-zero.
+#[cfg(unix)]
+#[tokio::test]
+async fn github_pr_403_preserves_rendered_plan_on_stdout_and_exits_nonzero() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let trace = tmp.path().join("trace.log");
+    engine_with_banner(
+        &repo.join("bin/tofu"),
+        &trace,
+        "OpenTofu v1.13.11",
+        "preserved",
+    );
+
+    let state = Arc::new(Mutex::new(MockGitHubState {
+        fail_post_status: Some(403),
+        ..Default::default()
+    }));
+    let (api_url, stop) = start_mock_github(Arc::clone(&state)).await;
+
+    // 1. Human-readable stdout mode when comment POST returns 403
+    let repo_text = repo.clone();
+    let api_text = api_url.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        makefast(&repo_text)
+            .env("GITHUB_TOKEN", "ghp_test_token")
+            .args([
+                "plan",
+                "--no-prompt",
+                "--iac-binary",
+                "bin/tofu",
+                "--github-pr",
+                "7",
+                "--github-repo",
+                "acme/infra",
+                "--github-api-url",
+                &api_text,
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success(),
+        "must exit non-zero on 403: {}",
+        text(&out)
+    );
+    assert!(
+        stdout.contains("+ terraform_data.pet")
+            && stdout.contains("Plan: 1 to create, 0 to update, 0 to replace, 0 to delete."),
+        "stdout must preserve the rendered plan on 403:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("403"),
+        "stderr must report the GitHub 403 error:\n{stderr}"
+    );
+
+    // 2. `--json` stdout mode when PR GET returns 403
+    {
+        let mut st = state.lock().unwrap();
+        st.fail_pr_status = Some(403);
+    }
+    let repo_json = repo.clone();
+    let api_json = api_url.clone();
+    let out_json = tokio::task::spawn_blocking(move || {
+        makefast(&repo_json)
+            .env("GITHUB_TOKEN", "ghp_test_token")
+            .args([
+                "plan",
+                "--no-prompt",
+                "--json",
+                "--iac-binary",
+                "bin/tofu",
+                "--github-pr",
+                "7",
+                "--github-repo",
+                "acme/infra",
+                "--github-api-url",
+                &api_json,
+            ])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let stderr_json = String::from_utf8_lossy(&out_json.stderr);
+    assert!(!out_json.status.success(), "{}", text(&out_json));
+    let parsed: serde_json::Value = serde_json::from_slice(&out_json.stdout)
+        .expect("stdout must still hold valid JSON plan when GitHub returns 403");
+    assert_eq!(parsed["plan"]["counts"]["create"], 1);
+    assert!(parsed["comment"].is_null());
+    assert!(stderr_json.contains("403"), "{stderr_json}");
+
+    let _ = stop.send(());
+}
+
+/// `Plan-G2`: `[iac].binary` in `<repo>/makefast.toml` resolves relative to `makefast.toml`
+/// (`<repo>/bin/custom-tofu`) rather than the current working directory.
+#[cfg(unix)]
+#[test]
+fn iac_binary_in_makefast_toml_resolves_relative_to_makefast_toml_not_cwd() {
+    for (engine, bin) in engines() {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        let cwd = tmp.path().join("other-cwd");
+        fs::create_dir_all(repo.join("infra")).unwrap();
+        fs::create_dir_all(repo.join("bin")).unwrap();
+        fs::create_dir_all(cwd.join("bin")).unwrap();
+
+        let custom_name = format!("custom-{engine}");
+        std::os::unix::fs::symlink(&bin, repo.join("bin").join(&custom_name)).unwrap();
+
+        // Decoy at `<cwd>/bin/custom-<engine>`: if `makefast` resolved `[iac].binary`
+        // relative to CWD instead of `makefast.toml`, this trap would run and fail!
+        let poison = tmp.path().join("cwd-binary-ran");
+        stand_in_engine(
+            &cwd.join("bin").join(&custom_name),
+            &format!("#!/bin/sh\ntouch \"{}\"\nexit 99\n", poison.display()),
+        );
+
+        write(
+            &repo.join("infra/main.tf"),
+            "resource \"terraform_data\" \"rel_bin\" {\n  input = \"from-repo-bin\"\n}\n",
+        );
+        write(
+            &repo.join("makefast.toml"),
+            &format!(
+                "[project]\nname = \"rel-bin\"\n\n[iac]\nengine = \"{}\"\ndir = \"infra\"\n\
+                 binary = \"bin/{custom_name}\"\n",
+                if engine == "tofu" {
+                    "opentofu"
+                } else {
+                    "terraform"
+                }
+            ),
+        );
+
+        let out = makefast(&cwd)
+            .arg("--root")
+            .arg(&repo)
+            .args(["plan", "--no-prompt"])
+            .output()
+            .unwrap();
+        let shown = text(&out);
+        assert!(out.status.success(), "{engine}: {shown}");
+        assert!(
+            shown.contains("+ terraform_data.rel_bin"),
+            "{engine}: {shown}"
+        );
+        assert!(
+            !poison.exists(),
+            "{engine}: CWD's bin/{custom_name} ran instead of <repo>/bin/{custom_name}!"
+        );
+    }
+}

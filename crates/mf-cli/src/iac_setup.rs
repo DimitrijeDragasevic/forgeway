@@ -1,13 +1,13 @@
 //! What `makefast init` writes and how `makefast plan` chooses its engine, stops on a
 //! signal and renders its pull request comment.
 
+use std::fs;
 use std::future::Future;
+use std::io::Read as _;
 use std::path::Path;
 
 use mf_cloud::PlanSummary;
 use mf_protocol::{AppConfig, ApprovalMode, CloudProvider, IacEngineKind, MakefastConfig};
-
-use crate::detect::scan_repository;
 
 /// The answers `init` records in `makefast.toml`. Each was given as a flag, confirmed at a
 /// prompt, or is unambiguous evidence or a default that `init` reports as such.
@@ -144,43 +144,211 @@ pub fn render_makefast_toml(choices: &InitChoices) -> anyhow::Result<String> {
     Ok(out)
 }
 
-/// The engine `plan` runs and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineChoice {
-    pub engine: IacEngineKind,
-    pub reason: String,
+const MAX_EVIDENCE_READ_BYTES: u64 = 1024 * 1024;
+
+fn read_module_file_prefix(path: &Path) -> anyhow::Result<String> {
+    let mut buf = Vec::new();
+    fs::File::open(path)
+        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?
+        .take(MAX_EVIDENCE_READ_BYTES)
+        .read_to_end(&mut buf)
+        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-/// Chooses the engine: the command-line flag, then `[iac].engine`, then what the planned
-/// directory points to, then OpenTofu.
+fn has_non_comment_content(body: &str) -> bool {
+    body.lines()
+        .any(|line| !line.split('#').next().unwrap_or("").trim().is_empty())
+}
+
+/// Removes `#`, `//` and `/* */` comments from HCL text, preserving quoted string contents.
+fn strip_hcl_comments(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    let mut in_string = false;
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if c == '\\' {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            } else if c == '"' || c == '\n' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '#' => {
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut prev = ' ';
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                    }
+                    if prev == '*' && n == '/' {
+                        break;
+                    }
+                    prev = n;
+                }
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Inspects ONLY entries directly inside `plan_dir` (never recursing into subdirectories) for
+/// OpenTofu or Terraform evidence.
+fn inspect_module_dir_evidence(plan_dir: &Path) -> anyhow::Result<Vec<(IacEngineKind, String)>> {
+    let read_dir = fs::read_dir(plan_dir)
+        .map_err(|e| anyhow::anyhow!("cannot read module directory {}: {e}", plan_dir.display()))?;
+    let mut entries = Vec::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|e| {
+            anyhow::anyhow!("cannot read module directory {}: {e}", plan_dir.display())
+        })?;
+        entries.push(entry);
+    }
+    entries.sort_by_key(|e| e.file_name());
+
+    let mut evidence = Vec::new();
+    for entry in entries {
+        let ft = entry
+            .file_type()
+            .map_err(|e| anyhow::anyhow!("cannot inspect {}: {e}", entry.path().display()))?;
+        if !ft.is_file() {
+            continue;
+        }
+        let raw_name = entry.file_name();
+        let Some(name) = raw_name.to_str() else {
+            continue;
+        };
+        let path = entry.path();
+
+        if name.ends_with(".tofu") || name.ends_with(".tofu.json") {
+            evidence.push((
+                IacEngineKind::OpenTofu,
+                format!("{name} uses the OpenTofu-only .tofu extension"),
+            ));
+            continue;
+        }
+
+        match name {
+            ".opentofu-version" => {
+                let body = read_module_file_prefix(&path)?;
+                if has_non_comment_content(&body) {
+                    evidence.push((
+                        IacEngineKind::OpenTofu,
+                        ".opentofu-version pins an OpenTofu version".to_string(),
+                    ));
+                }
+            }
+            ".terraform-version" => {
+                let body = read_module_file_prefix(&path)?;
+                if has_non_comment_content(&body) {
+                    evidence.push((
+                        IacEngineKind::Terraform,
+                        ".terraform-version pins a Terraform version".to_string(),
+                    ));
+                }
+            }
+            ".tool-versions" => {
+                let body = read_module_file_prefix(&path)?;
+                for line in body.lines() {
+                    let uncommented = line.split('#').next().unwrap_or("").trim();
+                    if let Some(rest) = uncommented.strip_prefix("opentofu") {
+                        if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() {
+                            evidence.push((
+                                IacEngineKind::OpenTofu,
+                                ".tool-versions pins an OpenTofu version".to_string(),
+                            ));
+                        }
+                    } else if let Some(rest) = uncommented.strip_prefix("terraform") {
+                        if rest.starts_with(char::is_whitespace) && !rest.trim().is_empty() {
+                            evidence.push((
+                                IacEngineKind::Terraform,
+                                ".tool-versions pins a Terraform version".to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+            ".terraform.lock.hcl" => {
+                let body = read_module_file_prefix(&path)?;
+                let uncommented = strip_hcl_comments(&body);
+                if uncommented.contains("registry.opentofu.org/") {
+                    evidence.push((
+                        IacEngineKind::OpenTofu,
+                        ".terraform.lock.hcl locks providers from registry.opentofu.org"
+                            .to_string(),
+                    ));
+                }
+                if uncommented.contains("registry.terraform.io/") {
+                    evidence.push((
+                        IacEngineKind::Terraform,
+                        ".terraform.lock.hcl locks providers from registry.terraform.io"
+                            .to_string(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(evidence)
+}
+
+/// Chooses the engine and returns `(engine, reason)`: the command-line flag, then
+/// `[iac].engine`, then what the planned module directory itself points to, then OpenTofu.
+/// Conflicting evidence in `plan_dir` returns an error unless `--engine` or `[iac].engine`
+/// settled it.
 pub fn resolve_plan_engine(
     flag: Option<IacEngineKind>,
     config: Option<&MakefastConfig>,
     plan_dir: &Path,
-) -> EngineChoice {
+) -> anyhow::Result<(IacEngineKind, String)> {
     if let Some(engine) = flag {
-        return EngineChoice {
-            engine,
-            reason: "chosen with --engine".to_string(),
-        };
+        return Ok((engine, "chosen with --engine".to_string()));
     }
     if let Some(engine) = config.and_then(|c| c.iac.engine) {
-        return EngineChoice {
-            engine,
-            reason: "set in makefast.toml".to_string(),
-        };
+        return Ok((engine, "set in makefast.toml".to_string()));
     }
-    let scan = scan_repository(plan_dir);
-    if let Some(hint) = scan.engine_hint() {
-        return EngineChoice {
-            engine: hint.engine,
-            reason: hint.reason.clone(),
-        };
+    let evidence = inspect_module_dir_evidence(plan_dir)?;
+    let Some((first_engine, first_reason)) = evidence.first() else {
+        return Ok((
+            IacEngineKind::OpenTofu,
+            "nothing chose an engine, so the default is used".to_string(),
+        ));
+    };
+    if evidence.iter().all(|(e, _)| e == first_engine) {
+        return Ok((*first_engine, first_reason.clone()));
     }
-    EngineChoice {
-        engine: IacEngineKind::OpenTofu,
-        reason: "nothing chose an engine, so the default is used".to_string(),
-    }
+    let lines: Vec<String> = evidence.iter().map(|(_, why)| format!("  {why}")).collect();
+    anyhow::bail!(
+        "the module directory points to both OpenTofu and Terraform:\n{}\nPass --engine opentofu or --engine terraform, or set `engine` under [iac] in makefast.toml.",
+        lines.join("\n")
+    );
 }
 
 /// The hidden first line that identifies the plan comment for one directory, so a re-run
@@ -371,5 +539,38 @@ mod tests {
         let markers: std::collections::BTreeSet<String> =
             dirs.iter().map(|d| plan_comment_marker(d)).collect();
         assert_eq!(markers.len(), dirs.len(), "{markers:?}");
+    }
+
+    #[test]
+    fn resolve_plan_engine_reads_only_module_dir_and_errors_on_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("examples")).unwrap();
+        fs::write(root.join("examples/.terraform-version"), "1.9.0\n").unwrap();
+
+        // Subdirectories are ignored.
+        let (engine, reason) = resolve_plan_engine(None, None, root).unwrap();
+        assert_eq!(engine, IacEngineKind::OpenTofu);
+        assert!(reason.contains("nothing chose an engine"), "{reason}");
+
+        // `.opentofu-version` with only `#` comments is ignored; real version chooses OpenTofu.
+        fs::write(root.join(".opentofu-version"), "# comment\n").unwrap();
+        let (_, reason) = resolve_plan_engine(None, None, root).unwrap();
+        assert!(reason.contains("nothing chose an engine"), "{reason}");
+        fs::write(root.join(".opentofu-version"), "# header\n1.13.11\n").unwrap();
+        let (engine, reason) = resolve_plan_engine(None, None, root).unwrap();
+        assert_eq!(engine, IacEngineKind::OpenTofu);
+        assert!(reason.contains(".opentofu-version"), "{reason}");
+
+        // Adding `.terraform-version` creates a conflict unless `--engine` or `[iac].engine` settles it.
+        fs::write(root.join(".terraform-version"), "1.17.2\n").unwrap();
+        let err = resolve_plan_engine(None, None, root).unwrap_err();
+        assert!(
+            err.to_string().contains(".opentofu-version")
+                && err.to_string().contains(".terraform-version"),
+            "{err:#}"
+        );
+        let (settled, _) = resolve_plan_engine(Some(IacEngineKind::Terraform), None, root).unwrap();
+        assert_eq!(settled, IacEngineKind::Terraform);
     }
 }

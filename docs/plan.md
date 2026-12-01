@@ -29,7 +29,7 @@ What these stops cannot reach:
 
 When an engine command fails, the error names the command, with each `-backend-config` value shown as `(hidden)`, since backend settings may hold credentials; `-var-file` paths are shown. It shows what the engine wrote to stderr, never its stdout. If stdout held a plan, the values that plan marks sensitive are hidden in that text. This relies on the plan being the engine's own JSON: a wrapper script that rewrites the engine's output (pretty-printing it, for example) is outside what the hiding covers, and stderr is then shown as it is.
 
-`plan` exits non-zero only when no plan can be produced (the engine fails, times out or is the wrong engine, or a setting is invalid). It does not score risk; a plan that destroys resources still exits zero.
+`plan` exits non-zero only when no plan can be produced (the engine fails, times out or is the wrong engine, or a setting is invalid), or when `--github-pr` cannot post or update its comment (after the plan has already been printed to stdout). It does not score risk; a plan that destroys resources still exits zero.
 
 ## Choosing the engine
 
@@ -37,7 +37,7 @@ The first of these that applies:
 
 1. `--engine opentofu|terraform` (`tofu` is accepted for `opentofu`).
 2. `engine` under `[iac]`.
-3. What the module directory points to: the provider registry in `.terraform.lock.hcl`, `.tofu` files, or a `.opentofu-version`, `.terraform-version` or `.tool-versions` file.
+3. What the module directory itself points to (subdirectories are not searched): the provider registry in `.terraform.lock.hcl`, `.tofu` or `.tofu.json` files, or a `.opentofu-version`, `.terraform-version` or `.tool-versions` file. Conflicting evidence in the module directory stops `plan` unless `--engine` or `[iac].engine` settles it.
 4. OpenTofu.
 
 The binary is `--iac-binary`, else `binary` under `[iac]`, else `tofu` or `terraform` found on `PATH`.
@@ -122,7 +122,7 @@ Long strings are shortened around their first difference and shown with their le
 
 ## Pull request comment
 
-With `--github-pr <number>`, the plan is posted as a comment on that pull request, or the earlier comment for the same directory is updated. The token is read from `GITHUB_TOKEN`; the repository from `--github-repo` or `GITHUB_REPOSITORY`; the API from `--github-api-url`, `GITHUB_API_URL` or `https://api.github.com`.
+With `--github-pr <number>`, the plan is posted as a comment on that pull request, or the earlier comment for the same directory is updated. The token is read from `GITHUB_TOKEN`; the repository from `--github-repo` or `GITHUB_REPOSITORY` (`owner/repo`, checked before running the engine); the API from `--github-api-url`, `GITHUB_API_URL` or `https://api.github.com`. The rendered plan is printed to stdout before contacting GitHub, so if posting or updating the comment fails, the plan remains on stdout while the error is written to stderr and `plan` exits non-zero.
 
 ## Untrusted pull requests
 

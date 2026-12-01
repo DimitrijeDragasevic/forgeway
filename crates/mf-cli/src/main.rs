@@ -1331,14 +1331,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             github_repo,
             github_api_url,
         } => {
-            let cfg_path = cli.root.join("makefast.toml");
-            let config = if cfg_path.is_file() {
-                let raw = fs::read_to_string(&cfg_path)?;
-                IacConfig::check_keys(&raw)
-                    .map_err(|e| anyhow::anyhow!("{}: {e}", cfg_path.display()))?;
-                Some(MakefastConfig::from_toml_str(&raw)?)
-            } else {
-                None
+            let config = match mf_cli::read_makefast_toml_raw(&cli.root)? {
+                Some((cfg_path, raw)) => {
+                    IacConfig::check_keys(&raw)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", cfg_path.display()))?;
+                    Some(
+                        MakefastConfig::from_toml_str(&raw)
+                            .map_err(|e| anyhow::anyhow!("{}: {e}", cfg_path.display()))?,
+                    )
+                }
+                None => None,
             };
             let iac = config.as_ref().map(|c| &c.iac);
             let dir = dir
@@ -1397,17 +1399,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             };
 
-            // Read the GitHub settings before running the engine so a missing one fails fast.
+            // Read and validate the GitHub settings before running the engine so a missing
+            // or malformed setting fails fast before `init`/`plan` touch `.terraform/`.
             let github = match github_pr {
                 Some(pr) => {
-                    let repo = github_repo
-                        .or_else(|| std::env::var("GITHUB_REPOSITORY").ok())
-                        .filter(|r| !r.trim().is_empty())
-                        .ok_or_else(|| {
-                            anyhow::anyhow!(
-                                "--github-pr needs the repository: pass --github-repo owner/name or set GITHUB_REPOSITORY"
-                            )
-                        })?;
+                    anyhow::ensure!(pr > 0, "--github-pr must be a positive pull request number");
+                    let raw_repo = match github_repo {
+                        Some(r) => Some(r),
+                        None => std::env::var("GITHUB_REPOSITORY").ok(),
+                    };
+                    let repo = match raw_repo {
+                        Some(r) if !r.trim().is_empty() => r,
+                        _ => anyhow::bail!(
+                            "--github-pr needs the repository: pass --github-repo owner/name or set GITHUB_REPOSITORY"
+                        ),
+                    };
+                    validate_github_repo_slug(&repo)?;
                     let api = github_api_url
                         .or_else(|| std::env::var("GITHUB_API_URL").ok())
                         .filter(|u| !u.trim().is_empty())
@@ -1437,18 +1444,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 None => {
                     let (plan_dir, timeout, var_files, backend_config, binary) =
                         engine_run.expect("checked above when there is no saved plan");
-                    let choice =
-                        resolve_plan_engine(engine.map(Into::into), config.as_ref(), &plan_dir);
+                    let (chosen_engine, reason) =
+                        resolve_plan_engine(engine.map(Into::into), config.as_ref(), &plan_dir)?;
                     if !cli.json {
                         eprintln!(
                             "Using {} ({}), time limit {} per command",
-                            choice.engine,
-                            choice.reason,
+                            chosen_engine,
+                            reason,
                             format_engine_timeout(timeout)
                         );
                     }
                     let mut driver =
-                        IacWorkspaceDriver::locate(&plan_dir, choice.engine, binary.as_deref())?
+                        IacWorkspaceDriver::locate(&plan_dir, chosen_engine, binary.as_deref())?
                             .with_timeout(timeout);
                     for file in var_files {
                         driver = driver.with_var_file(file)?;
@@ -1461,7 +1468,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     let had_lock_file = driver.has_lock_file();
                     let spinner = maybe_tty_spinner(
                         !cli.no_prompt && !cli.json,
-                        &format!("Running {} plan in {dir}...", choice.engine.binary_name()),
+                        &format!("Running {} plan in {dir}...", chosen_engine.binary_name()),
                     );
                     let (out, signal) =
                         mf_cli::iac_setup::run_until_stop_signal(driver.plan_json(), stop).await;
@@ -1502,7 +1509,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         eprintln!(
                             "{} init created .terraform.lock.hcl in {dir}; commit it so later \
                              runs use the same provider versions",
-                            choice.engine.binary_name()
+                            chosen_engine.binary_name()
                         );
                     }
                     let out = out?;
@@ -1511,26 +1518,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
             };
 
-            let comment = match github {
-                Some((adapter, repo, pr_number)) => {
-                    let pr = adapter.get_pull_request(&repo, pr_number).await?;
-                    let body = render_plan_comment(&summary, &dir, &engine_label, &pr.head_sha);
-                    let outcome = adapter
-                        .upsert_marked_comment(&repo, pr_number, &plan_comment_marker(&dir), &body)
-                        .await?;
-                    Some((pr, outcome))
-                }
-                None => None,
-            };
-
-            if cli.json {
+            let print_json = |comment: Option<&(
+                mf_forge_mcp::PullRequestInfo,
+                mf_forge_mcp::CommentUpsertOutcome,
+            )>|
+             -> anyhow::Result<()> {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "dir": dir,
                         "engine": engine_label,
                         "plan": summary,
-                        "comment": comment.as_ref().map(|(pr, c)| serde_json::json!({
+                        "comment": comment.map(|(pr, c)| serde_json::json!({
                             "pull_request": pr.number,
                             "comment_id": c.comment_id,
                             "created": c.created,
@@ -1538,16 +1537,53 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         })),
                     }))?
                 );
-            } else {
+                io::Write::flush(&mut io::stdout())?;
+                Ok(())
+            };
+
+            if !cli.json {
                 println!("{engine_label} plan for {dir}\n");
                 print!("{}", summary.render_text());
-                if let Some((pr, c)) = comment {
-                    let verb = if c.created { "Posted" } else { "Updated" };
-                    let link = c
-                        .html_url
-                        .unwrap_or_else(|| format!("comment {}", c.comment_id));
-                    println!("\n{verb} the plan on pull request #{}: {link}", pr.number);
+                io::Write::flush(&mut io::stdout())?;
+            }
+
+            let comment = match github {
+                Some((adapter, repo, pr_number)) => {
+                    let post = async {
+                        let pr = adapter.get_pull_request(&repo, pr_number).await?;
+                        let body = render_plan_comment(&summary, &dir, &engine_label, &pr.head_sha);
+                        let outcome = adapter
+                            .upsert_marked_comment(
+                                &repo,
+                                pr_number,
+                                &plan_comment_marker(&dir),
+                                &body,
+                            )
+                            .await?;
+                        Ok::<_, anyhow::Error>((pr, outcome))
+                    }
+                    .await;
+                    match post {
+                        Ok(done) => Some(done),
+                        Err(err) => {
+                            if cli.json {
+                                let _ = print_json(None);
+                            }
+                            return Err(err);
+                        }
+                    }
                 }
+                None => None,
+            };
+
+            if cli.json {
+                print_json(comment.as_ref())?;
+            } else if let Some((pr, c)) = comment {
+                let verb = if c.created { "Posted" } else { "Updated" };
+                let link = c
+                    .html_url
+                    .unwrap_or_else(|| format!("comment {}", c.comment_id));
+                println!("\n{verb} the plan on pull request #{}: {link}", pr.number);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -3791,4 +3827,30 @@ fn sanitize_cloud_name(raw: &str) -> String {
     } else {
         clean.to_string()
     }
+}
+
+fn validate_github_repo_slug(repo: &str) -> anyhow::Result<()> {
+    if repo.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        anyhow::bail!(
+            "GitHub repository `{repo}` must be in `owner/repo` format without whitespace or control characters"
+        );
+    }
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        anyhow::bail!("GitHub repository `{repo}` must be in `owner/repo` format");
+    };
+    for seg in [owner, name] {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || !seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            anyhow::bail!(
+                "GitHub repository `{repo}` has an invalid segment `{seg}` (expected `owner/repo`)"
+            );
+        }
+    }
+    Ok(())
 }
