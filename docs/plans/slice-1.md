@@ -2,7 +2,7 @@
 
 Row 1 of [product-plan.md §7](product-plan.md#7-build-order). **Done when:** `makefast init` in a repository detects what exists, and `makefast plan` shows a readable plan from either engine.
 
-Work happens on branch `slice-1-audit`. Its base (`33887b4`) is a first build of detection, engine setup, the plan reader and the GitHub adapter. Its baseline check of the old code is `docs/plans/slice-1-check.md` on that branch. An audit of that base found the defects listed under the work items below.
+**Status: done.** Merged to `main` on 2026-12-01 (`3c115be`). The work was done on branch `slice-1-audit`. Its base (`33887b4`) is a first build of detection, engine setup, the plan reader and the GitHub adapter. Its baseline check of the old code is [slice-1-check.md](slice-1-check.md). An audit of that base found the defects listed under the work items below.
 
 ## Decisions
 
@@ -23,11 +23,11 @@ Decided by the orchestrator: decisions 7 and 8.
 
 | Item | Scope | Owner | Status |
 |---|---|---|---|
-| A | Engine and plan reader: sensitive-value leak, environment handling, timeout, var files, binary path, directory confinement, plan file permissions, reader cases (truncation, imports, unknown actions, attributes of creates and deletes), real-engine tests that run in CI, `docs/plan.md` | worker, branch `slice-1/a-engine-plan` | two fix rounds; merged into `slice-1-audit` (`44f9ff6`); narrow re-check of the second round running |
-| B | `init`: cloud question, Dockerfile and compose question and search, root-module and engine choice, mode wording per §3.4, removing the Postgres assumption, `init` tests, `docs/init.md` | worker, branch `slice-1/b-init` | three fix rounds; merged into `slice-1-audit` (`85281b8`) |
+| A | Engine and plan reader: sensitive-value leak, environment handling, timeout, var files, binary path, directory confinement, plan file permissions, reader cases (truncation, imports, unknown actions, attributes of creates and deletes), real-engine tests that run in CI, `docs/plan.md` | worker, branch `slice-1/a-engine-plan` | two fix rounds, re-check clean; merged |
+| B | `init`: cloud question, Dockerfile and compose question and search, root-module and engine choice, mode wording per §3.4, removing the Postgres assumption, `init` tests, `docs/init.md` | worker, branch `slice-1/b-init` | three fix rounds; merged |
 | C | Second GitHub adapter (`crates/mf-agent/src/git_driver.rs`) reads one page of comments: fix it, or replace it with `mf-forge-mcp`'s client | worker, branch `slice-1/c-agent-github` | merged into `slice-1-audit` (`44e7ba5`); it keeps its own HTTP client (different proxy and CA settings) and shares the page size and marker rule |
-| D | Advisor review of A, B and C; fix rounds; merge into `slice-1-audit` | orchestrator | merged; gates pass on `slice-1-audit` (346 tests with both engines required) |
-| E | Prove the row: real `init` and `plan` with OpenTofu and Terraform on a sample repository; record the runs here; merge to `main`; mark §7 | orchestrator | runs recorded below; docs audit and merge to `main` next |
+| D | Advisor review of A, B and C; fix rounds; merge into `slice-1-audit` | orchestrator | done |
+| E | Prove the row: real `init` and `plan` with OpenTofu and Terraform on a sample repository; record the runs here; merge to `main`; mark §7 | orchestrator | done: runs below; docs audit fixed in `8a68ecd`; merged to `main`, where fmt, clippy and 347 tests with both engines required pass |
 
 Merge order into `slice-1-audit`: C, A, B.
 

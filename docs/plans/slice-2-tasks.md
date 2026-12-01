@@ -61,7 +61,7 @@ These are open until the owner records an answer here.
 
 ## T1 Baseline check
 
-**Goal:** find out what the existing fork code actually does, so the later tasks build on facts. This is the first step every slice takes ([product-plan.md §7](product-plan.md#7-build-order)). Slice 1's check is the model: `git show slice-1-audit:docs/plans/slice-1-check.md` (not yet on `main`).
+**Goal:** find out what the existing fork code actually does, so the later tasks build on facts. This is the first step every slice takes ([product-plan.md §7](product-plan.md#7-build-order)). Slice 1's check is the model: [slice-1-check.md](slice-1-check.md).
 
 **Read:** `crates/mf-fork/` (storage, live_db, microvm, masker, manager, postgres, about 4,000 lines), the fork commands in `crates/mf-cli/src/main.rs` (`ForkCommands` at about line 537, handling at about line 1160), and the fork tests in `crates/mf-fork/tests/` and `crates/mf-cli/tests/`.
 

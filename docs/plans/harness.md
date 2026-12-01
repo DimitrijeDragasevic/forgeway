@@ -10,7 +10,7 @@ A slice-end review runs after the harness passes. One reviewer with no part in t
 
 ## Why
 
-The first build of the code had cumulative suites (`crates/mf-cli/tests/cumulative_e2e_s1.rs` to `s7_all.rs`, `prod_cumulative_e2e_p1.rs` to `p6_all.rs`), yet slice 1's baseline check (`git show slice-1-audit:docs/plans/slice-1-check.md`) found defects at once:
+The first build of the code had cumulative suites (`crates/mf-cli/tests/cumulative_e2e_s1.rs` to `s7_all.rs`, `prod_cumulative_e2e_p1.rs` to `p6_all.rs`), yet slice 1's baseline check ([slice-1-check.md](slice-1-check.md)) found defects at once:
 
 - **Canned fakes.** `prod_cumulative_e2e_p4.rs:126-214` plans against a shell script that prints JSON, not against an engine.
 - **Exit code only.** `cumulative_e2e_s1.rs:146` checks that `init` exits 0. It doesn't notice that `init` missed `infra/main.tf`, defaulted to `shadow` and created 8 stores.
