@@ -74,24 +74,84 @@ pub struct MakefastEngine {
     signer: ReceiptSigner,
 }
 
+/// Reads `<root_dir>/makefast.toml` when present, returning `Ok(None)` **only** when
+/// `symlink_metadata` reports [`std::io::ErrorKind::NotFound`]. A dangling symlink,
+/// symlink loop, directory, non-regular file, or unreadable `makefast.toml` returns an
+/// error naming `makefast.toml` rather than silently falling back to defaults.
+pub fn read_makefast_toml_raw(root_dir: &Path) -> anyhow::Result<Option<(PathBuf, String)>> {
+    let cfg_path = root_dir.join("makefast.toml");
+    let link_meta = match fs::symlink_metadata(&cfg_path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            anyhow::bail!("cannot inspect {}: {e}", cfg_path.display());
+        }
+    };
+    let meta = match fs::metadata(&cfg_path) {
+        Ok(meta) => meta,
+        Err(e)
+            if link_meta.file_type().is_symlink() && e.kind() == std::io::ErrorKind::NotFound =>
+        {
+            anyhow::bail!("{} is a dangling symlink: {e}", cfg_path.display());
+        }
+        Err(e) => {
+            anyhow::bail!("cannot read {}: {e}", cfg_path.display());
+        }
+    };
+    if meta.is_dir() {
+        anyhow::bail!(
+            "{} is a directory, expected a regular file",
+            cfg_path.display()
+        );
+    }
+    if !meta.is_file() {
+        anyhow::bail!("{} is not a regular file", cfg_path.display());
+    }
+    let raw = fs::read_to_string(&cfg_path)
+        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", cfg_path.display()))?;
+    Ok(Some((cfg_path, raw)))
+}
+
 impl MakefastEngine {
     /// Opens or initializes the `.makefast` runtime directory inside `root_dir`.
     pub fn open_or_default(root_dir: impl AsRef<Path>) -> anyhow::Result<Self> {
         let root_dir = root_dir.as_ref().to_path_buf();
         let state_dir = root_dir.join(".makefast");
-        fs::create_dir_all(&state_dir)?;
+        match fs::symlink_metadata(&state_dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    anyhow::bail!(
+                        "refusing to follow symlink for state directory at {}",
+                        state_dir.display()
+                    );
+                }
+                if !meta.is_dir() {
+                    anyhow::bail!(
+                        "state directory path {} exists and is not a directory",
+                        state_dir.display()
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir_all(&state_dir)?;
+            }
+            Err(e) => {
+                anyhow::bail!(
+                    "cannot inspect state directory {}: {e}",
+                    state_dir.display()
+                );
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o700))?;
         }
 
-        let config_path = root_dir.join("makefast.toml");
-        let config = if config_path.is_file() {
-            let raw = fs::read_to_string(&config_path)?;
-            MakefastConfig::from_toml_str(&raw)?
-        } else {
-            MakefastConfig::named(project_name_of(&root_dir))
+        let config = match read_makefast_toml_raw(&root_dir)? {
+            Some((cfg_path, raw)) => MakefastConfig::from_toml_str(&raw)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", cfg_path.display()))?,
+            None => MakefastConfig::named(project_name_of(&root_dir)),
         };
 
         let fork_manager = ForkManager::new(state_dir.join("fork-meta"))?;
@@ -866,4 +926,108 @@ fn project_name_of(root_dir: &Path) -> String {
         .and_then(|s| s.to_str())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| "makefast-service".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn open_or_default_refuses_dangling_symlink_directory_or_unreadable_makefast_toml() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        // Absent makefast.toml falls back cleanly to directory name.
+        let bare = tempfile::tempdir().unwrap();
+        let engine = MakefastEngine::open_or_default(bare.path()).unwrap();
+        assert!(!engine.config().project.name.is_empty());
+
+        // Dangling symlink makefast.toml must fail rather than silently fall back.
+        let dangling = tempfile::tempdir().unwrap();
+        symlink("missing.toml", dangling.path().join("makefast.toml")).unwrap();
+        let err = MakefastEngine::open_or_default(dangling.path())
+            .err()
+            .expect("dangling symlink makefast.toml must error");
+        assert!(
+            err.to_string().contains("makefast.toml"),
+            "expected error naming makefast.toml, got: {err:#}"
+        );
+
+        // Symlink loop makefast.toml must fail rather than silently fall back.
+        let looped = tempfile::tempdir().unwrap();
+        symlink("makefast.toml", looped.path().join("makefast.toml")).unwrap();
+        let err = MakefastEngine::open_or_default(looped.path())
+            .err()
+            .expect("symlink loop makefast.toml must error");
+        assert!(
+            err.to_string().contains("makefast.toml"),
+            "expected error naming makefast.toml, got: {err:#}"
+        );
+
+        // Directory named makefast.toml must fail rather than silently fall back.
+        let as_dir = tempfile::tempdir().unwrap();
+        fs::create_dir(as_dir.path().join("makefast.toml")).unwrap();
+        let err = MakefastEngine::open_or_default(as_dir.path())
+            .err()
+            .expect("directory makefast.toml must error");
+        assert!(
+            err.to_string().contains("makefast.toml"),
+            "expected error naming makefast.toml, got: {err:#}"
+        );
+
+        // Unreadable makefast.toml (when not running as root) must fail naming makefast.toml.
+        let unreadable = tempfile::tempdir().unwrap();
+        let cfg = unreadable.path().join("makefast.toml");
+        fs::write(&cfg, "[project]\nname = \"secret\"\n").unwrap();
+        fs::set_permissions(&cfg, fs::Permissions::from_mode(0o000)).unwrap();
+        let can_read_as_root = fs::read_to_string(&cfg).is_ok();
+        if !can_read_as_root {
+            let err = MakefastEngine::open_or_default(unreadable.path())
+                .err()
+                .expect("unreadable makefast.toml must error");
+            fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(
+                err.to_string().contains("makefast.toml"),
+                "expected error naming makefast.toml, got: {err:#}"
+            );
+        } else {
+            fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_or_default_refuses_symlinked_state_dir() {
+        use std::os::unix::fs::symlink;
+
+        let outside = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        symlink(outside.path(), repo.path().join(".makefast")).unwrap();
+
+        let err = MakefastEngine::open_or_default(repo.path())
+            .err()
+            .expect("symlinked .makefast must be refused");
+        assert!(
+            err.to_string().contains(".makefast") && err.to_string().contains("symlink"),
+            "expected symlink refusal for .makefast, got: {err:#}"
+        );
+        assert!(
+            fs::read_dir(outside.path()).unwrap().next().is_none(),
+            "outside target directory must remain untouched"
+        );
+
+        let repo_dangling = tempfile::tempdir().unwrap();
+        symlink(
+            repo_dangling.path().join("nowhere"),
+            repo_dangling.path().join(".makefast"),
+        )
+        .unwrap();
+        let err = MakefastEngine::open_or_default(repo_dangling.path())
+            .err()
+            .expect("dangling symlink .makefast must be refused");
+        assert!(
+            err.to_string().contains(".makefast") && err.to_string().contains("symlink"),
+            "expected symlink refusal for dangling .makefast, got: {err:#}"
+        );
+    }
 }
