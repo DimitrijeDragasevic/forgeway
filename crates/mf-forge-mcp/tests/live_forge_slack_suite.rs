@@ -1054,3 +1054,144 @@ async fn github_token_is_absent_from_errors_even_when_the_server_echoes_it() {
     }
     assert!(!format!("{gh:?}").contains(TOKEN));
 }
+
+#[tokio::test]
+async fn github_and_gitlab_tokens_are_redacted_on_2xx_wrong_typed_or_malformed_json() {
+    const GH_TOKEN: &str = "ghp_200EchoSecret9876543210";
+    const GL_TOKEN: &str = "glpat_200EchoSecret9876543210";
+
+    // Misbehaving proxy returning HTTP 200 OK while echoing Authorization / PRIVATE-TOKEN
+    // inside wrong-typed JSON fields (`{"number": "Bearer ghp_..."}` / `[{"id": "..."}]`).
+    let typed_server = spawn_mock_server(|_method, pq, headers, _body| {
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let priv_tok = headers
+            .iter()
+            .find(|(k, _)| k == "private-token")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        if pq.contains("/pulls/") {
+            (StatusCode::OK, json!({ "number": auth }))
+        } else if pq.contains("/merge_requests/") {
+            (
+                StatusCode::OK,
+                json!([{ "id": format!("token={priv_tok}") }]),
+            )
+        } else {
+            (StatusCode::OK, json!([{ "id": auth }]))
+        }
+    })
+    .await;
+
+    let gh = GitHubRestAdapter::new(typed_server.base_url(), GH_TOKEN, "makefast-test").unwrap();
+    let pr_err = gh.get_pull_request("acme/infra", 7).await.unwrap_err();
+    let comment_err = gh
+        .upsert_pr_proof_comment("acme/infra", 7, "proof summary")
+        .await
+        .unwrap_err();
+    for err in [&pr_err, &comment_err] {
+        let shown = format!("{err} {err:?}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+        assert!(!shown.contains(GH_TOKEN), "{shown}");
+    }
+
+    let gl = GitLabRestAdapter::new(typed_server.base_url(), GL_TOKEN).unwrap();
+    let gl_err = gl
+        .upsert_pr_proof_comment("acme/infra", 7, "proof summary")
+        .await
+        .unwrap_err();
+    let gl_shown = format!("{gl_err} {gl_err:?}");
+    assert!(gl_shown.contains("[REDACTED]"), "{gl_shown}");
+    assert!(!gl_shown.contains(GL_TOKEN), "{gl_shown}");
+
+    // Also test HTTP 200 OK with raw malformed (non-JSON) bytes echoing the Bearer token.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raw_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let svc = service_fn(|req: Request<Incoming>| async move {
+                    let auth = req
+                        .headers()
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let bad_body = format!("{{\"number\": \"{auth}");
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Full::new(Bytes::from(bad_body)))
+                            .unwrap(),
+                    )
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let gh_raw =
+        GitHubRestAdapter::new(format!("http://{raw_addr}"), GH_TOKEN, "makefast-test").unwrap();
+    let raw_err = gh_raw.get_pull_request("acme/infra", 7).await.unwrap_err();
+    let raw_shown = format!("{raw_err} {raw_err:?}");
+    assert!(!raw_shown.contains(GH_TOKEN), "{raw_shown}");
+
+    // Transport `.send().await` failure when base path contains token must also redact GH_TOKEN.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let gh_closed = GitHubRestAdapter::new(
+        format!("http://{closed_addr}/{GH_TOKEN}"),
+        GH_TOKEN,
+        "makefast-test",
+    )
+    .unwrap()
+    .with_max_retries(0);
+    let transport_err = gh_closed
+        .get_pull_request("acme/infra", 7)
+        .await
+        .unwrap_err();
+    let transport_shown = format!("{transport_err} {transport_err:?}");
+    assert!(!transport_shown.contains(GH_TOKEN), "{transport_shown}");
+}
+
+#[tokio::test]
+async fn schemeless_api_base_url_is_rejected_before_any_network_connection() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let conn_clone = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            conn_clone.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let schemeless_loopback = addr.to_string();
+    for bad_url in [
+        schemeless_loopback.as_str(),
+        "127.0.0.1:8080",
+        "github.corp.example/api/v3",
+    ] {
+        let gh_err = GitHubRestAdapter::new(bad_url, "ghp_no_cleartext_leak", "makefast-test")
+            .expect_err("schemeless GitHub api_base_url must be rejected");
+        let gh_shown = format!("{gh_err} {gh_err:?}");
+        assert!(!gh_shown.contains("ghp_no_cleartext_leak"), "{gh_shown}");
+
+        let gl_err = GitLabRestAdapter::new(bad_url, "glpat_no_cleartext_leak")
+            .expect_err("schemeless GitLab api_base_url must be rejected");
+        let gl_shown = format!("{gl_err} {gl_err:?}");
+        assert!(!gl_shown.contains("glpat_no_cleartext_leak"), "{gl_shown}");
+    }
+
+    tokio::task::yield_now().await;
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+}
