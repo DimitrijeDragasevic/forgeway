@@ -1517,3 +1517,390 @@ fn binary_init_no_prompt_writes_the_file_and_reports_what_it_found() {
         "an existing file is not overwritten without --force"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn pointed_and_compose_paths_with_parent_segments_resolve_symlinks_first() {
+    let (_parent, repo) = repo_beside_outside(&[
+        ("outside/Dockerfile", "FROM scratch\n"),
+        ("repo/Dockerfile", "FROM scratch\n"),
+        ("repo/README.md", "hi\n"),
+        ("repo/services/shared/Dockerfile", "FROM scratch\n"),
+    ]);
+    fs::create_dir_all(repo.parent().unwrap().join("outside/sub")).unwrap();
+    fs::create_dir_all(repo.join("services/web")).unwrap();
+    symlink("../outside/sub", repo.join("escape")).unwrap();
+    symlink("nowhere", repo.join("dangling")).unwrap();
+    symlink("services/web", repo.join("link")).unwrap();
+
+    for (bad, why) in [
+        ("escape/../Dockerfile", "outside the repository"),
+        ("dangling/../Dockerfile", "does not exist"),
+        ("README.md/../Dockerfile", "cannot be resolved"),
+    ] {
+        let flags = InitFlags {
+            dockerfiles: vec![bad.to_string()],
+            ..Default::default()
+        };
+        let err = init_no_prompt(&repo, flags).unwrap_err().to_string();
+        assert!(err.contains(why), "{bad}: {err}");
+        assert!(!repo.join("makefast.toml").exists());
+    }
+
+    let flags = InitFlags {
+        dockerfiles: vec!["link/../shared/Dockerfile".to_string()],
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(&repo, flags).unwrap();
+    let app = parse(&text).app;
+    assert_eq!(
+        app.services[0].dockerfile.as_deref(),
+        Some("services/shared/Dockerfile")
+    );
+    fs::remove_file(repo.join("makefast.toml")).unwrap();
+
+    fs::write(
+        repo.join("compose.yaml"),
+        "services:\n  escaped:\n    build:\n      context: escape\n      dockerfile: ../Dockerfile\n  valid:\n    build:\n      context: link\n      dockerfile: ../shared/Dockerfile\n",
+    )
+    .unwrap();
+    let flags = InitFlags {
+        compose_files: vec!["compose.yaml".to_string()],
+        ..Default::default()
+    };
+    let (text, out) = init_no_prompt(&repo, flags).unwrap();
+    let app = parse(&text).app;
+    assert_eq!(
+        app.services
+            .iter()
+            .map(|s| (s.name.as_str(), s.dockerfile.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("escaped", None),
+            ("valid", Some("services/shared/Dockerfile"))
+        ]
+    );
+    assert!(
+        out.contains("escape/../Dockerfile") && out.contains("outside the repository"),
+        "{out}"
+    );
+}
+
+#[test]
+fn heredocs_string_braces_and_unquoted_module_labels_demote_called_modules() {
+    let main_tf = "\
+resource terraform_data bootstrap {
+  input = \"{\"
+}
+resource \"aws_instance\" \"web\" {
+  user_data = <<-EOT
+    rm -rf /tmp/*
+  EOT
+}
+locals {
+  sep = \"{\"
+}
+module vpc {
+  source = \"../shared/vpc\"
+}
+";
+    let repo = tree(&[
+        ("infra/main.tf", main_tf),
+        ("shared/vpc/main.tf", "resource \"aws_vpc\" \"x\" {}\n"),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.dir, "infra", "{out}");
+    assert!(out.contains("called by infra/main.tf"), "{out}");
+}
+
+#[test]
+fn compose_override_env_variant_stands_on_its_own() {
+    let repo = tree(&[
+        ("compose.yaml", "services:\n  web:\n    image: acme/web:1\n"),
+        (
+            "compose.override.prod.yaml",
+            "services:\n  web:\n    image: acme/web:prod\n  jobs:\n    image: acme/jobs:prod\n",
+        ),
+    ]);
+    let (_, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert!(
+        out.contains(
+            "Found, not recorded: service web (compose.override.prod.yaml, acme/web:prod)"
+        ),
+        "compose.override.prod.yaml must stand on its own during scan: {out}"
+    );
+    assert!(
+        out.contains("Found, not recorded: service web-2 (compose.yaml, acme/web:1)"),
+        "compose.yaml must keep its own un-overridden service during scan: {out}"
+    );
+    fs::remove_file(repo.path().join("makefast.toml")).unwrap();
+
+    let flags = InitFlags {
+        compose_files: ["compose.yaml", "compose.override.prod.yaml"]
+            .map(String::from)
+            .to_vec(),
+        ..Default::default()
+    };
+    let (text, _) = init_no_prompt(repo.path(), flags).unwrap();
+    let app = parse(&text).app;
+    let services: Vec<_> = app
+        .services
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.compose_file.as_deref(),
+                s.image.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        services,
+        vec![
+            ("web", Some("compose.yaml"), Some("acme/web:1")),
+            (
+                "web-2",
+                Some("compose.override.prod.yaml"),
+                Some("acme/web:prod")
+            ),
+            (
+                "jobs",
+                Some("compose.override.prod.yaml"),
+                Some("acme/jobs:prod")
+            ),
+        ]
+    );
+    fs::remove_file(repo.path().join("makefast.toml")).unwrap();
+
+    let flags = InitFlags {
+        compose_files: vec!["compose.yaml".to_string()],
+        ..Default::default()
+    };
+    let (text, out) = init_no_prompt(repo.path(), flags).unwrap();
+    let app = parse(&text).app;
+    assert_eq!(
+        app.services[0].image.as_deref(),
+        Some("acme/web:1"),
+        "compose.override.prod.yaml must not override compose.yaml"
+    );
+    assert!(
+        out.contains("Found, not recorded: service jobs (compose.override.prod.yaml"),
+        "{out}"
+    );
+}
+
+#[test]
+fn broken_compose_override_marks_the_pair_unreadable_instead_of_using_base_alone() {
+    for bad_override in [
+        "services: [\n",
+        "services:\n  web:\n    <<: not-a-mapping\n",
+    ] {
+        let repo = tree(&[
+            ("compose.yaml", "services:\n  web:\n    image: acme/web:1\n"),
+            ("compose.override.yaml", bad_override),
+        ]);
+        let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+        assert!(parse(&text).app.is_empty(), "{text}");
+        assert!(
+            !out.contains("Found, not recorded: service web"),
+            "un-overridden compose.yaml service must not be listed: {out}"
+        );
+        assert!(
+            out.contains("Note: compose.yaml: has the override compose.override.yaml"),
+            "{out}"
+        );
+
+        fs::remove_file(repo.path().join("makefast.toml")).unwrap();
+        let mut p = Scripted {
+            clouds: [None].into(),
+            containers: [ContainerAnswer::Search].into(),
+            ..Default::default()
+        };
+        let (text, out) = init_with(repo.path(), InitFlags::default(), Some(&mut p)).unwrap();
+        assert!(
+            p.offered.is_empty(),
+            "un-overridden compose.yaml services must not be offered: {:?}",
+            p.offered
+        );
+        assert!(parse(&text).app.is_empty(), "{text}");
+        assert!(
+            !out.contains("the search found no Dockerfiles or compose files"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Note: compose.yaml: has the override compose.override.yaml"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn repo_with_only_files_past_max_depth_prints_truncation_instead_of_nothing_found() {
+    let deep_dir: String = (1..=mf_cli::detect::MAX_DEPTH + 1)
+        .map(|n| format!("d{n:02}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let deep_tf = format!("{deep_dir}/main.tf");
+    let repo = tree(&[(&deep_tf, AWS_ROOT)]);
+    let (_, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert!(!out.contains("Found nothing to report"), "{out}");
+    assert!(out.contains("the scan stopped after"), "{out}");
+}
+
+#[test]
+fn engine_evidence_from_tofu_files_lockfiles_tool_versions_and_workflows() {
+    // .tofu and .tofu.json
+    for ext in ["main.tofu", "main.tofu.json"] {
+        let body = if ext.ends_with(".json") {
+            "{\"resource\":{\"terraform_data\":{\"x\":{}}}}\n"
+        } else {
+            "resource \"terraform_data\" \"x\" {}\n"
+        };
+        let repo = tree(&[(&format!("infra/{ext}"), body)]);
+        let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+        assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::OpenTofu));
+        assert!(out.contains(".tofu extension"), "{out}");
+    }
+
+    // Agreeing .terraform.lock.hcl with opposite registry in comments
+    let tofu_lock = "# migrated from registry.terraform.io/hashicorp/aws\n\
+                     /* registry.terraform.io/hashicorp/random */\n\
+                     provider \"registry.opentofu.org/hashicorp/aws\" {\n  version = \"5.0.0\"\n}\n";
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("infra/.terraform.lock.hcl", tofu_lock),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::OpenTofu));
+    assert!(
+        out.contains("locks providers from registry.opentofu.org"),
+        "{out}"
+    );
+
+    let tf_lock = "// previously registry.opentofu.org/hashicorp/aws\n\
+                   provider \"registry.terraform.io/hashicorp/aws\" {\n  version = \"5.0.0\"\n}\n";
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("infra/.terraform.lock.hcl", tf_lock),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::Terraform));
+    assert!(
+        out.contains("locks providers from registry.terraform.io"),
+        "{out}"
+    );
+
+    // Mixed .terraform.lock.hcl is a conflict, not silent default!
+    let mixed_lock = "provider \"registry.opentofu.org/hashicorp/aws\" {}\n\
+                      provider \"registry.terraform.io/hashicorp/random\" {}\n";
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        ("infra/.terraform.lock.hcl", mixed_lock),
+    ]);
+    let err = init_no_prompt(repo.path(), InitFlags::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("registry.opentofu.org") && err.contains("registry.terraform.io"),
+        "{err}"
+    );
+    assert!(!repo.path().join("makefast.toml").exists());
+
+    // .tool-versions ignoring `#` comments
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        (
+            ".tool-versions",
+            "# terraform 1.9.0\nnodejs 20.11.0\nopentofu 1.8.0 # replaces terraform\n",
+        ),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::OpenTofu));
+    assert!(
+        out.contains(".tool-versions pins a OpenTofu version"),
+        "{out}"
+    );
+
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        (
+            ".tool-versions",
+            "#opentofu 1.8.0\nterraform 1.9.0 # not opentofu\n",
+        ),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::Terraform));
+    assert!(
+        out.contains(".tool-versions pins a Terraform version"),
+        "{out}"
+    );
+
+    // GitHub Actions workflow ignoring YAML `#` comments
+    let wf_tofu = "on: push\njobs:\n  plan:\n    steps:\n      # - uses: hashicorp/setup-terraform@v3\n      - uses: opentofu/setup-opentofu@v1 # was hashicorp/setup-terraform\n";
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        (".github/workflows/ci.yml", wf_tofu),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::OpenTofu));
+    assert!(
+        out.contains(".github/workflows/ci.yml installs OpenTofu"),
+        "{out}"
+    );
+
+    let wf_tf = "on: push\njobs:\n  plan:\n    steps:\n      # uses: opentofu/setup-opentofu@v1\n      - uses: hashicorp/setup-terraform@v3\n";
+    let repo = tree(&[
+        ("infra/main.tf", AWS_ROOT),
+        (".github/workflows/ci.yml", wf_tf),
+    ]);
+    let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
+    assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::Terraform));
+    assert!(
+        out.contains(".github/workflows/ci.yml installs Terraform"),
+        "{out}"
+    );
+}
+
+#[test]
+fn binary_json_init_emits_valid_json_matching_written_makefast_toml() {
+    let repo = tree(SAMPLE);
+    let out = makefast(
+        repo.path(),
+        &[
+            "--json",
+            "init",
+            "--name",
+            "shop",
+            "--cloud",
+            "aws",
+            "--default-branch",
+            "main",
+            "--mode",
+            "propose",
+            "--compose-file",
+            "docker-compose.yml",
+        ],
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON on stdout");
+    let cfg = parse(&fs::read_to_string(repo.path().join("makefast.toml")).unwrap());
+    assert_eq!(json["project"], cfg.project.name);
+    assert_eq!(json["default_branch"], cfg.project.default_branch);
+    assert_eq!(json["cloud"], "aws");
+    assert_eq!(json["iac"]["dir"], cfg.iac.dir);
+    assert_eq!(json["iac"]["engine"], cfg.iac.engine.unwrap().config_name());
+    assert_eq!(json["mode"], "propose");
+    assert_eq!(
+        json["app"]["services"].as_array().unwrap().len(),
+        cfg.app.services.len()
+    );
+    assert_eq!(
+        json["app"]["databases"].as_array().unwrap().len(),
+        cfg.app.databases.len()
+    );
+}

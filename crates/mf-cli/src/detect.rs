@@ -203,7 +203,10 @@ impl RepoScan {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.iac_dirs.is_empty()
+        !self.truncated
+            && self.iac_dirs.is_empty()
+            && self.engine_evidence.is_empty()
+            && self.cloud_evidence.is_empty()
             && self.findings.is_empty()
             && self.dockerfiles.is_empty()
             && self.compose_files.is_empty()
@@ -377,17 +380,21 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         match name {
             ".terraform.lock.hcl" => {
                 if let Some(body) = read_prefix(path) {
-                    let tofu = body.contains("registry.opentofu.org/");
-                    let tf = body.contains("registry.terraform.io/");
-                    if tofu != tf {
-                        let (engine, registry) = if tofu {
-                            (IacEngineKind::OpenTofu, "registry.opentofu.org")
-                        } else {
-                            (IacEngineKind::Terraform, "registry.terraform.io")
-                        };
+                    let uncommented = strip_hcl_comments(&body);
+                    if uncommented.contains("registry.opentofu.org/") {
                         evidence.push(EngineEvidence {
-                            engine,
-                            reason: format!("{relative} locks providers from {registry}"),
+                            engine: IacEngineKind::OpenTofu,
+                            reason: format!(
+                                "{relative} locks providers from registry.opentofu.org"
+                            ),
+                        });
+                    }
+                    if uncommented.contains("registry.terraform.io/") {
+                        evidence.push(EngineEvidence {
+                            engine: IacEngineKind::Terraform,
+                            reason: format!(
+                                "{relative} locks providers from registry.terraform.io"
+                            ),
                         });
                     }
                 }
@@ -408,7 +415,12 @@ pub fn scan_repository(root: &Path) -> RepoScan {
             ".tool-versions" => {
                 if let Some(body) = read_prefix(path) {
                     for line in body.lines() {
-                        let tool = line.split_whitespace().next().unwrap_or("");
+                        let line = line.split('#').next().unwrap_or("");
+                        let mut parts = line.split_whitespace();
+                        let tool = parts.next().unwrap_or("");
+                        if parts.next().is_none() {
+                            continue;
+                        }
                         let engine = match tool {
                             "opentofu" => IacEngineKind::OpenTofu,
                             "terraform" => IacEngineKind::Terraform,
@@ -459,13 +471,14 @@ pub fn scan_repository(root: &Path) -> RepoScan {
         if let Some(workflow) = relative.strip_prefix(".github/workflows/") {
             if !workflow.contains('/') {
                 if let Some(body) = read_prefix(path) {
-                    if body.contains("opentofu/setup-opentofu") {
+                    let uncommented = strip_yaml_comments(&body);
+                    if uncommented.contains("opentofu/setup-opentofu") {
                         evidence.push(EngineEvidence {
                             engine: IacEngineKind::OpenTofu,
                             reason: format!("{relative} installs OpenTofu"),
                         });
                     }
-                    if body.contains("hashicorp/setup-terraform") {
+                    if uncommented.contains("hashicorp/setup-terraform") {
                         evidence.push(EngineEvidence {
                             engine: IacEngineKind::Terraform,
                             reason: format!("{relative} installs Terraform"),
@@ -638,7 +651,7 @@ pub fn read_compose_overlay(root: &Path, base: &str, overrides: &[String]) -> Co
                 .push(format!("service `{name}` is not a mapping"));
             continue;
         }
-        let mut service = read_service(&compose_dir, name, spec);
+        let mut service = read_service(root, &compose_dir, name, spec);
         service.defined_in = defined_in
             .iter()
             .find(|(k, _)| k == key)
@@ -648,7 +661,12 @@ pub fn read_compose_overlay(root: &Path, base: &str, overrides: &[String]) -> Co
     file
 }
 
-fn read_service(compose_dir: &str, name: &str, spec: &serde_yaml_ng::Value) -> ComposeService {
+fn read_service(
+    root: &Path,
+    compose_dir: &str,
+    name: &str,
+    spec: &serde_yaml_ng::Value,
+) -> ComposeService {
     let image = spec
         .get("image")
         .and_then(|i| i.as_str())
@@ -675,7 +693,7 @@ fn read_service(compose_dir: &str, name: &str, spec: &serde_yaml_ng::Value) -> C
                     "builds from {written}, an absolute path, so no Dockerfile is recorded"
                 ));
             } else {
-                dockerfile = join_relative(compose_dir, &format!("{context}/{file}"));
+                dockerfile = join_compose_build(root, compose_dir, &format!("{context}/{file}"));
                 if dockerfile.is_none() {
                     note = Some(format!(
                         "builds from {written}, which is outside the repository, so no Dockerfile is recorded"
@@ -776,10 +794,11 @@ pub fn group_compose_overrides(paths: &[String]) -> Vec<(String, Vec<String>)> {
             Some((d, n)) => (Some(d), n),
             None => (None, path),
         };
-        let stem = ["compose.override.", "docker-compose.override."]
-            .iter()
-            .find(|p| name.starts_with(**p))?;
-        let base_stem = stem.trim_end_matches("override.");
+        let base_stem = match name {
+            "compose.override.yml" | "compose.override.yaml" => "compose.",
+            "docker-compose.override.yml" | "docker-compose.override.yaml" => "docker-compose.",
+            _ => return None,
+        };
         ["yml", "yaml"].iter().find_map(|ext| {
             let base_name = format!("{base_stem}{ext}");
             let base = match dir {
@@ -855,6 +874,52 @@ fn parent_of(relative: &str) -> String {
         Some((dir, _)) if !dir.is_empty() => dir.to_string(),
         _ => ".".to_string(),
     }
+}
+
+/// Joins a compose `build` path onto `compose_dir` without collapsing `..` across
+/// unverified segments that could be symlinks, so `resolve_inside` checks them on the real
+/// filesystem. Returns `None` when the path is absolute or climbs above the repository root.
+fn join_compose_build(root: &Path, compose_dir: &str, rel_build: &str) -> Option<String> {
+    if Path::new(rel_build).is_absolute() {
+        return None;
+    }
+    let mut parts: Vec<String> = if compose_dir == "." {
+        Vec::new()
+    } else {
+        compose_dir.split('/').map(str::to_string).collect()
+    };
+    let mut real_prefix_len = 0usize;
+    let mut cur = root.to_path_buf();
+    for seg in &parts {
+        cur.push(seg);
+        if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_dir()) {
+            real_prefix_len += 1;
+        } else {
+            break;
+        }
+    }
+    for comp in Path::new(rel_build).components() {
+        match comp {
+            Component::Normal(p) => parts.push(p.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.is_empty() {
+                    return None;
+                } else if parts.len() <= real_prefix_len {
+                    parts.pop();
+                    real_prefix_len = parts.len();
+                } else {
+                    parts.push("..".to_string());
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    })
 }
 
 /// Joins `path` onto the root-relative directory `base` and normalises it. `None` when the
@@ -986,126 +1051,359 @@ fn cloud_of_registry_source(source: &str) -> Option<CloudProvider> {
     cloud_of_provider(segments.last()?)
 }
 
-/// Removes `#`, `//` and `/* */` comments, keeping string contents and line breaks.
-fn strip_hcl_comments(body: &str) -> String {
+/// Strips YAML `#` comments (at start of line or preceded by whitespace outside single- and
+/// double-quoted scalars), keeping quoted contents and line breaks.
+fn strip_yaml_comments(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    let mut chars = body.chars().peekable();
-    let mut in_string = false;
-    while let Some(c) = chars.next() {
-        if in_string {
-            out.push(c);
-            if c == '\\' {
-                if let Some(n) = chars.next() {
-                    out.push(n);
-                }
-            } else if c == '"' || c == '\n' {
-                in_string = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => {
-                in_string = true;
+    for line in body.lines() {
+        let mut chars = line.chars().peekable();
+        let mut in_single = false;
+        let mut in_double = false;
+        let mut prev_ws_or_bol = true;
+        while let Some(c) = chars.next() {
+            if in_single {
                 out.push(c);
-            }
-            '#' => skip_line(&mut chars, &mut out),
-            '/' if chars.peek() == Some(&'/') => skip_line(&mut chars, &mut out),
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut prev = ' ';
-                for n in chars.by_ref() {
-                    if n == '\n' {
-                        out.push('\n');
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        out.push(chars.next().unwrap());
+                    } else {
+                        in_single = false;
                     }
-                    if prev == '*' && n == '/' {
-                        break;
-                    }
-                    prev = n;
                 }
+                continue;
             }
-            _ => out.push(c),
+            if in_double {
+                out.push(c);
+                if c == '\\' {
+                    if let Some(n) = chars.next() {
+                        out.push(n);
+                    }
+                } else if c == '"' {
+                    in_double = false;
+                }
+                continue;
+            }
+            if c == '#' && prev_ws_or_bol {
+                break;
+            }
+            if c == '\'' {
+                in_single = true;
+                prev_ws_or_bol = false;
+            } else if c == '"' {
+                in_double = true;
+                prev_ws_or_bol = false;
+            } else {
+                prev_ws_or_bol = c == ' ' || c == '\t';
+            }
+            out.push(c);
         }
+        out.push('\n');
     }
     out
 }
 
-fn skip_line(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, out: &mut String) {
-    for n in chars.by_ref() {
-        if n == '\n' {
-            out.push('\n');
+/// Parses an HCL heredoc introducer (`<<MARKER` or `<<-MARKER`) at the start of `s`,
+/// returning `(indented, marker, header_byte_len)`.
+fn hcl_heredoc_header(s: &str) -> Option<(bool, &str, usize)> {
+    let rest = s.strip_prefix("<<")?;
+    let (indented, rest) = match rest.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, rest),
+    };
+    let mut chars = rest.char_indices();
+    let (_, first) = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    let mut marker_len = first.len_utf8();
+    for (idx, ch) in chars {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            marker_len = idx + ch.len_utf8();
+        } else {
             break;
         }
     }
+    let header_len = 2 + usize::from(indented) + marker_len;
+    Some((indented, &rest[..marker_len], header_len))
 }
 
-/// The first quoted string in `s`.
-fn first_quoted(s: &str) -> Option<&str> {
-    let start = s.find('"')? + 1;
-    let len = s[start..].find('"')?;
-    Some(&s[start..start + len])
-}
-
-/// Clouds and local module sources in an HCL file, ignoring comments.
-fn references_in_hcl(body: &str) -> ConfigReferences {
-    let text = strip_hcl_comments(body);
-    let mut refs = ConfigReferences::default();
-    let mut depth: i64 = 0;
-    let mut in_module = false;
-    for line in text.lines() {
-        let t = line.trim();
-        if depth == 0 {
-            let block = t.split_whitespace().next().unwrap_or("");
-            let label = first_quoted(t);
-            match (block, label) {
-                ("provider", Some(name)) => {
-                    if let Some(cloud) = cloud_of_provider(name) {
-                        refs.add_cloud(cloud, format!("configures provider \"{name}\""));
-                    }
-                }
-                ("resource" | "data", Some(ty)) => {
-                    if let Some(cloud) = cloud_of_resource_type(ty) {
-                        refs.add_cloud(cloud, format!("uses {block} type {ty}"));
-                    }
-                }
-                ("module", Some(_)) => in_module = true,
-                _ => {}
-            }
+/// Advances `i` past the heredoc body starting at `&body[i..]` (right after `\n`), appending
+/// lines to `out` when `Some`.
+fn consume_hcl_heredoc(
+    body: &str,
+    mut i: usize,
+    indented: bool,
+    marker: &str,
+    mut out: Option<&mut String>,
+) -> usize {
+    while i < body.len() {
+        let line_end = body[i..].find('\n').map_or(body.len(), |pos| i + pos + 1);
+        let line = &body[i..line_end];
+        if let Some(buf) = out.as_deref_mut() {
+            buf.push_str(line);
         }
-        for value in source_assignments(t) {
-            refs.add_source(value, in_module);
-        }
-        depth += t.matches('{').count() as i64 - t.matches('}').count() as i64;
-        if depth <= 0 {
-            depth = 0;
-            in_module = false;
+        i = line_end;
+        let trimmed_eol = line.trim_end_matches('\n').trim_end_matches('\r');
+        let closes = if indented {
+            trimmed_eol.trim_start_matches([' ', '\t']) == marker
+        } else {
+            trimmed_eol == marker
+        };
+        if closes {
+            break;
         }
     }
-    refs
+    i
 }
 
-/// Every `source = "..."` on one line.
-fn source_assignments(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let mut rest = line;
-    while let Some(pos) = rest.find("source") {
-        let before_ok = rest[..pos]
-            .chars()
-            .last()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
-        let after = rest[pos + "source".len()..].trim_start();
-        rest = &rest[pos + "source".len()..];
-        if !before_ok {
-            continue;
-        }
-        if let Some(value) = after.strip_prefix('=').map(str::trim_start) {
-            if value.starts_with('"') {
-                if let Some(v) = first_quoted(value) {
-                    out.push(v);
+/// Scans a double-quoted HCL string starting at `body[start_quote] == '"'`, handling `\"`,
+/// `\\`, and nested `${...}` / `%{...}` template interpolations. Returns `(decoded, next_i)`.
+fn scan_hcl_string(body: &str, start_quote: usize) -> (String, usize) {
+    let mut i = start_quote + 1;
+    let mut content = String::new();
+    while i < body.len() {
+        let rest = &body[i..];
+        if let Some(after_slash) = rest.strip_prefix('\\') {
+            i += 1;
+            if let Some(escaped) = after_slash.chars().next() {
+                content.push(escaped);
+                i += escaped.len_utf8();
+            }
+        } else if rest.starts_with("$${") {
+            content.push_str("${");
+            i += 3;
+        } else if rest.starts_with("%%{") {
+            content.push_str("%{");
+            i += 3;
+        } else if rest.starts_with("${") || rest.starts_with("%{") {
+            content.push_str(&rest[..2]);
+            i += 2;
+            let mut interp_depth = 1usize;
+            while i < body.len() && interp_depth > 0 {
+                let inner = &body[i..];
+                if inner.starts_with('"') {
+                    let (_, next_i) = scan_hcl_string(body, i);
+                    content.push_str(&body[i..next_i]);
+                    i = next_i;
+                } else if inner.starts_with('#') || inner.starts_with("//") {
+                    i = body[i..].find('\n').map_or(body.len(), |p| i + p);
+                } else if inner.starts_with("/*") {
+                    i += 2;
+                    if let Some(end) = body[i..].find("*/") {
+                        i += end + 2;
+                    } else {
+                        i = body.len();
+                    }
+                } else if inner.starts_with('{') {
+                    interp_depth += 1;
+                    content.push('{');
+                    i += 1;
+                } else if inner.starts_with('}') {
+                    interp_depth -= 1;
+                    content.push('}');
+                    i += 1;
+                } else {
+                    let ch = inner.chars().next().unwrap();
+                    content.push(ch);
+                    i += ch.len_utf8();
                 }
             }
+        } else if rest.starts_with('"') {
+            return (content, i + 1);
+        } else if rest.starts_with('\n') {
+            return (content, i);
+        } else {
+            let ch = rest.chars().next().unwrap();
+            content.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    (content, i)
+}
+
+/// Removes `#`, `//` and `/* */` comments, keeping string contents, heredoc bodies and line
+/// breaks.
+fn strip_hcl_comments(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut pending_heredocs: Vec<(bool, &str)> = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let rest = &body[i..];
+        if rest.starts_with('\n') {
+            out.push('\n');
+            i += 1;
+            for (indented, marker) in pending_heredocs.drain(..) {
+                i = consume_hcl_heredoc(body, i, indented, marker, Some(&mut out));
+            }
+        } else if rest.starts_with('"') {
+            let (_, next_i) = scan_hcl_string(body, i);
+            out.push_str(&body[i..next_i]);
+            i = next_i;
+        } else if let Some((indented, marker, len)) = hcl_heredoc_header(rest) {
+            out.push_str(&rest[..len]);
+            pending_heredocs.push((indented, marker));
+            i += len;
+        } else if rest.starts_with('#') || rest.starts_with("//") {
+            i = rest.find('\n').map_or(body.len(), |p| i + p);
+        } else if rest.starts_with("/*") {
+            i += 2;
+            let end = body[i..].find("*/").map_or(body.len(), |p| i + p + 2);
+            for b in body[i..end].bytes() {
+                if b == b'\n' {
+                    out.push('\n');
+                }
+            }
+            i = end;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
         }
     }
     out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HclToken {
+    Ident(String),
+    Str(String),
+    LBrace,
+    RBrace,
+    Eq,
+    Dot,
+    Other,
+}
+
+fn tokenize_hcl(body: &str) -> Vec<HclToken> {
+    let mut tokens = Vec::new();
+    let mut pending_heredocs: Vec<(bool, &str)> = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        let rest = &body[i..];
+        if rest.starts_with([' ', '\t', '\r']) {
+            i += 1;
+        } else if rest.starts_with('\n') {
+            i += 1;
+            for (indented, marker) in pending_heredocs.drain(..) {
+                i = consume_hcl_heredoc(body, i, indented, marker, None);
+            }
+        } else if rest.starts_with('#') || rest.starts_with("//") {
+            i = rest.find('\n').map_or(body.len(), |p| i + p);
+        } else if rest.starts_with("/*") {
+            i += 2;
+            i = body[i..].find("*/").map_or(body.len(), |p| i + p + 2);
+        } else if rest.starts_with('"') {
+            let (s, next_i) = scan_hcl_string(body, i);
+            tokens.push(HclToken::Str(s));
+            i = next_i;
+        } else if let Some((indented, marker, len)) = hcl_heredoc_header(rest) {
+            pending_heredocs.push((indented, marker));
+            tokens.push(HclToken::Other);
+            i += len;
+        } else if rest.starts_with('{') {
+            tokens.push(HclToken::LBrace);
+            i += 1;
+        } else if rest.starts_with('}') {
+            tokens.push(HclToken::RBrace);
+            i += 1;
+        } else if rest.starts_with("==") || rest.starts_with("=>") || rest.starts_with("!=") {
+            tokens.push(HclToken::Other);
+            i += 2;
+        } else if rest.starts_with('=') {
+            tokens.push(HclToken::Eq);
+            i += 1;
+        } else if rest.starts_with('.') {
+            tokens.push(HclToken::Dot);
+            i += 1;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            if ch.is_ascii_alphabetic() || ch == '_' {
+                let mut len = ch.len_utf8();
+                for (idx, c) in rest[len..].char_indices() {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        len = ch.len_utf8() + idx + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                tokens.push(HclToken::Ident(rest[..len].to_string()));
+                i += len;
+            } else {
+                tokens.push(HclToken::Other);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    tokens
+}
+
+/// Clouds and local module sources in an HCL file, ignoring comments, heredoc bodies and
+/// braces inside string literals.
+fn references_in_hcl(body: &str) -> ConfigReferences {
+    let tokens = tokenize_hcl(body);
+    let mut refs = ConfigReferences::default();
+    let mut depth: i64 = 0;
+    let mut in_module = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        if depth == 0 {
+            if let HclToken::Ident(block) = &tokens[i] {
+                let mut j = i + 1;
+                let mut labels: Vec<&str> = Vec::new();
+                while let Some(HclToken::Ident(s) | HclToken::Str(s)) = tokens.get(j) {
+                    labels.push(s.as_str());
+                    j += 1;
+                }
+                if matches!(tokens.get(j), Some(HclToken::LBrace)) {
+                    match (block.as_str(), labels.as_slice()) {
+                        ("provider", [name, ..]) => {
+                            if let Some(cloud) = cloud_of_provider(name) {
+                                refs.add_cloud(cloud, format!("configures provider \"{name}\""));
+                            }
+                        }
+                        ("resource" | "data", [ty, ..]) => {
+                            if let Some(cloud) = cloud_of_resource_type(ty) {
+                                refs.add_cloud(cloud, format!("uses {block} type {ty}"));
+                            }
+                        }
+                        ("module", [_, ..]) => in_module = true,
+                        _ => {}
+                    }
+                    depth = 1;
+                    i = j + 1;
+                    continue;
+                }
+            }
+        }
+        match &tokens[i] {
+            HclToken::Ident(name)
+                if name == "source"
+                    && !matches!(
+                        i.checked_sub(1).and_then(|p| tokens.get(p)),
+                        Some(HclToken::Dot)
+                    ) =>
+            {
+                if let (Some(HclToken::Eq), Some(HclToken::Str(val))) =
+                    (tokens.get(i + 1), tokens.get(i + 2))
+                {
+                    refs.add_source(val, in_module && depth == 1);
+                    i += 3;
+                    continue;
+                }
+            }
+            HclToken::LBrace => depth += 1,
+            HclToken::RBrace => {
+                depth -= 1;
+                if depth <= 0 {
+                    depth = 0;
+                    in_module = false;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    refs
 }
 
 /// Clouds and local module sources in a `.tf.json` file.
@@ -1662,9 +1960,11 @@ mod tests {
     fn only_override_files_are_grouped_with_a_listed_base() {
         let paths: Vec<String> = [
             "app/docker-compose.override.yml",
+            "app/docker-compose.override.staging.yml",
             "compose.prod.yaml",
+            "compose.override.prod.yaml",
+            "compose.yaml",
             "app/docker-compose.yml",
-            "compose.override.yaml",
             "other/compose.override.yaml",
         ]
         .iter()
@@ -1673,16 +1973,99 @@ mod tests {
         assert_eq!(
             group_compose_overrides(&paths),
             vec![
+                (
+                    "app/docker-compose.override.staging.yml".to_string(),
+                    vec![]
+                ),
                 ("compose.prod.yaml".to_string(), vec![]),
+                ("compose.override.prod.yaml".to_string(), vec![]),
+                ("compose.yaml".to_string(), vec![]),
                 (
                     "app/docker-compose.yml".to_string(),
                     vec!["app/docker-compose.override.yml".to_string()]
                 ),
-                ("compose.override.yaml".to_string(), vec![]),
                 ("other/compose.override.yaml".to_string(), vec![]),
             ],
-            "an override without its base in the list stands alone; compose.prod is not an override"
+            "only exact *.override.yml/.yaml group onto a base; compose.override.prod.yaml stands alone"
         );
+    }
+
+    #[test]
+    fn hcl_heredocs_braces_in_strings_and_unquoted_labels_preserve_references() {
+        let heredoc_body = "\
+resource \"aws_instance\" \"web\" {
+  user_data = <<-EOT
+    rm -rf /tmp/*
+    # { not a comment or brace
+    module \"fake\" {
+      source = \"../not-a-module\"
+    }
+    provider \"google\" {}
+  EOT
+  inline = <<EOF
+/* still heredoc, not an unclosed block comment
+EOF
+}
+module \"vpc\" {
+  source = \"../shared/vpc\"
+}
+";
+        let refs = references_in_hcl(heredoc_body);
+        assert_eq!(refs.local_module_sources, vec!["../shared/vpc".to_string()]);
+        let clouds: Vec<CloudProvider> = refs.clouds.iter().map(|(c, _)| *c).collect();
+        assert_eq!(clouds, vec![CloudProvider::Aws]);
+
+        let string_braces = "\
+locals {
+  sep     = \"{\"
+  escaped = \"a\\\"{\\\"b\\\\\"
+  interp  = \"prefix-${lookup({ a = \"{\" }, \"a\", \"}\")}\"
+}
+module \"vpc\" {
+  prefix = \"{\"
+  source = \"../shared/vpc\"
+}
+resource \"null_resource\" \"after\" {
+  provisioner \"file\" {
+    source = \"./ignored\"
+  }
+}
+";
+        let refs = references_in_hcl(string_braces);
+        assert_eq!(refs.local_module_sources, vec!["../shared/vpc".to_string()]);
+
+        let unquoted = "\
+provider aws {}
+resource terraform_data x {
+  input = \"{\"
+}
+data google_project current {}
+module vpc { source = \"../shared/vpc\" }
+";
+        let refs = references_in_hcl(unquoted);
+        assert_eq!(refs.local_module_sources, vec!["../shared/vpc".to_string()]);
+        let clouds: Vec<CloudProvider> = refs.clouds.iter().map(|(c, _)| *c).collect();
+        assert_eq!(clouds, vec![CloudProvider::Aws, CloudProvider::Gcp]);
+    }
+
+    #[test]
+    fn scan_is_not_empty_when_truncated_or_holding_only_engine_evidence() {
+        let only_version = compose_tree(&[(".opentofu-version", "1.8.0\n")]);
+        let scan = scan_repository(only_version.path());
+        assert!(!scan.is_empty());
+        assert!(scan.render_report().contains("Engine evidence"));
+
+        let deep_dir: String = (1..=MAX_DEPTH + 1)
+            .map(|n| format!("d{n:02}"))
+            .collect::<Vec<_>>()
+            .join("/");
+        let deep_tf = format!("{deep_dir}/main.tf");
+        let deep = compose_tree(&[(&deep_tf, "resource \"terraform_data\" \"x\" {}\n")]);
+        let scan = scan_repository(deep.path());
+        assert!(scan.truncated);
+        assert!(scan.iac_dirs.is_empty());
+        assert!(!scan.is_empty());
+        assert!(scan.render_report().contains("the scan stopped after"));
     }
 
     #[test]
