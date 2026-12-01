@@ -51,9 +51,11 @@ The binary is `--iac-binary`, else `binary` under `[iac]`, else `tofu` or `terra
 | `--iac-binary <path>` | `binary` | Engine binary. |
 | `--var-file <path>` (repeatable) | `var_files = ["…"]` | Variable files passed to `plan` with `-var-file`, in order: the `[iac]` files first, then the flags, so a flag's values win. |
 | `--backend-config <value>` (repeatable) | `backend_config = ["…"]` | Backend settings passed to `init` only, with `-backend-config`, in order: the `[iac]` values first, then the flags. As with the engine's flag, a value containing `=` is a `key=value` setting; anything else is a file, which must exist. A file whose path from the module directory contains `=` is refused, because the engine would read it as a setting. |
-| `--timeout <duration>` | `timeout` | Limit for each engine command: a whole number with `s`, `m` or `h`, such as `90s`, `45m`, `2h`. Default `30m`. |
+| `--timeout <duration>` | `timeout` | Limit for each engine command: a whole number with `s`, `m` or `h`, such as `90s`, `45m`, `2h`. Zero is refused. Default `30m`. |
 
-Paths from flags are relative to the current directory. Paths in `makefast.toml` are relative to the file's directory. Flags override `[iac]` values, except `--var-file` and `--backend-config`, which add to `var_files` and `backend_config`.
+`--from-json <file>` reads a saved `show -json` plan instead of running the engine, and `--json` prints the summary as JSON (see [Output](#output)). `--github-pr`, `--github-repo` and `--github-api-url` are under [Pull request comment](#pull-request-comment).
+
+Paths from flags are relative to the current directory, except `--dir`, which is relative to `--root`. Paths in `makefast.toml` are relative to the file's directory. Flags override `[iac]` values, except `--var-file` and `--backend-config`, which add to `var_files` and `backend_config`.
 
 ```toml
 [iac]

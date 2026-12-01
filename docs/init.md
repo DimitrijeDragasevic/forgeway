@@ -171,6 +171,9 @@ a change whatever the mode.
 | `ask` (default) | Opens the pull request and waits for a person to approve |
 | `propose` | Reports what it would change and opens nothing until told to |
 
+A `mode = "shadow"` from an older file is still read: the gate then reports its verdict
+without blocking the merge. `init` never writes it.
+
 `[approval.overrides]` sets a mode per kind of change or environment
 (`production = "ask"`); `init` does not write it.
 
@@ -194,12 +197,12 @@ database. Paths are relative to `makefast.toml`.
 | `[[app.databases]]` key | Meaning |
 |---|---|
 | `name` | Compose service name (see [Compose files](#compose-files) for which services are databases) |
-| `engine` | From the last segment of the image name: `postgres` (also `postgresql`, `postgis`, `timescaledb`), `mysql` (also `mysql-server`, `percona-server`), `mariadb`, `mongodb` (also `mongo`, `mongodb-community-server`, `mongodb-enterprise-server`, `percona-server-mongodb`), `redis` (also `redis-stack`, `redis-stack-server`), `valkey`, `cockroachdb`, `clickhouse`, `cassandra`, `couchdb`, `neo4j`; else the answer, or `unknown` |
+| `engine` | From the last segment of the image name: `postgres` (also `postgresql`, `postgis`, `timescaledb`), `mysql` (also `mysql-server`, `percona-server`), `mariadb`, `mongodb` (also `mongo`, `mongodb-community-server`, `mongodb-enterprise-server`, `percona-server-mongodb`), `redis` (also `redis-stack`, `redis-stack-server`), `valkey`, `cockroachdb`, `clickhouse` (also `clickhouse-server`), `cassandra`, `couchdb`, `neo4j`; else the answer, or `unknown` |
 | `image` | Image it runs |
 | `compose_file`, `compose_service` | Compose file and service that run it |
 
-The older `[[services]]` and `[database]` keys are still read by the worker, incident and
-telemetry code; `init` does not write them.
+The older keys are still read: `[database]` by the worker and incident code, `[[services]]`
+by the worker and telemetry code. `init` does not write them.
 
 ## Without a `makefast.toml`
 
