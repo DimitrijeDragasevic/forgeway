@@ -47,8 +47,10 @@ symlinks, and says so when it stops early.
   as `services/example/terraform` or `platform/modules/prod`, is never offered, and a lone
   sibling such as `services/api/terraform` is then recorded as the only root module. The
   excluded directory is listed among the modules found, and `--iac-dir` records it.
-- **Engine evidence**: `.tofu` files, `.opentofu-version`, `.terraform-version`,
-  `.tool-versions`, and which registry `.terraform.lock.hcl` locks providers from.
+- **Engine evidence**: `.tofu` and `.tofu.json` files, `.opentofu-version`,
+  `.terraform-version`, `.tool-versions`, which registry `.terraform.lock.hcl` locks
+  providers from, and `opentofu/setup-opentofu` or `hashicorp/setup-terraform` in
+  `.github/workflows/`. Comments are ignored.
 - **Clouds named in the configuration**: `aws`, `google`/`google-beta` and `azurerm`
   providers, their resource types, and registry module sources. Comments are ignored.
 - **Dockerfiles** (`Dockerfile`, `Containerfile`, `Dockerfile.*`, `Containerfile.*`,
@@ -197,7 +199,7 @@ database. Paths are relative to `makefast.toml`.
 | `[[app.databases]]` key | Meaning |
 |---|---|
 | `name` | Compose service name (see [Compose files](#compose-files) for which services are databases) |
-| `engine` | From the last segment of the image name: `postgres` (also `postgresql`, `postgis`, `timescaledb`), `mysql` (also `mysql-server`, `percona-server`), `mariadb`, `mongodb` (also `mongo`, `mongodb-community-server`, `mongodb-enterprise-server`, `percona-server-mongodb`), `redis` (also `redis-stack`, `redis-stack-server`), `valkey`, `cockroachdb`, `clickhouse` (also `clickhouse-server`), `cassandra`, `couchdb`, `neo4j`; else the answer, or `unknown` |
+| `engine` | From the last segment of the image name: `postgres` (also `postgresql`, `postgis`, `timescaledb`), `mysql` (also `mysql-server`, `percona-server`), `mariadb`, `mongodb` (also `mongo`, `mongodb-community-server`, `mongodb-enterprise-server`, `percona-server-mongodb`), `redis` (also `redis-stack`, `redis-stack-server`), `valkey`, `cockroachdb` (also `cockroach`), `clickhouse` (also `clickhouse-server`), `cassandra`, `couchdb`, `neo4j`; else the answer, or `unknown` |
 | `image` | Image it runs |
 | `compose_file`, `compose_service` | Compose file and service that run it |
 

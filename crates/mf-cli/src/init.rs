@@ -22,7 +22,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use mf_protocol::{AppConfig, AppDatabase, AppService, ApprovalMode, CloudProvider, IacEngineKind};
 use serde::Serialize;
@@ -548,28 +548,45 @@ pub fn resolve_inside(root: &Path, path: &str, kind: PathKind) -> Result<String,
     if trimmed.is_empty() {
         return Err("is empty".to_string());
     }
+    if trimmed.contains('\0') {
+        return Err("contains a NUL byte".to_string());
+    }
     if trimmed.contains('\\') {
         return Err("must use `/` between directories".to_string());
     }
-    let normalized = join_relative(".", trimmed)
-        .ok_or_else(|| "must be a relative path inside the repository".to_string())?;
-    let canonical_root = root
-        .canonicalize()
+    if Path::new(trimmed).is_absolute()
+        || Path::new(trimmed)
+            .components()
+            .find(|c| !matches!(c, Component::CurDir))
+            .is_some_and(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("must be a relative path inside the repository".to_string());
+    }
+    let canonical_root = fs::canonicalize(root)
         .map_err(|e| format!("cannot be checked: the root cannot be read ({e})"))?;
-    let target = root
-        .join(&normalized)
-        .canonicalize()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "does not exist".to_string(),
-            std::io::ErrorKind::PermissionDenied => "cannot be read: permission denied".to_string(),
-            _ => format!("cannot be resolved: {e}"),
-        })?;
-    let Ok(inside) = target.strip_prefix(&canonical_root) else {
-        return Err("leads outside the repository through a symlink".to_string());
+    let candidate = root.join(trimmed);
+    let io_why = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => "does not exist".to_string(),
+        std::io::ErrorKind::PermissionDenied => "cannot be read: permission denied".to_string(),
+        _ => format!("cannot be resolved: {e}"),
     };
+    // `stat` via the kernel rejects `regular_file/../x` with ENOTDIR on macOS, where libc
+    // `realpath(3)` collapses `regular_file/..` in userspace without checking S_ISDIR.
+    fs::metadata(&candidate).map_err(io_why)?;
+    let canon = fs::canonicalize(&candidate).map_err(io_why)?;
+    if !canon.starts_with(&canonical_root) {
+        return Err(if join_relative(".", trimmed).is_none() {
+            "must be a relative path inside the repository".to_string()
+        } else {
+            "leads outside the repository through a symlink".to_string()
+        });
+    }
+    let inside = canon
+        .strip_prefix(&canonical_root)
+        .map_err(|_| "leads outside the repository through a symlink".to_string())?;
     match kind {
-        PathKind::File if !target.is_file() => return Err("is not a file".to_string()),
-        PathKind::Dir if !target.is_dir() => return Err("is not a directory".to_string()),
+        PathKind::File if !canon.is_file() => return Err("is not a file".to_string()),
+        PathKind::Dir if !canon.is_dir() => return Err("is not a directory".to_string()),
         _ => {}
     }
     let parts: Vec<String> = inside
@@ -693,12 +710,7 @@ fn choose_app(
     notes: &mut Vec<String>,
 ) -> anyhow::Result<(AppConfig, Vec<String>)> {
     let mut scan_notes = Vec::new();
-    let scanned_composes: Vec<String> = scan
-        .compose_files
-        .iter()
-        .filter(|c| c.error.is_none())
-        .map(|c| c.path.clone())
-        .collect();
+    let scanned_composes: Vec<String> = scan.compose_files.iter().map(|c| c.path.clone()).collect();
     let found = candidates(
         root,
         project,
@@ -726,6 +738,7 @@ fn choose_app(
     }
 
     let Some(p) = prompter else {
+        notes.append(&mut scan_notes);
         if !found.is_empty() {
             notes.push(
                 "services and databases are recorded only when confirmed: run `makefast init` in a terminal, or pass --dockerfile and --compose-file".to_string(),
@@ -736,7 +749,7 @@ fn choose_app(
     let offered = match p.container_files()? {
         ContainerAnswer::None => return Ok((AppConfig::default(), found_labels())),
         ContainerAnswer::Search => {
-            if found.is_empty() {
+            if found.is_empty() && scan_notes.is_empty() {
                 notes.push("the search found no Dockerfiles or compose files".to_string());
             }
             notes.append(&mut scan_notes);
@@ -883,7 +896,13 @@ fn read_pointed(
             return Err(format!("compose file `{path}` {err}"));
         }
     }
-    Ok((dockerfiles, read_overlays(root, &composes)))
+    let overlaid = read_overlays(root, &composes);
+    for file in &overlaid {
+        if let Some(err) = &file.error {
+            return Err(format!("compose file `{}` {err}", file.path));
+        }
+    }
+    Ok((dockerfiles, overlaid))
 }
 
 /// Each compose file with its override files applied.
@@ -918,6 +937,7 @@ const DATABASE_IMAGES: &[(&str, &str)] = &[
     ("redis-stack-server", "redis"),
     ("valkey", "valkey"),
     ("cockroach", "cockroachdb"),
+    ("cockroachdb", "cockroachdb"),
     ("clickhouse", "clickhouse"),
     ("clickhouse-server", "clickhouse"),
     ("cassandra", "cassandra"),
@@ -948,10 +968,19 @@ pub fn database_engine_of_image(image: &str) -> Option<&'static str> {
 const UNKNOWN_VALUE: char = '\u{0}';
 
 /// `value` with each compose interpolation replaced: `${VAR:-x}` and `${VAR-x}` by their
-/// default `x`, `$$` by `$`, and `$VAR`, `${VAR}`, `${VAR:?msg}`, `${VAR?msg}`,
-/// `${VAR:+x}` and `${VAR+x}` by [`UNKNOWN_VALUE`], since their value is not in the file.
-/// `None` when the interpolation is malformed.
+/// default `x` (recursively expanded), `$$` by `$`, and `$VAR`, `${VAR}`, `${VAR:?msg}`,
+/// `${VAR?msg}`, `${VAR:+x}` and `${VAR+x}` by [`UNKNOWN_VALUE`], since their value is not in
+/// the file. `None` when the interpolation is malformed.
 fn interpolate(value: &str) -> Option<String> {
+    interpolate_depth(value, 0)
+}
+
+const MAX_INTERPOLATION_DEPTH: usize = 32;
+
+fn interpolate_depth(value: &str, depth: usize) -> Option<String> {
+    if depth > MAX_INTERPOLATION_DEPTH {
+        return None;
+    }
     let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = String::new();
     let mut rest = value;
@@ -962,12 +991,27 @@ fn interpolate(value: &str) -> Option<String> {
             out.push('$');
             rest = tail;
         } else if let Some(inner) = after.strip_prefix('{') {
-            let end = inner.find('}')?;
+            let end = find_matching_brace(inner)?;
             let expr = &inner[..end];
-            let op = expr.trim_start_matches(is_name);
-            match op.strip_prefix(":-").or_else(|| op.strip_prefix('-')) {
-                Some(default) => out.push_str(default),
-                None => out.push(UNKNOWN_VALUE),
+            let name_len = expr.len() - expr.trim_start_matches(is_name).len();
+            if name_len == 0 {
+                return None;
+            }
+            let op = &expr[name_len..];
+            if op.is_empty() {
+                out.push(UNKNOWN_VALUE);
+            } else if let Some(default) = op.strip_prefix(":-").or_else(|| op.strip_prefix('-')) {
+                out.push_str(&interpolate_depth(default, depth + 1)?);
+            } else if let Some(other) = op
+                .strip_prefix(":?")
+                .or_else(|| op.strip_prefix('?'))
+                .or_else(|| op.strip_prefix(":+"))
+                .or_else(|| op.strip_prefix('+'))
+            {
+                interpolate_depth(other, depth + 1)?;
+                out.push(UNKNOWN_VALUE);
+            } else {
+                return None;
             }
             rest = &inner[end + 1..];
         } else {
@@ -981,6 +1025,24 @@ fn interpolate(value: &str) -> Option<String> {
     }
     out.push_str(rest);
     Some(out)
+}
+
+/// Byte index of the `}` closing an opening `{` over `inner`, balancing nested `{` and `}`.
+fn find_matching_brace(inner: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (idx, ch) in inner.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Turns Dockerfiles and compose services into candidates. A compose service that builds
@@ -1006,7 +1068,11 @@ fn candidates(
         name
     };
     let mut built: BTreeSet<String> = BTreeSet::new();
-    for file in compose_files.iter().filter(|f| f.error.is_none()) {
+    for file in compose_files {
+        if let Some(err) = &file.error {
+            notes.push(format!("{}: {err}, so it is not recorded", file.path));
+            continue;
+        }
         for why in &file.unreadable {
             notes.push(format!("{}: {why}, so it is not recorded", file.path));
         }
@@ -1080,11 +1146,11 @@ fn service_name_for_dockerfile(path: &str, project: &str) -> String {
     let prefix = [".Dockerfile", ".dockerfile"]
         .iter()
         .find_map(|s| file.strip_suffix(s));
-    if let Some(n) = suffix.or(prefix).filter(|n| !n.is_empty()) {
+    if let Some(n) = suffix.or(prefix).map(str::trim).filter(|n| !n.is_empty()) {
         return n.to_string();
     }
-    match dir.rsplit('/').next() {
-        Some(d) if !d.is_empty() => d.to_string(),
+    match dir.rsplit('/').next().map(str::trim) {
+        Some(d) if !d.is_empty() && d != "." => d.to_string(),
         _ => project.to_string(),
     }
 }
@@ -1433,5 +1499,100 @@ mod tests {
             "web"
         );
         assert_eq!(service_name_for_dockerfile("Dockerfile", "shop"), "shop");
+        for blank in [
+            "./ .Dockerfile",
+            "Dockerfile. ",
+            "Containerfile. ",
+            " /Dockerfile",
+            "./Dockerfile",
+        ] {
+            assert_eq!(
+                service_name_for_dockerfile(blank, "shop"),
+                "shop",
+                "{blank:?}"
+            );
+        }
+        assert_eq!(
+            service_name_for_dockerfile(" docker/ web .Dockerfile", "shop"),
+            "web"
+        );
+        assert_eq!(
+            service_name_for_dockerfile(" api /Dockerfile", "shop"),
+            "api"
+        );
+    }
+
+    #[test]
+    fn cockroachdb_images_and_nested_default_interpolations_resolve_cleanly() {
+        assert_eq!(
+            database_engine_of_image("cockroachdb/cockroach:v24.1.0"),
+            Some("cockroachdb")
+        );
+        assert_eq!(
+            database_engine_of_image("cockroachdb:v24.1.0"),
+            Some("cockroachdb")
+        );
+        assert_eq!(
+            database_engine_of_image("${A:-${B:-postgres:16}}"),
+            Some("postgres")
+        );
+        assert_eq!(
+            database_engine_of_image("${DB_IMAGE:-docker.io/${DB_NAME:-postgres}}"),
+            Some("postgres")
+        );
+        assert_eq!(
+            database_engine_of_image("${A-${B:-cockroachdb:v24.1}}"),
+            Some("cockroachdb")
+        );
+        assert_eq!(
+            database_engine_of_image("${DB_IMAGE:-docker.io/${DB_NAME}}"),
+            None
+        );
+        assert_eq!(database_engine_of_image("${A:-${B:-postgres:16}"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parent_segments_resolve_after_symlinks_on_the_real_filesystem() {
+        use std::os::unix::fs::symlink;
+        let parent = tempfile::tempdir().unwrap();
+        let outside_sub = parent.path().join("outside/sub");
+        fs::create_dir_all(&outside_sub).unwrap();
+        fs::write(parent.path().join("outside/Dockerfile"), "FROM scratch\n").unwrap();
+
+        let root = parent.path().join("repo");
+        fs::create_dir_all(root.join("services/web")).unwrap();
+        fs::create_dir_all(root.join("services/shared")).unwrap();
+        fs::write(root.join("Dockerfile"), "FROM scratch\n").unwrap();
+        fs::write(root.join("README.md"), "hi\n").unwrap();
+        fs::write(root.join("services/shared/Dockerfile"), "FROM scratch\n").unwrap();
+
+        symlink(&outside_sub, root.join("escape")).unwrap();
+        symlink("nowhere", root.join("dangling")).unwrap();
+        symlink("services/web", root.join("link")).unwrap();
+
+        let escaped = resolve_inside(&root, "escape/../Dockerfile", PathKind::File).unwrap_err();
+        assert!(
+            escaped.contains("outside the repository"),
+            "escape/../Dockerfile must not resolve to root Dockerfile: {escaped}"
+        );
+        assert_eq!(
+            resolve_inside(&root, "dangling/../Dockerfile", PathKind::File).unwrap_err(),
+            "does not exist"
+        );
+        assert_eq!(
+            resolve_inside(&root, "missing/../Dockerfile", PathKind::File).unwrap_err(),
+            "does not exist"
+        );
+        let not_dir = resolve_inside(&root, "README.md/../Dockerfile", PathKind::File).unwrap_err();
+        assert!(not_dir.starts_with("cannot be resolved: "), "{not_dir}");
+        assert!(
+            resolve_inside(&root, "Dockerfile\0extra", PathKind::File).is_err(),
+            "NUL bytes must be rejected"
+        );
+        assert_eq!(
+            resolve_inside(&root, "link/../shared/Dockerfile", PathKind::File).unwrap(),
+            "services/shared/Dockerfile"
+        );
     }
 }

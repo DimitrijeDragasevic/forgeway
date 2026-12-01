@@ -97,3 +97,67 @@ fn terminal_init_asks_preselects_and_records_the_answers() {
     assert_eq!(dbs, vec![("db", "mysql")]);
     assert!(!repo.path().join(".makefast").exists());
 }
+
+#[test]
+fn terminal_json_init_never_prompts_and_emits_matching_json() {
+    let repo = tempfile::tempdir().unwrap();
+    let write = |path: &str, body: &str| {
+        let path = repo.path().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    };
+    write("infra/main.tf", "provider \"aws\" {}\n");
+    write(
+        "docker-compose.yml",
+        "services:\n  web:\n    build: .\n  postgres:\n    image: postgres:16-alpine\n",
+    );
+    write("Dockerfile", "FROM scratch\n");
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_makefast"));
+    cmd.arg("--root")
+        .arg(repo.path())
+        .args([
+            "--json",
+            "init",
+            "--name",
+            "shop",
+            "--cloud",
+            "aws",
+            "--default-branch",
+            "main",
+            "--compose-file",
+            "docker-compose.yml",
+        ])
+        .env("TERM", "xterm");
+    let mut p = Session::spawn(cmd).expect("spawn in a pseudo-terminal");
+    p.set_expect_timeout(Some(Duration::from_secs(15)));
+
+    let captured = p
+        .expect(expectrl::Regex(r"(?s)\A.*\n\}\r?\n"))
+        .expect("exits with JSON output without prompting");
+    p.expect(expectrl::Eof).ok();
+    let output = String::from_utf8_lossy(captured.get(0).unwrap());
+    assert!(!output.contains("Project name:"), "{output}");
+    assert!(!output.contains("Which cloud"), "{output}");
+
+    let json: serde_json::Value = serde_json::from_str(&output)
+        .unwrap_or_else(|e| panic!("expected pure JSON on PTY stdout ({e}):\n{output}"));
+    let cfg = MakefastConfig::from_toml_str(
+        &fs::read_to_string(repo.path().join("makefast.toml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["project"], cfg.project.name);
+    assert_eq!(json["default_branch"], cfg.project.default_branch);
+    assert_eq!(json["cloud"], "aws");
+    assert_eq!(json["iac"]["dir"], cfg.iac.dir);
+    assert_eq!(json["iac"]["engine"], cfg.iac.engine.unwrap().config_name());
+    assert_eq!(json["mode"], "ask");
+    assert_eq!(
+        json["app"]["services"].as_array().unwrap().len(),
+        cfg.app.services.len()
+    );
+    assert_eq!(
+        json["app"]["databases"].as_array().unwrap().len(),
+        cfg.app.databases.len()
+    );
+}
