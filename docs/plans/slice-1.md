@@ -23,14 +23,31 @@ Decided by the orchestrator: decisions 7 and 8.
 
 | Item | Scope | Owner | Status |
 |---|---|---|---|
-| A | Engine and plan reader: sensitive-value leak, environment handling, timeout, var files, binary path, directory confinement, plan file permissions, reader cases (truncation, imports, unknown actions, attributes of creates and deletes), real-engine tests that run in CI, `docs/plan.md` | worker, branch `slice-1/a-engine-plan` | fix round in review |
-| B | `init`: cloud question, Dockerfile and compose question and search, root-module and engine choice, mode wording per §3.4, removing the Postgres assumption, `init` tests, `docs/init.md` | worker, branch `slice-1/b-init` | reviewed, three fix rounds; ready to merge after A (`a41e897`) |
+| A | Engine and plan reader: sensitive-value leak, environment handling, timeout, var files, binary path, directory confinement, plan file permissions, reader cases (truncation, imports, unknown actions, attributes of creates and deletes), real-engine tests that run in CI, `docs/plan.md` | worker, branch `slice-1/a-engine-plan` | two fix rounds; merged into `slice-1-audit` (`44f9ff6`); narrow re-check of the second round running |
+| B | `init`: cloud question, Dockerfile and compose question and search, root-module and engine choice, mode wording per §3.4, removing the Postgres assumption, `init` tests, `docs/init.md` | worker, branch `slice-1/b-init` | three fix rounds; merged into `slice-1-audit` (`85281b8`) |
 | C | Second GitHub adapter (`crates/mf-agent/src/git_driver.rs`) reads one page of comments: fix it, or replace it with `mf-forge-mcp`'s client | worker, branch `slice-1/c-agent-github` | merged into `slice-1-audit` (`44e7ba5`); it keeps its own HTTP client (different proxy and CA settings) and shares the page size and marker rule |
-| D | Advisor review of A, B and C; fix rounds; merge into `slice-1-audit` | orchestrator | not started |
-| E | Prove the row: real `init` and `plan` with OpenTofu and Terraform on a sample repository; record the runs here; merge to `main`; mark §7 | orchestrator | not started |
+| D | Advisor review of A, B and C; fix rounds; merge into `slice-1-audit` | orchestrator | merged; gates pass on `slice-1-audit` (346 tests with both engines required) |
+| E | Prove the row: real `init` and `plan` with OpenTofu and Terraform on a sample repository; record the runs here; merge to `main`; mark §7 | orchestrator | runs recorded below; docs audit and merge to `main` next |
 
 Merge order into `slice-1-audit`: C, A, B.
 
 Out of scope, reported for later:
 - The GitLab adapter reads one page of comments too (GitLab support is an open decision, §8).
 - `makefast plan` doesn't show drift the engine finds during refresh (`resource_drift` in `show -json`).
+
+## Proof of the row
+
+Run on 2026-12-01 with the debug build of `slice-1-audit` (`a1b4a14`), OpenTofu 1.13.11 and Terraform 1.17.2, on macOS. The sample repository has one root module (`infra/`: two `terraform_data` resources, a sensitive `db_password` set from `staging.tfvars`, a local backend), `app/Dockerfile`, and a `docker-compose.yml` with a built `web` service and a `postgres:16` `db`. `origin/HEAD` points to `main`.
+
+| Run | Result |
+|---|---|
+| `init --no-prompt`, no flags | Lists the root module, the Dockerfile and both compose services. Writes `[project]` (name, `default_branch = "main"` from `origin/HEAD`, cloud left unset), `[iac]` (`infra`, OpenTofu as the default, said so) and `[approval]` (`ask`). Records no service or database and lists them as found, not recorded. |
+| `init --no-prompt --force --cloud aws --compose-file docker-compose.yml` | Records `cloud = "aws"`, service `web` (Dockerfile and compose service) and database `db` (`postgres`, image `postgres:16`). |
+| `init --no-prompt --cloud gcp --engine terraform --dockerfile app/Dockerfile --mode propose` | Records `gcp`, Terraform, `propose`, service `app`; the compose database stays unrecorded. |
+| After both `init` runs | The only new file is `makefast.toml`; no `.makefast/`. |
+| `plan --var-file infra/staging.tfvars`, OpenTofu and Terraform | Same readable plan from both: two creates, `input.password: (sensitive)`, one output; exit 0. |
+| `plan --json`, OpenTofu | Same plan as JSON; the password shows as `(sensitive)`. |
+| `plan` without the variable file, Terraform | The engine's error, exit 1. |
+| All output | The secret's value never appears. |
+
+The run showed one defect, fixed in `a1b4a14`: a failed engine command printed `exit=Some(1)`; it now says `exit code 1`.
