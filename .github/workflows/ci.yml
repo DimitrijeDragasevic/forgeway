@@ -43,14 +43,9 @@ jobs:
 
   engines:
     # The plan tests against real OpenTofu and Terraform, which `verify` skips because it
-    # has no engines. Both are pinned and checked against their published SHA-256 sums, and
-    # MAKEFAST_REQUIRE_ENGINES makes a missing engine fail the tests instead of skipping them.
+    # has no engines. scripts/engine-tests.sh downloads both at pinned versions, checks them
+    # against pinned SHA-256 sums, and fails if either is missing; run it locally the same way.
     runs-on: ubuntu-latest
-    env:
-      TOFU_VERSION: "1.13.11"
-      TOFU_SHA256: "3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba"
-      TERRAFORM_VERSION: "1.17.2"
-      TERRAFORM_SHA256: "e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -58,26 +53,8 @@ jobs:
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Download and verify OpenTofu and Terraform
-        run: |
-          set -eu
-          dir="$RUNNER_TEMP/engines"
-          mkdir -p "$dir"
-          curl -fsSLo "$dir/tofu.zip" "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip"
-          curl -fsSLo "$dir/terraform.zip" "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
-          echo "${TOFU_SHA256}  $dir/tofu.zip" | sha256sum -c -
-          echo "${TERRAFORM_SHA256}  $dir/terraform.zip" | sha256sum -c -
-          unzip -q -o "$dir/tofu.zip" tofu -d "$dir/tofu"
-          unzip -q -o "$dir/terraform.zip" terraform -d "$dir/terraform"
-          echo "MAKEFAST_TEST_TOFU=$dir/tofu/tofu" >> "$GITHUB_ENV"
-          echo "MAKEFAST_TEST_TERRAFORM=$dir/terraform/terraform" >> "$GITHUB_ENV"
-
       - name: Run the plan tests against both engines
-        env:
-          MAKEFAST_REQUIRE_ENGINES: "1"
-        run: |
-          cargo test -p mf-cloud --test engine_plan_reader_tests
-          cargo test -p mf-cli --test plan_command_tests
+        run: scripts/engine-tests.sh
 
   ui:
     runs-on: ubuntu-latest
