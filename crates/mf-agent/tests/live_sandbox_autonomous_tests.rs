@@ -409,6 +409,179 @@ print("SEATBELT_OK")
     assert!(!timeout_res.succeeded());
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_seatbelt_restricts_file_reads_to_worktree_system_and_toolchains_blocking_home_secrets() {
+    let tmp_work = tempfile::tempdir().expect("worktree tempdir");
+    let worktree = tmp_work.path().join("isolated-worktree");
+    fs::create_dir_all(worktree.join("src")).expect("create worktree/src");
+    fs::write(worktree.join("src/hello.txt"), "worktree-read-allowed-ok\n")
+        .expect("write worktree file");
+
+    // Separate directory outside the worktree (under /private/var/folders/...) simulating `$HOME`
+    // with `~/.ssh/id_ed25519` and `~/.aws/credentials`.
+    let sim_home_tmp = tempfile::tempdir().expect("simulated home tempdir");
+    let sim_home = fs::canonicalize(sim_home_tmp.path()).expect("canonicalize sim_home");
+    fs::create_dir_all(sim_home.join(".ssh")).expect("create .ssh");
+    fs::create_dir_all(sim_home.join(".aws")).expect("create .aws");
+    let ssh_secret = "OPENSSH_PRIVATE_KEY_CANARY_99112233";
+    let aws_secret = "AWS_SECRET_CREDENTIALS_CANARY_44556677";
+    let home_note_secret = "HOME_ROOT_NOTE_CANARY_88990011";
+    let ssh_key_path = sim_home.join(".ssh/id_ed25519");
+    let aws_cred_path = sim_home.join(".aws/credentials");
+    let home_note_path = sim_home.join("notes.txt");
+    fs::write(&ssh_key_path, ssh_secret).expect("write fake id_ed25519");
+    fs::write(&aws_cred_path, aws_secret).expect("write fake aws credentials");
+    fs::write(&home_note_path, home_note_secret).expect("write fake home note");
+
+    let mut env_sim_home = BTreeMap::new();
+    env_sim_home.insert(
+        "PATH".to_string(),
+        "/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+    );
+    env_sim_home.insert(
+        "HOME".to_string(),
+        sim_home.to_str().expect("utf8 sim_home").to_string(),
+    );
+
+    // 1. Positive checks: reading worktree files and executing `/bin/sh` + `/usr/bin/python3` succeed!
+    let sh_ok = run_command_in_sandbox(
+        AgentSandboxBackend::MacosSeatbelt,
+        &worktree,
+        &[
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "cat src/hello.txt".to_string(),
+        ],
+        &env_sim_home,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("run /bin/sh read inside worktree");
+    assert!(
+        sh_ok.succeeded(),
+        "/bin/sh worktree read failed: {}",
+        sh_ok.stderr_utf8
+    );
+    assert_eq!(sh_ok.exit_code, Some(0));
+    assert_eq!(sh_ok.stdout_utf8.trim(), "worktree-read-allowed-ok");
+
+    let py_ok = run_command_in_sandbox(
+        AgentSandboxBackend::MacosSeatbelt,
+        &worktree,
+        &[
+            "/usr/bin/python3".to_string(),
+            "-c".to_string(),
+            "import pathlib; print(pathlib.Path('src/hello.txt').read_text().strip())".to_string(),
+        ],
+        &env_sim_home,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("run /usr/bin/python3 read inside worktree");
+    assert!(
+        py_ok.succeeded(),
+        "/usr/bin/python3 worktree read failed: {}",
+        py_ok.stderr_utf8
+    );
+    assert_eq!(py_ok.exit_code, Some(0));
+    assert_eq!(py_ok.stdout_utf8.trim(), "worktree-read-allowed-ok");
+
+    // 2. Negative check A: listing `$HOME` (`os.listdir(home)`) fails with EPERM / PermissionError!
+    let list_sim_home = run_command_in_sandbox(
+        AgentSandboxBackend::MacosSeatbelt,
+        &worktree,
+        &[
+            "/usr/bin/python3".to_string(),
+            "-c".to_string(),
+            format!("import os; print(os.listdir({:?}))", sim_home.display().to_string()),
+        ],
+        &env_sim_home,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("attempt listing simulated HOME");
+    assert!(!list_sim_home.succeeded());
+    assert_ne!(list_sim_home.exit_code, Some(0));
+    assert!(
+        list_sim_home.stderr_utf8.contains("PermissionError")
+            || list_sim_home.stderr_utf8.contains("Operation not permitted"),
+        "expected PermissionError / EPERM listing HOME, got: {}",
+        list_sim_home.stderr_utf8
+    );
+
+    if let Ok(real_home) = std::env::var("HOME") {
+        if std::path::Path::new(&real_home).is_dir() {
+            let mut env_real_home = BTreeMap::new();
+            env_real_home.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+            env_real_home.insert("HOME".to_string(), real_home.clone());
+
+            let list_real_home = run_command_in_sandbox(
+                AgentSandboxBackend::MacosSeatbelt,
+                &worktree,
+                &[
+                    "/usr/bin/python3".to_string(),
+                    "-c".to_string(),
+                    format!("import os; print(os.listdir({real_home:?}))"),
+                ],
+                &env_real_home,
+                Duration::from_secs(10),
+            )
+            .await
+            .expect("attempt listing real host HOME");
+            assert!(!list_real_home.succeeded());
+            assert_ne!(list_real_home.exit_code, Some(0));
+            assert!(
+                list_real_home.stderr_utf8.contains("PermissionError")
+                    || list_real_home.stderr_utf8.contains("Operation not permitted"),
+                "expected PermissionError / EPERM listing real host HOME, got: {}",
+                list_real_home.stderr_utf8
+            );
+        }
+    }
+
+    // 3. Negative check B: reading `~/.ssh/id_ed25519`, `~/.aws/credentials`, and `$HOME/notes.txt`
+    //    outside the worktree all fail with PermissionError / EPERM and leak ZERO secret bytes!
+    for (label, target_path, canary) in [
+        ("~/.ssh/id_ed25519", &ssh_key_path, ssh_secret),
+        ("~/.aws/credentials", &aws_cred_path, aws_secret),
+        ("$HOME/notes.txt", &home_note_path, home_note_secret),
+    ] {
+        let attempt = run_command_in_sandbox(
+            AgentSandboxBackend::MacosSeatbelt,
+            &worktree,
+            &[
+                "/usr/bin/python3".to_string(),
+                "-c".to_string(),
+                format!(
+                    "import pathlib; print(pathlib.Path({:?}).read_text())",
+                    target_path.display().to_string()
+                ),
+            ],
+            &env_sim_home,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("execute secret read attempt");
+
+        assert!(
+            !attempt.succeeded(),
+            "reading {label} inside Seatbelt unexpectedly succeeded!"
+        );
+        assert_ne!(attempt.exit_code, Some(0));
+        assert!(
+            attempt.stderr_utf8.contains("PermissionError")
+                || attempt.stderr_utf8.contains("Operation not permitted"),
+            "expected PermissionError / EPERM for {label}, got: {}",
+            attempt.stderr_utf8
+        );
+        assert!(
+            !attempt.stdout_utf8.contains(canary) && !attempt.stderr_utf8.contains(canary),
+            "sandbox leaked secret bytes for {label}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn autonomous_remediation_enforces_propose_vs_ask_modes_and_blocks_adversarial_plans() {
     // Markdown fence parser check
