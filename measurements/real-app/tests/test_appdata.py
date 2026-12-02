@@ -140,7 +140,8 @@ class OnDisk(Machine):
         # Cores are off for the stage (mf.py no_cores); one of anything holds its memory.
         self.write("var/crash/_usr_bin_node.1001.crash")
         self.write("var/lib/systemd/coredump/core.postgres.113.zst")
-        self.assertEqual(self.found(), {"core-dumps": 2})
+        self.write("var/lib/apport/coredump/core._usr_bin_node.1001.6f1e2d3c-4b5a-4968-8776-655443322110.4242.1764500000")
+        self.assertEqual(self.found(), {"core-dumps": 3})
 
     def test_an_entry_beside_an_install_refuses(self):
         # A copy's tree, a live tree or anything else the scrub should have removed.
@@ -370,10 +371,10 @@ class RunFolders(Machine):
                         os.unlink(self.path(p))
 
     def test_the_allowed_records_are_those_of_run_sh_windows_before_its_last(self):
-        # run.sh's close_route LABEL writes window-LABEL; the install window is the last
-        # one, so its record is never there when a window opens.
+        # run.sh's close_route LABEL [tolerate] writes window-LABEL; the install window is
+        # the last one, so its record is never there when a window opens.
         with open(os.path.join(os.path.dirname(HERE), "run.sh")) as f:
-            labels = set(re.findall(r"^\s*close_route ([a-z-]+)$", f.read(), re.M))
+            labels = set(re.findall(r"^\s*close_route ([a-z-]+)(?: tolerate)?$", f.read(), re.M))
         self.assertEqual(labels, {"setup", "setup-b", "setup-neon", "setup-cd", "install"})
         self.assertEqual(appdata.WINDOW_RECORDS, {f"window-{x}" for x in labels - {"install"}})
 

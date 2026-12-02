@@ -6,12 +6,16 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use bytes::BytesMut;
 use http::header::{
     HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT,
 };
+use http::Uri;
 use mf_forge_mcp::{
-    build_check_run_payload, plan_pr_comment_upsert, CommentUpsertOutcome, CommentUpsertPlan,
-    ForgeAdapter, ForgeBoxFuture, ForgeKind, ForgeMcpError, OpenedPullRequest,
+    build_check_run_payload, plan_pr_comment_upsert, redact_forge_error, CommentUpsertOutcome,
+    CommentUpsertPlan, ForgeAdapter, ForgeBoxFuture, ForgeKind, ForgeMcpError, OpenedPullRequest,
+    GITHUB_DEFAULT_PAGE_SIZE, MAX_FORGE_RESPONSE_BYTES, MAX_GITHUB_COMMENT_PAGES,
+    PROOF_COMMENT_MARKER,
 };
 use mf_protocol::{GateAction, GateDecision, ProofBundleInput};
 use serde::Deserialize;
@@ -441,6 +445,16 @@ impl HttpsGitHubForgeAdapter {
                 "GitHub api_base_url `{base_raw}` must start with `https://` or `http://`"
             )));
         }
+        let parsed_uri: Uri = base_trimmed.parse().map_err(|e| {
+            AgentError::InvalidGatewayConfig(format!(
+                "invalid GitHub api_base_url `{base_raw}`: {e}"
+            ))
+        })?;
+        if parsed_uri.host().is_none_or(|h| h.is_empty()) {
+            return Err(AgentError::InvalidGatewayConfig(format!(
+                "GitHub api_base_url `{base_raw}` missing host"
+            )));
+        }
 
         let tok = token.into().trim().to_string();
         if tok.is_empty() || tok.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
@@ -473,16 +487,24 @@ impl HttpsGitHubForgeAdapter {
         Ok(self)
     }
 
+    fn redact_err(&self, err: ForgeMcpError) -> ForgeMcpError {
+        redact_forge_error(err, &[self.token.as_str()])
+    }
+
     fn headers(&self) -> Result<HeaderMap, ForgeMcpError> {
         let mut map = HeaderMap::new();
-        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token))
-            .map_err(|e| ForgeMcpError::InvalidInput(format!("invalid GitHub token: {e}")))?;
+        let mut auth = HeaderValue::from_str(&format!("Bearer {}", self.token)).map_err(|_| {
+            ForgeMcpError::InvalidInput("invalid GitHub token header value".to_string())
+        })?;
         auth.set_sensitive(true);
         map.insert(AUTHORIZATION, auth);
         map.insert(
             USER_AGENT,
-            HeaderValue::from_str(&self.user_agent)
-                .map_err(|e| ForgeMcpError::InvalidInput(format!("invalid User-Agent: {e}")))?,
+            HeaderValue::from_str(&self.user_agent).map_err(|e| {
+                self.redact_err(ForgeMcpError::InvalidInput(format!(
+                    "invalid User-Agent: {e}"
+                )))
+            })?,
         );
         map.insert(
             ACCEPT,
@@ -506,31 +528,53 @@ impl HttpsGitHubForgeAdapter {
         let mut rb = self.client.request(method, &url);
         if let Some(payload) = body {
             hdrs.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-            rb = rb.body(serde_json::to_vec(payload)?);
+            let encoded =
+                serde_json::to_vec(payload).map_err(|e| self.redact_err(ForgeMcpError::Json(e)))?;
+            rb = rb.body(encoded);
         }
-        let resp = rb
-            .headers(hdrs)
-            .send()
-            .await
-            .map_err(|e| ForgeMcpError::Http(format!("GitHub HTTPS request failed: {e}")))?;
+        let mut resp = rb.headers(hdrs).send().await.map_err(|e| {
+            self.redact_err(ForgeMcpError::Http(format!(
+                "GitHub HTTPS request failed: {e}"
+            )))
+        })?;
 
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ForgeMcpError::Http(format!("reading GitHub response failed: {e}")))?;
+        if let Some(cl) = resp.content_length() {
+            if cl > MAX_FORGE_RESPONSE_BYTES as u64 {
+                return Err(ForgeMcpError::Http(format!(
+                    "GitHub HTTP response exceeded {} byte limit",
+                    MAX_FORGE_RESPONSE_BYTES
+                )));
+            }
+        }
 
+        let mut buf = BytesMut::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            self.redact_err(ForgeMcpError::Http(format!(
+                "reading GitHub response failed: {e}"
+            )))
+        })? {
+            if buf.len().saturating_add(chunk.len()) > MAX_FORGE_RESPONSE_BYTES {
+                return Err(ForgeMcpError::Http(format!(
+                    "GitHub HTTP response exceeded {} byte limit",
+                    MAX_FORGE_RESPONSE_BYTES
+                )));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+
+        let bytes = buf.freeze();
         if !status.is_success() {
-            let msg = String::from_utf8_lossy(&bytes).replace(&self.token, "[REDACTED]");
-            return Err(ForgeMcpError::Http(format!(
+            let msg = String::from_utf8_lossy(&bytes);
+            return Err(self.redact_err(ForgeMcpError::Http(format!(
                 "GitHub HTTP {} on `{path}`: {msg}",
                 status.as_u16()
-            )));
+            ))));
         }
         if bytes.is_empty() {
             Ok(Value::Null)
         } else {
-            Ok(serde_json::from_slice(&bytes)?)
+            serde_json::from_slice(&bytes).map_err(|e| self.redact_err(ForgeMcpError::Json(e)))
         }
     }
 }
@@ -586,48 +630,73 @@ impl ForgeAdapter for HttpsGitHubForgeAdapter {
         rendered_body: &'a str,
     ) -> ForgeBoxFuture<'a, Result<CommentUpsertOutcome, ForgeMcpError>> {
         Box::pin(async move {
-            let (owner, name) = split_owner_repo(repo)?;
-            let list_path = format!("/repos/{owner}/{name}/issues/{pr_number}/comments");
-            let list_val = self
-                .send_json(reqwest::Method::GET, &list_path, None)
-                .await?;
-            let items: Vec<RawIssueComment> = serde_json::from_value(list_val)?;
-            let pairs: Vec<(u64, String)> = items.into_iter().map(|c| (c.id, c.body)).collect();
-            match plan_pr_comment_upsert(&pairs, rendered_body) {
-                CommentUpsertPlan::Create { body } => {
-                    let val = self
-                        .send_json(
-                            reqwest::Method::POST,
-                            &list_path,
-                            Some(&json!({ "body": body })),
-                        )
-                        .await?;
-                    let created: RawIssueComment = serde_json::from_value(val)?;
-                    Ok(CommentUpsertOutcome {
-                        comment_id: created.id,
-                        created: true,
-                        html_url: created.html_url,
-                    })
+            let res: Result<CommentUpsertOutcome, ForgeMcpError> = async {
+                let (owner, name) = split_owner_repo(repo)?;
+                let body = if rendered_body.trim_start().starts_with(PROOF_COMMENT_MARKER) {
+                    rendered_body.to_string()
+                } else {
+                    format!("{PROOF_COMMENT_MARKER}\n{rendered_body}")
+                };
+                let list_path = format!("/repos/{owner}/{name}/issues/{pr_number}/comments");
+                let mut pairs: Vec<(u64, String)> = Vec::new();
+                // Read pages until a short page, or the page holding the marked comment, as
+                // `GitHubRestAdapter::list_issue_comments` does.
+                for page in 1..=MAX_GITHUB_COMMENT_PAGES {
+                    let path = if page == 1 {
+                        list_path.clone()
+                    } else {
+                        format!("{list_path}?page={page}")
+                    };
+                    let list_val = self.send_json(reqwest::Method::GET, &path, None).await?;
+                    let items: Vec<RawIssueComment> = serde_json::from_value(list_val)?;
+                    let full_page = items.len() >= GITHUB_DEFAULT_PAGE_SIZE;
+                    let has_marker = items
+                        .iter()
+                        .any(|c| c.body.trim_start().starts_with(PROOF_COMMENT_MARKER));
+                    pairs.extend(items.into_iter().map(|c| (c.id, c.body)));
+                    if !full_page || has_marker {
+                        break;
+                    }
                 }
-                CommentUpsertPlan::Update { comment_id, body } => {
-                    let patch_path = format!("/repos/{owner}/{name}/issues/comments/{comment_id}");
-                    let val = self
-                        .send_json(
-                            reqwest::Method::PATCH,
-                            &patch_path,
-                            Some(&json!({ "body": body })),
-                        )
-                        .await?;
-                    Ok(CommentUpsertOutcome {
-                        comment_id: val.get("id").and_then(Value::as_u64).unwrap_or(comment_id),
-                        created: false,
-                        html_url: val
-                            .get("html_url")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
-                    })
+                match plan_pr_comment_upsert(&pairs, &body) {
+                    CommentUpsertPlan::Create { body } => {
+                        let val = self
+                            .send_json(
+                                reqwest::Method::POST,
+                                &list_path,
+                                Some(&json!({ "body": body })),
+                            )
+                            .await?;
+                        let created: RawIssueComment = serde_json::from_value(val)?;
+                        Ok(CommentUpsertOutcome {
+                            comment_id: created.id,
+                            created: true,
+                            html_url: created.html_url,
+                        })
+                    }
+                    CommentUpsertPlan::Update { comment_id, body } => {
+                        let patch_path =
+                            format!("/repos/{owner}/{name}/issues/comments/{comment_id}");
+                        let val = self
+                            .send_json(
+                                reqwest::Method::PATCH,
+                                &patch_path,
+                                Some(&json!({ "body": body })),
+                            )
+                            .await?;
+                        Ok(CommentUpsertOutcome {
+                            comment_id: val.get("id").and_then(Value::as_u64).unwrap_or(comment_id),
+                            created: false,
+                            html_url: val
+                                .get("html_url")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned),
+                        })
+                    }
                 }
             }
+            .await;
+            res.map_err(|e| self.redact_err(e))
         })
     }
 
@@ -639,15 +708,21 @@ impl ForgeAdapter for HttpsGitHubForgeAdapter {
         rendered_body: &'a str,
     ) -> ForgeBoxFuture<'a, Result<u64, ForgeMcpError>> {
         Box::pin(async move {
-            let (owner, name) = split_owner_repo(repo)?;
-            let payload = build_check_run_payload(input, decision, rendered_body);
-            let path = format!("/repos/{owner}/{name}/check-runs");
-            let resp = self
-                .send_json(reqwest::Method::POST, &path, Some(&payload))
-                .await?;
-            resp.get("id").and_then(Value::as_u64).ok_or_else(|| {
-                ForgeMcpError::Http("GitHub check-runs response missing numeric `id`".to_string())
-            })
+            let res: Result<u64, ForgeMcpError> = async {
+                let (owner, name) = split_owner_repo(repo)?;
+                let payload = build_check_run_payload(input, decision, rendered_body);
+                let path = format!("/repos/{owner}/{name}/check-runs");
+                let resp = self
+                    .send_json(reqwest::Method::POST, &path, Some(&payload))
+                    .await?;
+                resp.get("id").and_then(Value::as_u64).ok_or_else(|| {
+                    ForgeMcpError::Http(
+                        "GitHub check-runs response missing numeric `id`".to_string(),
+                    )
+                })
+            }
+            .await;
+            res.map_err(|e| self.redact_err(e))
         })
     }
 
@@ -660,35 +735,41 @@ impl ForgeAdapter for HttpsGitHubForgeAdapter {
         body: &'a str,
     ) -> ForgeBoxFuture<'a, Result<OpenedPullRequest, ForgeMcpError>> {
         Box::pin(async move {
-            let (owner, name) = split_owner_repo(repo)?;
-            let path = format!("/repos/{owner}/{name}/pulls");
-            let payload = json!({
-                "title": title,
-                "head": head_branch,
-                "base": base_branch,
-                "body": body,
-            });
-            let resp = self
-                .send_json(reqwest::Method::POST, &path, Some(&payload))
-                .await?;
-            let number = resp.get("number").and_then(Value::as_u64).ok_or_else(|| {
-                ForgeMcpError::Http("GitHub pulls response missing numeric `number`".to_string())
-            })?;
-            let url = resp
-                .get("html_url")
-                .or_else(|| resp.get("url"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let head_sha = resp
-                .pointer("/head/sha")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
-            Ok(OpenedPullRequest {
-                number,
-                url,
-                head_sha,
-            })
+            let res: Result<OpenedPullRequest, ForgeMcpError> = async {
+                let (owner, name) = split_owner_repo(repo)?;
+                let path = format!("/repos/{owner}/{name}/pulls");
+                let payload = json!({
+                    "title": title,
+                    "head": head_branch,
+                    "base": base_branch,
+                    "body": body,
+                });
+                let resp = self
+                    .send_json(reqwest::Method::POST, &path, Some(&payload))
+                    .await?;
+                let number = resp.get("number").and_then(Value::as_u64).ok_or_else(|| {
+                    ForgeMcpError::Http(
+                        "GitHub pulls response missing numeric `number`".to_string(),
+                    )
+                })?;
+                let url = resp
+                    .get("html_url")
+                    .or_else(|| resp.get("url"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let head_sha = resp
+                    .pointer("/head/sha")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Ok(OpenedPullRequest {
+                    number,
+                    url,
+                    head_sha,
+                })
+            }
+            .await;
+            res.map_err(|e| self.redact_err(e))
         })
     }
 
@@ -700,19 +781,23 @@ impl ForgeAdapter for HttpsGitHubForgeAdapter {
         decision: &'a GateDecision,
     ) -> ForgeBoxFuture<'a, Result<bool, ForgeMcpError>> {
         Box::pin(async move {
-            let (owner, name) = split_owner_repo(repo)?;
-            if decision.action != GateAction::AutoMergeAllowed {
-                return Ok(false);
+            let res: Result<bool, ForgeMcpError> = async {
+                let (owner, name) = split_owner_repo(repo)?;
+                if decision.action != GateAction::AutoMergeAllowed {
+                    return Ok(false);
+                }
+                let path = format!("/repos/{owner}/{name}/pulls/{pr_number}/merge");
+                let payload = json!({
+                    "commit_title": commit_title,
+                    "merge_method": "squash",
+                });
+                let resp = self
+                    .send_json(reqwest::Method::PUT, &path, Some(&payload))
+                    .await?;
+                Ok(resp.get("merged").and_then(Value::as_bool).unwrap_or(true))
             }
-            let path = format!("/repos/{owner}/{name}/pulls/{pr_number}/merge");
-            let payload = json!({
-                "commit_title": commit_title,
-                "merge_method": "squash",
-            });
-            let resp = self
-                .send_json(reqwest::Method::PUT, &path, Some(&payload))
-                .await?;
-            Ok(resp.get("merged").and_then(Value::as_bool).unwrap_or(true))
+            .await;
+            res.map_err(|e| self.redact_err(e))
         })
     }
 }

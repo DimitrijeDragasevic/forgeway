@@ -14,4 +14,5 @@ probe private-v4-tcp as app: blocked
 probe gateway-tcp as app: blocked
 probe gateway-udp as app: blocked
 probe name-lookup as app: blocked
+docker probes: none, no Neon setup
 rule set: as written by close

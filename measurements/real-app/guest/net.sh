@@ -3,12 +3,15 @@
 #
 #   net.sh close [RECORD_DIR]  stop whatever ran in the open window, drop every packet
 #                              leaving the VM except loopback and DHCP, flush tracked
-#                              connections; persists across reboots. With RECORD_DIR, the
-#                              addresses and names contacted while the route was open are
-#                              written there (private) and their count is printed as
-#                              "window destinations N". The users the rule set names are
-#                              made first where they are missing (users below), so that a
-#                              VM just made can be closed before its setup has run.
+#                              connections; persists across reboots. The guard's hash
+#                              (state below) is removed first and written only once all
+#                              that is done, so a failed close leaves the state open.
+#                              With RECORD_DIR, the addresses and names contacted while the
+#                              route was open are written there (private) and their count
+#                              is printed as "window destinations N". The users the rule
+#                              set names are made first where they are missing (users
+#                              below), so that a VM just made can be closed before its
+#                              setup has run.
 #   net.sh open [run RUN] [install NAME]
 #                              remove that rule set and start recording what is contacted;
 #                              the data disk is mounted first (data below), and the open is
@@ -24,6 +27,8 @@
 #   net.sh counters            the guard's packet counters, as "name packets"
 #   net.sh state               "closed" (the guard's rule set is loaded as close left it,
 #                              guarded below) or "open"
+#   net.sh window              "open" while a window is: the guard removed and open's
+#                              table loaded; else "closed" (mf.py install runs only then)
 #   net.sh data                mount the data disk on /data if one is there and /data is not
 #                              mounted (data below); exit 1 if that fails or the guard
 #                              is not loaded as close left it
@@ -235,6 +240,13 @@ record_window() {
 
 case "${1:-}" in
   close)
+    # The guard's hash goes first and is written last, once the old connections are
+    # flushed and the nftables unit is set to start at boot: a close that fails at any
+    # step leaves the state open, so that the next close is made again before anything mounts or scrubs. (An
+    # earlier close's hash is of the same rule set, so left in place it would read closed
+    # after the reload.)
+    rm -f "$SUM" 2>/dev/null
+    if [ -e "$SUM" ]; then echo "[net] removing the guard's hash failed" >&2; exit 1; fi
     # Whatever ran in the open window stops first: its units, every process of the
     # application's user, and the name-lookup capture.
     systemctl stop 'mf-netwin-*' >/dev/null 2>&1 || true
@@ -250,12 +262,13 @@ case "${1:-}" in
     users || { echo "[net] making the users the rule set names failed" >&2; exit 1; }
     ruleset > "$CONF"
     nft -f "$CONF" || exit 1
+    conntrack -F >/dev/null 2>&1 || { command -v conntrack >/dev/null && exit 1; }
+    # The guard kept across reboots (nftables loads $CONF at boot).
+    systemctl enable nftables >/dev/null 2>&1 || { echo "[net] enabling nftables failed" >&2; exit 1; }
     # A VM just made has no /var/lib/mf until its setup: the first close makes it.
     if ! { mkdir -p "${SUM%/*}" && guard_hash > "$SUM"; }; then
       echo "[net] writing the guard's hash failed" >&2; exit 1
     fi
-    conntrack -F >/dev/null 2>&1 || { command -v conntrack >/dev/null && exit 1; }
-    systemctl enable nftables >/dev/null 2>&1
     ;;
   open)
     # appdata.py: nothing of a subject application on disk but its installs, each as its
@@ -303,6 +316,15 @@ EOF
     # Closed only as close left it: a guard changed since (lima.yaml's ssh rule, added on
     # every boot) reads open, so that the next close reloads it.
     if guarded; then echo closed; else echo open; fi
+    ;;
+  window)
+    # A window is open only as open left it: the guard removed and the window's table
+    # loaded. A guard changed since its close, which state reads open, is no window.
+    if ! nft list table inet mfguard >/dev/null 2>&1 && nft list table inet mfopen >/dev/null 2>&1; then
+      echo open
+    else
+      echo closed
+    fi
     ;;
   data)
     data || exit 1
@@ -354,5 +376,5 @@ EOF
   rules)
     ruleset
     ;;
-  *) echo "usage: net.sh close [RECORD_DIR]|open [run RUN] [install NAME]|check|counters|state|data|rules" >&2; exit 2 ;;
+  *) echo "usage: net.sh close [RECORD_DIR]|open [run RUN] [install NAME]|check|counters|state|window|data|rules" >&2; exit 2 ;;
 esac
