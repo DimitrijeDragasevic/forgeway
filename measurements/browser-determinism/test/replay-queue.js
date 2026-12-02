@@ -20,6 +20,12 @@ const G = L.RELEASE_GAP_MS, FUL_MS = 15; // each fake fulfil takes FUL_MS to res
 const entry = (url, arrival, time, type) => ({ _resourceType: type, _arrival: arrival, startedDateTime: '2026-01-01T00:00:00Z', time,
   request: { method: 'GET', url }, response: { status: 200, headers: [{ name: 'content-type', value: 'text/plain' }, { name: 'content-length', value: '1' }], content: { text: url.slice(-1) } } });
 const harOf = (name, entries) => { const f = path.join(TMP, name); fs.writeFileSync(f, JSON.stringify({ log: { entries } })); return f; };
+// A Node timer can fire up to about 1 ms before its time (it rounds to whole ms), so on the real clock an answer recorded at
+// 100 ms may start at 99. The real-clock case allows TIMER_ROUNDING_MS of that and no more. This is in the test only: the
+// replay itself still waits the full recorded delay.
+const TIMER_ROUNDING_MS = 2;
+// Indexes of the rows of log (start ms in column 2) that started more than TIMER_ROUNDING_MS before their delay.
+const startedEarly = (log, delays, tol = TIMER_ROUNDING_MS) => log.map((r, i) => r[2] < delays[i] - tol ? i : -1).filter(i => i >= 0);
 const realSleep = ms => new Promise(r => setTimeout(r, ms));
 // A stepped clock: now() is the time of the timer that fired last; run(ms) fires every timer due within ms, in order of
 // time (then of setting), letting all promises settle (setImmediate) after each, and ends at now + ms.
@@ -54,9 +60,16 @@ const stepped = (file, o = {}) => { const k = steppedClock(); return { ...k, rp:
     for (let i = 0; i < 100 && log.length < 3; i++) await realSleep(50);
     rp.stop();
     assert.deepStrictEqual(order(log), ['fulfillB', 'fulfillA', 'fulfillC']);
-    assert(log[0][2] >= 50 && log[1][2] >= 100 && log[2][2] >= 400, 'no earlier than the recorded delay: ' + JSON.stringify(log));
+    assert.deepStrictEqual(startedEarly(log, [50, 100, 400]), [], 'no earlier than the recorded delay, less timer rounding: ' + JSON.stringify(log));
     assert.strictEqual(log[0][4], undefined, 'content-length stripped'); assert.strictEqual(rp.failure(), null);
     pass('recorded order and delay, real clock', at(log));
+  }
+  { // the real-clock bound: an answer at the rounding edge passes, one just past it and one far too early fail
+    assert.deepStrictEqual(startedEarly([['fulfill', 'A', 100 - TIMER_ROUNDING_MS]], [100]), [], 'at the rounding edge');
+    assert.deepStrictEqual(startedEarly([['fulfill', 'A', 99]], [100]), [], 'the 99 ms start seen on a real run');
+    assert.deepStrictEqual(startedEarly([['fulfill', 'A', 100 - TIMER_ROUNDING_MS - 1]], [100]), [0], 'just past the edge');
+    assert.deepStrictEqual(startedEarly([['fulfill', 'A', 50], ['fulfill', 'B', 100]], [100, 100]), [0], 'half the delay');
+    pass('real-clock bound: rounding allowed, early start refused');
   }
   { // the same on the stepped clock: each answer goes out at its delay or when the one before it is done, exactly
     const k = stepped(har), log = [];
