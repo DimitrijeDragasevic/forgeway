@@ -41,10 +41,10 @@ MAKEFAST_BINARY_COMMIT=<commit> MAKEFAST_BINARY_TREE=<clean-worktree> \
   bash harness/run.sh K --red --binary <baseline-binary>
 ```
 
-Run the stages currently proven on `main` (what CI runs):
+Run the harness job of the local CI run: the self-tests, a release build, and stages `1..proven` (with `--vm` once `proven` reaches 2):
 
 ```sh
-bash harness/run.sh "$(cat harness/proven)" --binary target/release/makefast
+bash harness/run-proven.sh
 ```
 
 ## Layout
@@ -53,7 +53,8 @@ bash harness/run.sh "$(cat harness/proven)" --binary target/release/makefast
 harness/
   README.md                how to run the harness and how to write a stage
   run.sh                   runs stages 1..K in one scratch directory under env -i
-  proven                   highest K merged to main (0 before Slice 1 lands); CI runs 1..proven
+  proven                   highest K merged to main (0 before Slice 1 lands)
+  run-proven.sh            the local CI run's harness job: lib-test.sh, release build, stages 1..proven
   lib.sh                   shared outcome assertions, PASS/FAIL reporting, and leftovers check
   lib-test.sh              proves every shared check in lib.sh fails on a wrong outcome
   fixtures/sample-repo/    sample repository files copied to $WORK/repo and git-initialized at run time
@@ -100,4 +101,4 @@ Write slice `K`'s stage at slice start, after the baseline check and owner decis
    git diff --quiet <base>...<branch> -- harness/ measurements/real-app/sample/ scripts/cargo-safe.sh
    ```
 
-   When slice `K` passes all gates, its recorded proof (`--record harness/results/sK.txt`), and its slice-end review, update `harness/proven` to `K` in the merge commit to `main` (for stages that run on CI runners without nested virtualization, starting with `1` for Slice 1). CI immediately enforces stages `1..K` on every push and pull request.
+   When slice `K` passes all gates, its recorded proof (`--record harness/results/sK.txt`), and its slice-end review, update `harness/proven` to `K` in the merge commit to `main`. From then on the local CI run (`harness/run-proven.sh`) runs stages `1..K` before every merge to `main`.

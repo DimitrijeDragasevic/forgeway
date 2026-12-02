@@ -13,21 +13,23 @@ Design background: [product-plan.md §3.1](product-plan.md#31-fork-replay-and-pr
 | T1 Baseline check | none | not started |
 | T2 Design proposal | T1 | not started |
 | Owner decision on T2 | T2 | not started |
-| T3 Data fork | owner decision | not started |
-| T4 Compute fork | owner decision | not started |
-| T5 Isolation and stand-ins | owner decision | not started |
-| T6 `makefast fork` end to end on a laptop | T3, T4, T5, slice 1 merged | not started |
-| T7 Fork in a cluster | T3, T5, owner decision | not started |
+| H3 Harness stage S2 (written by the owner's side, not a worker task) | owner decisions 2 and 3 | not started |
+| T3 Data fork | owner decision, H3 | not started |
+| T4 Compute fork | owner decision, H3 | not started |
+| T5 Isolation and stand-ins | owner decision, H3 | not started |
+| T6 `makefast fork` end to end on a laptop | T3, T4, T5 | not started |
+| T7 Fork in a cluster | T3, T5, owner decision, H3 | not started |
 | T8 Prove the row | T6, T7 | not started |
 
-T3, T4 and T5 can run at the same time in separate worktrees. T6 waits for slice 1, because slice 1 changes `makefast init` and the `makefast.toml` the fork reads.
+T3, T4 and T5 can run at the same time in separate worktrees. They start once harness stage S2 exists ([harness.md, S2](harness.md#s2-fork-outline-fixed-when-t2s-design-is-decided)), so every task builds toward the same fixed checks.
 
 ## Rules for every task
 
 - **Where to work:** your own git worktree, on a branch named `slice-2/t<n>-<short-name>`, made from the current `main`. Before handing back, merge `main` into your branch. Do not push. Do not merge into `main`; the owner reviews and merges.
-- **Slice 1 is in progress.** Do not edit `makefast init` or `makefast plan`, `crates/mf-cli/src/detect.rs`, `crates/mf-cli/src/iac_setup.rs`, `crates/mf-cloud/`, `crates/mf-forge-mcp/`, or the `project` and `approval` parts of `MakefastConfig` in `crates/mf-protocol/src/lib.rs`. To keep merge conflicts small:
+- **Stay inside slice 2.** `makefast init` and `makefast plan` are slice 1's and are proven by harness stage S1. Do not edit them, `crates/mf-cli/src/detect.rs`, `crates/mf-cli/src/iac_setup.rs`, `crates/mf-cloud/`, `crates/mf-forge-mcp/`, or the `project` and `approval` parts of `MakefastConfig` in `crates/mf-protocol/src/lib.rs`; if your task needs a change there, ask in your hand-back. To keep merge conflicts small:
   - put new protocol types in a new file, `crates/mf-protocol/src/fork.rs`, and add only a `mod` and `pub use` line to `lib.rs`;
   - move the fork command's handling out of `crates/mf-cli/src/main.rs` (`Commands::Fork`, about line 1160) into `crates/mf-cli/src/fork_cmd.rs`, and leave only a one-line call to it in `main.rs`.
+- **Never touch the harness.** Do not change `harness/`, `measurements/real-app/sample/` or `scripts/cargo-safe.sh`; your branch must pass `git diff --quiet main...HEAD -- harness/ measurements/real-app/sample/ scripts/cargo-safe.sh`. From T3 on, stage S2 (`harness/stages/s2.sh` on the `slice-2-audit` branch; read it there, keep your branch based on `main`) is what your work is checked against. If you think one of its checks is wrong, say why in your hand-back instead of editing it.
 - **Decisions are the owner's.** Do not settle anything listed under "Decisions for the owner" below, or any design choice whose effects reach beyond your task. Write the question, the options and your recommendation in your hand-back, and keep working on whatever does not depend on the answer.
 - **Personal data:** never use `measurements/real-app/`'s private dump or any real customer data. Use generated data (pgbench, or a seeded sample app).
 - **Tests prove behaviour.** Each test has one purpose that its name states. Do not write tests that read source text, restate the implementation, or drive a shell script that prints canned output in place of the real tool. Where a real tool is needed (PostgreSQL, a filesystem snapshot, a VM), run the real one, and mark tests that need it as `#[ignore]` with a comment naming what they need.
@@ -39,8 +41,10 @@ T3, T4 and T5 can run at the same time in separate worktrees. T6 waits for slice
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
   cargo test -p mf-fork -p mf-protocol -p mf-cli
+  cargo build --release -p mf-cli && bash harness/run.sh 1 --binary target/release/makefast
+  git diff --quiet main...HEAD -- harness/ measurements/real-app/sample/ scripts/cargo-safe.sh
   ```
-  plus the real runs each task names.
+  plus the real runs each task names. The owner's side also runs stage S2 (`harness/run.sh 2 --vm`) against your binary on `slice-2-audit`.
 - **Hand-back** (your final message, which the owner passes on for review):
   - what changed, by file;
   - what each gate printed (pass, or the failing line);
@@ -174,4 +178,4 @@ State what the local cluster can't show about EKS and GKE, and propose the smoke
 
 **Goal:** run slice 2's "done when" for real on a laptop and in a cluster, record the results, and mark the row in [product-plan.md §7](product-plan.md#7-build-order).
 
-**Done when:** `docs/plans/slice-2-check.md` has a final section with the exact commands, the machines, and the results for each part of the "done when", and the row's status says what was run and where.
+**Done when:** `docs/plans/slice-2-check.md` has a final section with the exact commands, the machines, and the results for each part of the "done when", and the row's status says what was run and where. Before `slice-2-audit` merges, the owner's side also runs `bash harness/run.sh 2 --vm --binary target/release/makefast --record harness/results/s2.txt` on it and the slice-end review ([harness.md](harness.md#slice-end-review)), and fixes each confirmed finding with a lasting test or check.

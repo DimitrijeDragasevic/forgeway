@@ -1,4 +1,6 @@
 # Makefast Dogfooded CI Workflow — compatible with both GitHub Actions and `makefast run-workflow`
+# CI runs locally: "CI passed" means every job's steps below were run on the owner's machine.
+# Nothing runs on GitHub, so each step must also run on macOS.
 name: Makefast CI
 
 on:
@@ -57,41 +59,20 @@ jobs:
         run: scripts/engine-tests.sh
 
   harness:
-    # Runs lib-test.sh and cumulative stages 1..proven against the built makefast binary.
+    # Runs harness/run-proven.sh: the lib.sh self-tests, a release build, and stages 1..proven.
     runs-on: ubuntu-latest
     steps:
       - id: checkout
         name: Checkout repository
         uses: actions/checkout@v4
 
-      - id: lib_test
-        name: Run harness library self-tests
-        run: bash harness/lib-test.sh
-
       - id: toolchain
         name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - id: run_proven
-        name: Fetch engines, build makefast, and run stages 1..proven
-        run: |
-          set -eu
-          proven="$(tr -d '[:space:]' < harness/proven)"
-          case "$proven" in
-            ''|*[!0-9]*)
-              echo "harness/proven must be a non-negative integer, got: $proven" >&2
-              exit 1
-              ;;
-          esac
-          if [ "$proven" -eq 0 ]; then
-            bash harness/run.sh 0
-          else
-            eval "$(bash scripts/fetch-engines.sh)"
-            [ -n "${MAKEFAST_TEST_TOFU:-}" ] && [ -x "$MAKEFAST_TEST_TOFU" ]
-            [ -n "${MAKEFAST_TEST_TERRAFORM:-}" ] && [ -x "$MAKEFAST_TEST_TERRAFORM" ]
-            cargo build --release -p mf-cli
-            bash harness/run.sh "$proven" --binary target/release/makefast
-          fi
+        name: Run the harness self-tests and stages 1..proven
+        run: bash harness/run-proven.sh
 
   ui:
     runs-on: ubuntu-latest

@@ -30,19 +30,7 @@ The harness holds only checks that need the built binary on the sample repositor
 
 ## Layout
 
-```
-harness/
-  README.md                how to run it and how to write a stage (the owner page once built)
-  run.sh                   run.sh K [--binary PATH] [--vm] [--red]: runs stages 1..K in one scratch directory
-  proven                   the highest K merged to main; CI runs stages 1..proven
-  lib.sh                   the checks that stages share, and the leftovers check
-  lib-test.sh              shows that each shared check fails on a wrong outcome
-  fixtures/sample-repo/    the files of the sample repository (made into a git repository at run time)
-  stages/
-    s<K>.sh                slice K's stage
-    s<K>.coverage.md       every clause of slice K's plan -> the check, the crate test, or why neither
-  results/                 records of the runs that proved a row (only those)
-```
+The files and what each holds are listed in [harness/README.md](../../harness/README.md#layout).
 
 **Stages are shell scripts.** Each sources `lib.sh` and calls `makefast` as a user would.
 
@@ -52,7 +40,7 @@ harness/
 
 `measurements/` is built the same way: scripts, a shared library, and tests of that library (`measurements/lib/test-vm-census.sh`).
 
-**Engines.** There is one set of engine pins and one fetcher, shared with the crate tests and CI. Slice 1 item A already pins versions in `crates/mf-cloud/tests/fixtures/plans/versions.txt` and downloads them in CI (`MAKEFAST_TEST_TOFU`, `MAKEFAST_TEST_TERRAFORM`). H1 moves that download into one script that CI, the crate tests and the harness all call, checked against each release's `SHA256SUMS`. Binaries are cached outside the repository and never committed: Terraform is never shipped ([product-plan.md §6](product-plan.md#6-repositories-and-licensing)).
+**Engines.** There is one set of engine pins and one fetcher, shared with the crate tests and CI. The versions are pinned in `crates/mf-cloud/tests/fixtures/plans/versions.txt`. `scripts/fetch-engines.sh` downloads them, checked against each release's `SHA256SUMS`, and exports `MAKEFAST_TEST_TOFU` and `MAKEFAST_TEST_TERRAFORM`; the crate tests (`scripts/engine-tests.sh`) and the harness both call it. Binaries are cached outside the repository and never committed: Terraform is never shipped ([product-plan.md §6](product-plan.md#6-repositories-and-licensing)).
 
 **The sample repository** is copied into `$WORK/repo` and `git init`-ed at run time, because a nested `.git` can't be committed.
 
@@ -74,9 +62,9 @@ harness/
    - Each worker branch must leave the guarded paths unchanged against its base: `git diff --quiet <base>...<branch> -- <guarded paths>`.
    - A hand-back runs the integration branch's harness against the worker's binary.
    - A worker who thinks a check is wrong asks the orchestrator, who settles it and updates the stage if needed.
-   - Changes to the harness's CI job are reviewed when the slice merges.
+   - Changes to the harness's CI job (`harness/run-proven.sh`) are reviewed when the slice merges.
 6. **`main` stays green.**
-   - CI on `main` runs stages `1..$(cat harness/proven)`.
+   - CI runs locally only. Its harness job, `harness/run-proven.sh`, runs stages `1..$(cat harness/proven)` before every merge to `main`.
    - A slice's stage and its fixes merge to `main` together, and the slice's merge commit raises `proven` to K.
    - A check added for a review finding lands in the same commit as its fix.
 7. **A complete, honest record.** `run.sh` fails a run in which any check ID listed by stages 1..K reported no result, which catches an early exit. It also refuses K ≥ 2 without `--vm`.
@@ -150,7 +138,7 @@ The orchestrator updates the coverage table and the stage in one commit, and the
 
 ### S1 foundation
 
-S1 is the first stage: written from [slice-1.md](slice-1.md) and §7 row 1, with `main`'s binary as the baseline. Slice 1 is in progress: C is merged into `slice-1-audit` (`44e7ba5`), and A and B are on their own branches.
+S1 is the first stage: written from [slice-1.md](slice-1.md) and §7 row 1, with `main`'s binary as the baseline. Slice 1 is merged and S1 is proven ([results/s1.txt](../../harness/results/s1.txt)).
 
 S1 is accepted only if its harness clauses include at least the chain below. It is the init→plan chain on the sample repository, run once with each engine, and the flags follow slice 1's final CLI.
 
@@ -164,11 +152,11 @@ S1 is accepted only if its harness clauses include at least the chain below. It 
 
 What S1 leaves for S2: `$WORK/repo` with the `makefast.toml` from #1 (the Terraform run's copy).
 
-S1 runs on macOS and, once `proven` reaches 1, in CI on `ubuntu-latest`. It needs no VM.
+S1 runs on macOS, needs no VM, and is part of every local CI run.
 
 ### S2 fork (outline; fixed when T2's design is decided)
 
-S2 is written from [slice-2-tasks.md](slice-2-tasks.md) once its open decisions 2 and 3 are made ([Decisions for the owner](slice-2-tasks.md#decisions-for-the-owner)). It is accepted only if it covers at least the following:
+S2 is written from [slice-2-tasks.md](slice-2-tasks.md) once T2 is done and its open decisions 2 and 3 are made ([Decisions for the owner](slice-2-tasks.md#decisions-for-the-owner)), and before T3, T4 and T5 start, so the workers build toward a fixed, reviewed stage. Its red run uses the `main` commit that `slice-2-audit` branches from as the baseline, built in a clean worktree at that commit (`MAKEFAST_BINARY_COMMIT` and `MAKEFAST_BINARY_TREE` when the binary is copied out of it). It is accepted only if it covers at least the following:
 
 - Bring up the sample app and PostgreSQL from S1's `compose.yaml`, under pgbench load, inside the VM that T2 chooses (and the cluster that T7 uses).
 - `makefast fork create` from what S1 left in `$WORK/repo`, if decision 3 picks `makefast.toml` or the recorded compose file, and never from a hand-written config. Then `list` and `destroy`.
@@ -179,7 +167,7 @@ S2 is written from [slice-2-tasks.md](slice-2-tasks.md) once its open decisions 
   - raw TCP, UDP and DNS from the copy are dropped. Proven as `measurements/real-app` proves its VM is closed: per-user drop counters on the firewall that cuts the copy off, plus probes that try to leave (its README, "route_closed"). The positive control is a probe from outside the copy that does get out.
   - `destroy` leaves nothing behind.
 
-S2 runs with `--vm`, locally. It isn't in CI until a runner with nested virtualization has been tried.
+S2 runs with `--vm`. `run.sh` accepts the flag and requires it from stage 2, but nothing starts a VM yet: H3 builds that once T2 has chosen the VM. Once `proven` reaches 2, the local CI run passes `--vm`.
 
 ### S3 to S11
 
@@ -194,7 +182,7 @@ Each slice's baseline check classifies the old cumulative and end-to-end suites 
 | When | What runs |
 |---|---|
 | Every hand-back | The worker's gates; the guarded-paths check; the integration branch's `harness/run.sh K --binary <worker binary>` (with `--vm` when the hand-back touches a VM-bound stage); the advisor's review |
-| Every push to `main` | CI, including stages `1..proven` |
+| Every merge to `main` | The local CI run: every job in `.github/workflows/ci.yml`, including stages `1..proven` |
 | Slice end, before `slice-K-audit` merges | The slice-end review below |
 | After any fix round | The review's gates again; each fixed finding's reproducer re-run, which must now show correct behaviour; the advisor reviews the fix |
 | After the merge | `harness/run.sh proven` on `main` |
@@ -282,9 +270,9 @@ It is kept with the owner's tooling, outside the repository. It uses four review
 
 | Item | Scope | Depends on | Status |
 |---|---|---|---|
-| H1 | The sample repository; the shared engine fetcher; `run.sh`, `lib.sh` with `lib-test.sh`, and `proven`; S1 and its coverage table, written from `slice-1.md` and taken through the red run and the review; the S1 CI job; `harness/README.md`; old-suite cleanup for slice 1's scope. S1 green becomes the proof of slice 1 item E | None up to the red run, which needs only `main`. The green run, the CI job and the cleanup need slice 1 A and B merged into `slice-1-audit` | done |
+| H1 | The sample repository; the shared engine fetcher; `run.sh`, `lib.sh` with `lib-test.sh`, and `proven`; S1 and its coverage table, written from `slice-1.md` and taken through the red run and the review; the harness CI job; `harness/README.md`; old-suite cleanup for slice 1's scope. S1 green becomes the proof of slice 1 item E | None up to the red run, which needs only `main`. The green run, the CI job and the cleanup need slice 1 A and B merged into `slice-1-audit` | done |
 | H2 | The slice-end review of `slice-1-audit`, before it merges to `main` | H1 | done |
-| H3 | The sample app's outbound call; the VM, HTTP, SQL and firewall-counter checks; S2 written from `slice-2-tasks.md` | T2 decided, slice 2 decision 3 | not started |
+| H3 | The sample app's outbound call; the VM, HTTP, SQL and firewall-counter checks; S2 written from `slice-2-tasks.md`, red against the pre-slice-2 baseline, with S1 still passing. Lands on `slice-2-audit` before T3, T4 and T5 start | T2 done, slice 2 decisions 2 and 3 | not started |
 
 Verified in `S1`:
 
@@ -302,8 +290,8 @@ Verified in `S1`:
 - **A stage is written at the slice's start, not its end.** Workers then build toward a fixed, reviewed target, instead of the slice's tests being written to fit the code.
 - **One reviewer at slice end by default.** Slice 1's baseline check was one pass that built the binary and ran it, and it found what thirteen passing suites had missed. Whether four reviewers find more than one has not been measured here, so the wider review is kept for the slices where a missed defect costs most.
 
-## Decisions for the owner
+## Decisions
 
-1. Adopt the harness, with stages written from plans as above, and S1 green (H1) as the proof of slice 1 item E.
-2. Use the one-reviewer slice-end review on slice 1, and start the wider review yourself for the slices that need it.
-3. Add the S1 CI job. Item A already downloads Terraform in CI for its tests; the job is one more user of that download, which touches the open Terraform licence point in [product-plan.md §8](product-plan.md#8-open-decisions).
+1. Adopted: the harness, with stages written from plans as above, and S1 green (H1) as the proof of slice 1 item E.
+2. Adopted: the one-reviewer slice-end review by default. The owner starts the wider review for the slices that need it.
+3. CI runs locally only, so the harness is a job of the local CI run (`harness/run-proven.sh`), and no hosted runner downloads Terraform.
