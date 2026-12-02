@@ -824,6 +824,8 @@ fn mcp_stdio_full_2026_07_28_lifecycle_and_all_six_tools() {
     assert_eq!(resps[12]["error"]["code"], -32700);
 }
 
+const SUITE_MCP_HTTP_TOKEN: &str = "suite-mcp-http-secret-token";
+
 async fn send_http(
     client: &Client<hyper_util::client::legacy::connect::HttpConnector, Full<Bytes>>,
     addr: SocketAddr,
@@ -836,6 +838,7 @@ async fn send_http(
         .method(method)
         .uri(uri)
         .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {SUITE_MCP_HTTP_TOKEN}"))
         .body(Full::new(body.into()))
         .expect("build request");
     let resp = client.request(req).await.expect("http request");
@@ -859,7 +862,7 @@ async fn send_http(
 #[tokio::test]
 async fn mcp_streamable_http_server_live_lifecycle_and_all_six_tools() {
     let ops = Arc::new(TestMakefastOps::new());
-    let server = Arc::new(McpServer::new(ops));
+    let server = Arc::new(McpServer::new(ops).with_bearer_token(SUITE_MCP_HTTP_TOKEN));
     let bind: SocketAddr = "127.0.0.1:0".parse().expect("addr");
     let handle = server
         .start_http_server(bind)
@@ -1100,5 +1103,161 @@ async fn mcp_streamable_http_server_live_lifecycle_and_all_six_tools() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // 7. Graceful shutdown completes cleanly even with pooled keep-alive client alive
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_http_server_refuses_to_start_open_or_without_oauth_validator_and_enforces_async_validator(
+) {
+    let bind: SocketAddr = "127.0.0.1:0".parse().expect("addr");
+
+    // 1. Unauthenticated McpServer MUST refuse to start over HTTP.
+    let unauth_err = Arc::new(McpServer::new(Arc::new(TestMakefastOps::new())))
+        .start_http_server(bind)
+        .await
+        .expect_err("unauthenticated MCP HTTP server must refuse to start");
+    assert!(
+        matches!(unauth_err, ForgeMcpError::InvalidInput(ref msg) if msg.contains("refusing to serve open")),
+        "expected InvalidInput refusing to serve open, got {unauth_err:?}"
+    );
+
+    // 2. Empty/whitespace static bearer token MUST refuse to start.
+    let empty_tok_err = Arc::new(
+        McpServer::new(Arc::new(TestMakefastOps::new())).with_bearer_token("   \t\n  "),
+    )
+    .start_http_server(bind)
+    .await
+    .expect_err("whitespace MCP bearer token must refuse to start");
+    assert!(matches!(empty_tok_err, ForgeMcpError::InvalidInput(_)));
+
+    // 3. OAuth Protected Resource Metadata without a token validator MUST refuse to start.
+    let oauth_no_validator_err = Arc::new(
+        McpServer::new(Arc::new(TestMakefastOps::new())).with_oauth_resource_metadata(
+            "https://idp.acme.example",
+            "https://mcp.acme.example/mcp",
+        ),
+    )
+    .start_http_server(bind)
+    .await
+    .expect_err("MCP HTTP server with OAuth metadata but no validator must refuse to start");
+    assert!(
+        matches!(oauth_no_validator_err, ForgeMcpError::InvalidInput(ref msg) if msg.contains("requires a token validator")),
+        "expected validator requirement error, got {oauth_no_validator_err:?}"
+    );
+
+    // Even if a static token is set alongside OAuth metadata, missing validator still refuses to start.
+    let oauth_static_only_err = Arc::new(
+        McpServer::new(Arc::new(TestMakefastOps::new()))
+            .with_bearer_token("static-ci-tok")
+            .with_oauth_resource_metadata(
+                "https://idp.acme.example",
+                "https://mcp.acme.example/mcp",
+            ),
+    )
+    .start_http_server(bind)
+    .await
+    .expect_err("OAuth metadata without validator must refuse to start");
+    assert!(matches!(
+        oauth_static_only_err,
+        ForgeMcpError::InvalidInput(_)
+    ));
+
+    // 4. Installing `with_async_bearer_validator` allows startup, keeps RFC 9728 discovery public,
+    //    rejects unauthenticated/forged requests with 401 + WWW-Authenticate resource_metadata,
+    //    and accepts valid async-verified tokens.
+    let server = Arc::new(
+        McpServer::new(Arc::new(TestMakefastOps::new()))
+            .with_oauth_resource_metadata(
+                "https://idp.acme.example",
+                "https://mcp.acme.example/mcp",
+            )
+            .with_async_bearer_validator(|token: String| async move {
+                tokio::task::yield_now().await;
+                token == "valid-async-oauth-jwt-token"
+            }),
+    );
+    let handle = server
+        .start_http_server(bind)
+        .await
+        .expect("start MCP HTTP server with async validator");
+    let addr = handle.local_addr();
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+
+    // Public RFC 9728 discovery endpoint works without Authorization
+    let prm_resp = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!(
+                    "http://{addr}/.well-known/oauth-protected-resource"
+                ))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(prm_resp.status(), StatusCode::OK);
+
+    let rpc_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list"
+    })
+    .to_string();
+
+    // Missing Authorization -> 401 with RFC 9728 WWW-Authenticate resource_metadata
+    let unauth_resp = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{addr}/mcp"))
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(rpc_body.clone())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+    let www_auth = unauth_resp
+        .headers()
+        .get("www-authenticate")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        www_auth.contains("Bearer")
+            && www_auth.contains("https://mcp.acme.example/.well-known/oauth-protected-resource"),
+        "unexpected WWW-Authenticate header: {www_auth}"
+    );
+
+    // Forged token -> 401
+    let forged_resp = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{addr}/mcp"))
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer forged-invalid-jwt")
+                .body(Full::new(Bytes::from(rpc_body.clone())))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forged_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Valid async-verified token -> 200 OK
+    let ok_resp = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{addr}/mcp"))
+                .header("content-type", "application/json")
+                .header("authorization", "Bearer valid-async-oauth-jwt-token")
+                .body(Full::new(Bytes::from(rpc_body)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
     handle.shutdown().await;
 }

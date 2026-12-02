@@ -908,6 +908,11 @@ impl OidcJwksVerifier {
                 "expected_issuer and expected_audience must not be empty".to_string(),
             ));
         }
+        if !iss.starts_with("https://") || iss["https://".len()..].trim_matches('/').is_empty() {
+            return Err(ControlError::InvalidInput(format!(
+                "OIDC expected_issuer `{iss}` must be an https:// URL"
+            )));
+        }
 
         let client = build_oidc_http_client(None)?;
         Ok(Self {

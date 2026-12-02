@@ -56,6 +56,13 @@ pub type McpToolObserver = Arc<dyn Fn(&McpToolCallEvent) + Send + Sync>;
 /// Custom Bearer token validator (e.g. OAuth 2.0 / OIDC JWT verification) for hosted MCP servers.
 pub type McpBearerValidator = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// Asynchronous Bearer token validator (e.g. live OIDC Discovery / JWKS verification) for hosted MCP servers.
+pub type McpAsyncBearerValidator = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// RFC 9728 OAuth 2.0 Protected Resource Metadata served at
 /// `GET /.well-known/oauth-protected-resource` (`product-plan.md §2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +151,7 @@ pub struct McpServer<O: MakefastOperations> {
     ops: Arc<O>,
     bearer_token: Option<String>,
     bearer_validator: Option<McpBearerValidator>,
+    async_bearer_validator: Option<McpAsyncBearerValidator>,
     oauth_resource_metadata: Option<OAuthProtectedResourceMetadata>,
     platform_extensions: Option<Arc<dyn MakefastPlatformExtensions>>,
     tool_observer: Option<McpToolObserver>,
@@ -154,7 +162,12 @@ impl<O: MakefastOperations> std::fmt::Debug for McpServer<O> {
         f.debug_struct("McpServer")
             .field(
                 "bearer_auth_enabled",
-                &(self.bearer_token.is_some() || self.bearer_validator.is_some()),
+                &(self
+                    .bearer_token
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty())
+                    || self.bearer_validator.is_some()
+                    || self.async_bearer_validator.is_some()),
             )
             .field(
                 "oauth_resource_metadata_enabled",
@@ -176,13 +189,14 @@ impl<O: MakefastOperations> McpServer<O> {
             ops,
             bearer_token: None,
             bearer_validator: None,
+            async_bearer_validator: None,
             oauth_resource_metadata: None,
             platform_extensions: None,
             tool_observer: None,
         }
     }
 
-    /// Requires constant-time `Authorization: Bearer <token>` verification on `POST /mcp`.
+    /// Requires constant-time `Authorization: Bearer <token>` verification on HTTP requests.
     pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
         self.bearer_token = Some(token.into());
         self
@@ -204,12 +218,25 @@ impl<O: MakefastOperations> McpServer<O> {
     }
 
     /// Attaches a dynamic Bearer validator (such as an OAuth 2.0 / OIDC JWT verifier)
-    /// evaluated alongside any configured static CI `bearer_token` on `POST /mcp`.
+    /// evaluated alongside any configured static CI `bearer_token` on HTTP requests.
     pub fn with_bearer_validator(
         mut self,
         validator: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> Self {
         self.bearer_validator = Some(validator);
+        self
+    }
+
+    /// Attaches an asynchronous dynamic Bearer validator (such as live OIDC Discovery / JWKS verification)
+    /// evaluated alongside any configured static CI `bearer_token` on HTTP requests.
+    pub fn with_async_bearer_validator<F, Fut>(mut self, validator: F) -> Self
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = bool> + Send + 'static,
+    {
+        self.async_bearer_validator = Some(Arc::new(move |token: String| {
+            Box::pin(validator(token))
+        }));
         self
     }
 
@@ -667,6 +694,30 @@ impl<O: MakefastOperations + 'static> McpServer<O> {
         self: Arc<Self>,
         bind_addr: SocketAddr,
     ) -> Result<McpHttpHandle, ForgeMcpError> {
+        let has_token = self
+            .bearer_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty());
+        if self.bearer_token.is_some() && !has_token {
+            return Err(ForgeMcpError::InvalidInput(
+                "MCP HTTP server bearer token must not be empty or whitespace".to_string(),
+            ));
+        }
+        let has_validator =
+            self.bearer_validator.is_some() || self.async_bearer_validator.is_some();
+        if self.oauth_resource_metadata.is_some() && !has_validator {
+            return Err(ForgeMcpError::InvalidInput(
+                "MCP HTTP server with OAuth resource metadata requires a token validator; refusing to serve open"
+                    .to_string(),
+            ));
+        }
+        if !has_token && !has_validator {
+            return Err(ForgeMcpError::InvalidInput(
+                "MCP HTTP server requires a bearer token or token validator; refusing to serve open"
+                    .to_string(),
+            ));
+        }
+
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
@@ -801,42 +852,39 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
         || host_port.strip_prefix("[::1]:").is_some_and(valid_port)
 }
 
+fn extract_bearer_token(auth_header: Option<&header::HeaderValue>) -> Option<&str> {
+    let raw_header = auth_header.and_then(|v| v.to_str().ok())?;
+    let trimmed = raw_header.trim();
+    trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn verify_mcp_bearer_auth(
     expected_token: Option<&str>,
     bearer_validator: Option<&McpBearerValidator>,
     auth_header: Option<&header::HeaderValue>,
 ) -> bool {
-    if expected_token.is_none() && bearer_validator.is_none() {
-        return true;
+    let clean_expected = expected_token.map(str::trim).filter(|t| !t.is_empty());
+    if clean_expected.is_none() && bearer_validator.is_none() {
+        return false;
     }
 
-    let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
+    let Some(provided) = extract_bearer_token(auth_header) else {
         return false;
     };
 
-    let trimmed = raw_header.trim();
-    let Some(provided) = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return false;
-    };
-
-    let static_ok = if let Some(expected) = expected_token {
+    if let Some(expected) = clean_expected {
         let expected_digest = Sha256::digest(expected.as_bytes());
         let provided_digest = Sha256::digest(provided.as_bytes());
 
         let digest_eq = expected_digest.as_slice().ct_eq(provided_digest.as_slice());
         let len_eq = expected.len().ct_eq(&provided.len());
-        bool::from(digest_eq & len_eq)
-    } else {
-        false
-    };
-
-    if static_ok {
-        return true;
+        if bool::from(digest_eq & len_eq) {
+            return true;
+        }
     }
 
     if let Some(validator) = bearer_validator {
@@ -846,12 +894,129 @@ fn verify_mcp_bearer_auth(
     false
 }
 
+async fn verify_mcp_bearer_auth_async<O: MakefastOperations>(
+    server: &McpServer<O>,
+    auth_header: Option<&header::HeaderValue>,
+) -> bool {
+    let clean_expected = server
+        .bearer_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if clean_expected.is_none()
+        && server.bearer_validator.is_none()
+        && server.async_bearer_validator.is_none()
+    {
+        return false;
+    }
+
+    if verify_mcp_bearer_auth(
+        clean_expected,
+        server.bearer_validator.as_ref(),
+        auth_header,
+    ) {
+        return true;
+    }
+
+    let Some(provided) = extract_bearer_token(auth_header) else {
+        return false;
+    };
+
+    if let Some(async_validator) = &server.async_bearer_validator {
+        if async_validator(provided.to_owned()).await {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn build_www_authenticate_challenge(
+    meta: Option<&OAuthProtectedResourceMetadata>,
+    host_header: Option<&str>,
+) -> String {
+    let Some(prm) = meta else {
+        return "Bearer".to_string();
+    };
+
+    let safe_host = host_header.map(str::trim).filter(|h| {
+        !h.is_empty()
+            && h.bytes()
+                .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\' | b'/' | b' '))
+    });
+
+    let origin = if let Some(rest) = prm.resource.strip_prefix("https://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if authority.ends_with(":0") {
+            safe_host.map(|h| format!("https://{h}"))
+        } else if !authority.is_empty() {
+            Some(format!("https://{authority}"))
+        } else {
+            safe_host.map(|h| format!("https://{h}"))
+        }
+    } else if let Some(rest) = prm.resource.strip_prefix("http://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        if authority.ends_with(":0") {
+            safe_host.map(|h| format!("http://{h}"))
+        } else if !authority.is_empty() {
+            Some(format!("http://{authority}"))
+        } else {
+            safe_host.map(|h| format!("http://{h}"))
+        }
+    } else {
+        safe_host.map(|h| format!("http://{h}"))
+    };
+
+    match origin {
+        Some(orig) => format!(
+            "Bearer resource_metadata=\"{orig}/.well-known/oauth-protected-resource\""
+        ),
+        None => "Bearer".to_string(),
+    }
+}
+
 async fn handle_http_request<O: MakefastOperations + 'static>(
     server: Arc<McpServer<O>>,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
+
+    // RFC 9728 OAuth 2.0 Protected Resource Metadata discovery remains publicly readable.
+    if method == Method::GET && path == "/.well-known/oauth-protected-resource" {
+        return if let Some(meta) = &server.oauth_resource_metadata {
+            let body = serde_json::to_vec(meta)
+                .map(Bytes::from)
+                .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
+            json_http_response(StatusCode::OK, body)
+        } else {
+            json_http_response(
+                StatusCode::NOT_FOUND,
+                Bytes::from(r#"{"error":"not found"}"#),
+            )
+        };
+    }
+
+    // Every other HTTP route (including `POST /mcp` and `GET /healthz`) requires valid Bearer auth.
+    if !verify_mcp_bearer_auth_async(&server, req.headers().get(header::AUTHORIZATION)).await {
+        let payload = jsonrpc_error(
+            Value::Null,
+            -32000,
+            "Unauthorized: missing or invalid MCP Bearer token".to_string(),
+        );
+        let body = Bytes::from(serialize_single_line(&payload));
+        let host_hdr = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+        let www_auth =
+            build_www_authenticate_challenge(server.oauth_resource_metadata.as_ref(), host_hdr);
+        let www_auth_val = header::HeaderValue::from_str(&www_auth)
+            .unwrap_or_else(|_| header::HeaderValue::from_static("Bearer"));
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::WWW_AUTHENTICATE, www_auth_val)
+            .body(Full::new(body.clone()))
+            .unwrap_or_else(|_| Response::new(Full::new(body)));
+    }
 
     match (method, path.as_str()) {
         (Method::GET, "/healthz") => json_http_response(
@@ -865,19 +1030,6 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
                 .to_string(),
             ),
         ),
-        (Method::GET, "/.well-known/oauth-protected-resource") => {
-            if let Some(meta) = &server.oauth_resource_metadata {
-                let body = serde_json::to_vec(meta)
-                    .map(Bytes::from)
-                    .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
-                json_http_response(StatusCode::OK, body)
-            } else {
-                json_http_response(
-                    StatusCode::NOT_FOUND,
-                    Bytes::from(r#"{"error":"not found"}"#),
-                )
-            }
-        }
         (Method::POST, "/mcp") => {
             if let Some(origin_val) = req.headers().get("origin") {
                 let origin_ok = origin_val.to_str().is_ok_and(is_allowed_loopback_origin);
@@ -892,25 +1044,6 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
                         Bytes::from(serialize_single_line(&payload)),
                     );
                 }
-            }
-
-            if !verify_mcp_bearer_auth(
-                server.bearer_token.as_deref(),
-                server.bearer_validator.as_ref(),
-                req.headers().get(header::AUTHORIZATION),
-            ) {
-                let payload = jsonrpc_error(
-                    Value::Null,
-                    -32000,
-                    "Unauthorized: missing or invalid MCP Bearer token".to_string(),
-                );
-                let body = Bytes::from(serialize_single_line(&payload));
-                return Response::builder()
-                    .status(StatusCode::UNAUTHORIZED)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::WWW_AUTHENTICATE, "Bearer")
-                    .body(Full::new(body.clone()))
-                    .unwrap_or_else(|_| Response::new(Full::new(body)));
             }
 
             let collected = match http_body_util::Limited::new(req.into_body(), 16 * 1024 * 1024)
@@ -1329,4 +1462,22 @@ fn tool_definitions(include_platform_extensions: bool) -> Value {
         tools.extend(platform_extension_tool_definitions());
     }
     Value::Array(tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_mcp_bearer_auth_fails_closed_when_unconfigured_or_blank() {
+        let hdr = header::HeaderValue::from_static("Bearer some-token");
+        assert!(!verify_mcp_bearer_auth(None, None, None));
+        assert!(!verify_mcp_bearer_auth(None, None, Some(&hdr)));
+        assert!(!verify_mcp_bearer_auth(Some("   "), None, Some(&hdr)));
+        assert!(verify_mcp_bearer_auth(
+            Some("some-token"),
+            None,
+            Some(&hdr)
+        ));
+    }
 }

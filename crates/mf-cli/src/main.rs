@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::Context;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
@@ -428,6 +429,10 @@ enum Commands {
         oauth_issuer: Option<String>,
         #[arg(long)]
         oauth_resource: Option<String>,
+        #[arg(long)]
+        oauth_audience: Option<String>,
+        #[arg(long)]
+        oauth_ca_cert: Option<PathBuf>,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
@@ -3075,6 +3080,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             token,
             oauth_issuer,
             oauth_resource,
+            oauth_audience,
+            oauth_ca_cert,
         } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let ext: Arc<dyn MakefastPlatformExtensions> =
@@ -3096,19 +3103,57 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         &detail,
                     );
                 });
-            if let Some(tok) = token {
-                server = server.with_bearer_token(tok);
+            if let Some(ref tok) = token {
+                if tok.trim().is_empty() {
+                    anyhow::bail!("mcp --token must not be empty or whitespace");
+                }
+                server = server.with_bearer_token(tok.clone());
             }
-            if let Some(issuer) = oauth_issuer {
-                let res = oauth_resource.unwrap_or_else(|| match http {
-                    Some(addr) => format!("http://{addr}/mcp"),
-                    None => "https://mcp.makefast.internal/mcp".to_string(),
-                });
-                server = server.with_oauth_resource_metadata(issuer, res);
-            }
-            let server = Arc::new(server);
-            if let Some(addr) = http {
-                let handle = server.start_http_server(addr).await?;
+            if let Some(http_bind) = http {
+                if let Some(issuer_raw) = oauth_issuer {
+                    let issuer = issuer_raw.trim().to_string();
+                    if !issuer.starts_with("https://")
+                        || issuer["https://".len()..].trim_matches('/').is_empty()
+                    {
+                        anyhow::bail!(
+                            "mcp --oauth-issuer must be an https:// URL; refusing to start MCP HTTP server"
+                        );
+                    }
+                    let resource = oauth_resource
+                        .map(|r| r.trim().to_string())
+                        .filter(|r| !r.is_empty())
+                        .unwrap_or_else(|| format!("http://{http_bind}/mcp"));
+                    let audience = oauth_audience
+                        .map(|a| a.trim().to_string())
+                        .filter(|a| !a.is_empty())
+                        .unwrap_or_else(|| resource.clone());
+                    let mut verifier = OidcJwksVerifier::new(&issuer, &audience)
+                        .context("invalid --oauth-issuer / --oauth-audience for MCP HTTP server")?;
+                    if let Some(ca_path) = oauth_ca_cert {
+                        let pem = fs::read(&ca_path).with_context(|| {
+                            format!("failed reading --oauth-ca-cert `{}`", ca_path.display())
+                        })?;
+                        verifier = verifier
+                            .with_root_certificate_pem(&pem)
+                            .context("invalid --oauth-ca-cert")?;
+                    }
+                    verifier.refresh_jwks().await.context(
+                        "failed to fetch OIDC discovery/JWKS from --oauth-issuer; refusing to start MCP HTTP server",
+                    )?;
+                    let verifier = Arc::new(verifier);
+                    server = server
+                        .with_oauth_resource_metadata(issuer, resource)
+                        .with_async_bearer_validator(move |bearer_tok| {
+                            let v = Arc::clone(&verifier);
+                            async move { v.verify_bearer_token(&bearer_tok).await.is_ok() }
+                        });
+                } else if token.is_none() {
+                    anyhow::bail!(
+                        "mcp --http requires --token or --oauth-issuer; refusing to serve unauthenticated MCP HTTP"
+                    );
+                }
+                let server = Arc::new(server);
+                let handle = server.start_http_server(http_bind).await?;
                 eprintln!(
                     "Makefast MCP Streamable HTTP server listening on http://{}/mcp",
                     handle.local_addr()
@@ -3116,6 +3161,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 tokio::signal::ctrl_c().await?;
                 handle.shutdown().await;
             } else {
+                let server = Arc::new(server);
                 let stdin = io::stdin();
                 let stdout = io::stdout();
                 server.serve_stdio(stdin.lock(), stdout.lock())?;
