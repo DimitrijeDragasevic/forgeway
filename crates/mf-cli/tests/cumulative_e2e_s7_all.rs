@@ -237,7 +237,7 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
     .expect("write flaky test");
 
     // =========================================================================
-    // 1. S7 CLI: `makefast init` auto-detects `CloudProvider::Azure` + `makefast up --cloud azure --k8s --flux`
+    // 1. S7 CLI: `makefast init --cloud azure` (the cloud is never inferred) + `makefast up --cloud azure --k8s --flux`
     // =========================================================================
     let init_out = Command::new(bin)
         .args([
@@ -247,6 +247,8 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
             "init",
             "--name",
             "ledger-api",
+            "--cloud",
+            "azure",
             "--mode",
             "ask",
         ])

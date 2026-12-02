@@ -1,4 +1,4 @@
-//! Cumulative E2E Integration Test #1 (`S1` + Core Foundation):
+//! End-to-End Integration Test (Telemetry, Alarms, AWS Emulator & Incident Fork Repro):
 //! Proves that Subsystem 1 (`mf-telemetry`: OTLP Telemetry Gateway, Prometheus Scraper,
 //! Generated Perses Observability, Alarms Engine + On-Call Escalation + CLI Warning Banner,
 //! and Local AWS S3/SQS/DynamoDB/STS Emulator) operates seamlessly end-to-end with
@@ -136,7 +136,7 @@ async fn spawn_instrumented_checkout_service(
 }
 
 #[tokio::test]
-async fn cumulative_s1_telemetry_alarms_aws_emulator_and_incident_fork_repro() {
+async fn telemetry_alarms_aws_emulator_and_incident_fork_repro() {
     let temp = tempfile::tempdir().unwrap();
     let repo_root = temp.path().join("billing-platform");
     fs::create_dir_all(&repo_root).unwrap();

@@ -58,6 +58,7 @@ rsync -aHAX --one-file-system --numeric-ids \
   --exclude=/opt/mf-tools --exclude=/opt/mf --exclude=/opt/mf-fc --exclude=/var/lib/mf \
   --exclude=/var/lib/docker --exclude=/var/lib/containerd --exclude=/opt/mf-neon \
   --exclude=/var/lib/postgresql --exclude=/var/lib/systemd/coredump --exclude=/var/crash \
+  --exclude=/var/lib/apport/coredump \
   --exclude=/var/spool --exclude=/srv \
   / /data/fc/root/
 r=/data/fc/root

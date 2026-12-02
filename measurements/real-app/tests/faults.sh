@@ -111,6 +111,22 @@ result "$(has packages_changed "$r")" "guard: a quick run whose packages changed
 r=$(good env GUARD_START="$WORK/g-start" GUARD_END="$WORK/g-same" bash -c ". '$SLICE/lib.sh'; reject_reasons")
 result "$([[ -z $r ]] && echo 1 || echo 0)" "guard: a full run whose guest did not change is accepted"
 
+# ------------------------------------------------------------------ core dumps (README "Core dumps")
+# The journal's crashes during the stage (CORES_STAGE) and during the rest of the run
+# outside its windows (CORES_OUTSIDE), and the handler at the stage's end (CORE_HANDLER_END).
+cr_cores() { good env "$@" bash -c ". '$SLICE/lib.sh'; reject_reasons" | paste -sd ' ' -; }
+result "$([[ -z $(cr_cores CORES_STAGE=0 CORES_OUTSIDE=0 CORE_HANDLER_END=kept) && -z $(cr_cores) ]] && echo 1 || echo 0)" \
+  "cores: no crash during the stage or the rest of the run and the handler kept is accepted; unset is none"
+result "$([[ $(cr_cores CORES_STAGE=1 CORES_OUTSIDE=0) == core_dump_during_stage && $(cr_cores CORES_STAGE=0 CORES_OUTSIDE=2) == core_dump_during_run \
+  && $(cr_cores CORES_STAGE=1 CORES_OUTSIDE=1) == 'core_dump_during_stage core_dump_during_run' ]] && echo 1 || echo 0)" \
+  "cores: a crash during the stage is core_dump_during_stage, one during the rest of the run core_dump_during_run"
+result "$([[ $(cr_cores CORES_STAGE=unreadable CORES_OUTSIDE=unreadable) == core_journal_unreadable \
+  && $(cr_cores CORES_STAGE=0 CORES_OUTSIDE=unreadable) == core_journal_unreadable \
+  && $(cr_cores CORES_STAGE=unreadable CORES_OUTSIDE=0) == core_journal_unreadable ]] && echo 1 || echo 0)" \
+  "cores: a journal that cannot be read for either count is core_journal_unreadable, named once"
+result "$([[ $(cr_cores CORE_HANDLER_END=not_kept) == core_handler_not_kept && $(cr_cores CORE_HANDLER_END=) == core_handler_not_kept ]] \
+  && echo 1 || echo 0)" "cores: a handler not kept to the stage's end, or not stated, is core_handler_not_kept"
+
 # ------------------------------------------------------------------ stage B's census of the host's VMs
 # The census is the measurements lib's (../lib/vm-census.sh): its own tests prove how it
 # samples, joins intervals and judges, including the limit's boundary. Here, how stage
