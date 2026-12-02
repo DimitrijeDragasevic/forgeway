@@ -40,11 +40,42 @@ pub fn strip_attribution_trailers(raw: &str) -> String {
     kept.join("\n").trim().to_string()
 }
 
+/// Mandatory `git -c <key>=<val>` overrides prepended before every subcommand so
+/// repository-local `.git/config` entries or hooks written inside an untrusted worktree
+/// can never execute arbitrary host commands.
+const HARDENED_GIT_CONFIG_ARGS: &[&str] = &[
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.untrackedCache=false",
+    "-c",
+    "core.sshCommand=/usr/bin/ssh",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.editor=false",
+    "-c",
+    "protocol.allow=user",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "tag.gpgSign=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "credential.helper=",
+];
+
 /// Executes real `/usr/bin/git` (`git`) subprocesses with a scrubbed environment
 /// (`env_clear()`, safe `PATH`/`HOME`, `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`,
-/// `GIT_CONFIG_GLOBAL=/dev/null`) while enforcing [`AgentToolGuard`] PR-only branch and
-/// file-write boundaries so `main`, `master`, `production`, and `release/*` are never
-/// checked out for writing or pushed to.
+/// `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_ATTR_NOSYSTEM=1`) and hardened `-c` overrides
+/// disabling repository hooks, `fsmonitor`, external diff/textconv, and `ext::` remotes
+/// while enforcing [`AgentToolGuard`] PR-only branch and file-write boundaries so
+/// `main`, `master`, `production`, and `release/*` are never checked out for writing or pushed to.
 #[derive(Debug, Clone)]
 pub struct GitBranchDriver {
     guard: AgentToolGuard,
@@ -183,12 +214,8 @@ impl GitBranchDriver {
             ("GIT_COMMITTER_NAME", clean_author),
             ("GIT_COMMITTER_EMAIL", clean_email),
         ];
-        self.run_git(
-            wt_path,
-            &["-c", "commit.gpgsign=false", "commit", "-m", &clean_msg],
-            &author_envs,
-        )
-        .await?;
+        self.run_git(wt_path, &["commit", "-m", &clean_msg], &author_envs)
+            .await?;
 
         let sha = self
             .run_git(wt_path, &["rev-parse", "HEAD"], &[])
@@ -205,7 +232,8 @@ impl GitBranchDriver {
         Ok(sha)
     }
 
-    /// Returns the unified git diff between `base_ref` and `HEAD` (`git diff <base_ref>..HEAD --`).
+    /// Returns the unified git diff between `base_ref` and `HEAD`
+    /// (`git diff --no-ext-diff --no-textconv <base_ref>..HEAD --`).
     pub async fn diff_from_base(
         &self,
         worktree: &Path,
@@ -226,8 +254,12 @@ impl GitBranchDriver {
 
         let canonical_wt = validate_and_canonicalize_worktree(worktree)?;
         let range = format!("{clean_base}..HEAD");
-        self.run_git(Path::new(&canonical_wt), &["diff", &range, "--"], &[])
-            .await
+        self.run_git(
+            Path::new(&canonical_wt),
+            &["diff", "--no-ext-diff", "--no-textconv", &range, "--"],
+            &[],
+        )
+        .await
     }
 
     /// Pushes `branch_name` to `remote` (`git push <remote> refs/heads/<branch>:refs/heads/<branch>`),
@@ -279,7 +311,8 @@ impl GitBranchDriver {
     ) -> Result<String, AgentError> {
         let safe_home = std::env::temp_dir();
         let mut cmd = Command::new(&self.git_binary);
-        cmd.args(args)
+        cmd.args(HARDENED_GIT_CONFIG_ARGS)
+            .args(args)
             .current_dir(canonical_wt)
             .env_clear()
             .env("PATH", SAFE_GIT_PATH)
@@ -287,6 +320,7 @@ impl GitBranchDriver {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
             .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

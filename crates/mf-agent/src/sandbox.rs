@@ -210,7 +210,9 @@ pub fn build_sandbox_command(
             })
         }
         AgentSandboxBackend::LinuxBubblewrap => {
-            let mut args = Vec::with_capacity(16 + inner_cmd.len());
+            let dot_git = Path::new(&canonical_wt).join(".git");
+            let has_dot_git = fs::symlink_metadata(&dot_git).is_ok();
+            let mut args = Vec::with_capacity(20 + inner_cmd.len());
             args.extend([
                 "--unshare-all".to_string(),
                 "--die-with-parent".to_string(),
@@ -221,8 +223,17 @@ pub fn build_sandbox_command(
                 "/bin".to_string(),
                 "/bin".to_string(),
                 "--bind".to_string(),
-                canonical_wt,
+                canonical_wt.clone(),
                 "/workspace".to_string(),
+            ]);
+            if has_dot_git {
+                args.extend([
+                    "--ro-bind".to_string(),
+                    format!("{canonical_wt}/.git"),
+                    "/workspace/.git".to_string(),
+                ]);
+            }
+            args.extend([
                 "--chdir".to_string(),
                 "/workspace".to_string(),
                 "--".to_string(),
@@ -430,7 +441,25 @@ fn is_macos_system_root_symlink(path: &Path) -> bool {
     matches!(path.to_str(), Some("/var") | Some("/tmp") | Some("/etc"))
 }
 
+fn escape_sbpl_path(raw: &str) -> String {
+    let trimmed = if raw.len() > 1 {
+        raw.trim_end_matches('/')
+    } else {
+        raw
+    };
+    let mut escaped = String::with_capacity(trimmed.len());
+    for ch in trimmed.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 pub(crate) fn render_seatbelt_profile(canonical_worktree: &str) -> String {
+    let wt = escape_sbpl_path(canonical_worktree);
     format!(
         "(version 1)\n\
          (deny default)\n\
@@ -440,10 +469,13 @@ pub(crate) fn render_seatbelt_profile(canonical_worktree: &str) -> String {
          (allow sysctl-read mach-lookup file-ioctl)\n\
          (allow file-read*)\n\
          (allow file-write*\n\
-           (subpath \"{canonical_worktree}\")\n\
+           (subpath \"{wt}\")\n\
            (subpath \"/private/tmp\")\n\
            (literal \"/dev/null\")\n\
            (literal \"/dev/zero\")\n\
-           (literal \"/dev/dtracehelper\"))"
+           (literal \"/dev/dtracehelper\"))\n\
+         (deny file-write*\n\
+           (literal \"{wt}/.git\")\n\
+           (subpath \"{wt}/.git\"))"
     )
 }

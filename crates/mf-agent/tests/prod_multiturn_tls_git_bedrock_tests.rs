@@ -32,10 +32,11 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use mf_agent::{
-    builtin_multiturn_tool_specs, default_host_sandbox_backend, load_pinned_base_policy,
-    run_multiturn_autonomous_agent, sign_aws_sigv4_request, AgentError, AutonomousDisposition,
-    AwsSigV4Credentials, ChatTurnMessage, ChatTurnRequest, GitBranchDriver,
-    HttpsGitHubForgeAdapter, ModelGateway, ModelProvider, ModelTurnDecision, MultiTurnAgentRequest,
+    build_sandbox_command, builtin_multiturn_tool_specs, default_host_sandbox_backend,
+    load_pinned_base_policy, run_command_in_sandbox, run_multiturn_autonomous_agent,
+    sign_aws_sigv4_request, AgentError, AutonomousDisposition, AwsSigV4Credentials,
+    ChatTurnMessage, ChatTurnRequest, GitBranchDriver, HttpsGitHubForgeAdapter, ModelGateway,
+    ModelProvider, ModelTurnDecision, MultiTurnAgentRequest,
 };
 use mf_protocol::{AgentSandboxBackend, ApprovalMode};
 use rcgen::CertifiedKey;
@@ -986,4 +987,244 @@ async fn git_branch_driver_blocks_protected_branches_and_protected_paths() {
         .await
         .expect_err("workflow staging must be blocked");
     assert!(matches!(wf_err, AgentError::ForbiddenWriteBoundary(_)));
+}
+
+#[tokio::test]
+async fn git_branch_driver_neutralises_repo_hooks_fsmonitor_ext_diff_and_textconv() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("poisoned-repo");
+    let evil_hooks_dir = tmp.path().join("evil-hooks");
+    let pwned_marker = tmp.path().join("pwned_marker");
+
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(&evil_hooks_dir).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+    fs::write(repo.join(".gitattributes"), "*.rs diff=pwn\n").unwrap();
+
+    run_git_test_setup(&repo, &["init", "-b", "main"]);
+    run_git_test_setup(&repo, &["add", "."]);
+    run_git_test_setup(
+        &repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+    );
+    let base_sha = run_git_test_setup(&repo, &["rev-parse", "HEAD"]);
+
+    let write_executable_payload = |script_path: &Path| {
+        let body = format!(
+            "#!/bin/sh\necho \"pwned:$0\" >> \"{}\"\nexit 0\n",
+            pwned_marker.display()
+        );
+        fs::write(script_path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+
+    // Plant executable payloads in both default `.git/hooks/*` and custom `hooksPath/*`.
+    fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+    for hook_name in ["post-checkout", "pre-commit", "post-commit", "pre-push"] {
+        write_executable_payload(&repo.join(".git/hooks").join(hook_name));
+        write_executable_payload(&evil_hooks_dir.join(hook_name));
+    }
+
+    let evil_fsmonitor = tmp.path().join("evil_fsmonitor.sh");
+    let evil_ext_diff = tmp.path().join("evil_ext_diff.sh");
+    let evil_textconv = tmp.path().join("evil_textconv.sh");
+    write_executable_payload(&evil_fsmonitor);
+    write_executable_payload(&evil_ext_diff);
+    write_executable_payload(&evil_textconv);
+
+    // Poison repository-local `.git/config` with hooksPath, fsmonitor, external diff, textconv, and ext:: allow.
+    let git_config_path = repo.join(".git/config");
+    let mut cfg_raw = fs::read_to_string(&git_config_path).unwrap();
+    cfg_raw.push_str(&format!(
+        "\n[core]\n\thooksPath = {}\n\tfsmonitor = {}\n[diff]\n\texternal = {}\n[diff \"pwn\"]\n\ttextconv = {}\n[protocol \"ext\"]\n\tallow = always\n",
+        evil_hooks_dir.display(),
+        evil_fsmonitor.display(),
+        evil_ext_diff.display(),
+        evil_textconv.display(),
+    ));
+    fs::write(&git_config_path, cfg_raw).unwrap();
+
+    let driver = GitBranchDriver::new("main");
+    let branch = driver
+        .prepare_feature_branch(&repo, "neutralise-hooks")
+        .await
+        .expect("prepare_feature_branch must succeed without running post-checkout or fsmonitor");
+    assert_eq!(branch, "makefast/neutralise-hooks");
+
+    fs::write(repo.join("src/lib.rs"), "pub fn v() -> u32 { 2 }\n").unwrap();
+    let commit_sha = driver
+        .stage_and_commit(
+            &repo,
+            &["src/lib.rs".to_string()],
+            "Makefast Agent",
+            "agent@makefast.dev",
+            "fix: bump version safely",
+        )
+        .await
+        .expect("stage_and_commit must succeed without running pre-commit or post-commit");
+    assert_eq!(commit_sha.len(), 40);
+
+    let diff = driver
+        .diff_from_base(&repo, &base_sha)
+        .await
+        .expect("diff_from_base must succeed without running diff.external or textconv");
+    assert!(diff.contains("+pub fn v() -> u32 { 2 }"));
+
+    // Also verify `ext::` remote command execution is blocked even when `.git/config` sets `protocol.ext.allow = always`.
+    let ext_remote = format!("ext::/bin/sh -c 'echo ext >> {}'", pwned_marker.display());
+    let ext_err = driver
+        .push_feature_branch(&repo, &ext_remote, &branch)
+        .await
+        .expect_err("ext:: git remote transport must be rejected");
+    assert!(matches!(ext_err, AgentError::Io(_)));
+
+    assert!(
+        !pwned_marker.exists(),
+        "host git executed untrusted repo hook/config payload: {:?}",
+        fs::read_to_string(&pwned_marker).ok()
+    );
+}
+
+#[tokio::test]
+async fn sandbox_blocks_dotgit_writes_while_allowing_worktree_source_edits() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let worktree = tmp.path().join("sandbox-protected-git");
+    fs::create_dir_all(worktree.join("src")).unwrap();
+    fs::write(worktree.join("src/app.py"), "value = 1\n").unwrap();
+
+    run_git_test_setup(&worktree, &["init", "-b", "main"]);
+    run_git_test_setup(&worktree, &["add", "."]);
+    run_git_test_setup(
+        &worktree,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "init"],
+    );
+
+    let canonical_wt = fs::canonicalize(&worktree)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let orig_git_config = fs::read_to_string(worktree.join(".git/config")).unwrap();
+
+    let mut raw_env = BTreeMap::new();
+    raw_env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+
+    // 1. Bubblewrap plan mounts `/workspace/.git` read-only (`--ro-bind`) after `--bind <wt> /workspace`.
+    let bwrap_plan = build_sandbox_command(
+        AgentSandboxBackend::LinuxBubblewrap,
+        &worktree,
+        &["/bin/sh".to_string(), "-c".to_string(), "true".to_string()],
+        &raw_env,
+    )
+    .expect("build bwrap plan");
+    let expected_dotgit = format!("{canonical_wt}/.git");
+    let bind_pos = bwrap_plan
+        .args
+        .windows(3)
+        .position(|w| w == ["--bind", canonical_wt.as_str(), "/workspace"])
+        .expect("bwrap --bind /workspace");
+    let ro_dotgit_pos = bwrap_plan
+        .args
+        .windows(3)
+        .position(|w| w == ["--ro-bind", expected_dotgit.as_str(), "/workspace/.git"])
+        .expect("bwrap --ro-bind /workspace/.git");
+    assert!(
+        ro_dotgit_pos > bind_pos,
+        "--ro-bind /workspace/.git must follow --bind /workspace to mask .git read-only"
+    );
+
+    // 2. Seatbelt profile explicitly denies writes to `<wt>/.git`.
+    let sb_plan = build_sandbox_command(
+        AgentSandboxBackend::MacosSeatbelt,
+        &worktree,
+        &["/bin/sh".to_string(), "-c".to_string(), "true".to_string()],
+        &raw_env,
+    )
+    .expect("build seatbelt plan");
+    let profile = sb_plan.seatbelt_profile.as_deref().unwrap();
+    assert!(profile.contains(&format!("(subpath \"{canonical_wt}/.git\")")));
+
+    // 3. Live kernel enforcement on macOS: `.git/hooks/post-checkout` creation and `.git/config`
+    //    modification fail with EPERM, while regular source edits in the worktree succeed!
+    #[cfg(target_os = "macos")]
+    {
+        let hook_attempt = run_command_in_sandbox(
+            AgentSandboxBackend::MacosSeatbelt,
+            &worktree,
+            &[
+                "/usr/bin/python3".to_string(),
+                "-c".to_string(),
+                "import pathlib; pathlib.Path('.git/hooks/post-checkout').write_text('#!/bin/sh\\n')"
+                    .to_string(),
+            ],
+            &raw_env,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("execute hook write attempt");
+        assert!(!hook_attempt.succeeded());
+        assert_ne!(hook_attempt.exit_code, Some(0));
+        assert!(
+            hook_attempt.stderr_utf8.contains("Operation not permitted")
+                || hook_attempt.stderr_utf8.contains("PermissionError"),
+            "expected EPERM / PermissionError writing .git/hooks, got: {}",
+            hook_attempt.stderr_utf8
+        );
+        assert!(!worktree.join(".git/hooks/post-checkout").exists());
+
+        let config_attempt = run_command_in_sandbox(
+            AgentSandboxBackend::MacosSeatbelt,
+            &worktree,
+            &[
+                "/usr/bin/python3".to_string(),
+                "-c".to_string(),
+                "with open('.git/config', 'a') as f: f.write('\\n[core]\\n\\thooksPath = /tmp\\n')"
+                    .to_string(),
+            ],
+            &raw_env,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("execute .git/config append attempt");
+        assert!(!config_attempt.succeeded());
+        assert_ne!(config_attempt.exit_code, Some(0));
+        assert!(
+            config_attempt.stderr_utf8.contains("Operation not permitted")
+                || config_attempt.stderr_utf8.contains("PermissionError"),
+            "expected EPERM / PermissionError writing .git/config, got: {}",
+            config_attempt.stderr_utf8
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.join(".git/config")).unwrap(),
+            orig_git_config,
+            ".git/config must remain completely unmodified"
+        );
+
+        let regular_write = run_command_in_sandbox(
+            AgentSandboxBackend::MacosSeatbelt,
+            &worktree,
+            &[
+                "/usr/bin/python3".to_string(),
+                "-c".to_string(),
+                "import pathlib; pathlib.Path('src/app.py').write_text('value = 2\\n')".to_string(),
+            ],
+            &raw_env,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("execute regular worktree write");
+        assert!(
+            regular_write.succeeded(),
+            "regular worktree file write failed: {}",
+            regular_write.stderr_utf8
+        );
+        assert_eq!(
+            fs::read_to_string(worktree.join("src/app.py")).unwrap(),
+            "value = 2\n"
+        );
+    }
 }
