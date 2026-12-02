@@ -1,5 +1,5 @@
-harness_commit: 0f877cd77e57494922cb4c5719b7a38f7c01509d
-binary_commit: 0f877cd77e57494922cb4c5719b7a38f7c01509d
+harness_commit: 2c45d86b5392678f14fe81108c69863a4343e24d
+binary_commit: 2c45d86b5392678f14fe81108c69863a4343e24d
 binary_sha256: b840d755cac3bd6b8fecaefb6fd3e0d5551d7805dd50fdd72ec829a9b0408bb6
 os_arch: darwin/arm64
 mode: normal
