@@ -58,11 +58,18 @@ pub enum StorageBackendPreference {
 pub struct MakefastConfig {
     pub project: ProjectConfig,
     #[serde(default)]
+    pub iac: IacConfig,
+    #[serde(default)]
     pub approval: ApprovalConfig,
+    /// `[app]`: the services and databases the user confirmed during `makefast init`.
+    #[serde(default, skip_serializing_if = "AppConfig::is_empty")]
+    pub app: AppConfig,
     #[serde(default)]
     pub fork: ForkPolicyConfig,
+    /// Older shape, still read by the worker and incident code. `init` does not write it.
     #[serde(default)]
     pub database: Option<DatabaseSpec>,
+    /// Older shape, still read by the worker and telemetry code. `init` does not write it.
     #[serde(default)]
     pub services: Vec<ServiceSpec>,
     #[serde(default)]
@@ -71,21 +78,195 @@ pub struct MakefastConfig {
     pub browser: BrowserPolicyConfig,
 }
 
+/// `[project]` section of `makefast.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
     pub name: String,
     #[serde(default = "default_branch_name")]
     pub default_branch: String,
+    /// The cloud the user named. Never inferred from file contents (slice 1, Decision 1).
     #[serde(default)]
     pub cloud: Option<CloudProvider>,
+}
+
+impl ProjectConfig {
+    /// A project with only a name: the default branch is `main` and no cloud is set.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            default_branch: default_branch_name(),
+            cloud: None,
+        }
+    }
 }
 
 fn default_branch_name() -> String {
     "main".to_string()
 }
 
+/// Infrastructure-as-code engine Makefast drives (`product-plan.md §3.2`). OpenTofu is
+/// the default; Terraform is always the customer's own binary and is never shipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IacEngineKind {
+    OpenTofu,
+    Terraform,
+}
+
+impl IacEngineKind {
+    /// Executable basename looked up on `PATH`.
+    pub fn binary_name(self) -> &'static str {
+        match self {
+            Self::OpenTofu => "tofu",
+            Self::Terraform => "terraform",
+        }
+    }
+
+    /// Value written in `makefast.toml` and accepted by `--engine`.
+    pub fn config_name(self) -> &'static str {
+        match self {
+            Self::OpenTofu => "opentofu",
+            Self::Terraform => "terraform",
+        }
+    }
+}
+
+impl std::fmt::Display for IacEngineKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OpenTofu => "OpenTofu",
+            Self::Terraform => "Terraform",
+        })
+    }
+}
+
+/// `[iac]` section of `makefast.toml`: which engine runs plans, where, with which binary,
+/// variable files, backend settings and time limit. Unknown keys are ignored when the file
+/// is read, like everywhere else in it, so other commands are not affected;
+/// [`IacConfig::check_keys`] refuses them for `makefast plan`, which reads this section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IacConfig {
+    /// Engine chosen by the customer. When absent, `makefast plan` uses what the repository
+    /// indicates (lock file registry, `.tofu` files, version files) and otherwise OpenTofu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<IacEngineKind>,
+    /// Root module directory, relative to `makefast.toml`.
+    #[serde(default = "default_iac_dir")]
+    pub dir: String,
+    /// Path to the engine binary, relative to `makefast.toml`. When absent, the binary is
+    /// looked up on `PATH`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binary: Option<String>,
+    /// Variable files passed to `plan` with `-var-file`, in order, relative to
+    /// `makefast.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub var_files: Vec<String>,
+    /// Backend settings passed to `init` with `-backend-config`, in order: a `key=value`
+    /// setting, or a file relative to `makefast.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backend_config: Vec<String>,
+    /// Limit for each engine command, such as `45m` or `2h` (default 30 minutes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
+}
+
+impl IacConfig {
+    /// Every key this section reads.
+    pub const KEYS: [&'static str; 6] = [
+        "engine",
+        "dir",
+        "binary",
+        "var_files",
+        "backend_config",
+        "timeout",
+    ];
+
+    /// An error naming each key under `[iac]` in `raw` (a whole `makefast.toml`) that this
+    /// section does not read, with the closest known key when one is near.
+    pub fn check_keys(raw: &str) -> Result<(), String> {
+        let unknown = Self::unknown_keys(raw);
+        if unknown.is_empty() {
+            return Ok(());
+        }
+        let described: Vec<String> = unknown
+            .iter()
+            .map(|key| match Self::closest_key(key) {
+                Some(known) => format!("`{key}` (did you mean `{known}`?)"),
+                None => format!("`{key}`"),
+            })
+            .collect();
+        Err(format!(
+            "unknown key{} under [iac]: {}. The keys are {}",
+            if unknown.len() == 1 { "" } else { "s" },
+            described.join(", "),
+            Self::KEYS.join(", ")
+        ))
+    }
+
+    /// The known key nearest to `key` by edit distance, when it is at most a third of the
+    /// longer name away (at least 1): `var_file` gives `var_files`, `colour` nothing.
+    fn closest_key(key: &str) -> Option<&'static str> {
+        Self::KEYS
+            .iter()
+            .map(|known| (edit_distance(key, known), *known))
+            .filter(|(d, known)| *d <= (key.len().max(known.len()) / 3).max(1))
+            .min()
+            .map(|(_, known)| known)
+    }
+
+    /// Keys under `[iac]` in `raw` (a whole `makefast.toml`) that this section does not
+    /// read, sorted. Empty when the text does not parse or has no `[iac]` table.
+    pub fn unknown_keys(raw: &str) -> Vec<String> {
+        let Ok(doc) = raw.parse::<toml::Table>() else {
+            return Vec::new();
+        };
+        let Some(iac) = doc.get("iac").and_then(toml::Value::as_table) else {
+            return Vec::new();
+        };
+        iac.keys()
+            .filter(|k| !Self::KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect()
+    }
+}
+
+/// Levenshtein distance between two strings, by characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = diagonal + usize::from(ca != *cb);
+            diagonal = row[j + 1];
+            row[j + 1] = substitution.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
+}
+
+fn default_iac_dir() -> String {
+    ".".to_string()
+}
+
+impl Default for IacConfig {
+    fn default() -> Self {
+        Self {
+            engine: None,
+            dir: default_iac_dir(),
+            binary: None,
+            var_files: Vec::new(),
+            backend_config: Vec::new(),
+            timeout: None,
+        }
+    }
+}
+
+/// `[approval]` section of `makefast.toml` (`product-plan.md §3.4`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalConfig {
+    /// Default mode for every change: `auto`, `ask` (the default) or `propose`.
     #[serde(default)]
     pub mode: ApprovalMode,
     #[serde(default = "default_true")]
@@ -106,6 +287,89 @@ impl Default for ApprovalConfig {
 
 fn default_true() -> bool {
     true
+}
+
+/// `[app]` section of `makefast.toml`: what the user confirmed runs the application.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<AppService>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub databases: Vec<AppDatabase>,
+}
+
+impl AppConfig {
+    pub fn is_empty(&self) -> bool {
+        self.services.is_empty() && self.databases.is_empty()
+    }
+
+    /// Every entry needs a name and at least one of `dockerfile`, `compose_file` or `image`.
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        let entries = self
+            .services
+            .iter()
+            .map(|s| ("app.services", &s.name, s.has_source()))
+            .chain(
+                self.databases
+                    .iter()
+                    .map(|d| ("app.databases", &d.name, d.has_source())),
+            );
+        for (section, name, has_source) in entries {
+            if name.trim().is_empty() {
+                return Err(ProtocolError::InvalidConfig(format!(
+                    "an entry in [[{section}]] has an empty name"
+                )));
+            }
+            if !has_source {
+                return Err(ProtocolError::InvalidConfig(format!(
+                    "[[{section}]] `{name}` needs at least one of dockerfile, compose_file or image"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A service the user confirmed: built from a Dockerfile, declared in a compose file, or both.
+/// Paths are relative to `makefast.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppService {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dockerfile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_file: Option<String>,
+    /// The service's key in `compose_file`, when it differs from `name` or is needed to find it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+impl AppService {
+    fn has_source(&self) -> bool {
+        self.dockerfile.is_some() || self.compose_file.is_some() || self.image.is_some()
+    }
+}
+
+/// A database the user confirmed, usually declared in a compose file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppDatabase {
+    pub name: String,
+    /// `postgres`, `mysql`, `mariadb`, `mongodb`, `redis`, ..., or `unknown`.
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose_service: Option<String>,
+}
+
+impl AppDatabase {
+    fn has_source(&self) -> bool {
+        self.compose_file.is_some() || self.image.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,7 +509,24 @@ impl MakefastConfig {
                 "project.name must not be empty".to_string(),
             ));
         }
+        cfg.app.validate()?;
         Ok(cfg)
+    }
+
+    /// The configuration used when a repository has no `makefast.toml`: the project name and
+    /// defaults, with no cloud, database, services or approval overrides.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            project: ProjectConfig::named(name),
+            iac: IacConfig::default(),
+            approval: ApprovalConfig::default(),
+            app: AppConfig::default(),
+            fork: ForkPolicyConfig::default(),
+            database: None,
+            services: Vec::new(),
+            replay: ReplayPolicyConfig::default(),
+            browser: BrowserPolicyConfig::default(),
+        }
     }
 
     pub fn to_toml_pretty(&self) -> Result<String, ProtocolError> {
@@ -958,6 +1239,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_iac_key_is_listed_and_does_not_make_the_file_unreadable() {
+        let raw = r#"
+[project]
+name = "infra"
+
+[iac]
+engine = "terraform"
+var_file = "prod.tfvars"
+timeout = "45m"
+var_files = ["common.tfvars", "prod.tfvars"]
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("readable despite the typo");
+        assert_eq!(cfg.iac.engine, Some(IacEngineKind::Terraform));
+        assert_eq!(cfg.iac.var_files, ["common.tfvars", "prod.tfvars"]);
+        assert_eq!(cfg.iac.timeout.as_deref(), Some("45m"));
+        assert_eq!(IacConfig::unknown_keys(raw), ["var_file"]);
+        assert!(IacConfig::unknown_keys("[project]\nname = \"x\"\n").is_empty());
+    }
+
+    #[test]
+    fn unknown_iac_keys_are_refused_with_the_closest_known_key() {
+        let raw = "[iac]\nvar_file = \"a\"\nbackend_conf = \"b\"\ncolour = \"c\"\ndir = \".\"\n";
+        assert_eq!(
+            IacConfig::check_keys(raw).unwrap_err(),
+            "unknown keys under [iac]: `backend_conf` (did you mean `backend_config`?), \
+             `colour`, `var_file` (did you mean `var_files`?). The keys are engine, dir, \
+             binary, var_files, backend_config, timeout"
+        );
+        assert_eq!(
+            IacConfig::check_keys("[iac]\nengnie = \"terraform\"\n").unwrap_err(),
+            "unknown key under [iac]: `engnie` (did you mean `engine`?). The keys are engine, \
+             dir, binary, var_files, backend_config, timeout"
+        );
+        let known = "[iac]\nbackend_config = [\"bucket=b\", \"backend.hcl\"]\n";
+        assert_eq!(IacConfig::check_keys(known), Ok(()));
+        assert_eq!(
+            MakefastConfig::from_toml_str(&format!("[project]\nname = \"x\"\n{known}"))
+                .unwrap()
+                .iac
+                .backend_config,
+            ["bucket=b", "backend.hcl"]
+        );
+    }
+
+    #[test]
     fn parses_makefast_toml_and_resolves_overrides() {
         let raw = r#"
 [project]
@@ -1000,5 +1326,49 @@ cloud = "azure"
             serde_json::to_string(&CloudProvider::Azure).expect("serialize azure"),
             "\"azure\""
         );
+    }
+
+    #[test]
+    fn app_section_reads_confirmed_services_and_databases() {
+        let raw = r#"
+[project]
+name = "shop"
+
+[[app.services]]
+name = "api"
+dockerfile = "api/Dockerfile"
+compose_file = "docker-compose.yml"
+
+[[app.databases]]
+name = "db"
+engine = "postgres"
+image = "postgres:16"
+compose_file = "docker-compose.yml"
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("valid config");
+        assert_eq!(
+            cfg.app.services[0].dockerfile.as_deref(),
+            Some("api/Dockerfile")
+        );
+        assert_eq!(cfg.app.databases[0].engine, "postgres");
+        assert!(cfg.database.is_none() && cfg.services.is_empty());
+    }
+
+    #[test]
+    fn app_entry_without_a_source_is_refused_with_its_name() {
+        let service = "[project]\nname = \"x\"\n[[app.services]]\nname = \"api\"\n";
+        let err = MakefastConfig::from_toml_str(service)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("`api`") && err.contains("dockerfile, compose_file or image"),
+            "{err}"
+        );
+        let database =
+            "[project]\nname = \"x\"\n[[app.databases]]\nname = \"db\"\nengine = \"redis\"\n";
+        let err = MakefastConfig::from_toml_str(database)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("[[app.databases]] `db`"), "{err}");
     }
 }

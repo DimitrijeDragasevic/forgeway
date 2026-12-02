@@ -42,7 +42,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use mf_agent::{default_host_sandbox_backend, run_command_in_sandbox};
 use mf_browser::{discover_chromium_binary, prove_routes_with_live_browser};
-use mf_cli::{detect_and_build_config, MakefastEngine};
+use mf_cli::MakefastEngine;
 use mf_control::{
     mint_eddsa_oidc_jwt, verify_action_audit_entry, AuditListResponse, AuditSurface,
     ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcTokenClaims,
@@ -53,7 +53,7 @@ use mf_forge_mcp::{
 use mf_fork::{mask_sqlite_file, ShadowMasker};
 use mf_gate::{lint_sql_migrations, ReceiptSigner};
 use mf_protocol::{
-    ApprovalMode, BrowserPolicyConfig, ForkSpec, GateAction, HttpMessage, MakefastOperations,
+    BrowserPolicyConfig, ForkSpec, GateAction, HttpMessage, MakefastConfig, MakefastOperations,
     ProofBundleInput, RecordedExchange, ReplayCorpus, StorageBackendPreference,
 };
 use mf_replay::{prove_sqlite_migrations_under_replay, run_trifork_proof_live};
@@ -232,7 +232,7 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     let repo_root = temp.path().join("checkout-platform");
     fs::create_dir_all(repo_root.join("migrations")).expect("create migrations dir");
 
-    let cfg = detect_and_build_config(&repo_root, Some("checkout-api"), ApprovalMode::Ask);
+    let cfg = MakefastConfig::named("checkout-api");
     fs::write(
         repo_root.join("makefast.toml"),
         cfg.to_toml_pretty().expect("serialize makefast.toml"),
