@@ -18,6 +18,19 @@ pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateD
     let mut checks_passed = true;
     let mut reasons = Vec::new();
 
+    let has_evidence = input.iac.is_some()
+        || input.sql_lint.is_some()
+        || input.tri_fork.is_some()
+        || input.browser.is_some();
+    if !has_evidence {
+        computed_risk = computed_risk.max(RiskLevel::High);
+        checks_passed = false;
+        reasons.push(
+            "No verification evidence (iac, sql_lint, tri_fork, or browser) was provided; refusing fail-open Low risk"
+                .to_string(),
+        );
+    }
+
     // 1. IaC blast-radius & policy proof
     if let Some(iac) = &input.iac {
         computed_risk = computed_risk.max(iac.risk_floor);
@@ -248,8 +261,10 @@ pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateD
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{evaluate_ai_council, AiReviewInput};
     use mf_protocol::{
-        ExternalCheckSignal, IacBlastRadiusReport, ResourceActionCounts, TriForkProofReport,
+        ExternalCheckSignal, IacBlastRadiusReport, ResourceActionCounts, SqlMigrationLintReport,
+        TriForkProofReport,
     };
 
     fn sample_config(toml_extra: &str) -> MakefastConfig {
@@ -279,6 +294,16 @@ name = "payments-core"
             iac: None,
             sql_lint: None,
             external_signals: Vec::new(),
+        }
+    }
+
+    fn low_risk_sql_evidence() -> SqlMigrationLintReport {
+        SqlMigrationLintReport {
+            files_checked: 1,
+            statements_checked: 2,
+            findings: Vec::new(),
+            risk_floor: RiskLevel::Low,
+            passed: true,
         }
     }
 
@@ -328,15 +353,18 @@ name = "payments-core"
     fn blocks_self_approval_and_allows_distinct_approver() {
         let cfg = sample_config("[approval]\nmode = \"ask\"\nrequire_distinct_approver = true\n");
         let mut bundle = base_bundle();
+        bundle.sql_lint = Some(low_risk_sql_evidence());
         bundle.triggering_actor = "alice".to_string();
         bundle.approving_actor = Some("alice".to_string());
 
         let self_decision = evaluate_gate(&cfg, &bundle);
+        assert!(self_decision.checks_passed);
         assert!(!self_decision.distinct_approver_satisfied);
         assert_eq!(self_decision.action, GateAction::BlockedSelfApproval);
 
         bundle.approving_actor = Some("bob".to_string());
         let distinct_decision = evaluate_gate(&cfg, &bundle);
+        assert!(distinct_decision.checks_passed);
         assert!(distinct_decision.distinct_approver_satisfied);
         assert_eq!(distinct_decision.action, GateAction::AutoMergeAllowed);
     }
@@ -383,14 +411,85 @@ production = "ask"
         let mut bundle = base_bundle();
         bundle.change_category = Some("dependencies".to_string());
 
+        // Without primary verification evidence, even Auto mode must refuse Low risk and AutoMergeAllowed.
+        let empty_decision = evaluate_gate(&cfg, &bundle);
+        assert_eq!(empty_decision.effective_mode, ApprovalMode::Auto);
+        assert_ne!(empty_decision.computed_risk, RiskLevel::Low);
+        assert!(!empty_decision.checks_passed);
+        assert_eq!(empty_decision.action, GateAction::BlockedFailedChecks);
+
+        // Attach passing low-risk verification evidence; Auto mode now permits Low-risk merge.
+        bundle.sql_lint = Some(low_risk_sql_evidence());
         let auto_decision = evaluate_gate(&cfg, &bundle);
         assert_eq!(auto_decision.effective_mode, ApprovalMode::Auto);
         assert_eq!(auto_decision.computed_risk, RiskLevel::Low);
+        assert!(auto_decision.checks_passed);
         assert_eq!(auto_decision.action, GateAction::AutoMergeAllowed);
 
         bundle.environment = Some("production".to_string());
         let prod_decision = evaluate_gate(&cfg, &bundle);
         assert_eq!(prod_decision.effective_mode, ApprovalMode::Ask);
         assert_eq!(prod_decision.action, GateAction::AwaitHumanApproval);
+    }
+
+    #[test]
+    fn bundle_with_no_evidence_is_never_low_risk_or_auto_merge_allowed() {
+        let modes = [
+            ("auto", ApprovalMode::Auto),
+            ("ask", ApprovalMode::Ask),
+            ("propose", ApprovalMode::Propose),
+            ("shadow", ApprovalMode::Shadow),
+        ];
+
+        for (mode_str, expected_mode) in modes {
+            let cfg = sample_config(&format!(
+                "[approval]\nmode = \"{mode_str}\"\nrequire_distinct_approver = true\n"
+            ));
+
+            for approver in [None, Some("distinct-human-reviewer".to_string())] {
+                let mut empty = base_bundle();
+                empty.approving_actor = approver.clone();
+
+                let plain_decision = evaluate_gate(&cfg, &empty);
+                assert_eq!(plain_decision.effective_mode, expected_mode);
+                assert_ne!(plain_decision.computed_risk, RiskLevel::Low);
+                assert!(plain_decision.computed_risk >= RiskLevel::High);
+                assert!(!plain_decision.checks_passed);
+                assert_ne!(plain_decision.action, GateAction::AutoMergeAllowed);
+                if expected_mode == ApprovalMode::Shadow {
+                    assert_eq!(plain_decision.action, GateAction::ShadowReportOnly);
+                } else {
+                    assert_eq!(plain_decision.action, GateAction::BlockedFailedChecks);
+                }
+
+                // Passing external signals and a passing AI Council verdict recommending Low
+                // must never turn an evidence-free bundle into Low risk or AutoMergeAllowed.
+                let council = evaluate_ai_council(&AiReviewInput::new(&empty));
+                assert!(council.passed);
+                assert_eq!(council.max_severity, RiskLevel::Low);
+
+                empty.external_signals.push(ExternalCheckSignal {
+                    source: "ci-green".to_string(),
+                    passed: true,
+                    raised_risk: Some(RiskLevel::Low),
+                    summary: "All external checks green".to_string(),
+                });
+                empty
+                    .external_signals
+                    .push(council.to_external_check_signal());
+
+                let sig_decision = evaluate_gate(&cfg, &empty);
+                assert_eq!(sig_decision.effective_mode, expected_mode);
+                assert_ne!(sig_decision.computed_risk, RiskLevel::Low);
+                assert!(sig_decision.computed_risk >= RiskLevel::High);
+                assert!(!sig_decision.checks_passed);
+                assert_ne!(sig_decision.action, GateAction::AutoMergeAllowed);
+                if expected_mode == ApprovalMode::Shadow {
+                    assert_eq!(sig_decision.action, GateAction::ShadowReportOnly);
+                } else {
+                    assert_eq!(sig_decision.action, GateAction::BlockedFailedChecks);
+                }
+            }
+        }
     }
 }

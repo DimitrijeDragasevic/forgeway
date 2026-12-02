@@ -739,6 +739,12 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
         .unwrap();
     let diff_path = temp.path().join("pr805.patch");
     std::fs::write(&diff_path, agent_out.git_diff.unwrap_or_default()).unwrap();
+    let mig_path = temp.path().join("001_safe_idx.sql");
+    std::fs::write(
+        &mig_path,
+        "SET LOCAL lock_timeout = '2s';\nCREATE INDEX CONCURRENTLY idx_pricing_sku ON pricing (sku);\n",
+    )
+    .unwrap();
 
     let prove_cli = Command::new(bin)
         .args([
@@ -759,6 +765,8 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
             "makefast-agent",
             "--approver",
             "@staff-reviewer",
+            "--migrations",
+            mig_path.to_str().unwrap(),
             "--diff-patch",
             diff_path.to_str().unwrap(),
             "--ai-council-endpoint",

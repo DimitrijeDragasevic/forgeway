@@ -994,6 +994,12 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
 
     let diff_file = temp.path().join("pr806.diff");
     std::fs::write(&diff_file, agent_out.git_diff.unwrap_or_default()).unwrap();
+    let mig_file = temp.path().join("001_safe_idx.sql");
+    std::fs::write(
+        &mig_file,
+        "SET LOCAL lock_timeout = '2s';\nCREATE INDEX CONCURRENTLY idx_gateway_route ON rate_limits (route);\n",
+    )
+    .unwrap();
     let prove_cli = Command::new(bin)
         .args([
             "--root",
@@ -1011,6 +1017,8 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
             &cand_sha,
             "--actor",
             "makefast-agent",
+            "--migrations",
+            mig_file.to_str().unwrap(),
             "--diff-patch",
             diff_file.to_str().unwrap(),
             "--ai-council-endpoint",

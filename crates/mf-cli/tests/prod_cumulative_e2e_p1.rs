@@ -30,7 +30,7 @@ use mf_forge_mcp::{
     GitHubAppCredentials, MakefastPlatformExtensions, McpServer, OAuthProtectedResourceMetadata,
     PrApprovalRecord, PROOF_COMMENT_MARKER,
 };
-use mf_protocol::{GateAction, ProofBundleInput};
+use mf_protocol::{GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport};
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 use p256::ecdsa::SigningKey as P256SigningKey;
 use p256::elliptic_curve::rand_core::OsRng;
@@ -809,7 +809,13 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
         tri_fork: None,
         browser: None,
         iac: None,
-        sql_lint: None,
+        sql_lint: Some(SqlMigrationLintReport {
+            files_checked: 1,
+            statements_checked: 2,
+            findings: Vec::new(),
+            risk_floor: RiskLevel::Low,
+            passed: true,
+        }),
         external_signals: Vec::new(),
     };
     let (dec, _rcpt, council, _chg, comment_md) = engine

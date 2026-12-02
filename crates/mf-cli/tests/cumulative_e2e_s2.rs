@@ -25,7 +25,7 @@ use mf_forge_mcp::{
 use mf_incident::{reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     GateAction, GoldenSnapshotEntry, HttpMessage, IncidentReproStatus, ProofBundleInput,
-    RecordedExchange, ReplayCorpus, RiskLevel,
+    RecordedExchange, ReplayCorpus, RiskLevel, TriForkProofReport,
 };
 use mf_telemetry::{
     alarm_to_incident_alert, generate_service_observability, AlarmEngine, AwsEmulatorServer,
@@ -368,7 +368,19 @@ async fn cumulative_s1_s2_telemetry_alarm_to_slack_ai_council_github_gitlab_and_
         environment: Some("production".to_string()),
         triggering_actor: "makefast-agent".to_string(),
         approving_actor: None,
-        tri_fork: None,
+        tri_fork: Some(TriForkProofReport {
+            total_exchanges: 2,
+            identical_count: 2,
+            auto_masked_noise_paths: Vec::new(),
+            deltas: Vec::new(),
+            breaking_deltas: 0,
+            base_5xx_count: 0,
+            candidate_5xx_count: 0,
+            base_sql_queries: 3,
+            candidate_sql_queries: 3,
+            db_lock_proof: None,
+            passed: true,
+        }),
         browser: None,
         iac: None,
         sql_lint: None,
