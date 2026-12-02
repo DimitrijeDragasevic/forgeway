@@ -519,8 +519,9 @@ impl<'a> Shown<'a> {
     }
 }
 
-/// What the plan marks sensitive, on either side of any change, plus the values of root
-/// module variables declared `sensitive`. Engines mark sensitivity per attribute, so a copy
+/// What the plan marks sensitive — across `resource_changes`, `resource_drift`,
+/// `output_changes`, `prior_state`, and `planned_values`, plus the values of root module
+/// variables declared `sensitive`. Engines mark sensitivity per attribute, so a copy
 /// of a secret in an unmarked attribute (as `terraform_data` copies `input` into `output`)
 /// is not marked. Copies are hidden two ways:
 /// - strings and numbers (compared in their JSON form) wherever they appear: as a value,
@@ -549,12 +550,15 @@ struct Secrets {
 
 impl Secrets {
     fn collect(plan: &serde_json::Map<String, Value>) -> Self {
-        let resource_changes = plan
-            .get("resource_changes")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|rc| rc.get("change"));
+        let changes_in = |key| {
+            plan.get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|rc| rc.get("change"))
+        };
+        let resource_changes = changes_in("resource_changes");
+        let resource_drift = changes_in("resource_drift");
         let output_changes = plan
             .get("output_changes")
             .and_then(Value::as_object)
@@ -564,6 +568,7 @@ impl Secrets {
         // A resource's own attribute names are not a copied object's key set; an output's
         // value may be.
         let roots = resource_changes
+            .chain(resource_drift)
             .map(|c| (c, false))
             .chain(output_changes.map(|c| (c, true)));
         for (change, root_is_value) in roots {
@@ -572,6 +577,27 @@ impl Secrets {
                 Side::root(change.get("after"), change.get("after_sensitive"), None),
                 root_is_value,
             );
+        }
+        // Data sources read during refresh and unchanged resources or outputs may appear
+        // only in `prior_state.values` or `planned_values`, never in `resource_changes`.
+        for state_values in [
+            plan.get("prior_state").and_then(|s| s.get("values")),
+            plan.get("planned_values"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(outputs) = state_values.get("outputs").and_then(Value::as_object) {
+                for out in outputs.values() {
+                    secrets.walk_side(
+                        Side::root(out.get("value"), out.get("sensitive"), None),
+                        true,
+                    );
+                }
+            }
+            if let Some(root_module) = state_values.get("root_module") {
+                secrets.collect_module(root_module);
+            }
         }
         // A sensitive variable may reach the plan only through something unmarked, such as
         // an import ID.
@@ -592,6 +618,27 @@ impl Secrets {
         secrets.strings.sort_unstable();
         secrets.strings.dedup();
         secrets
+    }
+
+    fn collect_module(&mut self, root_module: &Value) {
+        let mut stack = vec![root_module];
+        while let Some(module) = stack.pop() {
+            if let Some(resources) = module.get("resources").and_then(Value::as_array) {
+                for res in resources {
+                    self.walk_side(
+                        Side::root(res.get("values"), res.get("sensitive_values"), None),
+                        false,
+                    );
+                }
+            }
+            if let Some(children) = module.get("child_modules").and_then(Value::as_array) {
+                stack.extend(children);
+            }
+        }
+    }
+
+    fn walk_side(&mut self, side: Side, is_value: bool) {
+        self.walk(side, Side::root(None, None, None), is_value);
     }
 
     /// The secrets in the plan that `raw` holds, when it holds one: the whole text, or one
@@ -1248,8 +1295,16 @@ impl PlanSummary {
     /// The totals line followed by the per-resource body in a fenced block.
     pub fn render_markdown(&self) -> String {
         let mut body = self.render_body();
-        if body.chars().count() > MAX_MARKDOWN_BODY_CHARS {
-            body = body.chars().take(MAX_MARKDOWN_BODY_CHARS).collect();
+        if let Some((mut cut, _)) = body.char_indices().nth(MAX_MARKDOWN_BODY_CHARS) {
+            for k in 1..SENSITIVE.len() {
+                if body[..cut].ends_with(&SENSITIVE[..k])
+                    && body[cut..].starts_with(&SENSITIVE[k..])
+                {
+                    cut -= k;
+                    break;
+                }
+            }
+            body.truncate(cut);
             body.push_str("\n… plan cut short; run `makefast plan` to see all of it\n");
         }
         let mut out = format!("**{}**\n", self.totals_line());

@@ -1,6 +1,6 @@
 # Harness: proving each slice with the built binary
 
-Status: **proposed**, waiting for the owner's decisions at the end of this page.
+Status: active. S1 proven (`harness/proven` = 1).
 
 The harness proves the rows of [product-plan.md §7](product-plan.md#7-build-order). It runs the built `makefast` binary on one shared sample repository and checks what a user would see. It is cumulative: run `K` re-runs slices 1 to K in order, and each stage works on what the earlier stages left behind.
 
@@ -21,10 +21,10 @@ The first build of the code had cumulative suites (`crates/mf-cli/tests/cumulati
 
 ## What the harness holds, and what it doesn't
 
-The harness holds only checks that need the built binary on the sample repository, or that cross slices. A behaviour that a crate's own test can prove through the binary is tested there, not here. For slice 1 these are already on its work branches:
+The harness holds only checks that need the built binary on the sample repository, or that cross slices. A behaviour that a crate's own test can prove through the binary is tested there, not here. For slice 1 these are in the crate suites:
 
-- `slice-1/b-init`, `crates/mf-cli/tests/init_cli.rs`: the cloud is never inferred (`:128`); only the confirmed sections are written and no state is created (`:472`); `shadow` is rejected (`:669`); `plan` creates no state directory (`:679`).
-- `slice-1/a-engine-plan`, `crates/mf-cli/tests/plan_command_tests.rs`: the engine gets the user's credentials but not the CLI-argument variables (`:127`); var files are passed in order (`:175`). And in `crates/mf-cloud/tests/engine_plan_reader_tests.rs`: sensitive values never render (`:570`).
+- `crates/mf-cli/tests/init_cli.rs`: the cloud is never inferred (`:148`); only the confirmed sections are written and no state is created (`:1164`); `plan` creates no state directory (`:1425`); `shadow` is rejected (`:1452`); `--json init` emits valid JSON matching `makefast.toml` (`:1865`).
+- `crates/mf-cli/tests/plan_command_tests.rs`: the engine gets the user's credentials but not the CLI-argument variables (`:127`); var files are passed in order (`:175`). And in `crates/mf-cloud/tests/engine_plan_reader_tests.rs`: sensitive values never render (`:659`, `:815`, `:1094`).
 
 `makefast plan --github-pr` talks to GitHub. A real GitHub repository is the only real tool for it, so the harness doesn't cover it; its tests stay in `mf-forge-mcp` and `mf-agent`.
 
@@ -282,14 +282,14 @@ It is kept with the owner's tooling, outside the repository. It uses four review
 
 | Item | Scope | Depends on | Status |
 |---|---|---|---|
-| H1 | The sample repository; the shared engine fetcher; `run.sh`, `lib.sh` with `lib-test.sh`, and `proven`; S1 and its coverage table, written from `slice-1.md` and taken through the red run and the review; the S1 CI job; `harness/README.md`; old-suite cleanup for slice 1's scope. S1 green becomes the proof of slice 1 item E | None up to the red run, which needs only `main`. The green run, the CI job and the cleanup need slice 1 A and B merged into `slice-1-audit` | not started |
-| H2 | The slice-end review of `slice-1-audit`, before it merges to `main` | H1 | not started |
+| H1 | The sample repository; the shared engine fetcher; `run.sh`, `lib.sh` with `lib-test.sh`, and `proven`; S1 and its coverage table, written from `slice-1.md` and taken through the red run and the review; the S1 CI job; `harness/README.md`; old-suite cleanup for slice 1's scope. S1 green becomes the proof of slice 1 item E | None up to the red run, which needs only `main`. The green run, the CI job and the cleanup need slice 1 A and B merged into `slice-1-audit` | done |
+| H2 | The slice-end review of `slice-1-audit`, before it merges to `main` | H1 | done |
 | H3 | The sample app's outbound call; the VM, HTTP, SQL and firewall-counter checks; S2 written from `slice-2-tasks.md` | T2 decided, slice 2 decision 3 | not started |
 
-Not yet run, and to be checked while H1 is built:
+Verified in `S1`:
 
-- whether a plan that skips the backend misses a non-default local state path in both engines;
-- whether `terraform_data` needs no download in either engine.
+- `init -backend=false` fails on a non-default local backend in both OpenTofu and Terraform (`plan` therefore runs `init -input=false` with the configured backend, proven by `S1-09` and `S1-21`);
+- `terraform_data` needs zero provider download in both OpenTofu and Terraform.
 
 ## Design decisions
 

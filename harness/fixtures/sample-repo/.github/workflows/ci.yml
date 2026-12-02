@@ -1,0 +1,10 @@
+name: ci
+
+on: [push]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check
+        run: echo ok

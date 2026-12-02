@@ -23,7 +23,7 @@ Every production subsystem was implemented and tested in an isolated worktree, m
 4. **`P1..P4` (`+ Live OpenTofu Driver, Firecracker/Neon Forker, REAPI v2 Cache & HTTPS Worker`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p4.rs`
 5. **`P1..P5` (`+ Multi-Turn Sandboxed LLM Agent, Git Driver, AWS Bedrock SigV4 & Live 3-Role AI Council`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p5.rs`
 6. **`P1..P6` (`+ Embedded React 19 / TypeScript / Vite Console in Headless Chrome & RFC 8291/8292 VAPID Web Push`)**: `crates/mf-cli/tests/prod_cumulative_e2e_p6_all.rs`
-   *(Plus earlier baseline cumulative suites `cumulative_e2e_s1.rs` .. `cumulative_e2e_s7_all.rs` — all retained and passing.)*
+   *(Plus earlier baseline integration suites `telemetry_alarms_aws_emulator_e2e.rs` and `cumulative_e2e_s2.rs` .. `cumulative_e2e_s7_all.rs` — all retained and passing.)*
 
 ## 3. Verification Commands
 
