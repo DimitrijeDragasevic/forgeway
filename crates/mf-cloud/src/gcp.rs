@@ -113,9 +113,20 @@ variable "fork_machine_type" {{
 }}
 
 variable "control_plane_url" {{
-  description = "Outbound-only HTTPS endpoint that makefast-agent dials out to"
+  description = "Outbound-only HTTPS endpoint that makefast worker dials out to"
   type        = string
   default     = "{control_plane_url}"
+}}
+
+variable "worker_token" {{
+  description = "Bearer token for makefast worker authentication to the control plane"
+  type        = string
+  sensitive   = true
+
+  validation {{
+    condition     = length(trimspace(var.worker_token)) > 0
+    error_message = "worker_token must be non-empty."
+  }}
 }}
 
 variable "github_repository" {{
@@ -318,15 +329,15 @@ resource "google_compute_region_instance_template" "fork_pool" {
 
       mkdir -p /var/lib/makefast/cow-pool/golden /var/lib/makefast/cow-pool/forks
 
-      cat >/etc/systemd/system/makefast-agent.service <<'UNIT'
+      cat >/etc/systemd/system/makefast-worker.service <<'UNIT'
       [Unit]
-      Description=Makefast Outbound-Only BYOC Fork Agent
+      Description=Makefast Outbound-Only BYOC Fork Worker
       After=network-online.target
       Wants=network-online.target
 
       [Service]
       Type=simple
-      ExecStart=/usr/local/bin/makefast-agent --dial-out "${var.control_plane_url}" --project "${var.project_name}" --cow-root /var/lib/makefast/cow-pool
+      ExecStart=/usr/local/bin/makefast worker --root /var/lib/makefast/cow-pool --control-plane ${var.control_plane_url} --token ${var.worker_token} --worker-id ${var.project_name}-worker
       Restart=always
       RestartSec=5
 
@@ -335,7 +346,7 @@ resource "google_compute_region_instance_template" "fork_pool" {
       UNIT
 
       systemctl daemon-reload
-      systemctl enable --now makefast-agent.service
+      systemctl enable --now makefast-worker.service
     EOF
   }
 }
@@ -381,7 +392,7 @@ output "workload_identity_provider_name" {
 }
 
 output "control_plane_dial_out_url" {
-  description = "Makefast control plane URL dialed by cluster/fork agents"
+  description = "Makefast control plane URL dialed by cluster/fork workers"
   value       = var.control_plane_url
 }
 "#

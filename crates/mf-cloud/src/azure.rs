@@ -131,6 +131,17 @@ variable "control_plane_url" {{
   default     = "{control_plane_url}"
 }}
 
+variable "worker_token" {{
+  description = "Bearer token for makefast worker authentication to the control plane"
+  type        = string
+  sensitive   = true
+
+  validation {{
+    condition     = length(trimspace(var.worker_token)) > 0
+    error_message = "worker_token must be non-empty."
+  }}
+}}
+
 variable "github_repository" {{
   description = "GitHub org/repo scoped in Azure Entra Federated Identity Credential"
   type        = string
@@ -388,7 +399,7 @@ resource "azurerm_linux_virtual_machine_scale_set" "fork_pool" {
 
     [Service]
     Type=simple
-    ExecStart=/usr/local/bin/makefast worker --dial-out "${var.control_plane_url}" --project "${var.project_name}" --cow-root /var/lib/makefast/cow-pool
+    ExecStart=/usr/local/bin/makefast worker --root /var/lib/makefast/cow-pool --control-plane ${var.control_plane_url} --token ${var.worker_token} --worker-id ${var.project_name}-worker
     Restart=always
     RestartSec=5
 

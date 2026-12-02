@@ -92,6 +92,8 @@ fn aws_minimal_fork_pool_plan_enforces_encryption_zero_ingress_imdsv2_and_oidc()
         .content;
     assert!(vars.contains(r#"default     = "i4i.xlarge""#));
     assert!(vars.contains(r#"default     = "checkout-core""#));
+    assert!(vars.contains(r#"variable "worker_token""#));
+    assert!(vars.contains("sensitive   = true"));
 
     let fork_pool = &plan
         .files
@@ -107,10 +109,17 @@ fn aws_minimal_fork_pool_plan_enforces_encryption_zero_ingress_imdsv2_and_oidc()
     // IMDSv2 strictly required
     assert!(fork_pool.contains(r#"http_endpoint               = "enabled""#));
     assert!(fork_pool.contains(r#"http_tokens                 = "required""#));
-    // Ephemeral NVMe Btrfs CoW pool + outbound dial-out agent
+    // Ephemeral NVMe Btrfs CoW pool + outbound makefast worker unit
     assert!(fork_pool.contains("mkfs.btrfs"));
     assert!(fork_pool.contains("/var/lib/makefast/cow-pool"));
-    assert!(fork_pool.contains("makefast-agent --dial-out"));
+    assert!(!fork_pool.contains("makefast-agent"));
+    assert!(!fork_pool.contains("--dial-out"));
+    assert!(!fork_pool.contains("--cow-root"));
+    assert!(fork_pool.contains("makefast-worker.service"));
+    assert!(fork_pool.contains("/usr/local/bin/makefast worker"));
+    assert!(fork_pool.contains("--control-plane ${var.control_plane_url}"));
+    assert!(fork_pool.contains("--token ${var.worker_token}"));
+    assert!(fork_pool.contains("--worker-id ${var.project_name}-worker"));
     // GitHub Actions OIDC workload identity
     assert!(fork_pool.contains(r#"resource "aws_iam_openid_connect_provider" "github_actions""#));
     assert!(fork_pool.contains("sts:AssumeRoleWithWebIdentity"));
@@ -222,6 +231,15 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
     assert!(versions.contains(r#"key_provider "pbkdf2""#));
     assert!(versions.contains(r#"method "aes_gcm""#));
 
+    let gcp_vars = &min_plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/gcp/variables.tf")
+        .unwrap()
+        .content;
+    assert!(gcp_vars.contains(r#"variable "worker_token""#));
+    assert!(gcp_vars.contains("sensitive   = true"));
+
     let fork_pool = &min_plan
         .files
         .iter()
@@ -239,7 +257,14 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
     assert!(fork_pool.contains("enable_secure_boot          = true"));
     assert!(fork_pool.contains("enable_vtpm                 = true"));
     assert!(fork_pool.contains("mkfs.btrfs"));
-    assert!(fork_pool.contains("makefast-agent --dial-out"));
+    assert!(!fork_pool.contains("makefast-agent"));
+    assert!(!fork_pool.contains("--dial-out"));
+    assert!(!fork_pool.contains("--cow-root"));
+    assert!(fork_pool.contains("makefast-worker.service"));
+    assert!(fork_pool.contains("/usr/local/bin/makefast worker"));
+    assert!(fork_pool.contains("--control-plane ${var.control_plane_url}"));
+    assert!(fork_pool.contains("--token ${var.worker_token}"));
+    assert!(fork_pool.contains("--worker-id ${var.project_name}-worker"));
     assert!(fork_pool.contains(r#"resource "google_service_account" "fork_worker""#));
     assert!(fork_pool.contains(r#"resource "google_iam_workload_identity_pool" "github_actions""#));
     assert!(fork_pool.contains(

@@ -104,7 +104,7 @@ pub fn validate_instance_type(instance_type: &str) -> Result<(), CloudError> {
     Ok(())
 }
 
-/// Validates `control_plane_url` so outbound `--dial-out` arguments and HCL strings
+/// Validates `control_plane_url` so outbound `--control-plane` arguments and HCL strings
 /// cannot carry shell metacharacters, quotes, or template injections.
 pub fn validate_control_plane_url(url: &str) -> Result<(), CloudError> {
     if url.is_empty() || url.len() > 256 {

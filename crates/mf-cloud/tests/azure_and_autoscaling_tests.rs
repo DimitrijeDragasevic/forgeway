@@ -106,6 +106,15 @@ fn azure_minimal_plan_generates_validated_opentofu_nvme_vmss_oidc_and_zero_inbou
     );
     assert!(oidc.contains("api://AzureADTokenExchange"));
 
+    let vars = &plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/azure/variables.tf")
+        .unwrap()
+        .content;
+    assert!(vars.contains(r#"variable "worker_token""#));
+    assert!(vars.contains("sensitive   = true"));
+
     let fork_pool = &plan
         .files
         .iter()
@@ -115,7 +124,14 @@ fn azure_minimal_plan_generates_validated_opentofu_nvme_vmss_oidc_and_zero_inbou
     assert!(fork_pool.contains(r#"resource "azurerm_linux_virtual_machine_scale_set" "fork_pool""#));
     assert!(fork_pool.contains("mkfs.xfs -f -m reflink=1,crc=1"));
     assert!(fork_pool.contains("mkfs.btrfs"));
-    assert!(fork_pool.contains("makefast worker --dial-out"));
+    assert!(!fork_pool.contains("makefast-agent"));
+    assert!(!fork_pool.contains("--dial-out"));
+    assert!(!fork_pool.contains("--cow-root"));
+    assert!(fork_pool.contains("makefast-worker.service"));
+    assert!(fork_pool.contains("/usr/local/bin/makefast worker"));
+    assert!(fork_pool.contains("--control-plane ${var.control_plane_url}"));
+    assert!(fork_pool.contains("--token ${var.worker_token}"));
+    assert!(fork_pool.contains("--worker-id ${var.project_name}-worker"));
     assert!(!fork_pool.contains("public_ip_address {"));
 }
 
