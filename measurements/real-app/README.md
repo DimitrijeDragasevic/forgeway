@@ -102,8 +102,8 @@ can leave behind:
   gives the command that closes it;
 - fetching the run's files (when the run stopped before it fetched them): some may be
   missing from its private folder;
-- the scrub: the subject's data may stay on the VM's disks, which the next run's first
-  scrub removes before it copies anything in;
+- the scrub: the subject's data, or a core dump, may stay on the VM's disks, which the
+  next run's first scrub removes before it copies anything in;
 - removing the run's folder in the VM: the message gives the command that removes it;
 - `limactl stop`: the VM may still run; the message gives the command that stops it.
   A later run finds it running, so it does not stop it at its end either.
@@ -122,6 +122,10 @@ A run is rejected, and `run.sh` exits 1, naming the reasons, when any of these h
   start restarted, or its state could not be read (`guest_rebooted`,
   `packages_changed`, `postgres_restarted`, `guard_unreadable`; see [Ubuntu's own
   upgrades](#ubuntus-own-upgrades));
+- a crash during the stage, or during the rest of the run outside its windows, a
+  journal that cannot be read for either count, or a core dump handler not kept to the
+  stage's end (`core_dump_during_stage`, `core_dump_during_run`,
+  `core_journal_unreadable`, `core_handler_not_kept`; see [Core dumps](#core-dumps));
 - for a full run: a `limactl list` sample failed, showed the stage's VM not Running,
   showed another machine Running, or showed battery power; or files in this
   directory changed during the run. That check covers only Lima's `mf-*` machines;
@@ -228,7 +232,13 @@ the scrub and `appdata.py` see what it holds. `net.sh data` itself refuses unles
 guard's table is loaded and its hash is the one `net.sh close` wrote to
 `/var/lib/mf/guard.sha256` (the first close makes that folder, and a close that cannot
 write the hash fails), so the disk is never mounted on an open route, whatever its
-caller ran first. A disk that cannot be found or mounted
+caller ran first. A close removes that hash first and writes it only once the guard is
+loaded, the old connections are flushed and the nftables unit is set to start at boot,
+so a close that fails at any step leaves
+the state open and the next load closes again. `mf.py install` runs only inside a
+window, which `net.sh window` reads open only with the guard's table removed and the
+window's table loaded: a guard changed since its close, which `net.sh state` reads
+open, is no window. A disk that cannot be found or mounted
 stops the run before the scrub, with the guard loaded, as a state that cannot be read
 or is neither closed nor open does, and as a close that fails does; that scrub
 (`mf.py scrub RUN`) keeps the run's own folder and removes every other, and the
@@ -244,12 +254,10 @@ kept N`). The window still refuses such an install, as a second line of defence.
 scrub also removes what the application's user or `postgres` owns in `/tmp` and
 `/var/tmp` (following no link; what other users own stays) and every `PostgreSQL.*`
 segment in `/dev/shm`, and prints the counts (`scrub outside data: files removed N,
-database memory segments removed N`). It does not remove a core dump: one refuses the
-window until someone looks at it. Cores are off for every process of the stage, and so
-for the application, its copies and their databases (`mf.py` sets the core size limit
-to 0 for itself and its children; `fc-init.sh` does the same in a microVM); a core of
-anything else, a Neon container's included, still refuses. The
-cost is one reinstall per old install on each VM. A scrub that fails,
+database memory segments removed N`). Every scrub also removes the stored core dumps
+without opening them, and prints their count (`scrub core dumps: removed N`; see [Core
+dumps](#core-dumps)); the window still refuses a core dump, as a second line of
+defence. The cost is one reinstall per old install on each VM. A scrub that fails,
 a refused open or a manifest that cannot be recorded stops the run with the route
 closed.
 `guest/setup-b.sh RUN` runs the same check before it makes the microVMs' root
@@ -356,11 +364,119 @@ alone), a cut-off package change finished with service starts denied, a
 as an upgrade, and the guard's facts, postmasters and unreadable facts. The fault
 tests below prove `run.sh`'s side.
 
+## Core dumps
+
+A core dump is a copy of a crashed process's memory, so one of the application, its
+database or the browser holds the subject's data. Ubuntu 26.04 has apport, which writes
+reports and cores to `/var/crash`, and no systemd-coredump. The guest keeps none and
+records each crash the kernel dumps, by program name only. That is not every crash: a
+process that is not dumpable (a setuid program, or one that turned dumping off), a
+fatal signal the process handles itself, and a crash inside one of stage B's microVMs
+(its own kernel, where `fc-init.sh` allows no core) leave no line. The counts cover
+every process in the VM, not only the subject's, since a program's name does not say
+whose data its memory held: a system daemon's crash (a watchdog's abort, say) rejects
+the run too, and any crash during the probe below fails it as `probe_not_logged_once`.
+
+- the scrub (`remove_core_dumps` in `guest/mf.py`) removes every entry in `/var/crash`,
+  `/var/lib/systemd/coredump` and `/var/lib/apport/coredump` without opening it. It
+  runs under the closed route, after `net.sh data` has mounted the data disk, before
+  every window and the stage and in the cleanup, as the scrub's last step. For each
+  entry it prints `core dump removed: program P, modified TIME` (the program from the
+  file's name: apport's `_usr_bin_sleep.0.crash` is `sleep`, systemd-coredump's
+  `core.node.…` is `node`, any other name `unnamed`; TIME is its mtime in UTC), then
+  `scrub core dumps: removed N`. `run.sh` keeps the per-file lines in `core-dumps.txt`
+  in the run's private folder and shows only the count. An entry gone before its
+  removal is skipped. An entry that cannot be removed, or a store that is not empty
+  afterwards, fails the scrub once every other entry and every other step of the scrub
+  has run, so that the subject's data still goes; any failed step fails the scrub with
+  the first step's error, and the failure stops the run with the route closed. Stage
+  B's scrub (`stage_b.py scrub`) does the same with its own steps: a copy's tree that
+  cannot be removed stops neither the others nor `mf.py`'s scrub, which runs after them;
+- right after `aptquiet.py quiet`, before any window, `run.sh` runs `guest/corequiet.py
+  quiet`. It masks, then stops, apport's five units (`apport.service`, `apport-autoreport.path`,
+  `.service` and `.timer`, `apport-forward.socket`), because apport's start and stop
+  rewrite the kernel's `core_pattern`. It then sets `core_pattern` to
+  `|/usr/bin/python3 -I /opt/mf/corequiet.py handle %e`, now and for later boots
+  (`/etc/sysctl.d/60-mf-core.conf`). The kernel runs that handler for every crash with
+  the core on its standard input; the handler reads none of it and writes one journal
+  line, `core dump of program NAME`. A core size limit of 0 does not stop a pipe
+  handler, so the stage's own limit (`mf.py` and `stage_b.py` set it to 0 for
+  themselves and their children, `fc-init.sh` in a microVM) changes nothing here.
+  `quiet` then requires the five units masked, the pattern read back, and a probe:
+  `sleep 300`, started with a core size limit of 0 in a folder of its own, is sent
+  SIGSEGV, and the journal must log exactly one crash, naming `sleep`, while no store
+  and not that folder gains an entry. Its line of counts is `core-quiet.txt` in the
+  private folder and `host.txt` states the probe's; a reason (`apport_not_masked`,
+  `pattern_not_handler`, `journal_unreadable`, `probe_not_logged_once`,
+  `probe_stored`) stops the run, naming it, before any window. The probe runs before
+  any count below starts, so none counts it. Crashes between the boot and this point
+  can still land in `/var/crash`; the scrub removes them;
+- right after the probe, `run.sh` takes the run's cursor (`corequiet.py cursor`); one
+  that cannot be read stops the run before any window;
+- each window's open takes the journal's cursor, and its close counts the handler's
+  lines since (`corequiet.py since`, `cores-window-LABEL.txt` in the private folder).
+  A crash in the window stops the run, naming only the program through the vocabulary's
+  filter (`a core dump during the install window: program node`; a name outside the
+  vocabulary is `[line withheld]`), and so does a journal that cannot be read. The Neon
+  setup's window is the exception: as stage B tolerates a failed Neon setup, a crash
+  there is stated and counted and the run goes on;
+- at the stage's start, right before its cursor, `corequiet.py check` reads the pattern
+  back and requires systemd-coredump not installed: `setup.sh` and `setup-b.sh` install
+  packages with their recommends, and an install of systemd-coredump sets the pattern
+  to its own, so that a stage crash would be stored and not counted. A pattern changed
+  or that package installed (`pattern_not_handler`, `coredump_installed`,
+  `coredump_state_unreadable`) stops the run before the stage; its output is
+  `core-check-start.txt` in the private folder;
+- the stage takes the cursor right before its unit starts and counts after it ends.
+  A crash rejects the run (`core_dump_during_stage`), and the terminal names the
+  programs through the filter; a journal that cannot be read, or that no longer holds
+  the cursor's entry, rejects it as `core_journal_unreadable`. `host.txt` states the
+  count, or `unreadable`. Then `corequiet.py check` runs again (`core-check-end.txt`);
+  a failure rejects the run (`core_handler_not_kept`), and `host.txt` states `kept` or
+  `not kept`;
+- after the stage's files are fetched, the crashes since the run's cursor, less the
+  stage's and those the Neon window tolerated, are the run's crashes outside its windows
+  and the stage: between two windows (a dump copied in, a scrub) or a crash whose
+  handler line was logged only after its window's or the stage's count. More than 0
+  rejects the run (`core_dump_during_run`), a journal that cannot be read rejects it as
+  `core_journal_unreadable`, and `host.txt` states the count, or `unreadable`. The
+  cleanup's scrub runs after this count, and nothing counts it.
+
+`appdata.py`'s refusal of a window while any of the three stores holds anything stays
+as the backstop.
+
+`tests/test_corequiet.py` runs `corequiet.py` on a scratch folder with stand-ins for
+`systemctl`, `journalctl` and `dpkg-query`: the order of the mask, the stop and the
+pattern; the handler, which reads no byte of the core, logs with no standard output or
+error open, and names the program cleaned and cut; the probe, its process run with no
+core size and ended by SIGSEGV, logged once and stored nowhere, a dump left before the
+run no probe failure, and each reason; a journal that cannot be read; the crashes since
+a cursor, the cursor's own entry not counted, a cursor the journal no longer holds
+failing, and one with a character no cursor has refused; `check` passing on the
+handler's pattern with no systemd-coredump, and failing on a changed pattern, the
+package installed or part installed, or its state unreadable, changing nothing. Its
+static guards fail `run.sh` without `quiet`, with it only in a comment or a string,
+after the first window, in a function called late, or with its failure ignored;
+`corequiet.py` with the stop or the mask after the pattern, or any step of `quiet`
+removed; and `mf.py`'s scrub without the removal, or with it before another step. Each
+guard is proved to catch its mutant. `CoreDumpScrub` in `tests/test_stage.py` tests the
+removal: every store emptied unread, each entry named by its program and time and by no
+other part of its name, a link removed with its target kept, an entry gone before its
+removal skipped, a stuck entry failing the scrub only after the others are removed, a
+store not emptied failing it, and the window's check refusing every store the scrub
+empties; `ScrubSteps` that a failed step, a core dump among them, fails the scrub with
+the first error only after every later step, the subject's data included, has run. The
+full runs (`tests/fullrun.sh`) prove `run.sh`'s side: the checks at the stage's start
+and end, a crash in a window, in the Neon window, in the stage and between them, and a
+journal unreadable at each count.
+
 ## Method
 
 Stage A runs in the VM as a systemd unit (`mf-stage-a-<run id>`), detached from the
 ssh session, so a dropped connection does not stop it. `run.sh` refuses to start one
-while another runs, and reads the exit status from a file that carries the run's id.
+while another runs: it lists the stage units before anything in the VM is touched and
+again at the stage's start, and a list it cannot read refuses the run too. It reads
+the exit status from a file that carries the run's id.
 Every timed section starts after `btrfs subvolume sync` and `sync`; cold sections
 also drop the page cache.
 
@@ -907,7 +1023,10 @@ timed and reported apart, so "restore the dump" stays the plain `pg_restore` fig
   15 minute load averages at both ends (`sysctl vm.loadavg`, or `unreadable`), sleep entries, and
   the machine samples (this slice's machines by name, others as a count), whether the
   guest changed from the stage's start to its end ([Ubuntu's own
-  upgrades](#ubuntus-own-upgrades)); for stages
+  upgrades](#ubuntus-own-upgrades)), the core dump probe's counts at the run's start,
+  the core dumps the scrubs before the stage removed, the crashes during the stage and
+  during the rest of the run outside its windows, and whether the core dump handler
+  was kept from the stage's start to its end ([Core dumps](#core-dumps)); for stages
   C and D also the stage and hashes over slice 3's tools and slice 4's harness as
   copied into the VM; the guest-quiet helper's two SHA-256s ("shared helper for the
   guest packages", `../lib/guest-quiet.sh` and `../lib/guest-quiet.py`, counted in the
@@ -926,41 +1045,39 @@ the word's length.
 
 ### Stage A, real profile
 
-One full run, at commit 4dd3a35, on 2026-11-25 from 19:34 to 20:17 host local time.
-It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
-package logs from it were not read afterwards, so there is no evidence either way.
-It also predates d0c8b23 (2026-11-26). From that commit until the browser got a
-temporary folder of its own (Method, step 1), the browser was given the application
-user's folder, and every browser step failed. This run is unaffected, and so are the
-other stages' committed results: stages B and C have no browser step, and stage D's
-browsers make a folder of their own.
-The host was on mains power throughout, with no sleep entries, and no other
-machine ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 232 checks pass. Figures are medians, with the
-minimum to maximum and the number of repetitions; `results/real/full/summary.md`
-has every table.
+One full run, at commit a159f73, on 2026-11-30 from 13:27 to 14:09 host local time
+(`results/real/full/host.txt`). The host was on mains power throughout, with no
+sleep entries, and its 1, 5 and 15 minute load averages were 2.20, 2.15 and 2.18 at
+the start and 2.08, 2.34 and 2.28 at the end. No other Lima machine ran during the
+run (85 samples); Colima's and Docker Desktop's machines are outside that check, and
+whether they ran was not recorded. The guest and its packages were unchanged from
+the stage's start to its end. The core dump probe at the run's start logged 1 and
+stored 0, the scrubs removed no core dump, and the journal recorded none during the
+stage. All 233 checks pass. Figures are medians, with the minimum to maximum and the
+number of repetitions; `results/real/full/summary.md` has every table.
 
 | figure | value | n |
 |---|---|---|
-| build time (s), in the install window | 18.7 | 1 |
-| `pg_restore` time (s) | 6.6 (6.5 to 6.7) | 5 |
+| build time (s), in the install window | 15.9 | 1 |
+| `pg_restore` time (s) | 6.4 (6.2 to 6.5) | 5 |
 | database size after restore (MB) | 1,202 | 5 |
 | prepare time (s) | 0.2 | 5 |
-| process start to first 200 on the ready path (ms) | 555 (532 to 566) | 5 |
-| process start to the complete page, cold, logged in (ms) | 1,150 (1,132 to 1,217) | 5 |
-| the same page again, warm (ms) | 28.8 (28.4 to 30.8) | 5 |
-| resident memory after two sessions (MiB, RSS) | 257.7 (252.6 to 259.3) | 5 |
+| process start to first 200 on the ready path (ms) | 524 (517 to 531) | 5 |
+| process start to the complete page, cold, logged in (ms) | 1,108 (1,091 to 1,153) | 5 |
+| the same page again, warm (ms) | 28.4 (28.1 to 28.5) | 5 |
+| resident memory after two sessions (MiB, RSS) | 254.8 (253.8 to 259.1) | 5 |
 | database connections after 120 s idle | 0 | 5 |
 
 Session steps, HTTP (n=5 each):
 
 | step | cold ms | warm ms | items |
 |---|---|---|---|
-| A | 110.8 (108.9 to 113.0) | 50.4 (49.6 to 51.6) | none |
-| B | 484.3 (473.9 to 546.4) | 28.8 (28.4 to 30.8) | 50 |
-| C | 197.1 (197.0 to 212.1) | 10.3 (10.2 to 10.4) | 50 |
-| D | 233.8 (230.6 to 239.1) | 5.5 (5.3 to 5.9) | 5 |
-| E | 181.9 (179.9 to 191.6) | 6.3 (5.9 to 6.6) | 3 |
-| F | 144.6 (143.4 to 155.9) | 4.4 (4.1 to 4.8) | 487 |
+| A | 107.5 (105.7 to 109.7) | 49.9 (49.7 to 50.3) | none |
+| B | 468.3 (465.6 to 519.6) | 28.4 (28.1 to 28.5) | 50 |
+| C | 192.8 (191.9 to 194.3) | 10.1 (10.1 to 10.8) | 50 |
+| D | 227.4 (226.5 to 231.1) | 5.5 (5.3 to 5.8) | 5 |
+| E | 174.4 (173.8 to 179.2) | 6.2 (6.1 to 6.4) | 3 |
+| F | 140.8 (139.2 to 143.3) | 4.1 (4.1 to 4.4) | 487 |
 
 Across 20 pairs of HTTP sessions over the same state, steps B to F gave identical
 bodies 20 of 20. Step A differs in its one declared part in every pair, with no
@@ -970,46 +1087,49 @@ every step with the expected items. On the database as restored, before prepare,
 the control got the expected items only at step A.
 
 The application and the database sent 0 packets toward the outside. Everything
-else in the machine had 872 packets dropped; the browser and the local resolver
+else in the machine had 1041 packets dropped; the browser and the local resolver
 are included in that count. The route was closed at the start and at the end. Each
-time 14 probes were blocked, 2 found no route, and none got through. The install window reached 11
+time 14 probes were blocked, 2 found no route, and none got through. The install window reached 10
 destinations.
 
 ### Stage C, real profile
 
-One full run, at commit 8ff80af, on 2026-11-26 from 08:32 to 09:23 host local time.
-It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
-package logs from it were not read afterwards, so there is no evidence either way.
-The host was on mains power throughout, with no sleep entries, and no other machine
-ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 444 checks pass. Figures are medians, with the minimum to
-maximum and the number of samples; `results/real/stage-c/full/summary.md` has every
-table.
+One full run, at commit a159f73, on 2026-11-30 from 14:09 to 15:00 host local time
+(`results/real/stage-c/full/host.txt`). The host was on mains power throughout, with
+no sleep entries, and its 1, 5 and 15 minute load averages were 1.99, 2.32 and 2.27 at
+the start and 1.99, 2.22 and 2.28 at the end. No other Lima machine ran during the
+run (104 samples); Colima's and Docker Desktop's machines are outside that check, and
+whether they ran was not recorded. The guest and its packages were unchanged from
+the stage's start to its end. The core dump probe at the run's start logged 1 and
+stored 0, the scrubs removed no core dump, and the journal recorded none during the
+stage. All 445 checks pass. Figures are medians, with the minimum to maximum and the
+number of samples; `results/real/stage-c/full/summary.md` has every table.
 
 10 recordings were made, and each was replayed in all six arms (60 replays). Each run
-of the server started from a fresh copy by restore: 24,316 ms (23,293 to 25,331,
-n=70). A recording with the control holds 291 database messages from the application
-(290 to 292) and 2,888 to it (2,886 to 2,890) over 8 connections, 179 clock reads (178
-to 181) and 14 random source calls, in a control log of 5,328 bytes (5,307 to 5,361).
+of the server started from a fresh copy by restore: 24,324 ms (22,335 to 24,363,
+n=70). A recording with the control holds 292 database messages from the application
+(290 to 292) and 2,889 to it (2,886 to 2,890) over 8 connections, 180 clock reads (178
+to 181) and 14 random source calls, in a control log of 5,365 bytes (5,307 to 5,384).
 
 What recording costs, per step (n=10 each; the added time is the difference of the
 medians):
 
 | step | direct ms | added by recording ms | added by recording with control ms |
 |---|---|---|---|
-| A | 106.6 (105.8 to 108.7) | 6.7 | 5.8 |
-| B | 462.9 (456.6 to 476.4) | 4.0 | 2.8 |
-| C | 194.2 (193.3 to 203.3) | 2.1 | 2.3 |
-| D | 228.7 (225.8 to 238.8) | 1.5 | 1.9 |
-| E | 177.6 (174.5 to 183.4) | 0.0 | -0.1 |
-| F | 142.1 (141.6 to 153.3) | 3.7 | 3.7 |
+| A | 106.5 (105.8 to 108.8) | 5.2 | 5.4 |
+| B | 460.6 (457.0 to 551.0) | 7.7 | 1.0 |
+| C | 192.8 (191.5 to 210.3) | 3.3 | 4.1 |
+| D | 229.5 (226.3 to 236.2) | 0.2 | -0.3 |
+| E | 175.3 (173.5 to 182.8) | 2.3 | 2.2 |
+| F | 141.4 (140.6 to 142.8) | 3.2 | 3.3 |
 
 Replays, over the 10 recordings:
 
 | arm | responses identical | difference units | database messages differing, sent / received |
 |---|---|---|---|
-| fresh | 0 of 60 | 80 | 523 / 630 |
+| fresh | 0 of 60 | 80 | 536 / 644 |
 | fresh with control | 50 of 60 | 20 | 460 / 620 |
-| canary clock | 0 of 60 | 80 | 547 / 638 |
+| canary clock | 0 of 60 | 80 | 531 / 646 |
 | canary random | 50 of 60 | 20 | 460 / 620 |
 | no database | 0 of 60 | 560 (60 of them status) | no database |
 | no database with control | 0 of 60 | 540 (60 of them status) | no database |
@@ -1019,7 +1139,7 @@ step A differed in every one; the arm's 20 difference units are 10 in listed hea
 and 10 in declared parts, with no unexplained segments. Leaving the clock real adds 60
 difference units (80 against 20); leaving the random source real has no visible effect
 (20 units with it and without it). Of the replays with full control, none with a
-database was out of line on the clock, and all 10 without one were, with 1482 recorded
+database was out of line on the clock, and all 10 without one were, with 1486 recorded
 clock reads left unused, summed;
 see "Clock alignment with full control" under [Stage C](#stage-c-record-and-replay).
 The stand-in served 60 connections in each arm with no database, with 60 of the
@@ -1031,41 +1151,44 @@ each time 14 probes were blocked, 2 found no route, and none got through.
 
 ### Stage D, real profile
 
-One full run, at commit 811ef2c, on 2026-11-26 from 09:33 to 11:53 host local time.
-It predates the masking of Ubuntu's own upgrades and both guest checks; the guest's
-package logs from it were not read afterwards, so there is no evidence either way.
-The host was on mains power throughout, with no sleep entries, and no other machine
-ran during the run. Two Colima VMs and Docker Desktop's VM, started days before the run and not restarted, were also running; the run's check covered only `mf-*` machines, and their load was not recorded. All 60 checks pass. `results/real/stage-d/full/summary.md` has
-every table.
+One full run, at commit a159f73, on 2026-11-30 from 15:00 to 17:20 host local time
+(`results/real/stage-d/full/host.txt`). The host was on mains power throughout, with
+no sleep entries, and its 1, 5 and 15 minute load averages were 1.99, 2.21 and 2.28 at
+the start and 4.50, 5.13 and 5.33 at the end. No other Lima machine ran during the
+run (279 samples); Colima's and Docker Desktop's machines are outside that check, and
+whether they ran was not recorded. The guest and its packages were unchanged from
+the stage's start to its end. The core dump probe at the run's start logged 1 and
+stored 0, the scrubs removed no core dump, and the journal recorded none during the
+stage. All 61 checks pass. `results/real/stage-d/full/summary.md` has every table.
 
-The server ran from one fresh copy by restore (23,329 ms). There are two pages: A,
+The server ran from one fresh copy by restore (22,298 ms). There are two pages: A,
 the login page, not logged in and with no target; and B, logged in, checked at each
 visit by its URL and by having no password field (its target showed 0 when
-discovered); neither was off its target live. Each page was visited 40 times, with 39
-distinct request orders for A and 40 for B; 8 visits per page, all of class R, were
-chosen for the replay modes. The tryout tried 381 cells and passed all 381 (1143
-tries passed, none stalled, none left out). The long runs ran 196 cells of 100 runs
-each, with no run failed and none off its target, and no icon answer failed in any
-tryout group or long cell.
+discovered); neither was off its target live. Each page was visited 40 times, with 40
+distinct request orders for each; 8 visits per page, all of class R, were chosen for
+the replay modes. The tryout tried 384 cells and passed all 384 (1152 tries passed,
+none stalled, none left out). The long runs ran 196 cells of 100 runs each, with no
+run failed and none off its target, and no icon answer failed in any tryout group or
+long cell.
 
 Long runs, a few cells, as runs identical to the first / the largest group of
 identical runs / distinct outcomes (100 runs each):
 
 | page | mode | recording | screenshot | serialised page | request order | all four |
 |---|---|---|---|---|---|---|
-| A | 1 | live | 34 / 34 / 7 | 100 / 100 / 1 | 100 / 100 / 1 | 34 / 34 / 7 |
-| A | 1s | live | 42 / 43 / 4 | 100 / 100 / 1 | 100 / 100 / 1 | 42 / 43 / 4 |
-| B | 1 | live | 9 / 21 / 13 | 15 / 59 / 6 | 65 / 65 / 2 | 1 / 15 / 30 |
-| B | 1s | live | 8 / 33 / 11 | 30 / 35 / 8 | 100 / 100 / 1 | 6 / 17 / 29 |
-| A and B | 4, 5 | each of 8 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 |
+| A | 1 | live | 23 / 33 / 6 | 100 / 100 / 1 | 100 / 100 / 1 | 23 / 33 / 6 |
+| A | 1s | live | 37 / 49 / 5 | 100 / 100 / 1 | 100 / 100 / 1 | 37 / 49 / 5 |
+| B | 1 | live | 7 / 25 / 9 | 18 / 61 / 7 | 38 / 62 / 2 | 3 / 18 / 27 |
+| B | 1s | live | 42 / 42 / 11 | 42 / 42 / 8 | 100 / 100 / 1 | 27 / 27 / 26 |
+| A and B | 4, 5, 5h | each of 8 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 | 100 / 100 / 1 |
 
 On page A the serialised page, the request order and the console were identical in
 all 100 runs of every cell, live included, and the screenshot varied in every mode
-but 4, 5 and 5h (in 5h, one recording gave 99 / 99 / 2). On page B the console was
-identical in every cell. How each page is checked for reaching its target, and that
-check's limit, are under [Stage D](#stage-d-the-pages-in-the-browser-modes),
-"Reaching the target"; the icon requests answered outside the recorded order are
-under "The browser's own icon requests" there. The route was closed at the start and
+but 4, 5 and 5h. On page B the console was identical in every cell. How each page is
+checked for reaching its target, and that check's limit, are under
+[Stage D](#stage-d-the-pages-in-the-browser-modes), "Reaching the target"; the icon
+requests answered outside the recorded order are under "The browser's own icon
+requests" there. The route was closed at the start and
 at the end: each time 14 probes were blocked, 2 found no route, and none got through.
 
 ### Stage B, real profile
@@ -1117,7 +1240,11 @@ A microVM copy's memory grows after its page, as its guest touches more of its m
 Per copy (MiB): at the page, as above and then with the handler's PSS added (medians);
 the guest's hugetlb memory just before the copy was stopped (`copy_in_pool`, lowest to
 highest); and the bound the pool reserves for each live copy from before the source
-boots (see "The pool" under [Firecracker](#firecracker)):
+boots (see "The pool" under [Firecracker](#firecracker)). The at-page column is the
+copies' median in `results/real/stage-b/full/summary.md`; the handler column is the median
+over the copies of PSS plus hugetlb plus the handler's PSS, from `samples.jsonl` in
+the same folder; the hugetlb range is the lowest to highest `copy_in_pool`
+`hugetlb_kib` in its `checks.txt`:
 
 | server | database | at the page | at the page, with the handler | hugetlb before the stop | reserved bound |
 |---|---|---|---|---|---|
@@ -1184,7 +1311,9 @@ this stack's second level of nesting.
 
 **The boot diagnostic** ([Stage B's boot diagnostic](#stage-bs-boot-diagnostic)): a
 quick run at 2f9ea97 on 2026-11-27, 10 boots, the cap 180 s, on AC power throughout, no
-sleep, 50 of 50 checks passed. Times are ms from the guest kernel's first console line,
+sleep, 50 of 50 checks passed (quick-run output is not committed, so the table and the
+notes below have no file here to check against).
+Times are ms from the guest kernel's first console line,
 `ready_ms` from Firecracker's start:
 
 | server | MiB | pages | boot | `ready_ms` | `smp_ms` | `clocksource_ms` | `init_ms` | `last_mount_ms` |
@@ -1212,6 +1341,8 @@ sleep, 50 of 50 checks passed. Times are ms from the guest kernel's first consol
 **The restore diagnostic** ([Stage B's restore diagnostic](#stage-bs-restore-diagnostic)):
 a quick run at 6fb1d16 on 2026-11-28, 830 s, on AC power throughout, no sleep, 92 of 92
 checks passed; 18 copies, 6 per arm, each restored, answered and kept the session.
+The output of this quick run is not committed, so the figures below have no file here
+to check against.
 
 | source | pages | `ready_ms` | hugetlb KiB | resident peak KiB | minor faults | major faults |
 |---|---|---|---|---|---|---|
@@ -1286,11 +1417,12 @@ words, so `generic-words.txt` holds computing words any application may use (suc
 `email`, `metadata` and `row_count`), never a name of one application. With these
 rules an application needs no `leak_allow` entry for an ordinary word: the sample's
 list is empty, and the commit check passes with the real profile's latest names and
-its list emptied. `leak_allow` remains for a word the rules miss. What the rules let
+its list emptied (the commit check's output is not committed). `leak_allow` remains for a word the rules miss. What the rules let
 through is every name that is an ordinary word: a leaked name of that kind is not
 found. Of the real profile's latest names they check 987 of the 1,061 catalog names
-and 1 of the 11 path segments; the dictionary rule alone checked 995 and 4 with no
-allow list, and 989 and 2 with the profile's.
+and 1 of the 11 path segments (`results/real/full/leak-check.txt`); the dictionary rule
+alone checked 995 and 4 with no allow list, and 989 and 2 with the profile's (no committed
+output gives these).
 
 The rule depends on the host's `/usr/share/dict/words`: on a host with a different
 word list it checks a different set of names.
@@ -1497,7 +1629,7 @@ a full run repeats.
 replaced: `mf.py install-needed` returns 10 and 11 from `main`, which is the process's
 exit; an install or a network build that fails after a good install, and an install
 cut off while writing its record, each leave the install needed; an install refused
-with the route closed keeps the earlier one current; the source, the node version
+outside a window (`net.sh window` closed) keeps the earlier one current; the source, the node version
 and the install command each make a kept install stale; a new install removes the
 earlier window file and empties the home; only the install window uses the install's
 home, and every build and server run the run-time home, which the stage makes for the
@@ -1609,8 +1741,10 @@ kept data disk that is not mounted before its checks, and refuses when that disk
 a dump or a run's private file, or cannot be found or mounted (`net.sh data` alone
 mounts it or fails). `net.sh state` reads open with no guard table, with a table but no
 hash, and with a table whose hash is not the one close wrote, and closed after a close
-reloads it, and
-`net.sh close` on a guest without the users makes both, with the arguments of
+reloads it; a close whose flush of the old connections fails leaves it open, both
+after a window and over the guard as an earlier close left it. `net.sh window` reads
+open only with the window's table loaded and no guard table, and closed with neither,
+with a changed guard, and with both. `net.sh close` on a guest without the users makes both, with the arguments of
 `setup.sh`'s `useradd` and the postinst's `adduser`, makes only `mfapp` where
 `postgres` exists, makes none where both do, and fails with no guard loaded when one
 cannot be made. `net.sh data` refuses to mount with no guard table, with a table but no
@@ -1673,13 +1807,19 @@ outside one. Its scenarios:
   and a disk the cleanup cannot mount, or a guard only the cleanup cannot load (with
   the close's command, no mount, and the scrub still run), is an unfinished cleanup
   (exit 3); on an existing VM (the fake's `net.sh state` and `net.sh data` are the
-  slice's own, run on the fake VM's guard table and hash; each `limactl start` inserts
+  slice's own, run on the fake VM's guard table and hash, and its `net.sh open` mounts
+  the kept disk only through that `net.sh data`, so that, as a test requires, it
+  refuses with no guard loaded and mounts after a close; each `limactl start` inserts
   the rules `lima.yaml`'s boot provision inserts, and a test requires it to insert
-  one), each run is made with the guard as the last close left it and with those
-  rules inserted: a full stage A run on a stopped VM and quick runs of stages A, B, C
-  and D on running ones are accepted, and the cleanup of a run stopped before its
+  one; a stopped VM whose setup has run mounts its kept disk at boot, as `setup.sh`'s
+  fstab line does), each run is made with the guard as the last close left it and with
+  those rules inserted: a full stage A run on a stopped VM and quick runs of stages A,
+  B, C and D on running ones are accepted, and the cleanup of a run stopped before its
   first scrub mounts the kept disk and scrubs, each with the guard reloaded by a close
-  before the disk's first mount where the rules were inserted; a
+  before the disk's first mount where the rules were inserted; a disk mounted at boot
+  is not mounted again, and the guard is reloaded before the run's first `net.sh data`;
+  where a test says the guard stays loaded, the fake VM's guard table is there at the
+  end with the hash its close wrote; a
   route state that fails or is unknown stops the run before any window; a scrub failing before the setup, stage B setup or Neon setup window stops the
   run before the route opens and before that setup runs; and a refused open and a
   manifest that cannot be recorded each stop the run;
@@ -1699,8 +1839,11 @@ outside one. Its scenarios:
   accepted, and after a rejected run, whose rejection is still written and printed; a
   `limactl stop` that hangs, ended at the limit with the VM left running; the route
   not closing, after a window and as the guard's load on a booted VM (the run is
-  refused, and the cleanup's close, or its load, fails too, stated once); closing the
-  route the fault test left open failing; the stage's unit not stopping while it
+  refused, and the cleanup's close, or its load, fails too, stated once), and a
+  window's close failing on a VM the run started, which the cleanup still stops;
+  closing the route the fault test left open failing (the fault deletes the guard's
+  table, so the cleanup states the failure once, does not mount the data disk on the
+  open route, still scrubs and stops the VM); the stage's unit not stopping while it
   still runs (a unit that has ended and is gone, after a stage without an exit file
   or with another run's, is no failure: exit 1); the cleanup's fetch of the run's
   files failing; the run's folder in the VM not removed after an accepted run; and a
@@ -1714,7 +1857,10 @@ outside one. Its scenarios:
   folder, `lima.yaml`
   unreadable, the boot provision not updated, the VM not starting, setup or install
   failing, the route check failing, an earlier stage still
-  running, a stage without an exit file, an exit file from another run, the fetch
+  running or stage units that cannot be listed (before anything in the VM is touched:
+  no close, copy or scrub), a stage started after the run's first look or units that
+  cannot be listed then (at the stage's start: no stage unit starts), a stage without
+  an exit file, an exit file from another run, the fetch
   of the run's files after the stage failing (no acceptance is written), and a quick
   run whose check for an install fails (neither answer), before anything is
   installed;
@@ -1742,7 +1888,25 @@ outside one. Its scenarios:
   sample's, a run from before `sample/app` changed, a run rejected for another
   reason, and a list that does not match its manifest, each leaving the file
   unchanged; from the rejected sample run it writes a file that decodes to that run's
-  lists.
+  lists;
+- core dumps: every stage turns them off once, after the upgrades are masked and
+  before any window; dumps an earlier run left (an apport report of `sleep`, a
+  systemd-coredump core of `node`) are removed by the scrub before the first window,
+  which then opens and the run is accepted, with each named by program and time only
+  in `core-dumps.txt` and only their count on the terminal and in the output; a dump
+  that cannot be removed stops the run before any window, with the VM stopped (exit 3,
+  as the cleanup's scrub fails too); a probe stored on disk stops the run before any
+  window or install; a crash in the install window stops the run naming the program,
+  counted from that window's cursor, while one in the Neon setup's window is stated
+  and the stage still runs; a crash during the stage rejects the run
+  (`core_dump_during_stage`) and a journal unreadable after it as
+  `core_journal_unreadable`, each stated in `host.txt`; a crash between the install's
+  close and the stage, or logged only after the stage's count, rejects the run
+  (`core_dump_during_run`), and a journal unreadable for that count as
+  `core_journal_unreadable`; a journal unreadable at the run's start, a window's open
+  or close, or the stage's start stops the run before what it guards; the handler's
+  check fails before the stage (no stage runs) or after it (`core_handler_not_kept`,
+  `not kept` in `host.txt`).
 
 Every scenario also fails on a shell error, on a command the stand-ins do not know,
 on any terminal line other than a fixed message or a time-stamped line from the VM,
@@ -2183,11 +2347,11 @@ method and not a starved setup.
   directory's MiB (`vcpus`, `mem_mib`, `data_mib`). With the real profile, the
   microVM's memory is 3110 MiB, of which 2213.0 MiB is for the data directory
   (`results/real/stage-b/full/summary.md`). The guest kernel reported 3108 MiB of
-  memory in quick runs 1 to 3. Every measured microVM's memory is rounded up to whole 2 MiB
+  memory in quick runs 1 to 3 (quick-run output is not committed). Every measured microVM's memory is rounded up to whole 2 MiB
   pages, since it boots on huge pages ([Firecracker](#firecracker)). Its vCPUs are `fc`'s 2, so the
   database it holds runs on fewer CPUs than in the process arm, where it shares the
   VM's 4 unbounded.
-- **`fc_both`'s source was never ready on 4 KiB pages**, for the cause under
+- **`fc_both`'s source was never ready on 4 KiB pages** (the quick runs below; their output is not committed), for the cause under
   [The cost of 4 KiB pages under nesting](#the-cost-of-4-kib-pages-under-nesting). Its
   source microVM did not answer its ready page within 300 s in the real profile's first full run or
   in any of the 3 quick runs after it. Runs 1 and 2 gave it 4 vCPUs, `fc`'s 2 plus the
@@ -2215,7 +2379,7 @@ method and not a starved setup.
   the VM's CPUs stay free, because steal fell with them.
 - **The VM.** 12 GiB. Besides the microVMs, the VM holds about 0.95 GiB: its system
   (about 250 MiB), the process source's database (230 MiB) and application (255 MiB),
-  the harness (100 MiB) and Docker (100 MiB). One source microVM runs at a time (see
+  the harness (100 MiB) and Docker (100 MiB) (no committed file reports these). One source microVM runs at a time (see
   [Firecracker](#firecracker), "The microVM sources"), so `fc`'s (768 MiB) is stopped
   before `fc_both`'s starts.
   - Every measured microVM's memory is in the huge page pool, which is reserved
@@ -2354,7 +2518,7 @@ once, as one snapshot of a microVM that runs both.
   guest's memory. The most seen
   (`COPY_HUGETLB_MAX_KIB`) is the largest `copy_in_pool` `hugetlb_kib` of every copy,
   a retried write's copy too, in the last four quick runs of 2026-11-28 with every
-  server. Each is from copy 1 of a repetition, the copy that takes the write test's
+  server (output not committed). Each is from copy 1 of a repetition, the copy that takes the write test's
   sign-in:
   - `fc`: 403456 KiB (the last run's `snap` copy, stale at the first attempt and
     written at the second), so its bound is 592 MiB of 768;
@@ -2893,8 +3057,8 @@ the longest psql call that ended (`longest_query_ms`), the longest fingerprint
 bound is set to at least 4 times the quick run's longest of what it bounds, and never
 below its value before.
 
-They rest on the real profile's quick run of stage B of 2026-11-27, with every pair,
-at commit fa6579f with `REQUEST_S` 30 s and `QUERY_S` 300 s. It took 29.7 min and
+They rest on the real profile's quick run of stage B of 2026-11-27 (output not
+committed), with every pair, at commit fa6579f with `REQUEST_S` 30 s and `QUERY_S` 300 s. It took 29.7 min and
 reached the end phase. Its longest answered step took 25774 ms, so `REQUEST_S` is
 104 s (4 times that, rounded up). Its longest psql call took 10797 ms; 4 times that is
 under 300 s, so `QUERY_S` stays 300 s. It took 57 fingerprints, the longest 6627 ms;

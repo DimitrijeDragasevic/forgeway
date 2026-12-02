@@ -68,7 +68,7 @@ SERVER_USERS = ("mfapp", "postgres")
 TEMP_DIRS = ("tmp", "var/tmp")
 SHM = "dev/shm"
 PG_SEGMENT = "PostgreSQL."
-CORE_DIRS = ("var/crash", "var/lib/systemd/coredump")
+CORE_DIRS = ("var/crash", "var/lib/systemd/coredump", "var/lib/apport/coredump")
 
 
 def at(*parts):

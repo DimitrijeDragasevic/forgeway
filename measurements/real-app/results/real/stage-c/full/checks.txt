@@ -55,23 +55,23 @@ PASS session_steps arm=direct rep=1 steps=6 failing=0
 PASS writes_login_only arm=record rep=1 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=1 tables=61 tables_differing=0
 PASS session_steps arm=record rep=1 steps=6 failing=0
-PASS recording_complete arm=record rep=1 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=1 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
 PASS writes_login_only arm=record_ctl rep=1 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=1 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=1 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=1 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=1 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5361 wall_reads=181 wall_replayed=0 wall_real=181 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=48326 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=1 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5369 wall_reads=181 wall_replayed=0 wall_real=181 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=46270 random_dev_opens=0
 PASS recording_passed_on arm=record rep=1 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=1 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=record rep=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=2 tables=61 tables_differing=0
 PASS session_steps arm=record rep=2 steps=6 failing=0
-PASS recording_complete arm=record rep=2 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=2 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1
 PASS writes_login_only arm=record_ctl rep=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=2 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=2 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=2 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=2 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1 ctl_log_bytes=5338 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=35477 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=2 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5384 wall_reads=181 wall_replayed=0 wall_real=181 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=47198 random_dev_opens=0
 PASS writes_login_only arm=direct rep=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=direct rep=2 tables=61 tables_differing=0
 PASS session_steps arm=direct rep=2 steps=6 failing=0
@@ -81,14 +81,14 @@ PASS writes_login_only arm=record_ctl rep=3 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=3 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=3 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=3 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=3 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1 ctl_log_bytes=5314 wall_reads=178 wall_replayed=0 wall_real=178 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=40115 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=3 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5307 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=43097 random_dev_opens=0
 PASS writes_login_only arm=direct rep=3 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=direct rep=3 tables=61 tables_differing=0
 PASS session_steps arm=direct rep=3 steps=6 failing=0
 PASS writes_login_only arm=record rep=3 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=3 tables=61 tables_differing=0
 PASS session_steps arm=record rep=3 steps=6 failing=0
-PASS recording_complete arm=record rep=3 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=3 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1
 PASS recording_passed_on arm=record rep=3 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=3 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=direct rep=4 tables_written=2 tables_outside=0
@@ -102,7 +102,7 @@ PASS writes_login_only arm=record_ctl rep=4 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=4 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=4 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=4 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=4 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5341 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=42352 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=4 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5366 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=36130 random_dev_opens=0
 PASS recording_passed_on arm=record rep=4 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=4 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=record rep=5 tables_written=2 tables_outside=0
@@ -113,7 +113,7 @@ PASS writes_login_only arm=record_ctl rep=5 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=5 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=5 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=5 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=5 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5337 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=43075 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=5 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5309 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=39744 random_dev_opens=0
 PASS writes_login_only arm=direct rep=5 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=direct rep=5 tables=61 tables_differing=0
 PASS session_steps arm=direct rep=5 steps=6 failing=0
@@ -123,14 +123,14 @@ PASS writes_login_only arm=record_ctl rep=6 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=6 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=6 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=6 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=6 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5310 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=41681 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=6 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1 ctl_log_bytes=5343 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=47702 random_dev_opens=0
 PASS writes_login_only arm=direct rep=6 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=direct rep=6 tables=61 tables_differing=0
 PASS session_steps arm=direct rep=6 steps=6 failing=0
 PASS writes_login_only arm=record rep=6 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=6 tables=61 tables_differing=0
 PASS session_steps arm=record rep=6 steps=6 failing=0
-PASS recording_complete arm=record rep=6 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=6 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
 PASS recording_passed_on arm=record rep=6 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=6 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=direct rep=7 tables_written=2 tables_outside=0
@@ -139,23 +139,23 @@ PASS session_steps arm=direct rep=7 steps=6 failing=0
 PASS writes_login_only arm=record rep=7 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=7 tables=61 tables_differing=0
 PASS session_steps arm=record rep=7 steps=6 failing=0
-PASS recording_complete arm=record rep=7 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=7 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
 PASS writes_login_only arm=record_ctl rep=7 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=7 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=7 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=7 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=7 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5307 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=47876 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=7 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5366 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=42095 random_dev_opens=0
 PASS recording_passed_on arm=record rep=7 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=7 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=record rep=8 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=8 tables=61 tables_differing=0
 PASS session_steps arm=record rep=8 steps=6 failing=0
-PASS recording_complete arm=record rep=8 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=8 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1
 PASS writes_login_only arm=record_ctl rep=8 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=8 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=8 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=8 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=8 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5361 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=57704 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=8 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5366 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=46789 random_dev_opens=0
 PASS writes_login_only arm=direct rep=8 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=direct rep=8 tables=61 tables_differing=0
 PASS session_steps arm=direct rep=8 steps=6 failing=0
@@ -165,14 +165,14 @@ PASS writes_login_only arm=record_ctl rep=9 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=9 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=9 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=9 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=9 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1 ctl_log_bytes=5316 wall_reads=178 wall_replayed=0 wall_real=178 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=39026 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=9 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1 ctl_log_bytes=5316 wall_reads=178 wall_replayed=0 wall_real=178 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=40751 random_dev_opens=0
 PASS writes_login_only arm=direct rep=9 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=direct rep=9 tables=61 tables_differing=0
 PASS session_steps arm=direct rep=9 steps=6 failing=0
 PASS writes_login_only arm=record rep=9 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=9 tables=61 tables_differing=0
 PASS session_steps arm=record rep=9 steps=6 failing=0
-PASS recording_complete arm=record rep=9 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=9 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1
 PASS recording_passed_on arm=record rep=9 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=9 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=direct rep=10 tables_written=2 tables_outside=0
@@ -181,12 +181,12 @@ PASS session_steps arm=direct rep=10 steps=6 failing=0
 PASS writes_login_only arm=record rep=10 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record rep=10 tables=61 tables_differing=0
 PASS session_steps arm=record rep=10 steps=6 failing=0
-PASS recording_complete arm=record rep=10 inbound=0 requested=6 pg_client_messages=290 pg_server_messages=2886 pg_connections=8 boundary_ended=1
+PASS recording_complete arm=record rep=10 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1
 PASS writes_login_only arm=record_ctl rep=10 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=record_ctl rep=10 tables=61 tables_differing=0
 PASS session_steps arm=record_ctl rep=10 steps=6 failing=0
 PASS control_one_process arm=record_ctl rep=10 processes=1 watch_ran=1 watch_overflow=0
-PASS recording_complete arm=record_ctl rep=10 inbound=0 requested=6 pg_client_messages=291 pg_server_messages=2888 pg_connections=8 boundary_ended=1 ctl_log_bytes=5318 wall_reads=179 wall_replayed=0 wall_real=179 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=39321 random_dev_opens=0
+PASS recording_complete arm=record_ctl rep=10 inbound=0 requested=6 pg_client_messages=292 pg_server_messages=2890 pg_connections=8 boundary_ended=1 ctl_log_bytes=5364 wall_reads=180 wall_replayed=0 wall_real=180 wall_exhausted=0 random_calls=14 random_replayed=0 random_real=592 random_exhausted=0 other_clock_reads=49489 random_dev_opens=0
 PASS recording_passed_on arm=record rep=10 steps=6 steps_direct=6 steps_differing=0
 PASS recording_passed_on arm=record_ctl rep=10 steps=6 steps_direct=6 steps_differing=0
 PASS writes_login_only arm=fresh rec=1 tables_written=2 tables_outside=0
@@ -201,7 +201,7 @@ PASS state_matches_golden arm=canary_clock rec=1 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=1 steps=6 served_steps=6
 PASS control_one_process arm=canary_clock rec=1 processes=1 watch_ran=1 watch_overflow=0
 PASS replay_controlled arm=canary_clock rec=1 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
-PASS canaries_live arm=canary_clock rec=1 wall_real=179
+PASS canaries_live arm=canary_clock rec=1 wall_real=178
 PASS writes_login_only arm=canary_random rec=1 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=1 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=1 steps=6 served_steps=6
@@ -212,7 +212,7 @@ PASS replay_no_database arm=no_db rec=1 connections=6 threads_left=0 pg_listenin
 PASS replay_served arm=no_db_ctl rec=1 steps=6 served_steps=6
 PASS replay_no_database arm=no_db_ctl rec=1 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS control_one_process arm=no_db_ctl rec=1 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=no_db_ctl rec=1 wall_replayed=31 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=no_db_ctl rec=1 wall_replayed=32 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS clock_canary_noticed rec=1 units_clock_real=8 units_full_control=2
 PASS writes_login_only arm=fresh rec=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh rec=2 tables=61 tables_differing=0
@@ -220,7 +220,7 @@ PASS writes_login_only arm=fresh_ctl rec=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh_ctl rec=2 tables=61 tables_differing=0
 PASS replay_served arm=fresh_ctl rec=2 steps=6 served_steps=6
 PASS control_one_process arm=fresh_ctl rec=2 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=fresh_ctl rec=2 wall_replayed=179 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=fresh_ctl rec=2 wall_replayed=181 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS writes_login_only arm=canary_clock rec=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_clock rec=2 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=2 steps=6 served_steps=6
@@ -231,7 +231,7 @@ PASS writes_login_only arm=canary_random rec=2 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=2 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=2 steps=6 served_steps=6
 PASS control_one_process arm=canary_random rec=2 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=canary_random rec=2 wall_replayed=179 wall_real=0 wall_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=canary_random rec=2 wall_replayed=181 wall_real=0 wall_exhausted=0 random_dev_opens=0
 PASS canaries_live arm=canary_random rec=2 random_real=592
 PASS replay_no_database arm=no_db rec=2 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS replay_served arm=no_db_ctl rec=2 steps=6 served_steps=6
@@ -245,18 +245,18 @@ PASS writes_login_only arm=fresh_ctl rec=3 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh_ctl rec=3 tables=61 tables_differing=0
 PASS replay_served arm=fresh_ctl rec=3 steps=6 served_steps=6
 PASS control_one_process arm=fresh_ctl rec=3 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=fresh_ctl rec=3 wall_replayed=178 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=fresh_ctl rec=3 wall_replayed=179 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS writes_login_only arm=canary_clock rec=3 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_clock rec=3 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=3 steps=6 served_steps=6
 PASS control_one_process arm=canary_clock rec=3 processes=1 watch_ran=1 watch_overflow=0
 PASS replay_controlled arm=canary_clock rec=3 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
-PASS canaries_live arm=canary_clock rec=3 wall_real=179
+PASS canaries_live arm=canary_clock rec=3 wall_real=180
 PASS writes_login_only arm=canary_random rec=3 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=3 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=3 steps=6 served_steps=6
 PASS control_one_process arm=canary_random rec=3 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=canary_random rec=3 wall_replayed=178 wall_real=0 wall_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=canary_random rec=3 wall_replayed=179 wall_real=0 wall_exhausted=0 random_dev_opens=0
 PASS canaries_live arm=canary_random rec=3 random_real=592
 PASS replay_no_database arm=no_db rec=3 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS replay_served arm=no_db_ctl rec=3 steps=6 served_steps=6
@@ -270,18 +270,18 @@ PASS writes_login_only arm=fresh_ctl rec=4 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh_ctl rec=4 tables=61 tables_differing=0
 PASS replay_served arm=fresh_ctl rec=4 steps=6 served_steps=6
 PASS control_one_process arm=fresh_ctl rec=4 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=fresh_ctl rec=4 wall_replayed=179 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=fresh_ctl rec=4 wall_replayed=180 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS writes_login_only arm=canary_clock rec=4 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_clock rec=4 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=4 steps=6 served_steps=6
 PASS control_one_process arm=canary_clock rec=4 processes=1 watch_ran=1 watch_overflow=0
 PASS replay_controlled arm=canary_clock rec=4 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
-PASS canaries_live arm=canary_clock rec=4 wall_real=180
+PASS canaries_live arm=canary_clock rec=4 wall_real=178
 PASS writes_login_only arm=canary_random rec=4 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=4 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=4 steps=6 served_steps=6
 PASS control_one_process arm=canary_random rec=4 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=canary_random rec=4 wall_replayed=179 wall_real=0 wall_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=canary_random rec=4 wall_replayed=180 wall_real=0 wall_exhausted=0 random_dev_opens=0
 PASS canaries_live arm=canary_random rec=4 random_real=592
 PASS replay_no_database arm=no_db rec=4 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS replay_served arm=no_db_ctl rec=4 steps=6 served_steps=6
@@ -295,7 +295,7 @@ PASS writes_login_only arm=fresh_ctl rec=5 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh_ctl rec=5 tables=61 tables_differing=0
 PASS replay_served arm=fresh_ctl rec=5 steps=6 served_steps=6
 PASS control_one_process arm=fresh_ctl rec=5 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=fresh_ctl rec=5 wall_replayed=180 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=fresh_ctl rec=5 wall_replayed=179 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS writes_login_only arm=canary_clock rec=5 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_clock rec=5 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=5 steps=6 served_steps=6
@@ -306,7 +306,7 @@ PASS writes_login_only arm=canary_random rec=5 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=5 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=5 steps=6 served_steps=6
 PASS control_one_process arm=canary_random rec=5 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=canary_random rec=5 wall_replayed=180 wall_real=0 wall_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=canary_random rec=5 wall_replayed=179 wall_real=0 wall_exhausted=0 random_dev_opens=0
 PASS canaries_live arm=canary_random rec=5 random_real=592
 PASS replay_no_database arm=no_db rec=5 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS replay_served arm=no_db_ctl rec=5 steps=6 served_steps=6
@@ -326,7 +326,7 @@ PASS state_matches_golden arm=canary_clock rec=6 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=6 steps=6 served_steps=6
 PASS control_one_process arm=canary_clock rec=6 processes=1 watch_ran=1 watch_overflow=0
 PASS replay_controlled arm=canary_clock rec=6 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
-PASS canaries_live arm=canary_clock rec=6 wall_real=181
+PASS canaries_live arm=canary_clock rec=6 wall_real=179
 PASS writes_login_only arm=canary_random rec=6 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=6 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=6 steps=6 served_steps=6
@@ -351,7 +351,7 @@ PASS state_matches_golden arm=canary_clock rec=7 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=7 steps=6 served_steps=6
 PASS control_one_process arm=canary_clock rec=7 processes=1 watch_ran=1 watch_overflow=0
 PASS replay_controlled arm=canary_clock rec=7 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
-PASS canaries_live arm=canary_clock rec=7 wall_real=179
+PASS canaries_live arm=canary_clock rec=7 wall_real=180
 PASS writes_login_only arm=canary_random rec=7 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=7 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=7 steps=6 served_steps=6
@@ -362,7 +362,7 @@ PASS replay_no_database arm=no_db rec=7 connections=6 threads_left=0 pg_listenin
 PASS replay_served arm=no_db_ctl rec=7 steps=6 served_steps=6
 PASS replay_no_database arm=no_db_ctl rec=7 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS control_one_process arm=no_db_ctl rec=7 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=no_db_ctl rec=7 wall_replayed=32 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=no_db_ctl rec=7 wall_replayed=31 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS clock_canary_noticed rec=7 units_clock_real=8 units_full_control=2
 PASS writes_login_only arm=fresh rec=8 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh rec=8 tables=61 tables_differing=0
@@ -420,18 +420,18 @@ PASS writes_login_only arm=fresh_ctl rec=10 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=fresh_ctl rec=10 tables=61 tables_differing=0
 PASS replay_served arm=fresh_ctl rec=10 steps=6 served_steps=6
 PASS control_one_process arm=fresh_ctl rec=10 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=fresh_ctl rec=10 wall_replayed=179 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=fresh_ctl rec=10 wall_replayed=180 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS writes_login_only arm=canary_clock rec=10 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_clock rec=10 tables=61 tables_differing=0
 PASS replay_served arm=canary_clock rec=10 steps=6 served_steps=6
 PASS control_one_process arm=canary_clock rec=10 processes=1 watch_ran=1 watch_overflow=0
 PASS replay_controlled arm=canary_clock rec=10 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
-PASS canaries_live arm=canary_clock rec=10 wall_real=180
+PASS canaries_live arm=canary_clock rec=10 wall_real=178
 PASS writes_login_only arm=canary_random rec=10 tables_written=2 tables_outside=0
 PASS state_matches_golden arm=canary_random rec=10 tables=61 tables_differing=0
 PASS replay_served arm=canary_random rec=10 steps=6 served_steps=6
 PASS control_one_process arm=canary_random rec=10 processes=1 watch_ran=1 watch_overflow=0
-PASS replay_controlled arm=canary_random rec=10 wall_replayed=179 wall_real=0 wall_exhausted=0 random_dev_opens=0
+PASS replay_controlled arm=canary_random rec=10 wall_replayed=180 wall_real=0 wall_exhausted=0 random_dev_opens=0
 PASS canaries_live arm=canary_random rec=10 random_real=592
 PASS replay_no_database arm=no_db rec=10 connections=6 threads_left=0 pg_listening=0 postgres_running=0
 PASS replay_served arm=no_db_ctl rec=10 steps=6 served_steps=6
@@ -440,5 +440,6 @@ PASS control_one_process arm=no_db_ctl rec=10 processes=1 watch_ran=1 watch_over
 PASS replay_controlled arm=no_db_ctl rec=10 wall_replayed=31 wall_real=0 wall_exhausted=0 random_replayed=592 random_real=0 random_exhausted=0 random_dev_opens=0
 PASS clock_canary_noticed rec=10 units_clock_real=8 units_full_control=2
 PASS runs_complete planned=60 finished=60
+PASS forwarded_none forwarded=0 expected_forwarded=0
 PASS route_closed_end probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
 PASS run_completed phase=8
