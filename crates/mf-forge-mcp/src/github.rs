@@ -174,23 +174,35 @@ pub fn render_pr_proof_comment_with_council(
     md
 }
 
-/// Scans existing PR comments `(comment_id, body)` for [`PROOF_COMMENT_MARKER`].
-/// Updates the first matching comment in place if present, or creates a new one.
+/// Picks the comment to update for a marked comment: the first existing comment `(id, body)`
+/// whose body starts with `marker` (an HTML comment, invisible when rendered). A comment that
+/// only quotes the marker further down, such as a reply by someone else, is not matched.
+/// With no match a new comment is created.
+pub fn plan_marked_comment_upsert(
+    existing_comments: &[(u64, String)],
+    marker: &str,
+    rendered_body: &str,
+) -> CommentUpsertPlan {
+    let found = existing_comments
+        .iter()
+        .find(|(_, body)| body.trim_start().starts_with(marker));
+    match found {
+        Some((comment_id, _)) => CommentUpsertPlan::Update {
+            comment_id: *comment_id,
+            body: rendered_body.to_string(),
+        },
+        None => CommentUpsertPlan::Create {
+            body: rendered_body.to_string(),
+        },
+    }
+}
+
+/// [`plan_marked_comment_upsert`] for the proof comment ([`PROOF_COMMENT_MARKER`]).
 pub fn plan_pr_comment_upsert(
     existing_comments: &[(u64, String)],
     rendered_body: &str,
 ) -> CommentUpsertPlan {
-    for (comment_id, existing_body) in existing_comments {
-        if existing_body.contains(PROOF_COMMENT_MARKER) {
-            return CommentUpsertPlan::Update {
-                comment_id: *comment_id,
-                body: rendered_body.to_string(),
-            };
-        }
-    }
-    CommentUpsertPlan::Create {
-        body: rendered_body.to_string(),
-    }
+    plan_marked_comment_upsert(existing_comments, PROOF_COMMENT_MARKER, rendered_body)
 }
 
 /// Builds a GitHub REST API Check-Run JSON payload (`POST /repos/{owner}/{repo}/check-runs`).

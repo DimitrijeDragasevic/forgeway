@@ -845,3 +845,353 @@ fn subsystem2_exported_types_are_send_sync_and_gitlab_url_encoding_is_strict() {
     assert!(mf_forge_mcp::url_encode_gitlab_project("single-segment").is_err());
     assert!(mf_forge_mcp::url_encode_gitlab_project("acme/../etc").is_err());
 }
+
+const PLAN_MARKER: &str = "<!-- makefast-plan:v1 dir=infra -->";
+
+/// A fake GitHub issue-comments endpoint that pages its comments 30 at a time, as GitHub
+/// does when a request names no page size.
+struct PagedComments {
+    comments: Vec<(u64, String)>,
+    requested_pages: Vec<usize>,
+    posts: usize,
+    patches: Vec<u64>,
+}
+
+async fn paged_comment_server(state: Arc<Mutex<PagedComments>>) -> MockHttpServer {
+    spawn_mock_server(move |method, pq, _headers, body| {
+        let mut st = state.lock().unwrap();
+        let (path, query) = pq.split_once('?').unwrap_or((pq.as_str(), ""));
+        match (method.as_str(), path) {
+            ("GET", "/repos/acme/infra/issues/7/comments") => {
+                let page: usize = query
+                    .strip_prefix("page=")
+                    .map(|p| p.parse().unwrap())
+                    .unwrap_or(1);
+                st.requested_pages.push(page);
+                let items: Vec<Value> = st
+                    .comments
+                    .iter()
+                    .skip((page - 1) * 30)
+                    .take(30)
+                    .map(|(id, b)| json!({ "id": id, "body": b }))
+                    .collect();
+                (StatusCode::OK, Value::Array(items))
+            }
+            ("POST", "/repos/acme/infra/issues/7/comments") => {
+                let payload: Value = serde_json::from_slice(&body).unwrap();
+                st.posts += 1;
+                let id = 9000 + st.posts as u64;
+                st.comments
+                    .push((id, payload["body"].as_str().unwrap().to_string()));
+                (
+                    StatusCode::CREATED,
+                    json!({ "id": id, "html_url": format!("https://forge.example/c/{id}") }),
+                )
+            }
+            ("PATCH", p) if p.starts_with("/repos/acme/infra/issues/comments/") => {
+                let id: u64 = p.rsplit('/').next().unwrap().parse().unwrap();
+                let payload: Value = serde_json::from_slice(&body).unwrap();
+                st.patches.push(id);
+                for (cid, b) in st.comments.iter_mut() {
+                    if *cid == id {
+                        *b = payload["body"].as_str().unwrap().to_string();
+                    }
+                }
+                (
+                    StatusCode::OK,
+                    json!({ "id": id, "html_url": format!("https://forge.example/c/{id}") }),
+                )
+            }
+            _ => (StatusCode::NOT_FOUND, json!({ "message": "Not Found" })),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn marked_comment_beyond_the_first_page_is_updated_not_duplicated() {
+    // 40 human comments, one of which quotes the marker mid-body; no Makefast comment yet.
+    let mut comments: Vec<(u64, String)> =
+        (1..=40).map(|i| (i, format!("review note {i}"))).collect();
+    comments[3].1 = format!("> as the bot said {PLAN_MARKER}\nthanks");
+    let state = Arc::new(Mutex::new(PagedComments {
+        comments,
+        requested_pages: Vec::new(),
+        posts: 0,
+        patches: Vec::new(),
+    }));
+    let server = paged_comment_server(Arc::clone(&state)).await;
+    let gh = GitHubRestAdapter::new(server.base_url(), "ghp_paging", "makefast-test").unwrap();
+
+    let first = gh
+        .upsert_marked_comment("acme/infra", 7, PLAN_MARKER, "plan v1")
+        .await
+        .unwrap();
+    assert!(first.created, "a quoted marker is not Makefast's comment");
+    {
+        let st = state.lock().unwrap();
+        assert_eq!(st.requested_pages, vec![1, 2]);
+        assert_eq!(
+            st.comments.last().unwrap().1,
+            format!("{PLAN_MARKER}\nplan v1")
+        );
+    }
+
+    // The new comment is the 41st, on page 2. A re-run must find it there and update it.
+    let second = gh
+        .upsert_marked_comment("acme/infra", 7, PLAN_MARKER, "plan v2")
+        .await
+        .unwrap();
+    assert!(second.updated());
+    assert_eq!(second.comment_id, first.comment_id);
+    let st = state.lock().unwrap();
+    assert_eq!(st.posts, 1);
+    assert_eq!(st.patches, vec![first.comment_id]);
+    assert_eq!(st.comments.len(), 41);
+    assert_eq!(st.comments[40].1, format!("{PLAN_MARKER}\nplan v2"));
+    assert_eq!(
+        st.comments[3].1,
+        format!("> as the bot said {PLAN_MARKER}\nthanks")
+    );
+}
+
+#[tokio::test]
+async fn markers_for_different_directories_are_different_comments() {
+    let state = Arc::new(Mutex::new(PagedComments {
+        comments: vec![(
+            1,
+            "<!-- makefast-plan:v1 dir=infra/eu -->\nother plan".to_string(),
+        )],
+        requested_pages: Vec::new(),
+        posts: 0,
+        patches: Vec::new(),
+    }));
+    let server = paged_comment_server(Arc::clone(&state)).await;
+    let gh = GitHubRestAdapter::new(server.base_url(), "ghp_dirs", "makefast-test").unwrap();
+    let out = gh
+        .upsert_marked_comment("acme/infra", 7, PLAN_MARKER, "plan")
+        .await
+        .unwrap();
+    assert!(out.created);
+    assert!(state.lock().unwrap().patches.is_empty());
+
+    let err = gh
+        .upsert_marked_comment("acme/infra", 7, "makefast-plan", "plan")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("single-line HTML comment"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn get_pull_request_reads_number_state_head_and_base() {
+    let server =
+        spawn_mock_server(
+            |method, pq, _headers, _body| match (method.as_str(), pq.as_str()) {
+                ("GET", "/repos/acme/infra/pulls/7") => (
+                    StatusCode::OK,
+                    json!({
+                        "number": 7,
+                        "title": "Grow the pet",
+                        "state": "open",
+                        "html_url": "https://forge.example/acme/infra/pull/7",
+                        "head": { "ref": "grow-pet", "sha": "abc1234" },
+                        "base": { "ref": "main", "sha": "def5678" }
+                    }),
+                ),
+                _ => (StatusCode::NOT_FOUND, json!({ "message": "Not Found" })),
+            },
+        )
+        .await;
+    let gh = GitHubRestAdapter::new(server.base_url(), "ghp_read", "makefast-test").unwrap();
+    let pr = gh.get_pull_request("acme/infra", 7).await.unwrap();
+    assert_eq!(
+        pr,
+        mf_forge_mcp::PullRequestInfo {
+            number: 7,
+            title: "Grow the pet".to_string(),
+            state: "open".to_string(),
+            head_sha: "abc1234".to_string(),
+            head_ref: "grow-pet".to_string(),
+            base_ref: "main".to_string(),
+            html_url: "https://forge.example/acme/infra/pull/7".to_string(),
+        }
+    );
+    let missing = gh.get_pull_request("acme/infra", 8).await.unwrap_err();
+    assert!(missing.to_string().contains("HTTP 404"), "{missing}");
+}
+
+#[tokio::test]
+async fn github_token_is_absent_from_errors_even_when_the_server_echoes_it() {
+    const TOKEN: &str = "ghp_secretValue0123456789";
+    // A misbehaving proxy that echoes the request's Authorization header in its error body.
+    let server = spawn_mock_server(|_method, _pq, headers, _body| {
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        (
+            StatusCode::UNAUTHORIZED,
+            json!({ "message": format!("bad credentials: {auth}") }),
+        )
+    })
+    .await;
+    let gh = GitHubRestAdapter::new(server.base_url(), TOKEN, "makefast-test").unwrap();
+
+    let read_err = gh.get_pull_request("acme/infra", 7).await.unwrap_err();
+    let write_err = gh
+        .upsert_marked_comment("acme/infra", 7, PLAN_MARKER, "plan")
+        .await
+        .unwrap_err();
+    for err in [&read_err, &write_err] {
+        let shown = format!("{err} {err:?}");
+        assert!(shown.contains("HTTP 401"), "{shown}");
+        assert!(shown.contains("Bearer [REDACTED]"), "{shown}");
+        assert!(!shown.contains(TOKEN), "{shown}");
+    }
+    assert!(!format!("{gh:?}").contains(TOKEN));
+}
+
+#[tokio::test]
+async fn github_and_gitlab_tokens_are_redacted_on_2xx_wrong_typed_or_malformed_json() {
+    const GH_TOKEN: &str = "ghp_200EchoSecret9876543210";
+    const GL_TOKEN: &str = "glpat_200EchoSecret9876543210";
+
+    // Misbehaving proxy returning HTTP 200 OK while echoing Authorization / PRIVATE-TOKEN
+    // inside wrong-typed JSON fields (`{"number": "Bearer ghp_..."}` / `[{"id": "..."}]`).
+    let typed_server = spawn_mock_server(|_method, pq, headers, _body| {
+        let auth = headers
+            .iter()
+            .find(|(k, _)| k == "authorization")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        let priv_tok = headers
+            .iter()
+            .find(|(k, _)| k == "private-token")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        if pq.contains("/pulls/") {
+            (StatusCode::OK, json!({ "number": auth }))
+        } else if pq.contains("/merge_requests/") {
+            (
+                StatusCode::OK,
+                json!([{ "id": format!("token={priv_tok}") }]),
+            )
+        } else {
+            (StatusCode::OK, json!([{ "id": auth }]))
+        }
+    })
+    .await;
+
+    let gh = GitHubRestAdapter::new(typed_server.base_url(), GH_TOKEN, "makefast-test").unwrap();
+    let pr_err = gh.get_pull_request("acme/infra", 7).await.unwrap_err();
+    let comment_err = gh
+        .upsert_pr_proof_comment("acme/infra", 7, "proof summary")
+        .await
+        .unwrap_err();
+    for err in [&pr_err, &comment_err] {
+        let shown = format!("{err} {err:?}");
+        assert!(shown.contains("[REDACTED]"), "{shown}");
+        assert!(!shown.contains(GH_TOKEN), "{shown}");
+    }
+
+    let gl = GitLabRestAdapter::new(typed_server.base_url(), GL_TOKEN).unwrap();
+    let gl_err = gl
+        .upsert_pr_proof_comment("acme/infra", 7, "proof summary")
+        .await
+        .unwrap_err();
+    let gl_shown = format!("{gl_err} {gl_err:?}");
+    assert!(gl_shown.contains("[REDACTED]"), "{gl_shown}");
+    assert!(!gl_shown.contains(GL_TOKEN), "{gl_shown}");
+
+    // Also test HTTP 200 OK with raw malformed (non-JSON) bytes echoing the Bearer token.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let raw_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let svc = service_fn(|req: Request<Incoming>| async move {
+                    let auth = req
+                        .headers()
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let bad_body = format!("{{\"number\": \"{auth}");
+                    Ok::<_, Infallible>(
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Full::new(Bytes::from(bad_body)))
+                            .unwrap(),
+                    )
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let gh_raw =
+        GitHubRestAdapter::new(format!("http://{raw_addr}"), GH_TOKEN, "makefast-test").unwrap();
+    let raw_err = gh_raw.get_pull_request("acme/infra", 7).await.unwrap_err();
+    let raw_shown = format!("{raw_err} {raw_err:?}");
+    assert!(!raw_shown.contains(GH_TOKEN), "{raw_shown}");
+
+    // Transport `.send().await` failure when base path contains token must also redact GH_TOKEN.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = closed_listener.local_addr().unwrap();
+    drop(closed_listener);
+    let gh_closed = GitHubRestAdapter::new(
+        format!("http://{closed_addr}/{GH_TOKEN}"),
+        GH_TOKEN,
+        "makefast-test",
+    )
+    .unwrap()
+    .with_max_retries(0);
+    let transport_err = gh_closed
+        .get_pull_request("acme/infra", 7)
+        .await
+        .unwrap_err();
+    let transport_shown = format!("{transport_err} {transport_err:?}");
+    assert!(!transport_shown.contains(GH_TOKEN), "{transport_shown}");
+}
+
+#[tokio::test]
+async fn schemeless_api_base_url_is_rejected_before_any_network_connection() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let connections = Arc::new(AtomicUsize::new(0));
+    let conn_clone = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            conn_clone.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let schemeless_loopback = addr.to_string();
+    for bad_url in [
+        schemeless_loopback.as_str(),
+        "127.0.0.1:8080",
+        "github.corp.example/api/v3",
+    ] {
+        let gh_err = GitHubRestAdapter::new(bad_url, "ghp_no_cleartext_leak", "makefast-test")
+            .expect_err("schemeless GitHub api_base_url must be rejected");
+        let gh_shown = format!("{gh_err} {gh_err:?}");
+        assert!(!gh_shown.contains("ghp_no_cleartext_leak"), "{gh_shown}");
+
+        let gl_err = GitLabRestAdapter::new(bad_url, "glpat_no_cleartext_leak")
+            .expect_err("schemeless GitLab api_base_url must be rejected");
+        let gl_shown = format!("{gl_err} {gl_err:?}");
+        assert!(!gl_shown.contains("glpat_no_cleartext_leak"), "{gl_shown}");
+    }
+
+    tokio::task::yield_now().await;
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
+}

@@ -277,11 +277,19 @@ Parts to write in Rust because no usable library exists: a reader for OpenTofu a
 
 ## 7. Build order
 
-Each slice ends with something a user can run. Status is updated here as slices land. The measurements in `fork-replay-measurements.md` come first; their results settle the design of slices 2 to 4.
+Each slice ends with something a user can run. Status is updated here as slices land. The measurements in `fork-replay-measurements.md` come first; their results settle the design of slices 2 to 4 (done 2026-11-30).
+
+Slices are built one at a time, in this order, except that slice 2's check, design and its parts that don't depend on slice 1 run alongside slice 1 ([slice-2-tasks.md](slice-2-tasks.md)). Code for most slices already exists in `crates/`, written before this order was followed, and is not yet checked against these rows. So each slice:
+1. starts by checking the existing code against its "Done when": which parts run end to end, which are stubbed, and which tests prove behaviour;
+2. builds what is missing;
+3. proves the row with real runs;
+4. is reviewed, merged, and marked here.
+
+A slice is marked done only when its "Done when" has been run, not when code for it exists.
 
 | # | Slice | Done when | Status |
 |---|---|---|---|
-| 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `makefast init` in a repository detects what exists and `makefast plan` shows a readable plan from either engine | not started |
+| 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `makefast init` in a repository detects what exists and `makefast plan` shows a readable plan from either engine | done 2026-12-01 ([slice-1.md](slice-1.md)) |
 | 2 | Fork: a full copy of a running system, services and data, that cannot reach the outside | `makefast fork` gives a working copy of a running system with its database and data, on a laptop and in a cluster, and calls that leave the copy are answered by stand-ins | not started |
 | 3 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
 | 4 | Record, replay and proof | Recorded traffic replays against a fork with the same result on every run, and a pull request shows the measured before and after | not started |

@@ -56,5 +56,6 @@ PASS tryout_settled exit=0 stopped=0
 PASS runs_complete exit=0 cells=196 expected_cells=196 cells_short=0
 PASS writes_login_only run=browser tables_written=2 tables_outside=0
 PASS state_matches_golden run=browser tables=61 tables_differing=0
+PASS forwarded_none forwarded=0 expected_forwarded=0
 PASS route_closed_end probes_blocked=14 probes_reached=0 probes_without_route=2 rule_set_closed=1
 PASS run_completed phase=10

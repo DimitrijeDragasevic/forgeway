@@ -352,6 +352,7 @@ it
 items
 its
 itself
+journal
 json
 judge
 keep
@@ -572,6 +573,7 @@ process
 processes
 procstate
 profile
+program
 proportional
 proxies
 proxy
@@ -671,6 +673,7 @@ schema
 screenshot
 script
 scrub
+scrubs
 seccomp
 second
 seconds
@@ -754,6 +757,7 @@ stop
 stopped
 stops
 storage
+stored
 strategy
 subject
 subvolume
@@ -838,6 +842,7 @@ unit
 units
 unknown
 unmatched
+unnamed
 unreachable
 unread
 unreadable
@@ -893,6 +898,7 @@ while
 whole
 whose
 window
+windows
 with
 withheld
 without
