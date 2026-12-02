@@ -673,3 +673,180 @@ jobs:
     let proto_err: ProtocolError = RunnerError::UnknownJob("missing".to_string()).into();
     assert!(matches!(proto_err, ProtocolError::Operation(_)));
 }
+
+#[tokio::test]
+async fn uses_step_fails_job_with_unsupported_outcome() {
+    let temp = TempDir::new().expect("temp root");
+    let workspace_dir = temp.path().join("workspace");
+    let snapshot_root = temp.path().join("snapshots");
+    fs::create_dir_all(&workspace_dir).unwrap();
+
+    let yaml = r#"
+name: Unsupported Action Check
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - id: checkout
+        name: Checkout repository
+        uses: actions/checkout@v4
+      - id: build
+        name: Should be skipped after unsupported uses step
+        run: echo "should-not-run" > ran.txt
+      - id: failure-hook
+        name: Inspect unsupported step outcome on failure
+        if: failure() && steps.checkout.outcome == 'unsupported'
+        run: echo "captured-unsupported" > failure_hook.txt
+"#;
+
+    let spec = parse_workflow_str(yaml).expect("parse workflow with uses step");
+    let signer = ReceiptSigner::from_seed_bytes([0x31u8; 32]);
+    let report = execute_workflow_job(
+        &spec,
+        "build",
+        &workspace_dir,
+        &snapshot_root,
+        "abcdef0123456789",
+        None,
+        Some(&signer),
+    )
+    .await
+    .expect("execute job with uses step");
+
+    assert!(!report.passed, "uses: step must fail the job");
+    assert!(
+        report.slsa_provenance_dsse.is_none(),
+        "failed/unsupported workflow run must not mint signed SLSA provenance"
+    );
+    assert_eq!(report.steps.len(), 3);
+
+    assert_eq!(report.steps[0].id.as_deref(), Some("checkout"));
+    assert_eq!(report.steps[0].outcome, "unsupported");
+    assert_eq!(report.steps[0].exit_code, None);
+    assert_eq!(report.steps[0].snapshot_dir, None);
+
+    assert_eq!(report.steps[1].id.as_deref(), Some("build"));
+    assert_eq!(report.steps[1].outcome, "skipped");
+    assert_eq!(report.steps[1].exit_code, None);
+    assert!(!workspace_dir.join("ran.txt").exists());
+
+    assert_eq!(report.steps[2].id.as_deref(), Some("failure-hook"));
+    assert_eq!(report.steps[2].outcome, "success");
+    assert_eq!(
+        fs::read_to_string(workspace_dir.join("failure_hook.txt")).unwrap(),
+        "captured-unsupported\n"
+    );
+}
+
+#[tokio::test]
+async fn uses_step_cannot_be_masked_by_continue_on_error_while_skipped_uses_stays_skipped() {
+    let temp = TempDir::new().expect("temp root");
+    let signer = ReceiptSigner::from_seed_bytes([0x32u8; 32]);
+
+    // 1. `continue-on-error: true` on a non-skipped `uses:` step still fails as `unsupported`.
+    let ws_masked = temp.path().join("ws-masked");
+    let snaps_masked = temp.path().join("snaps-masked");
+    fs::create_dir_all(&ws_masked).unwrap();
+
+    let masked_yaml = r#"
+name: Continue On Error Uses
+env:
+  NODE_ACTION_TAG: v4
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - id: skipped-uses
+        if: false
+        uses: actions/cache@v4
+      - id: active-uses
+        continue-on-error: true
+        uses: actions/setup-node@${{ env.NODE_ACTION_TAG }}
+      - id: post-step
+        run: echo "should-not-run" > post.txt
+"#;
+    let masked_spec = parse_workflow_str(masked_yaml).expect("parse masked_yaml");
+    let masked_report = execute_workflow_job(
+        &masked_spec,
+        "check",
+        &ws_masked,
+        &snaps_masked,
+        "1234567890abcdef",
+        None,
+        Some(&signer),
+    )
+    .await
+    .expect("execute masked_spec");
+
+    assert!(!masked_report.passed);
+    assert!(masked_report.slsa_provenance_dsse.is_none());
+    assert_eq!(masked_report.steps.len(), 3);
+    assert_eq!(masked_report.steps[0].outcome, "skipped");
+    assert_eq!(masked_report.steps[0].exit_code, None);
+    assert_eq!(masked_report.steps[1].outcome, "unsupported");
+    assert_eq!(masked_report.steps[1].exit_code, None);
+    assert_eq!(masked_report.steps[2].outcome, "skipped");
+    assert!(!ws_masked.join("post.txt").exists());
+
+    // 2. A skipped (`if: false`) `uses:` step stays `skipped` and allows subsequent `run:` steps to pass.
+    let ws_skipped = temp.path().join("ws-skipped");
+    let snaps_skipped = temp.path().join("snaps-skipped");
+    fs::create_dir_all(&ws_skipped).unwrap();
+
+    let skipped_only_yaml = r#"
+name: Skipped Uses Only
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - id: conditional-uses
+        if: ${{ false }}
+        uses: actions/checkout@v4
+      - id: real-run
+        run: printf "ok" > result.txt
+"#;
+    let skipped_spec = parse_workflow_str(skipped_only_yaml).expect("parse skipped_only_yaml");
+    let skipped_report = execute_workflow_job(
+        &skipped_spec,
+        "check",
+        &ws_skipped,
+        &snaps_skipped,
+        "1234567890abcdef",
+        None,
+        Some(&signer),
+    )
+    .await
+    .expect("execute skipped_spec");
+
+    assert!(skipped_report.passed);
+    assert!(skipped_report.slsa_provenance_dsse.is_some());
+    assert_eq!(skipped_report.steps.len(), 2);
+    assert_eq!(skipped_report.steps[0].outcome, "skipped");
+    assert_eq!(skipped_report.steps[0].exit_code, None);
+    assert_eq!(skipped_report.steps[1].outcome, "success");
+    assert_eq!(skipped_report.steps[1].exit_code, Some(0));
+    assert_eq!(
+        fs::read_to_string(ws_skipped.join("result.txt")).unwrap(),
+        "ok"
+    );
+
+    // 3. Malformed expression inside `uses:` propagates `RunnerError::ExpressionSyntax`.
+    let ws_bad_expr = temp.path().join("ws-bad-expr");
+    let snaps_bad_expr = temp.path().join("snaps-bad-expr");
+    let bad_expr_spec = parse_workflow_str(
+        "name: BadExpr\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@${{ unclosed\n",
+    )
+    .expect("parse workflow with unclosed template in uses");
+    let err = execute_workflow_job(
+        &bad_expr_spec,
+        "j",
+        &ws_bad_expr,
+        &snaps_bad_expr,
+        "1234567890abcdef",
+        None,
+        None,
+    )
+    .await
+    .expect_err("unclosed expression in uses: must return error");
+    assert!(matches!(err, RunnerError::ExpressionSyntax(_)));
+}

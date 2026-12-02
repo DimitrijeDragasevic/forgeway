@@ -240,6 +240,31 @@ pub(crate) async fn execute_workflow_job_with_context(
         }
 
         let step_timer = Instant::now();
+        if let Some(raw_uses) = &step.uses {
+            let rendered_uses = interpolate_string(raw_uses, &step_ctx)?;
+            let duration_ms = step_timer.elapsed().as_millis() as u64;
+            eprintln!(
+                "unsupported `uses:` step `{rendered_uses}`: external GitHub Actions are not supported"
+            );
+            job_failed = true;
+            eval_ctx.job_status = "failure".to_string();
+            if let Some(id) = &step.id {
+                eval_ctx
+                    .steps
+                    .insert(id.clone(), "unsupported".to_string());
+            }
+            step_results.push(WorkflowStepResult {
+                step_index: step_idx,
+                id: step.id.clone(),
+                name: step_name,
+                outcome: "unsupported".to_string(),
+                exit_code: None,
+                duration_ms,
+                snapshot_dir: None,
+            });
+            continue;
+        }
+
         let exit_code = if let Some(raw_run) = &step.run {
             let rendered_cmd = interpolate_string(raw_run, &step_ctx)?;
             run_scrubbed_shell_step(
@@ -254,9 +279,6 @@ pub(crate) async fn execute_workflow_job_with_context(
                 overrides.cache_dir,
             )
             .await?
-        } else if let Some(raw_uses) = &step.uses {
-            let _rendered_uses = interpolate_string(raw_uses, &step_ctx)?;
-            0
         } else {
             0
         };
@@ -306,7 +328,7 @@ pub(crate) async fn execute_workflow_job_with_context(
     let finished_at_utc = now_utc_rfc3339();
 
     let slsa_provenance_dsse = match signer {
-        Some(rcpt_signer) => Some(sign_slsa_provenance(
+        Some(rcpt_signer) if passed => Some(sign_slsa_provenance(
             rcpt_signer,
             &SlsaProvenanceInput {
                 run_id: &run_id,
@@ -321,7 +343,7 @@ pub(crate) async fn execute_workflow_job_with_context(
                 steps: &step_results,
             },
         )?),
-        None => None,
+        _ => None,
     };
 
     Ok(WorkflowJobRunReport {
