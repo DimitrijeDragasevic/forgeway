@@ -401,15 +401,22 @@ pub fn scan_repository(root: &Path) -> RepoScan {
                 continue;
             }
             ".opentofu-version" | ".terraform-version" => {
-                let engine = if name == ".opentofu-version" {
-                    IacEngineKind::OpenTofu
-                } else {
-                    IacEngineKind::Terraform
-                };
-                evidence.push(EngineEvidence {
-                    engine,
-                    reason: format!("{relative} pins a {engine} version"),
-                });
+                if let Some(body) = read_prefix(path) {
+                    let has_version = body
+                        .lines()
+                        .any(|line| !line.split('#').next().unwrap_or("").trim().is_empty());
+                    if has_version {
+                        let (engine, article) = if name == ".opentofu-version" {
+                            (IacEngineKind::OpenTofu, "an")
+                        } else {
+                            (IacEngineKind::Terraform, "a")
+                        };
+                        evidence.push(EngineEvidence {
+                            engine,
+                            reason: format!("{relative} pins {article} {engine} version"),
+                        });
+                    }
+                }
                 continue;
             }
             ".tool-versions" => {
@@ -421,14 +428,14 @@ pub fn scan_repository(root: &Path) -> RepoScan {
                         if parts.next().is_none() {
                             continue;
                         }
-                        let engine = match tool {
-                            "opentofu" => IacEngineKind::OpenTofu,
-                            "terraform" => IacEngineKind::Terraform,
+                        let (engine, article) = match tool {
+                            "opentofu" => (IacEngineKind::OpenTofu, "an"),
+                            "terraform" => (IacEngineKind::Terraform, "a"),
                             _ => continue,
                         };
                         evidence.push(EngineEvidence {
                             engine,
-                            reason: format!("{relative} pins a {engine} version"),
+                            reason: format!("{relative} pins {article} {engine} version"),
                         });
                     }
                 }
@@ -1157,65 +1164,97 @@ fn consume_hcl_heredoc(
 }
 
 /// Scans a double-quoted HCL string starting at `body[start_quote] == '"'`, handling `\"`,
-/// `\\`, and nested `${...}` / `%{...}` template interpolations. Returns `(decoded, next_i)`.
+/// `\\`, and arbitrarily nested `${...}` / `%{...}` template interpolations iteratively on an
+/// explicit mode stack so deeply nested templates never overflow the call stack.
 fn scan_hcl_string(body: &str, start_quote: usize) -> (String, usize) {
+    #[derive(Clone, Copy)]
+    enum ScanMode {
+        TopString,
+        NestedString,
+        Interp(usize),
+    }
+
     let mut i = start_quote + 1;
     let mut content = String::new();
-    while i < body.len() {
+    let mut modes = vec![ScanMode::TopString];
+
+    while let Some(mode) = modes.last().copied() {
+        if i >= body.len() {
+            break;
+        }
         let rest = &body[i..];
-        if let Some(after_slash) = rest.strip_prefix('\\') {
-            i += 1;
-            if let Some(escaped) = after_slash.chars().next() {
-                content.push(escaped);
-                i += escaped.len_utf8();
+        match mode {
+            ScanMode::TopString | ScanMode::NestedString => {
+                let is_top = matches!(mode, ScanMode::TopString);
+                if let Some(after_slash) = rest.strip_prefix('\\') {
+                    i += 1;
+                    if !is_top {
+                        content.push('\\');
+                    }
+                    if let Some(escaped) = after_slash.chars().next() {
+                        content.push(escaped);
+                        i += escaped.len_utf8();
+                    }
+                } else if rest.starts_with("$${") {
+                    content.push_str(if is_top { "${" } else { "$${" });
+                    i += 3;
+                } else if rest.starts_with("%%{") {
+                    content.push_str(if is_top { "%{" } else { "%%{" });
+                    i += 3;
+                } else if rest.starts_with("${") || rest.starts_with("%{") {
+                    content.push_str(&rest[..2]);
+                    i += 2;
+                    modes.push(ScanMode::Interp(1));
+                } else if rest.starts_with('"') {
+                    modes.pop();
+                    if is_top {
+                        return (content, i + 1);
+                    }
+                    content.push('"');
+                    i += 1;
+                } else if rest.starts_with('\n') {
+                    modes.pop();
+                    if is_top {
+                        return (content, i);
+                    }
+                } else {
+                    let ch = rest.chars().next().unwrap();
+                    content.push(ch);
+                    i += ch.len_utf8();
+                }
             }
-        } else if rest.starts_with("$${") {
-            content.push_str("${");
-            i += 3;
-        } else if rest.starts_with("%%{") {
-            content.push_str("%{");
-            i += 3;
-        } else if rest.starts_with("${") || rest.starts_with("%{") {
-            content.push_str(&rest[..2]);
-            i += 2;
-            let mut interp_depth = 1usize;
-            while i < body.len() && interp_depth > 0 {
-                let inner = &body[i..];
-                if inner.starts_with('"') {
-                    let (_, next_i) = scan_hcl_string(body, i);
-                    content.push_str(&body[i..next_i]);
-                    i = next_i;
-                } else if inner.starts_with('#') || inner.starts_with("//") {
-                    i = body[i..].find('\n').map_or(body.len(), |p| i + p);
-                } else if inner.starts_with("/*") {
+            ScanMode::Interp(depth) => {
+                if rest.starts_with('"') {
+                    content.push('"');
+                    i += 1;
+                    modes.push(ScanMode::NestedString);
+                } else if rest.starts_with('#') || rest.starts_with("//") {
+                    i = rest.find('\n').map_or(body.len(), |p| i + p);
+                } else if rest.starts_with("/*") {
                     i += 2;
                     if let Some(end) = body[i..].find("*/") {
                         i += end + 2;
                     } else {
                         i = body.len();
                     }
-                } else if inner.starts_with('{') {
-                    interp_depth += 1;
+                } else if rest.starts_with('{') {
+                    *modes.last_mut().unwrap() = ScanMode::Interp(depth + 1);
                     content.push('{');
                     i += 1;
-                } else if inner.starts_with('}') {
-                    interp_depth -= 1;
+                } else if rest.starts_with('}') {
                     content.push('}');
                     i += 1;
+                    if depth == 1 {
+                        modes.pop();
+                    } else {
+                        *modes.last_mut().unwrap() = ScanMode::Interp(depth - 1);
+                    }
                 } else {
-                    let ch = inner.chars().next().unwrap();
+                    let ch = rest.chars().next().unwrap();
                     content.push(ch);
                     i += ch.len_utf8();
                 }
             }
-        } else if rest.starts_with('"') {
-            return (content, i + 1);
-        } else if rest.starts_with('\n') {
-            return (content, i);
-        } else {
-            let ch = rest.chars().next().unwrap();
-            content.push(ch);
-            i += ch.len_utf8();
         }
     }
     (content, i)
@@ -2145,6 +2184,50 @@ module vpc { source = \"../shared/vpc\" }
             default_branch(worktree.path()).as_deref(),
             Some("release/2026"),
             "a linked worktree reads the common directory"
+        );
+    }
+
+    #[test]
+    fn deeply_nested_hcl_template_strings_do_not_overflow_the_stack() {
+        let depth = 50_000usize;
+        let mut hcl = String::with_capacity(depth * 4 + 64);
+        hcl.push_str("locals {\n  v = ");
+        for _ in 0..depth {
+            hcl.push_str("\"${");
+        }
+        hcl.push_str("\"leaf\"");
+        for _ in 0..depth {
+            hcl.push_str("}\"");
+        }
+        hcl.push_str("\n}\nmodule \"vpc\" {\n  source = \"../shared/vpc\"\n}\n");
+
+        let repo = compose_tree(&[
+            ("infra/main.tf", &hcl),
+            (
+                "shared/vpc/main.tf",
+                "resource \"terraform_data\" \"x\" {}\n",
+            ),
+        ]);
+        let scan = scan_repository(repo.path());
+        let roots: Vec<_> = scan.root_modules().iter().map(|d| d.dir.as_str()).collect();
+        assert_eq!(roots, vec!["infra"]);
+    }
+
+    #[test]
+    fn comment_only_or_empty_version_files_are_not_engine_evidence() {
+        let repo = compose_tree(&[
+            ("infra/main.tf", "resource \"terraform_data\" \"x\" {}\n"),
+            (
+                "infra/.terraform-version",
+                "# migrated away from terraform\n\n",
+            ),
+            ("infra/.opentofu-version", "1.13.11 # active\n"),
+        ]);
+        let scan = scan_repository(repo.path());
+        assert!(!scan.engine_conflict(), "{:?}", scan.engine_evidence);
+        assert_eq!(
+            scan.engine_hint().map(|e| e.engine),
+            Some(IacEngineKind::OpenTofu)
         );
     }
 }

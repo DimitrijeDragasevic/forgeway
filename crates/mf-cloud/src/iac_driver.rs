@@ -142,7 +142,9 @@ pub fn resolve_module_dir(repo_root: &Path, dir: &Path) -> Result<ModuleDir, Clo
         path: repo_root.display().to_string(),
         reason: format!("cannot read the repository root: {e}"),
     })?;
-    let path = fs::canonicalize(repo_root.join(dir))
+    let joined = repo_root.join(dir);
+    fs::metadata(&joined).map_err(|e| unsafe_path(format!("cannot read the directory: {e}")))?;
+    let path = fs::canonicalize(joined)
         .map_err(|e| unsafe_path(format!("cannot read the directory: {e}")))?;
     let relative = path.strip_prefix(&root).map_err(|_| {
         unsafe_path(format!(
@@ -1960,5 +1962,13 @@ mod tests {
         let found = locate_engine_binary(IacEngineKind::OpenTofu, Some(relative)).unwrap();
         assert!(found.is_absolute(), "{found:?}");
         assert_eq!(found, bin);
+    }
+
+    #[test]
+    fn resolve_module_dir_rejects_parent_traversal_through_regular_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("README.md"), "doc\n").unwrap();
+        let err = resolve_module_dir(tmp.path(), Path::new("README.md/..")).unwrap_err();
+        assert!(matches!(err, CloudError::UnsafePath { .. }), "{err:?}");
     }
 }

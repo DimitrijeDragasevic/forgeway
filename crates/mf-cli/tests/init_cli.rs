@@ -1817,7 +1817,7 @@ fn engine_evidence_from_tofu_files_lockfiles_tool_versions_and_workflows() {
     let (text, out) = init_no_prompt(repo.path(), InitFlags::default()).unwrap();
     assert_eq!(parse(&text).iac.engine, Some(IacEngineKind::OpenTofu));
     assert!(
-        out.contains(".tool-versions pins a OpenTofu version"),
+        out.contains(".tool-versions pins an OpenTofu version"),
         "{out}"
     );
 
