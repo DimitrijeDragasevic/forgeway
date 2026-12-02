@@ -800,7 +800,10 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
             Arc::clone(engine.job_queue()),
             engine.store_arc(),
             Arc::new(engine.cluster_job_signer()),
-            ControlPlaneConfig::default(),
+            ControlPlaneConfig {
+                webhook_secret: Some(b"p5-wh-secret".to_vec()),
+                agent_bearer_token: Some("p5-vpc-token".to_string()),
+            },
         )
         .with_jwks_verifier(jwks)
         .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone()),

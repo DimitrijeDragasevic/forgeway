@@ -590,7 +590,10 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
             Arc::new(JobQueue::open_in_memory().unwrap()),
             Arc::new(StateStore::open_in_memory().unwrap()),
             Arc::new(ClusterJobSigner::from_seed_bytes([0x72u8; 32])),
-            ControlPlaneConfig::default(),
+            ControlPlaneConfig {
+                webhook_secret: Some(b"p1-jwks-wh-secret".to_vec()),
+                agent_bearer_token: Some("p1-jwks-agent-token".to_string()),
+            },
         )
         .with_jwks_verifier(Arc::clone(&jwks_verifier))
         .with_audit_store(Arc::clone(&audit_store), audit_signer),
@@ -2084,8 +2087,8 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         serde_json::from_slice(&comp_http.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert!(comp_val.completed);
 
-    // Verify `/api/v1/jobs` & `/api/v1/audit` read directly from PostgreSQL!
-    let jobs_http = client
+    // Verify `/api/v1/jobs` & `/api/v1/audit` reject anonymous requests (`401`) and read directly from PostgreSQL when authenticated!
+    let unauth_jobs_http = client
         .request(
             Request::builder()
                 .method(Method::GET)
@@ -2095,11 +2098,25 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         )
         .await
         .unwrap();
+    assert_eq!(unauth_jobs_http.status(), StatusCode::UNAUTHORIZED);
+
+    let jobs_http = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base_url}/api/v1/jobs"))
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(jobs_http.status(), StatusCode::OK);
     let jobs_list: JobsListResponse =
         serde_json::from_slice(&jobs_http.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(jobs_list.jobs.len(), 3);
 
-    let audit_http = client
+    let unauth_audit_http = client
         .request(
             Request::builder()
                 .method(Method::GET)
@@ -2109,6 +2126,20 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         )
         .await
         .unwrap();
+    assert_eq!(unauth_audit_http.status(), StatusCode::UNAUTHORIZED);
+
+    let audit_http = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base_url}/api/v1/audit"))
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audit_http.status(), StatusCode::OK);
     let audit_list: AuditListResponse =
         serde_json::from_slice(&audit_http.into_body().collect().await.unwrap().to_bytes())
             .unwrap();
@@ -2442,7 +2473,10 @@ async fn prod_p1_send_sync_dual_oidc_mode_and_429_retry_backoff() {
             Arc::new(JobQueue::open_in_memory().unwrap()),
             Arc::new(StateStore::open_in_memory().unwrap()),
             Arc::new(ClusterJobSigner::from_seed_bytes([0x62u8; 32])),
-            ControlPlaneConfig::default(),
+            ControlPlaneConfig {
+                webhook_secret: Some(b"dual-oidc-wh-secret".to_vec()),
+                agent_bearer_token: Some("dual-oidc-agent-token".to_string()),
+            },
         )
         .with_jwks_verifier(jwks_verifier)
         .with_oidc_config(static_oidc),

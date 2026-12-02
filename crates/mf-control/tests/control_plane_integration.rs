@@ -12,10 +12,11 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use mf_control::{
-    compute_github_signature, handle_github_webhook_event, sign_job_envelope,
-    verify_github_signature, verify_job_envelope, ClaimJobRequest, ClusterJobSigner,
-    CompleteJobRequest, CompleteJobResponse, ControlError, ControlPlaneConfig, ControlPlaneServer,
-    ControlStateResponse, JobQueue, JobsListResponse, SignedJobEnvelope,
+    compute_github_signature, handle_github_webhook_event, mint_eddsa_oidc_jwt, sign_job_envelope,
+    verify_github_signature, verify_job_envelope, AuditListResponse, ClaimJobRequest,
+    ClusterJobSigner, CompleteJobRequest, CompleteJobResponse, ControlError, ControlPlaneConfig,
+    ControlPlaneServer, ControlStateResponse, JobQueue, JobsListResponse, OidcConfig,
+    OidcTokenClaims, SignedJobEnvelope,
 };
 use mf_forge_mcp::StateStore;
 use mf_gate::{sign_receipt, ReceiptSigner};
@@ -406,6 +407,7 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
     let sse_live_req = Request::builder()
         .method(Method::GET)
         .uri(format!("{base_url}/api/v1/events"))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
         .body(Full::new(Bytes::new()))
         .unwrap();
     let sse_live_resp = client.request(sse_live_req).await.unwrap();
@@ -603,6 +605,7 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/jobs"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -618,6 +621,7 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -658,6 +662,7 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/events?once=true"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -691,6 +696,262 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
     assert_eq!(oversized_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
     handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn control_plane_refuses_startup_without_secrets_unless_insecure_no_auth_and_authenticates_read_routes(
+) {
+    let queue = Arc::new(JobQueue::open_in_memory().expect("queue"));
+    let state_store = Arc::new(StateStore::open_in_memory().expect("state store"));
+    let job_signer = Arc::new(ClusterJobSigner::from_seed_bytes([0x31u8; 32]));
+    let bind_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+
+    // 1. Refuse startup when `webhook_secret` or `agent_bearer_token` is missing, empty, or whitespace.
+    for bad_cfg in [
+        ControlPlaneConfig {
+            webhook_secret: None,
+            agent_bearer_token: None,
+        },
+        ControlPlaneConfig {
+            webhook_secret: None,
+            agent_bearer_token: Some("agent-tok".to_string()),
+        },
+        ControlPlaneConfig {
+            webhook_secret: Some(b"wh-sec".to_vec()),
+            agent_bearer_token: None,
+        },
+        ControlPlaneConfig {
+            webhook_secret: Some(Vec::new()),
+            agent_bearer_token: Some("agent-tok".to_string()),
+        },
+        ControlPlaneConfig {
+            webhook_secret: Some(b"   ".to_vec()),
+            agent_bearer_token: Some("agent-tok".to_string()),
+        },
+        ControlPlaneConfig {
+            webhook_secret: Some(b"wh-sec".to_vec()),
+            agent_bearer_token: Some("   ".to_string()),
+        },
+    ] {
+        let srv = Arc::new(ControlPlaneServer::new(
+            Arc::clone(&queue),
+            Arc::clone(&state_store),
+            Arc::clone(&job_signer),
+            bad_cfg,
+        ));
+        let err = srv
+            .start_http_server(bind_addr)
+            .await
+            .expect_err("must refuse startup without both non-empty secrets");
+        assert!(matches!(err, ControlError::InvalidInput(_)));
+    }
+
+    // Explicit `.with_insecure_no_auth(true)` opt-in allows local unauthenticated startup.
+    let insecure_srv = Arc::new(
+        ControlPlaneServer::new(
+            Arc::clone(&queue),
+            Arc::clone(&state_store),
+            Arc::clone(&job_signer),
+            ControlPlaneConfig::default(),
+        )
+        .with_insecure_no_auth(true),
+    );
+    let insecure_handle = insecure_srv
+        .start_http_server(bind_addr)
+        .await
+        .expect("with_insecure_no_auth(true) should start");
+    insecure_handle.shutdown().await;
+
+    // 2. With secrets configured, `/api/v1/jobs`, `/api/v1/state`, `/api/v1/events`, and `/api/v1/audit`
+    //    must reject anonymous and wrong-token requests with `401 Unauthorized` and accept valid Bearer auth!
+    let agent_token = "strict-agent-bearer-2026".to_string();
+    let idp_signer = ReceiptSigner::from_seed_bytes([0x32u8; 32]);
+    let oidc_cfg = OidcConfig::eddsa(
+        "https://idp.makefast.internal",
+        "makefast-cp",
+        idp_signer.public_key_hex(),
+    );
+
+    let secure_srv = Arc::new(
+        ControlPlaneServer::new(
+            Arc::clone(&queue),
+            Arc::clone(&state_store),
+            Arc::clone(&job_signer),
+            ControlPlaneConfig {
+                webhook_secret: Some(b"strict-wh-secret-2026".to_vec()),
+                agent_bearer_token: Some(agent_token.clone()),
+            },
+        )
+        .with_oidc_config(oidc_cfg),
+    );
+    secure_srv.publish_event("test.ping", "ping event", json!({ "ok": true }));
+    let secure_handle = secure_srv
+        .start_http_server(bind_addr)
+        .await
+        .expect("start secure control plane");
+    let base_url = format!("http://{}", secure_handle.local_addr());
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+
+    for route in [
+        "/api/v1/jobs",
+        "/api/v1/state",
+        "/api/v1/events",
+        "/api/v1/events?once=true",
+        "/api/v1/audit",
+    ] {
+        let anon_resp = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("{base_url}{route}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            anon_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "anonymous GET {route} must return 401 Unauthorized"
+        );
+
+        let wrong_resp = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("{base_url}{route}"))
+                    .header(header::AUTHORIZATION, "Bearer wrong-token")
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            wrong_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "wrong Bearer token on GET {route} must return 401 Unauthorized"
+        );
+    }
+
+    // Valid `agent_bearer_token` succeeds on `/api/v1/jobs`, `/api/v1/state`, and `/api/v1/events`!
+    for route in ["/api/v1/jobs", "/api/v1/state", "/api/v1/events?once=true"] {
+        let ok_resp = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("{base_url}{route}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ok_resp.status(),
+            StatusCode::OK,
+            "valid agent bearer token on GET {route} must return 200 OK"
+        );
+    }
+
+    // Valid OIDC JWT ALSO authenticates `/api/v1/jobs`, `/api/v1/state`, `/api/v1/events?once=true`, and `/api/v1/audit`!
+    let now = Utc::now().timestamp();
+    let valid_oidc_jwt = mint_eddsa_oidc_jwt(
+        &idp_signer,
+        &OidcTokenClaims {
+            iss: "https://idp.makefast.internal".to_string(),
+            sub: "operator@acme.io".to_string(),
+            aud: json!("makefast-cp"),
+            exp: now + 300,
+            iat: Some(now),
+            nbf: None,
+            email: Some("operator@acme.io".to_string()),
+            roles: vec!["admin".to_string()],
+        },
+    )
+    .unwrap();
+    for route in [
+        "/api/v1/jobs",
+        "/api/v1/state",
+        "/api/v1/events?once=true",
+        "/api/v1/audit",
+    ] {
+        let oidc_resp = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("{base_url}{route}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {valid_oidc_jwt}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            oidc_resp.status(),
+            StatusCode::OK,
+            "valid OIDC JWT on GET {route} must return 200 OK"
+        );
+    }
+
+    // Without OIDC configured, `/api/v1/audit` requires `agent_bearer_token` rather than serving unauthenticated!
+    let no_oidc_srv = Arc::new(ControlPlaneServer::new(
+        Arc::clone(&queue),
+        Arc::clone(&state_store),
+        Arc::clone(&job_signer),
+        ControlPlaneConfig {
+            webhook_secret: Some(b"no-oidc-wh-sec".to_vec()),
+            agent_bearer_token: Some(agent_token.clone()),
+        },
+    ));
+    let no_oidc_handle = no_oidc_srv.start_http_server(bind_addr).await.unwrap();
+    let no_oidc_url = format!("http://{}", no_oidc_handle.local_addr());
+
+    let unauth_audit = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{no_oidc_url}/api/v1/audit"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_audit.status(), StatusCode::UNAUTHORIZED);
+
+    let auth_audit = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{no_oidc_url}/api/v1/audit"))
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_audit.status(), StatusCode::OK);
+    let parsed_audit: AuditListResponse =
+        serde_json::from_slice(&auth_audit.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert!(parsed_audit.entries.is_empty());
+
+    // Cross-origin `Origin` header on state-changing POST is rejected with 403 Forbidden.
+    let cross_origin_claim = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("{base_url}/api/v1/jobs/claim"))
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Full::new(Bytes::from_static(br#"{"worker_id":"w1"}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_claim.status(), StatusCode::FORBIDDEN);
+
+    no_oidc_handle.shutdown().await;
+    secure_handle.shutdown().await;
 }
 
 fn count_sse_events(raw: &str) -> usize {

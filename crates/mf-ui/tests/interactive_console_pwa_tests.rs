@@ -21,10 +21,11 @@ use mf_protocol::{
 };
 use mf_telemetry::{generate_service_observability, ActiveAlarm, AlarmState, PersesDashboardSpec};
 use mf_ui::{
-    render_snapshot_with_alarms_headless, start_interactive_ui_server, AckAlarmRequest,
-    ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest, InteractiveConsoleHandler,
-    PushSubscriptionRequest, TuiTab, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML, MANIFEST_JSON,
-    SERVICE_WORKER_JS,
+    render_snapshot_with_alarms_headless, start_interactive_ui_server,
+    start_interactive_ui_server_with_options, AckAlarmRequest, ApprovePrRequest,
+    ConsoleExtendedSnapshot, DestroyForkRequest, InteractiveConsoleHandler,
+    PushSubscriptionRequest, TuiTab, VapidKeyPair, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
+    MANIFEST_JSON, SERVICE_WORKER_JS,
 };
 use serde_json::{json, Value};
 
@@ -491,4 +492,154 @@ fn tui_headless_renders_alarm_firing_banner_only_when_firing() {
     .expect("render with acked alarm");
     assert!(!frame_acked.contains("[ALARM FIRING]"));
     assert!(frame_acked.contains("payments-core"));
+}
+
+#[tokio::test]
+async fn interactive_ui_refuses_startup_without_token_and_rejects_missing_origin_on_mutations() {
+    let handler = Arc::new(MockInteractiveConsole::new());
+    let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+
+    // 1. `start_interactive_ui_server` with `None`, empty, or whitespace token refuses to start.
+    assert!(
+        start_interactive_ui_server(bind, handler.clone(), None)
+            .await
+            .is_err(),
+        "None token must fail startup unless insecure_no_auth is explicitly set"
+    );
+    assert!(
+        start_interactive_ui_server(bind, handler.clone(), Some(String::new()))
+            .await
+            .is_err(),
+        "empty token must fail startup unless insecure_no_auth is explicitly set"
+    );
+    assert!(
+        start_interactive_ui_server(bind, handler.clone(), Some("   ".to_string()))
+            .await
+            .is_err(),
+        "whitespace-only token must fail startup unless insecure_no_auth is explicitly set"
+    );
+
+    // Opt-in `allow_insecure_no_auth = true` starts cleanly, and STILL rejects state-changing POSTs
+    // that omit the `Origin` header!
+    let insecure_srv = start_interactive_ui_server_with_options(
+        bind,
+        handler.clone(),
+        None,
+        VapidKeyPair::generate(),
+        true,
+    )
+    .await
+    .expect("opt-in allow_insecure_no_auth=true should start");
+    let insecure_addr = insecure_srv.local_addr();
+
+    let (no_origin_insecure_status, _, _) = send_req(
+        insecure_addr,
+        Method::POST,
+        "/api/actions/approve-pr",
+        None,
+        None,
+        Bytes::from(
+            serde_json::to_vec(&ApprovePrRequest {
+                repo: "acme/payments".to_string(),
+                pr_number: 77,
+                commit_sha: "deadbeef77".to_string(),
+                actor: "mallory".to_string(),
+                approved: true,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(no_origin_insecure_status, StatusCode::FORBIDDEN);
+    assert!(
+        handler.state.lock().unwrap().approvals.is_empty(),
+        "rejected missing-Origin POST must not record an approval"
+    );
+    insecure_srv.shutdown().await;
+
+    // 2. With a valid bearer token configured, state-changing POSTs carrying the VALID token
+    //    but NO `Origin` header (or `Origin: null` / empty `Origin`) are rejected with `403 Forbidden`,
+    //    whereas including `Origin: http://127.0.0.1:<port>` succeeds with `200 OK`!
+    let token = "ui-strict-origin-token-2026";
+    let server = start_interactive_ui_server(bind, handler.clone(), Some(token.to_string()))
+        .await
+        .expect("start authenticated interactive UI server");
+    let addr = server.local_addr();
+    let valid_origin = format!("http://127.0.0.1:{}", addr.port());
+
+    let approve_payload = Bytes::from(
+        serde_json::to_vec(&ApprovePrRequest {
+            repo: "acme/payments".to_string(),
+            pr_number: 88,
+            commit_sha: "c0ffee88".to_string(),
+            actor: "staff-reviewer".to_string(),
+            approved: true,
+        })
+        .unwrap(),
+    );
+    let ack_payload = Bytes::from(
+        serde_json::to_vec(&AckAlarmRequest {
+            alarm_id: "alm-burn-01".to_string(),
+            actor: "sre-alice".to_string(),
+        })
+        .unwrap(),
+    );
+    let destroy_payload = Bytes::from(
+        serde_json::to_vec(&DestroyForkRequest {
+            fork_id: "fork-s6-1".to_string(),
+        })
+        .unwrap(),
+    );
+    let push_payload = Bytes::from(
+        serde_json::to_vec(&PushSubscriptionRequest {
+            endpoint: "local-push://browser-strict-origin".to_string(),
+            p256dh: "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM".to_string(),
+            auth: "tBHItJI5svbpez7KI4CCXg".to_string(),
+        })
+        .unwrap(),
+    );
+
+    for (route, payload) in [
+        ("/api/actions/approve-pr", approve_payload.clone()),
+        ("/api/actions/ack-alarm", ack_payload.clone()),
+        ("/api/actions/destroy-fork", destroy_payload.clone()),
+        ("/api/push/subscribe", push_payload.clone()),
+    ] {
+        for bad_origin in [None, Some(""), Some("null")] {
+            let (st, _, _) =
+                send_req(addr, Method::POST, route, Some(token), bad_origin, payload.clone()).await;
+            assert_eq!(
+                st,
+                StatusCode::FORBIDDEN,
+                "POST {route} with origin={bad_origin:?} must return 403 Forbidden"
+            );
+        }
+    }
+
+    // Confirm zero mutations took place when `Origin` was missing/invalid!
+    {
+        let guard = handler.state.lock().unwrap();
+        assert!(guard.approvals.is_empty());
+        assert_eq!(guard.alarms[0].state, AlarmState::Firing);
+        assert_eq!(guard.snapshot.active_forks.len(), 1);
+    }
+
+    // Same requests WITH `Origin: http://127.0.0.1:<port>` succeed with `200 OK`!
+    for (route, payload) in [
+        ("/api/actions/approve-pr", approve_payload),
+        ("/api/actions/ack-alarm", ack_payload),
+        ("/api/actions/destroy-fork", destroy_payload),
+        ("/api/push/subscribe", push_payload),
+    ] {
+        let (st, _, _) =
+            send_req(addr, Method::POST, route, Some(token), Some(&valid_origin), payload).await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "POST {route} with valid loopback Origin must succeed"
+        );
+    }
+
+    assert_eq!(handler.state.lock().unwrap().approvals.len(), 1);
+    server.shutdown().await;
 }

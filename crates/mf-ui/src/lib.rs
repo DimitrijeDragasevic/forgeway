@@ -13,11 +13,12 @@ pub use tui::{
     render_snapshot_with_alarms_headless, run_tui_interactive, TuiApp, TuiTab,
 };
 pub use web::{
-    start_interactive_ui_server, start_interactive_ui_server_with_vapid, start_ui_server,
-    AckAlarmRequest, ApprovePrRequest, ConsoleDistAssets, ConsoleExtendedSnapshot,
-    DestroyForkRequest, InteractiveConsoleHandler, PushSubscriptionRegistry,
-    PushSubscriptionRequest, SnapshotProvider, UiServerHandle, CONTENT_SECURITY_POLICY, ICON_SVG,
-    INDEX_HTML, MANIFEST_JSON, MAX_UI_POST_BODY_BYTES, SERVICE_WORKER_JS,
+    start_interactive_ui_server, start_interactive_ui_server_with_options,
+    start_interactive_ui_server_with_vapid, start_ui_server, AckAlarmRequest, ApprovePrRequest,
+    ConsoleDistAssets, ConsoleExtendedSnapshot, DestroyForkRequest, InteractiveConsoleHandler,
+    PushSubscriptionRegistry, PushSubscriptionRequest, SnapshotProvider, UiServerHandle,
+    CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML, MANIFEST_JSON, MAX_UI_POST_BODY_BYTES,
+    SERVICE_WORKER_JS,
 };
 pub use web_push::{
     decrypt_web_push_rfc8291, encrypt_web_push_rfc8291, extract_push_origin,

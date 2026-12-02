@@ -665,7 +665,10 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
             Arc::clone(engine.job_queue()),
             engine.store_arc(),
             Arc::new(engine.cluster_job_signer()),
-            ControlPlaneConfig::default(),
+            ControlPlaneConfig {
+                webhook_secret: Some(b"p3-wh-secret".to_vec()),
+                agent_bearer_token: Some("p3-vpc-token".to_string()),
+            },
         )
         .with_jwks_verifier(jwks)
         .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone()),

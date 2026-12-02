@@ -121,6 +121,7 @@ pub struct ControlPlaneServer {
     state_store: Arc<StateStore>,
     job_signer: Arc<ClusterJobSigner>,
     config: ControlPlaneConfig,
+    insecure_no_auth: bool,
     oidc_config: Option<OidcConfig>,
     jwks_verifier: Option<Arc<OidcJwksVerifier>>,
     pg_store: Option<Arc<PostgresControlStore>>,
@@ -136,6 +137,7 @@ impl std::fmt::Debug for ControlPlaneServer {
         f.debug_struct("ControlPlaneServer")
             .field("public_key_hex", &self.job_signer.public_key_hex())
             .field("config", &self.config)
+            .field("insecure_no_auth", &self.insecure_no_auth)
             .field(
                 "oidc_enabled",
                 &(self.oidc_config.is_some() || self.jwks_verifier.is_some()),
@@ -163,6 +165,7 @@ impl ControlPlaneServer {
             state_store,
             job_signer,
             config,
+            insecure_no_auth: false,
             oidc_config: None,
             jwks_verifier: None,
             pg_store: None,
@@ -172,6 +175,17 @@ impl ControlPlaneServer {
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
         }
+    }
+
+    /// Explicitly opts into running without a webhook secret or agent bearer token (`--insecure-no-auth`).
+    pub fn with_insecure_no_auth(mut self, allow: bool) -> Self {
+        self.insecure_no_auth = allow;
+        self
+    }
+
+    /// Returns `true` if unauthenticated startup (`--insecure-no-auth`) was explicitly enabled.
+    pub fn insecure_no_auth(&self) -> bool {
+        self.insecure_no_auth
     }
 
     /// Attaches an [`OidcConfig`] enforcing OIDC Bearer JWT verification on `/api/v1/audit`.
@@ -335,6 +349,24 @@ impl ControlPlaneServer {
         self: Arc<Self>,
         bind_addr: SocketAddr,
     ) -> Result<ControlServerHandle, ControlError> {
+        if !self.insecure_no_auth {
+            let has_webhook_secret = self
+                .config
+                .webhook_secret
+                .as_deref()
+                .is_some_and(|s| s.iter().any(|b| !b.is_ascii_whitespace()));
+            let has_agent_token = self
+                .config
+                .agent_bearer_token
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_webhook_secret || !has_agent_token {
+                return Err(ControlError::InvalidInput(
+                    "control plane requires both non-empty webhook_secret and agent_bearer_token unless --insecure-no-auth is set".to_string(),
+                ));
+            }
+        }
+
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
@@ -481,6 +513,17 @@ async fn handle_http_request(
     let path = req.uri().path().to_owned();
     let query = req.uri().query().map(str::to_owned);
 
+    if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        if let Some(origin_val) = req.headers().get(header::ORIGIN) {
+            if !origin_val.to_str().is_ok_and(is_allowed_loopback_origin) {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "forbidden cross-origin state-changing request",
+                );
+            }
+        }
+    }
+
     match (method, path.as_str()) {
         (Method::GET, "/healthz") => json_response(
             StatusCode::OK,
@@ -496,6 +539,12 @@ async fn handle_http_request(
         (Method::POST, "/webhooks/github") => handle_post_github_webhook(server, req).await,
 
         (Method::GET, "/api/v1/jobs") => {
+            if !verify_read_endpoint_auth(&server, req.headers()).await {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization Bearer token",
+                );
+            }
             let limit = parse_query_usize(query.as_deref(), "limit")
                 .unwrap_or(DEFAULT_LIST_LIMIT)
                 .min(MAX_LIST_LIMIT);
@@ -524,6 +573,12 @@ async fn handle_http_request(
         (Method::POST, "/api/v1/jobs/complete") => handle_post_complete(server, req).await,
 
         (Method::GET, "/api/v1/state") => {
+            if !verify_read_endpoint_auth(&server, req.headers()).await {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization Bearer token",
+                );
+            }
             let limit = parse_query_usize(query.as_deref(), "limit")
                 .unwrap_or(DEFAULT_LIST_LIMIT)
                 .min(MAX_LIST_LIMIT);
@@ -552,7 +607,15 @@ async fn handle_http_request(
             }
         }
 
-        (Method::GET, "/api/v1/events") => handle_get_events(server, query.as_deref(), shutdown_rx),
+        (Method::GET, "/api/v1/events") => {
+            if !verify_read_endpoint_auth(&server, req.headers()).await {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization Bearer token",
+                );
+            }
+            handle_get_events(server, query.as_deref(), shutdown_rx)
+        }
 
         (Method::GET, "/api/v1/audit") => handle_get_audit(server, req, query.as_deref()).await,
 
@@ -560,13 +623,51 @@ async fn handle_http_request(
     }
 }
 
+async fn verify_server_oidc_token(
+    server: &ControlPlaneServer,
+    token: &str,
+) -> Result<AuthenticatedPrincipal, ControlError> {
+    match (server.jwks_verifier(), server.oidc_config()) {
+        (Some(jwks_v), Some(oidc_cfg)) => match jwks_v.verify_bearer_token(token).await {
+            Ok(p) => Ok(p),
+            Err(_) => verify_oidc_jwt(token, oidc_cfg),
+        },
+        (Some(jwks_v), None) => jwks_v.verify_bearer_token(token).await,
+        (None, Some(oidc_cfg)) => verify_oidc_jwt(token, oidc_cfg),
+        (None, None) => Err(ControlError::Unauthorized(
+            "OIDC verifier is not configured".to_string(),
+        )),
+    }
+}
+
+async fn verify_read_endpoint_auth(
+    server: &ControlPlaneServer,
+    headers: &http::HeaderMap,
+) -> bool {
+    if verify_bearer_auth(
+        server.config.agent_bearer_token.as_deref(),
+        headers.get(header::AUTHORIZATION),
+        server.insecure_no_auth,
+    ) {
+        return true;
+    }
+    if server.jwks_verifier().is_some() || server.oidc_config().is_some() {
+        if let Some(token) = extract_bearer_token(headers.get(header::AUTHORIZATION)) {
+            if verify_server_oidc_token(server, token).await.is_ok() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 async fn handle_get_audit(
     server: Arc<ControlPlaneServer>,
     req: Request<Incoming>,
     query: Option<&str>,
 ) -> Response<ControlBody> {
-    let auth_required = server.jwks_verifier().is_some() || server.oidc_config().is_some();
-    let principal = if auth_required {
+    let oidc_configured = server.jwks_verifier().is_some() || server.oidc_config().is_some();
+    let principal = if oidc_configured {
         let Some(raw_auth) = req
             .headers()
             .get(header::AUTHORIZATION)
@@ -590,25 +691,21 @@ async fn handle_get_audit(
             );
         };
 
-        match (server.jwks_verifier(), server.oidc_config()) {
-            (Some(jwks_v), Some(oidc_cfg)) => match jwks_v.verify_bearer_token(token).await {
-                Ok(p) => Some(p),
-                Err(_) => match verify_oidc_jwt(token, oidc_cfg) {
-                    Ok(p) => Some(p),
-                    Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
-                },
-            },
-            (Some(jwks_v), None) => match jwks_v.verify_bearer_token(token).await {
-                Ok(p) => Some(p),
-                Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
-            },
-            (None, Some(oidc_cfg)) => match verify_oidc_jwt(token, oidc_cfg) {
-                Ok(p) => Some(p),
-                Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
-            },
-            (None, None) => None,
+        match verify_server_oidc_token(&server, token).await {
+            Ok(p) => Some(p),
+            Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
         }
     } else {
+        if !verify_bearer_auth(
+            server.config.agent_bearer_token.as_deref(),
+            req.headers().get(header::AUTHORIZATION),
+            server.insecure_no_auth,
+        ) {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "missing or invalid Authorization Bearer token",
+            );
+        }
         None
     };
 
@@ -675,35 +772,58 @@ async fn handle_post_github_webhook(
         Err(resp) => return resp,
     };
 
-    if let Some(secret) = server.config.webhook_secret.as_deref() {
-        let Some(sig) = sig_header.as_deref() else {
+    let configured_secret = server
+        .config
+        .webhook_secret
+        .as_deref()
+        .filter(|s| s.iter().any(|b| !b.is_ascii_whitespace()));
+    match configured_secret {
+        Some(secret) => {
+            let Some(sig) = sig_header.as_deref() else {
+                server
+                    .record_audit(
+                        "github-webhook",
+                        "webhook.github",
+                        github_event.as_deref().unwrap_or("unknown"),
+                        false,
+                        json!({ "reason": "missing_signature" }),
+                    )
+                    .await;
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing X-Hub-Signature-256 header",
+                );
+            };
+            if !verify_github_signature(secret, sig, &body_bytes) {
+                server
+                    .record_audit(
+                        "github-webhook",
+                        "webhook.github",
+                        github_event.as_deref().unwrap_or("unknown"),
+                        false,
+                        json!({ "reason": "invalid_signature" }),
+                    )
+                    .await;
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "invalid X-Hub-Signature-256 signature",
+                );
+            }
+        }
+        None if server.insecure_no_auth => {}
+        None => {
             server
                 .record_audit(
                     "github-webhook",
                     "webhook.github",
                     github_event.as_deref().unwrap_or("unknown"),
                     false,
-                    json!({ "reason": "missing_signature" }),
+                    json!({ "reason": "unconfigured_webhook_secret" }),
                 )
                 .await;
             return error_response(
                 StatusCode::UNAUTHORIZED,
-                "missing X-Hub-Signature-256 header",
-            );
-        };
-        if !verify_github_signature(secret, sig, &body_bytes) {
-            server
-                .record_audit(
-                    "github-webhook",
-                    "webhook.github",
-                    github_event.as_deref().unwrap_or("unknown"),
-                    false,
-                    json!({ "reason": "invalid_signature" }),
-                )
-                .await;
-            return error_response(
-                StatusCode::UNAUTHORIZED,
-                "invalid X-Hub-Signature-256 signature",
+                "webhook secret is not configured",
             );
         }
     }
@@ -885,6 +1005,7 @@ async fn handle_post_claim(
     if !verify_bearer_auth(
         server.config.agent_bearer_token.as_deref(),
         req.headers().get(header::AUTHORIZATION),
+        server.insecure_no_auth,
     ) {
         server
             .record_audit(
@@ -994,6 +1115,7 @@ async fn handle_post_complete(
     if !verify_bearer_auth(
         server.config.agent_bearer_token.as_deref(),
         req.headers().get(header::AUTHORIZATION),
+        server.insecure_no_auth,
     ) {
         server
             .record_audit(
@@ -1197,28 +1319,56 @@ fn format_sse_frame(event: &ControlEvent) -> String {
     format!("event: makefast\ndata: {json_line}\n\n")
 }
 
-/// Verifies an optional `Authorization: Bearer <token>` header in constant time.
+fn extract_bearer_token(auth_header: Option<&header::HeaderValue>) -> Option<&str> {
+    let raw_header = auth_header?.to_str().ok()?;
+    let trimmed = raw_header.trim();
+    trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_allowed_loopback_origin(origin: &str) -> bool {
+    let trimmed = origin.trim().to_ascii_lowercase();
+    let Some(rest) = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let (host_port, trail) = rest.split_once('/').unwrap_or((rest, ""));
+    if !trail.is_empty() {
+        return false;
+    }
+    let valid_port = |p: &str| {
+        !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|port| port > 0)
+    };
+    host_port == "localhost"
+        || host_port.strip_prefix("localhost:").is_some_and(valid_port)
+        || host_port == "127.0.0.1"
+        || host_port.strip_prefix("127.0.0.1:").is_some_and(valid_port)
+        || host_port == "[::1]"
+        || host_port.strip_prefix("[::1]:").is_some_and(valid_port)
+}
+
+/// Verifies an `Authorization: Bearer <token>` header in constant time.
 ///
+/// Fails closed when `expected_token` is `None` or empty unless `insecure_no_auth` is `true`.
 /// Hashes both tokens with SHA-256 and compares both the fixed-width 32-byte digests and
 /// the byte lengths via [`subtle::ConstantTimeEq`] so neither content nor length leaks via timing.
 fn verify_bearer_auth(
     expected_token: Option<&str>,
     auth_header: Option<&header::HeaderValue>,
+    insecure_no_auth: bool,
 ) -> bool {
-    let Some(expected) = expected_token else {
-        return true;
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return insecure_no_auth;
     };
 
-    let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-
-    let trimmed = raw_header.trim();
-    let Some(provided) = trimmed
-        .strip_prefix("Bearer ")
-        .or_else(|| trimmed.strip_prefix("bearer "))
-        .map(str::trim)
-    else {
+    let Some(provided) = extract_bearer_token(auth_header) else {
         return false;
     };
 

@@ -1449,18 +1449,21 @@ pub async fn start_ui_server(
 /// - `POST /api/actions/destroy-fork`
 /// - `POST /api/push/subscribe`
 ///
-/// Enforces loopback `Origin` CSRF validation, optional constant-time `Authorization: Bearer`
+/// Refuses to start without a non-empty `required_bearer_token` unless explicitly started via
+/// [`start_interactive_ui_server_with_options`] with `allow_insecure_no_auth = true`.
+/// Enforces mandatory loopback/bound `Origin` CSRF validation, constant-time `Authorization: Bearer`
 /// authentication, and a `16 MiB` body cap on all `POST /api/*` routes.
 pub async fn start_interactive_ui_server(
     bind_addr: SocketAddr,
     handler: Arc<dyn InteractiveConsoleHandler>,
     required_bearer_token: Option<String>,
 ) -> Result<UiServerHandle, UiError> {
-    start_interactive_ui_server_with_vapid(
+    start_interactive_ui_server_with_options(
         bind_addr,
         handler,
         required_bearer_token,
         VapidKeyPair::generate(),
+        false,
     )
     .await
 }
@@ -1473,13 +1476,43 @@ pub async fn start_interactive_ui_server_with_vapid(
     required_bearer_token: Option<String>,
     vapid_keys: VapidKeyPair,
 ) -> Result<UiServerHandle, UiError> {
+    start_interactive_ui_server_with_options(
+        bind_addr,
+        handler,
+        required_bearer_token,
+        vapid_keys,
+        false,
+    )
+    .await
+}
+
+/// Starts the interactive air-gapped Makefast Web Console + PWA server with an explicit [`VapidKeyPair`]
+/// and an explicit `allow_insecure_no_auth` opt-in flag (`--insecure-no-auth`).
+pub async fn start_interactive_ui_server_with_options(
+    bind_addr: SocketAddr,
+    handler: Arc<dyn InteractiveConsoleHandler>,
+    required_bearer_token: Option<String>,
+    vapid_keys: VapidKeyPair,
+    allow_insecure_no_auth: bool,
+) -> Result<UiServerHandle, UiError> {
+    let expected_token: Option<Arc<str>> = required_bearer_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Arc::from);
+    if !allow_insecure_no_auth && expected_token.is_none() {
+        return Err(UiError::Http(
+            "UI server requires a non-empty bearer token unless --insecure-no-auth is set"
+                .to_string(),
+        ));
+    }
+
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
     let push_registry = PushSubscriptionRegistry::new();
-    let expected_token: Option<Arc<str>> = required_bearer_token.map(Arc::from);
     let server_vapid_pub: Arc<str> = Arc::from(vapid_keys.public_key_base64url());
 
     let join_handle = tokio::spawn(async move {
@@ -1515,6 +1548,8 @@ pub async fn start_interactive_ui_server_with_vapid(
                                         handler,
                                         push_registry,
                                         expected_token,
+                                        allow_insecure_no_auth,
+                                        local_addr,
                                         server_vapid_pub,
                                         req,
                                     )
@@ -1608,6 +1643,8 @@ async fn handle_interactive_ui_request(
     handler: Arc<dyn InteractiveConsoleHandler>,
     push_registry: PushSubscriptionRegistry,
     expected_token: Option<Arc<str>>,
+    allow_insecure_no_auth: bool,
+    local_addr: SocketAddr,
     server_vapid_pub: Arc<str>,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
@@ -1648,6 +1685,7 @@ async fn handle_interactive_ui_request(
             if !verify_bearer_header(
                 expected_token.as_deref(),
                 req.headers().get(header::AUTHORIZATION),
+                allow_insecure_no_auth,
             ) {
                 return json_error_response(
                     StatusCode::UNAUTHORIZED,
@@ -1670,6 +1708,7 @@ async fn handle_interactive_ui_request(
             if !verify_bearer_header(
                 expected_token.as_deref(),
                 req.headers().get(header::AUTHORIZATION),
+                allow_insecure_no_auth,
             ) {
                 return json_error_response(
                     StatusCode::UNAUTHORIZED,
@@ -1699,23 +1738,26 @@ async fn handle_interactive_ui_request(
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe",
         ) => {
-            if let Some(origin_val) = req.headers().get(header::ORIGIN) {
-                let origin_ok = origin_val.to_str().is_ok_and(is_allowed_loopback_origin);
-                if !origin_ok {
-                    return json_error_response(
-                        StatusCode::FORBIDDEN,
-                        "forbidden cross-origin console request",
-                    );
-                }
-            }
-
             if !verify_bearer_header(
                 expected_token.as_deref(),
                 req.headers().get(header::AUTHORIZATION),
+                allow_insecure_no_auth,
             ) {
                 return json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
+                );
+            }
+
+            let origin_ok = req
+                .headers()
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|orig| is_allowed_ui_origin(orig, local_addr));
+            if !origin_ok {
+                return json_error_response(
+                    StatusCode::FORBIDDEN,
+                    "missing or forbidden Origin header on state-changing console request",
                 );
             }
 
@@ -2010,12 +2052,26 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
         || host_port.strip_prefix("[::1]:").is_some_and(valid_port)
 }
 
+fn is_allowed_ui_origin(origin: &str, bound_addr: SocketAddr) -> bool {
+    if is_allowed_loopback_origin(origin) {
+        return true;
+    }
+    if bound_addr.ip().is_unspecified() {
+        return false;
+    }
+    let trimmed = origin.trim();
+    let bound_http = format!("http://{bound_addr}");
+    let bound_https = format!("https://{bound_addr}");
+    trimmed.eq_ignore_ascii_case(&bound_http) || trimmed.eq_ignore_ascii_case(&bound_https)
+}
+
 fn verify_bearer_header(
     expected_token: Option<&str>,
     auth_header: Option<&header::HeaderValue>,
+    allow_insecure_no_auth: bool,
 ) -> bool {
-    let Some(expected) = expected_token else {
-        return true;
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return allow_insecure_no_auth;
     };
 
     let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
@@ -2027,6 +2083,7 @@ fn verify_bearer_header(
         .strip_prefix("Bearer ")
         .or_else(|| trimmed.strip_prefix("bearer "))
         .map(str::trim)
+        .filter(|s| !s.is_empty())
     else {
         return false;
     };

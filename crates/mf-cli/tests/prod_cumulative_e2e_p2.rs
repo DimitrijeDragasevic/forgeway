@@ -979,7 +979,10 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
             Arc::clone(engine.job_queue()),
             engine.store_arc(),
             Arc::new(engine.cluster_job_signer()),
-            ControlPlaneConfig::default(),
+            ControlPlaneConfig {
+                webhook_secret: Some(b"p2-wh-secret".to_vec()),
+                agent_bearer_token: Some("p2-vpc-token".to_string()),
+            },
         )
         .with_jwks_verifier(jwks_verifier)
         .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone()),

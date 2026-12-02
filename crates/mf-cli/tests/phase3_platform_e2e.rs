@@ -197,7 +197,7 @@ jobs:
         engine.store_arc(),
         Arc::new(engine.cluster_job_signer()),
         ControlPlaneConfig {
-            webhook_secret: None,
+            webhook_secret: Some(b"phase3-wh-secret".to_vec()),
             agent_bearer_token: Some("worker-secret-tok".to_string()),
         },
     ));
@@ -340,4 +340,77 @@ jobs:
     let _ = stop_a.send(());
     let _ = stop_b.send(());
     let _ = stop_c.send(());
+}
+
+#[test]
+fn cli_serve_and_ui_refuse_startup_without_credentials_or_with_partial_oidc() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo_root = temp.path().join("cli-auth-guard");
+    fs::create_dir_all(&repo_root).unwrap();
+    let bin = env!("CARGO_BIN_EXE_makefast");
+
+    // 1. `makefast serve` without `--webhook-secret` and `--agent-token` refuses to start.
+    for bad_args in [
+        vec!["serve", "--bind", "127.0.0.1:0"],
+        vec!["serve", "--bind", "127.0.0.1:0", "--webhook-secret", "whsec"],
+        vec!["serve", "--bind", "127.0.0.1:0", "--agent-token", "agtok"],
+        vec![
+            "serve",
+            "--bind",
+            "127.0.0.1:0",
+            "--webhook-secret",
+            "whsec",
+            "--agent-token",
+            "agtok",
+            "--oidc-issuer",
+            "https://idp.example",
+        ],
+        vec![
+            "serve",
+            "--bind",
+            "127.0.0.1:0",
+            "--webhook-secret",
+            "whsec",
+            "--agent-token",
+            "agtok",
+            "--oidc-audience",
+            "makefast-api",
+        ],
+    ] {
+        let out = Command::new(bin)
+            .arg("--root")
+            .arg(&repo_root)
+            .args(&bad_args)
+            .output()
+            .expect("run makefast serve");
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for args {bad_args:?}, stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. `makefast ui` without `--token` (and without `--insecure-no-auth`) refuses to start.
+    for bad_ui_args in [
+        vec!["ui", "--bind", "127.0.0.1:0"],
+        vec!["ui", "--bind", "127.0.0.1:0", "--token", "   "],
+    ] {
+        let out = Command::new(bin)
+            .arg("--root")
+            .arg(&repo_root)
+            .args(&bad_ui_args)
+            .output()
+            .expect("run makefast ui");
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for args {bad_ui_args:?}, stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr_str = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr_str.contains("--insecure-no-auth"),
+            "stderr should mention --insecure-no-auth: {stderr_str}"
+        );
+    }
 }
