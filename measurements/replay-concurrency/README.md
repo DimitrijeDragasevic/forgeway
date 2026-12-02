@@ -325,9 +325,15 @@ commit ed903c5 with source hash `10773f60…776e0aa5`.
   sampler run outside the harness, whose timestamps carry it and whose log is not in `results/`. `console.log`
   gives the guest's times in UTC, an hour behind `host.txt`'s.
 - **Source hash.** `results/` was made at commit ed903c5 under source hash `10773f60…776e0aa5`. Later commits
-  changed no measured behaviour. Among them, fba4887 changed only the text of `REASON.txt` files under
-  `rejected/`, and a later one made exit 6's searches run in the C locale (in `run.sh`, with two arms added to
-  `test/exits.sh`), which changes only the locale those searches run in. The source hash then covered the
+  changed the harness, so `results/` is of the run at `ed903c5` and not of today's tree. `fba4887` changed only the
+  text of `REASON.txt` files under `rejected/`. `dd156b6` made exit 6's searches run in the C locale, over bytes, and
+  cover names. `98a82ec` changed `run.sh`, `vm/bench.py` and `vm/analysis.py`: the start guard checks `pgrep`'s exit
+  status, a Job 1 recording with no replay fails the run, an unattended upgrade cut off before its End-Date counts
+  as installing nothing, and a quick load run makes a full run's 1,000 requests. `607b63d` makes `run.sh` take the
+  guest's package state after provisioning and compare it after the bench (exit 11 for a guest not quiet at the
+  start, exit 12 for a changed state) and fixes the unit-masking checks in `vm/provision.sh`. `228bb30` and the
+  shared `lib/` changes (`48fc2f5`, `b5693ee`, `d787b01`, `7804c60`, `e58351d`) change the guest-quiet helper and
+  the census helper that `run.sh` calls. The source hash then covered the
   `REASON.txt` files, and it covers `run.sh` and `test/exits.sh`; since a later commit it leaves out
   `rejected/` and `superseded/`. `git log ed903c5..HEAD -- measurements/replay-concurrency` lists every commit
   since the final. The source hash of the current tree therefore differs from the recorded one.

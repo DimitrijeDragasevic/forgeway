@@ -1,4 +1,6 @@
 # Makefast Dogfooded CI Workflow — compatible with both GitHub Actions and `makefast run-workflow`
+# CI runs locally: "CI passed" means every job's steps below were run on the owner's machine.
+# Nothing runs on GitHub, so each step must also run on macOS.
 name: Makefast CI
 
 on:
@@ -40,6 +42,37 @@ jobs:
       - id: stack_audit
         name: Audit digest-pinned open-source stack catalogue and SPDX licenses
         run: cargo run -p mf-cli -- stack --audit
+
+  engines:
+    # The plan tests against real OpenTofu and Terraform, which `verify` skips because it
+    # has no engines. scripts/engine-tests.sh fetches both via scripts/fetch-engines.sh,
+    # verifies their pinned SHA-256 sums, and fails if either is missing.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Run the plan tests against both engines
+        run: scripts/engine-tests.sh
+
+  harness:
+    # Runs harness/run-proven.sh: the lib.sh self-tests, a release build, and stages 1..proven.
+    runs-on: ubuntu-latest
+    steps:
+      - id: checkout
+        name: Checkout repository
+        uses: actions/checkout@v4
+
+      - id: toolchain
+        name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - id: run_proven
+        name: Run the harness self-tests and stages 1..proven
+        run: bash harness/run-proven.sh
 
   ui:
     runs-on: ubuntu-latest

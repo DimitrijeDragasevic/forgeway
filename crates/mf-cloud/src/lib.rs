@@ -10,6 +10,7 @@ pub mod flux;
 pub mod gcp;
 pub mod generator;
 pub mod iac_driver;
+pub mod plan_reader;
 pub mod validator;
 
 pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
@@ -17,6 +18,7 @@ pub use generator::{
     estimate_base_monthly_usd, generate_cloud_plan, write_cloud_plan, CloudUpOptions,
 };
 pub use iac_driver::*;
+pub use plan_reader::*;
 pub use validator::{validate_hcl_syntax_balance, validate_yaml_manifest};
 
 /// Errors produced by the `mf-cloud` OpenTofu & GitOps generation subsystem.
@@ -40,15 +42,43 @@ pub enum CloudError {
     #[error("IaC binary not found: {reason}")]
     IacBinaryNotFound { reason: String },
 
-    #[error("IaC command `{command}` failed (exit={exit_code:?}): {stderr}")]
+    #[error("`{path}` is {found}, but the chosen engine is {expected}")]
+    IacBinaryMismatch {
+        path: String,
+        expected: String,
+        found: String,
+    },
+
+    #[error("unreadable plan JSON: {reason}")]
+    PlanJson { reason: String },
+
+    #[error("IaC command `{command}` failed ({}): {stderr}", describe_exit(.exit_code))]
     IacCommandFailed {
         command: String,
         exit_code: Option<i32>,
         stderr: String,
     },
 
-    #[error("IaC command `{command}` timed out after {timeout_ms}ms")]
-    IacCommandTimeout { command: String, timeout_ms: u64 },
+    #[error(
+        "`{command}` printed {bytes} bytes that are not JSON. A wrapper script around the \
+         engine may be adding text to its output"
+    )]
+    IacOutputNotJson { command: String, bytes: usize },
+
+    #[error("{0}")]
+    IacBackendConfig(String),
+
+    #[error("`{command}` was stopped")]
+    IacStopped {
+        command: String,
+        plan_file: StoppedPlanFile,
+    },
+
+    #[error(
+        "`{command}` did not finish within {timeout} and was stopped. Raise the limit with \
+         `--timeout` or `timeout` under [iac] in makefast.toml"
+    )]
+    IacCommandTimeout { command: String, timeout: String },
 
     #[error(".terraform.lock.hcl verification failed: {reason}")]
     LockfileVerification { reason: String },
@@ -69,5 +99,35 @@ impl From<CloudError> for ProtocolError {
             CloudError::InvalidInput { .. } => ProtocolError::InvalidConfig(err.to_string()),
             other => ProtocolError::Operation(other.to_string()),
         }
+    }
+}
+
+/// How an engine command ended, in words: its exit code, or a signal when it has none.
+fn describe_exit(exit_code: &Option<i32>) -> String {
+    match exit_code {
+        Some(code) => format!("exit code {code}"),
+        None => "ended by a signal".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_engine_command_states_its_exit_in_words() {
+        let failed = |exit_code| CloudError::IacCommandFailed {
+            command: "tofu plan".to_string(),
+            exit_code,
+            stderr: "Error: boom".to_string(),
+        };
+        assert_eq!(
+            failed(Some(1)).to_string(),
+            "IaC command `tofu plan` failed (exit code 1): Error: boom"
+        );
+        assert_eq!(
+            failed(None).to_string(),
+            "IaC command `tofu plan` failed (ended by a signal): Error: boom"
+        );
     }
 }
