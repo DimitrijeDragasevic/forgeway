@@ -7,9 +7,11 @@
 //! - Atomic temporary-file + `rename` writes so concurrent readers never observe partial blobs.
 //! - SQLite WAL `reapi_action_cache` table storing serialized `ActionResult` manifests, verifying
 //!   every referenced output digest exists and passes SHA-256 verification in CAS before persisting.
-//! - Cacheract-class PR cache-poisoning defense: `read_only_for_untrusted: bool` OR request
-//!   header `X-Makefast-Untrusted-Trigger: true` rejects all `PUT`/`POST` cache mutations with
-//!   `403 Forbidden` while continuing to serve read-only cache hits.
+//! - Cacheract-class PR cache-poisoning defense: all `PUT`/`POST` cache mutations require
+//!   constant-time `Authorization: Bearer <write_token>` authentication (operating strictly
+//!   read-only when no `write_token` is configured) AND still honor `read_only_for_untrusted: true`
+//!   and `X-Makefast-Untrusted-Trigger: true` (`403 Forbidden`) as defense in depth while
+//!   continuing to serve read-only cache hits to unauthenticated CI readers.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -32,6 +34,7 @@ use mf_protocol::{now_utc_rfc3339, sha256_hex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -151,23 +154,39 @@ pub struct BatchUpdateBlobsResponse {
 }
 
 /// Configuration for [`ReapiCacheServer`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ReapiCacheConfig {
     pub storage_root: PathBuf,
     pub read_only_for_untrusted: bool,
+    pub write_token: Option<String>,
+}
+
+impl std::fmt::Debug for ReapiCacheConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReapiCacheConfig")
+            .field("storage_root", &self.storage_root)
+            .field("read_only_for_untrusted", &self.read_only_for_untrusted)
+            .field(
+                "write_token",
+                &self.write_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl ReapiCacheConfig {
     /// Creates a [`ReapiCacheConfig`] rooted at `storage_root`.
     ///
-    /// By default `read_only_for_untrusted` is `false` (accepting trusted writes while still
-    /// rejecting any request carrying `X-Makefast-Untrusted-Trigger: true` with `403 Forbidden`).
-    /// Setting `read_only_for_untrusted = true` locks the entire server into read-only mode so
-    /// untrusted PR sandboxes cannot mutate CAS or ActionCache even without proxy headers.
+    /// By default `write_token` is `None` (strictly read-only: all CAS / ActionCache writes are
+    /// rejected with `403 Forbidden` until a non-empty write token is configured via
+    /// [`Self::with_write_token`]). When a `write_token` is configured, mutations require a
+    /// constant-time verified `Authorization: Bearer <write_token>` header AND are still rejected
+    /// when `read_only_for_untrusted` is `true` or `X-Makefast-Untrusted-Trigger: true` is present.
     pub fn new(storage_root: impl Into<PathBuf>) -> Self {
         Self {
             storage_root: storage_root.into(),
             read_only_for_untrusted: false,
+            write_token: None,
         }
     }
 
@@ -176,12 +195,24 @@ impl ReapiCacheConfig {
         self.read_only_for_untrusted = read_only;
         self
     }
+
+    /// Configures the Bearer token required to authorize `PUT` / `POST` cache mutations.
+    pub fn with_write_token(mut self, token: impl Into<String>) -> Self {
+        let trimmed = token.into().trim().to_string();
+        if trimmed.is_empty() {
+            self.write_token = None;
+        } else {
+            self.write_token = Some(trimmed);
+        }
+        self
+    }
 }
 
 struct ReapiState {
     blobs_dir: PathBuf,
     db: Mutex<Connection>,
     read_only_for_untrusted: bool,
+    write_token: Option<String>,
 }
 
 /// Running handle to a [`ReapiCacheServer`].
@@ -259,6 +290,12 @@ impl ReapiCacheServer {
         Self { config }
     }
 
+    /// Configures the Bearer token required to authorize `PUT` / `POST` cache mutations.
+    pub fn with_write_token(mut self, token: impl Into<String>) -> Self {
+        self.config = self.config.with_write_token(token);
+        self
+    }
+
     /// Initializes `blobs/sha256/` and the SQLite WAL `reapi_action_cache` database, then binds
     /// and serves REAPI v2 HTTP endpoints on `bind_addr`.
     pub async fn start(self, bind_addr: SocketAddr) -> Result<ReapiCacheServerHandle, RunnerError> {
@@ -285,10 +322,19 @@ impl ReapiCacheServer {
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
+        let write_token = self
+            .config
+            .write_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
         let state = Arc::new(ReapiState {
             blobs_dir,
             db: Mutex::new(conn),
             read_only_for_untrusted: self.config.read_only_for_untrusted,
+            write_token,
         });
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
@@ -416,7 +462,6 @@ async fn handle_reapi_request(
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let untrusted_request = state.read_only_for_untrusted || has_untrusted_trigger_header(&req);
 
     let route = match parse_reapi_route(&path) {
         Ok(Some(r)) => r,
@@ -424,13 +469,16 @@ async fn handle_reapi_request(
         Err(msg) => return reapi_error(StatusCode::BAD_REQUEST, msg),
     };
 
-    // Enforce Cacheract-class PR cache-poisoning isolation BEFORE reading write bodies!
-    let is_mutation = matches!(
+    let is_read_only = matches!(
         (&method, &route),
-        (&Method::PUT, ReapiRoute::CasBlob { .. } | ReapiRoute::ActionCache { .. })
-            | (&Method::POST, ReapiRoute::CasBatchUpdateBlobs)
-            | (&Method::POST, ReapiRoute::CasFindMissingBlobs) if state.read_only_for_untrusted && has_untrusted_trigger_header(&req)
-    ) || matches!(
+        (
+            &Method::GET | &Method::HEAD,
+            ReapiRoute::CasBlob { .. }
+        ) | (&Method::GET, ReapiRoute::ActionCache { .. })
+            | (&Method::POST, ReapiRoute::CasFindMissingBlobs)
+    );
+
+    let is_mutation = matches!(
         (&method, &route),
         (
             &Method::PUT,
@@ -438,11 +486,37 @@ async fn handle_reapi_request(
         ) | (&Method::POST, ReapiRoute::CasBatchUpdateBlobs)
     );
 
-    if untrusted_request && is_mutation {
-        return reapi_error(
-            StatusCode::FORBIDDEN,
-            "cache writes are forbidden for untrusted PR triggers (read-only REAPI cache enforced)",
-        );
+    // Enforce authenticated write authorization BEFORE reading any write request body.
+    // Trust comes exclusively from constant-time Bearer token authentication, never from
+    // omitting or spoofing `X-Makefast-Untrusted-Trigger`.
+    if is_mutation || !is_read_only {
+        if !is_mutation {
+            return reapi_error(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "HTTP method not allowed on REAPI v2 route",
+            );
+        }
+
+        if state.read_only_for_untrusted || has_untrusted_trigger_header(&req) {
+            return reapi_error(
+                StatusCode::FORBIDDEN,
+                "cache writes are forbidden for untrusted PR triggers (read-only REAPI cache enforced)",
+            );
+        }
+
+        let Some(expected_token) = state.write_token.as_deref() else {
+            return reapi_error(
+                StatusCode::FORBIDDEN,
+                "cache writes are forbidden because no write_token is configured on ReapiCacheServer",
+            );
+        };
+
+        if !verify_reapi_write_bearer(expected_token, req.headers().get(header::AUTHORIZATION)) {
+            return reapi_error(
+                StatusCode::UNAUTHORIZED,
+                "missing or invalid Authorization Bearer write token",
+            );
+        }
     }
 
     match (method, route) {
@@ -1169,6 +1243,38 @@ fn proxy_cache_key(method: &str, url: &str) -> String {
 // ---------------------------------------------------------------------------
 // Validation & Response Helpers
 // ---------------------------------------------------------------------------
+
+fn verify_reapi_write_bearer(
+    expected_token: &str,
+    auth_header: Option<&header::HeaderValue>,
+) -> bool {
+    let expected = expected_token.trim();
+    if expected.is_empty() {
+        return false;
+    }
+    let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let trimmed = raw_header.trim();
+    let Some(provided) = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+
+    let expected_digest = Sha256::digest(expected.as_bytes());
+    let provided_digest = Sha256::digest(provided.as_bytes());
+
+    let digest_diff = expected_digest
+        .iter()
+        .zip(provided_digest.iter())
+        .fold(0u8, |acc, (&a, &b)| std::hint::black_box(acc | (a ^ b)));
+    let len_diff = std::hint::black_box(expected.len() ^ provided.len());
+    (usize::from(digest_diff) | len_diff) == 0
+}
 
 fn has_untrusted_trigger_header(req: &Request<Incoming>) -> bool {
     req.headers()

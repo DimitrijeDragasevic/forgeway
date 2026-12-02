@@ -911,16 +911,19 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
         .unwrap()
         .success());
 
-    let reapi = ReapiCacheServer::new(ReapiCacheConfig::new(temp.path().join("reapi-p6")))
-        .start("127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
+    let reapi = ReapiCacheServer::new(
+        ReapiCacheConfig::new(temp.path().join("reapi-p6"))
+            .with_write_token("p6-reapi-write-token"),
+    )
+    .start("127.0.0.1:0".parse().unwrap())
+    .await
+    .unwrap();
     let cas_b = b"p6-cas-blob";
     let (cas_c, _) = http_req(
         reapi.local_addr(),
         "PUT",
         &format!("/v2/ci/cas/{}/{}", sha256_hex(cas_b), cas_b.len()),
-        &[],
+        &[("authorization", "Bearer p6-reapi-write-token")],
         cas_b,
     )
     .await;

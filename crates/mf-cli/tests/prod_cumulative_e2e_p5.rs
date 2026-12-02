@@ -673,16 +673,19 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
     assert_eq!(bedrock_sigv4_hits.load(Ordering::SeqCst), 1);
 
     // 5. P4 + P2 + P5 Live 3-Role AI Council (`makefast prove --ai-council-endpoint`) + P1 OIDC & Merge!
-    let reapi = ReapiCacheServer::new(ReapiCacheConfig::new(temp.path().join("reapi-p5")))
-        .start("127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
+    let reapi = ReapiCacheServer::new(
+        ReapiCacheConfig::new(temp.path().join("reapi-p5"))
+            .with_write_token("p5-reapi-write-token"),
+    )
+    .start("127.0.0.1:0".parse().unwrap())
+    .await
+    .unwrap();
     let blob = b"p5-verified-artifact";
     let (cas_code, _) = http_req(
         reapi.local_addr(),
         "PUT",
         &format!("/v2/ci/cas/{}/{}", sha256_hex(blob), blob.len()),
-        &[],
+        &[("authorization", "Bearer p5-reapi-write-token")],
         blob,
     )
     .await;

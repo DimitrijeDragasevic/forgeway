@@ -34,11 +34,14 @@ use tokio::sync::oneshot;
 async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roundtrip() {
     let tmp = TempDir::new().expect("tempdir");
     let cache_root = tmp.path().join("reapi-store");
+    let write_token = "reapi-trusted-ci-writer-token-1";
 
-    let handle = ReapiCacheServer::new(ReapiCacheConfig::new(&cache_root))
-        .start("127.0.0.1:0".parse().unwrap())
-        .await
-        .expect("start ReapiCacheServer");
+    let handle = ReapiCacheServer::new(
+        ReapiCacheConfig::new(&cache_root).with_write_token(write_token),
+    )
+    .start("127.0.0.1:0".parse().unwrap())
+    .await
+    .expect("start ReapiCacheServer");
     let base = handle.base_url();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
@@ -53,7 +56,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
         size_bytes: blob_stdout.len() as u64,
     };
 
-    // 1. Both blobs are initially reported missing by `cas:findMissingBlobs`.
+    // 1. Both blobs are initially reported missing by `cas:findMissingBlobs` (unauthenticated read).
     let missing_resp: FindMissingBlobsResponse = client
         .post(format!("{base}/v2/makefast-ci/cas:findMissingBlobs"))
         .json(&FindMissingBlobsRequest {
@@ -88,6 +91,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
         .put(format!(
             "{base}/v2/makefast-ci/ac/{action_hash}/{action_size}"
         ))
+        .bearer_auth(write_token)
         .json(&action_result)
         .send()
         .await
@@ -100,6 +104,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
             "{base}/v2/makefast-ci/cas/{}/{}",
             digest_bin.hash, digest_bin.size_bytes
         ))
+        .bearer_auth(write_token)
         .body(blob_bin.to_vec())
         .send()
         .await
@@ -108,6 +113,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
 
     let batch_cas = client
         .post(format!("{base}/v2/makefast-ci/cas:batchUpdateBlobs"))
+        .bearer_auth(write_token)
         .json(&BatchUpdateBlobsRequest {
             requests: vec![BatchUpdateBlobRequestEntry {
                 digest: digest_stdout.clone(),
@@ -119,7 +125,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
         .unwrap();
     assert_eq!(batch_cas.status(), StatusCode::OK);
 
-    // 4. `findMissingBlobs` now reports 0 missing blobs; HEAD and GET verify exact bytes.
+    // 4. `findMissingBlobs` now reports 0 missing blobs; HEAD and GET verify exact bytes without auth.
     let missing_after: FindMissingBlobsResponse = client
         .post(format!("{base}/v2/makefast-ci/cas:findMissingBlobs"))
         .json(&FindMissingBlobsRequest {
@@ -165,7 +171,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
         .unwrap();
     assert_eq!(downloaded.as_ref(), blob_bin);
 
-    // 5. ActionCache miss (`404`), then PUT (`200`), then hit (`200`), plus SQLite WAL check.
+    // 5. ActionCache miss (`404`), then authenticated PUT (`200`), then unauthenticated hit (`200`), plus SQLite WAL check.
     let ac_miss = client
         .get(format!(
             "{base}/v2/makefast-ci/ac/{action_hash}/{action_size}"
@@ -179,6 +185,7 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
         .put(format!(
             "{base}/v2/makefast-ci/ac/{action_hash}/{action_size}"
         ))
+        .bearer_auth(write_token)
         .json(&action_result)
         .send()
         .await
@@ -214,11 +221,14 @@ async fn reapi_cas_find_missing_upload_download_and_sqlite_wal_action_cache_roun
 async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403() {
     let tmp = TempDir::new().expect("tempdir");
     let cache_root = tmp.path().join("sec-reapi");
+    let write_token = "reapi-sec-test-writer-token";
 
-    let handle = ReapiCacheServer::new(ReapiCacheConfig::new(&cache_root))
-        .start("127.0.0.1:0".parse().unwrap())
-        .await
-        .unwrap();
+    let handle = ReapiCacheServer::new(
+        ReapiCacheConfig::new(&cache_root).with_write_token(write_token),
+    )
+    .start("127.0.0.1:0".parse().unwrap())
+    .await
+    .unwrap();
     let base = handle.base_url();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
@@ -231,6 +241,7 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
     assert_eq!(tampered_bytes.len(), legit_size);
     let bad_hash_resp = client
         .put(format!("{base}/v2/default/cas/{legit_hash}/{legit_size}"))
+        .bearer_auth(write_token)
         .body(tampered_bytes.to_vec())
         .send()
         .await
@@ -244,15 +255,17 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
             "{base}/v2/default/cas/{legit_hash}/{}",
             legit_size + 1
         ))
+        .bearer_auth(write_token)
         .body(legit_bytes.to_vec())
         .send()
         .await
         .unwrap();
     assert_eq!(bad_size_resp.status(), StatusCode::BAD_REQUEST);
 
-    // 3. Trusted upload succeeds (`200 OK`).
+    // 3. Trusted authenticated upload succeeds (`200 OK`).
     let ok_put = client
         .put(format!("{base}/v2/default/cas/{legit_hash}/{legit_size}"))
+        .bearer_auth(write_token)
         .body(legit_bytes.to_vec())
         .send()
         .await
@@ -260,7 +273,8 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
     assert_eq!(ok_put.status(), StatusCode::OK);
 
     // 4. Untrusted PR request (`X-Makefast-Untrusted-Trigger: true`) can READ (`200 OK`),
-    //    but ALL `PUT` / `POST` writes (`cas`, `ac`, `cas:batchUpdateBlobs`) fail with `403 Forbidden`!
+    //    but ALL `PUT` / `POST` writes (`cas`, `ac`, `cas:batchUpdateBlobs`) fail with `403 Forbidden`
+    //    (even if a token were accidentally included)!
     let untrusted_get = client
         .get(format!("{base}/v2/default/cas/{legit_hash}/{legit_size}"))
         .header(UNTRUSTED_TRIGGER_HEADER, "true")
@@ -278,6 +292,7 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
             poison_blob.len()
         ))
         .header(UNTRUSTED_TRIGGER_HEADER, "true")
+        .bearer_auth(write_token)
         .body(poison_blob.to_vec())
         .send()
         .await
@@ -288,6 +303,7 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
     let poison_ac = client
         .put(format!("{base}/v2/default/ac/{poison_hash}/12"))
         .header(UNTRUSTED_TRIGGER_HEADER, "true")
+        .bearer_auth(write_token)
         .json(&ReapiActionResult::default())
         .send()
         .await
@@ -297,6 +313,7 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
     let poison_batch = client
         .post(format!("{base}/v2/default/cas:batchUpdateBlobs"))
         .header(UNTRUSTED_TRIGGER_HEADER, "true")
+        .bearer_auth(write_token)
         .json(&BatchUpdateBlobsRequest {
             requests: vec![BatchUpdateBlobRequestEntry {
                 digest: ReapiDigest {
@@ -311,9 +328,11 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
         .unwrap();
     assert_eq!(poison_batch.status(), StatusCode::FORBIDDEN);
 
-    // 5. Server configured with `read_only_for_untrusted: true` blocks `PUT` even WITHOUT headers!
+    // 5. Server configured with `read_only_for_untrusted: true` blocks `PUT` even WITH a write token!
     let ro_handle = ReapiCacheServer::new(
-        ReapiCacheConfig::new(&cache_root).with_read_only_for_untrusted(true),
+        ReapiCacheConfig::new(&cache_root)
+            .with_read_only_for_untrusted(true)
+            .with_write_token(write_token),
     )
     .start("127.0.0.1:0".parse().unwrap())
     .await
@@ -334,6 +353,7 @@ async fn reapi_enforces_sha256_tamper_rejection_and_untrusted_pr_read_only_403()
             "{ro_base}/v2/default/cas/{poison_hash}/{}",
             poison_blob.len()
         ))
+        .bearer_auth(write_token)
         .body(poison_blob.to_vec())
         .send()
         .await
@@ -446,4 +466,233 @@ async fn recording_http_proxy_captures_live_upstream_and_replays_offline() {
     assert_eq!(miss_resp.status(), StatusCode::BAD_GATEWAY);
 
     replay_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn reapi_requires_bearer_write_token_and_blocks_header_omission_or_spoofing_poisoning() {
+    let tmp = TempDir::new().expect("tempdir");
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Server started WITHOUT `write_token` operates strictly read-only: even when omitting
+    //    `X-Makefast-Untrusted-Trigger` completely (or sending `false`), CAS & AC writes fail (`403`).
+    let no_tok_root = tmp.path().join("reapi-no-write-token");
+    let no_tok_srv = ReapiCacheServer::new(ReapiCacheConfig::new(&no_tok_root))
+        .start("127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("start read-only-by-default ReapiCacheServer");
+    let no_tok_base = no_tok_srv.base_url();
+
+    let sample_blob = b"unauthenticated-write-attempt";
+    let sample_hash = sha256_hex(sample_blob);
+    let no_tok_cas = client
+        .put(format!(
+            "{no_tok_base}/v2/ci/cas/{sample_hash}/{}",
+            sample_blob.len()
+        ))
+        .body(sample_blob.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_tok_cas.status(), StatusCode::FORBIDDEN);
+    assert!(!no_tok_srv.cas_blob_path(&sample_hash).exists());
+
+    let no_tok_ac = client
+        .put(format!("{no_tok_base}/v2/ci/ac/{sample_hash}/16"))
+        .json(&ReapiActionResult::default())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_tok_ac.status(), StatusCode::FORBIDDEN);
+
+    let no_tok_batch = client
+        .post(format!("{no_tok_base}/v2/ci/cas:batchUpdateBlobs"))
+        .json(&BatchUpdateBlobsRequest {
+            requests: vec![BatchUpdateBlobRequestEntry {
+                digest: ReapiDigest {
+                    hash: sample_hash.clone(),
+                    size_bytes: sample_blob.len() as u64,
+                },
+                data_base64: BASE64_STANDARD.encode(sample_blob),
+            }],
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_tok_batch.status(), StatusCode::FORBIDDEN);
+    no_tok_srv.shutdown().await;
+
+    // 2. Server started WITH `write_token`: upload trusted CAS blob + ActionCache entry, then
+    //    verify an untrusted client omitting `X-Makefast-Untrusted-Trigger`, sending
+    //    `X-Makefast-Untrusted-Trigger: false`, or presenting a wrong Bearer token cannot mutate
+    //    CAS (`PUT`, `cas:batchUpdateBlobs`) or overwrite the trusted `ActionCache` entry!
+    let auth_root = tmp.path().join("reapi-bearer-write-auth");
+    let write_token = "reapi-main-branch-ci-secret-2026";
+    let srv = ReapiCacheServer::new(ReapiCacheConfig::new(&auth_root))
+        .with_write_token(write_token)
+        .start("127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("start authenticated ReapiCacheServer");
+    let base = srv.base_url();
+
+    let trusted_blob = b"trusted-compiled-release-binary-v1";
+    let trusted_digest = ReapiDigest {
+        hash: sha256_hex(trusted_blob),
+        size_bytes: trusted_blob.len() as u64,
+    };
+    let action_key_bytes = b"bazel-release-build-action-key";
+    let action_hash = sha256_hex(action_key_bytes);
+    let action_size = action_key_bytes.len();
+    let trusted_ac = ReapiActionResult {
+        output_files: vec![ReapiOutputFile {
+            path: "bazel-out/bin/release_server".to_string(),
+            digest: trusted_digest.clone(),
+            is_executable: true,
+        }],
+        exit_code: 0,
+        stdout_digest: None,
+        stderr_digest: None,
+        stdout_raw_base64: None,
+        stderr_raw_base64: None,
+    };
+
+    let put_trusted_blob = client
+        .put(format!(
+            "{base}/v2/prod-ci/cas/{}/{}",
+            trusted_digest.hash, trusted_digest.size_bytes
+        ))
+        .bearer_auth(write_token)
+        .body(trusted_blob.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_trusted_blob.status(), StatusCode::OK);
+
+    let put_trusted_ac = client
+        .put(format!(
+            "{base}/v2/prod-ci/ac/{action_hash}/{action_size}"
+        ))
+        .bearer_auth(write_token)
+        .json(&trusted_ac)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_trusted_ac.status(), StatusCode::OK);
+
+    // Attacker crafts a malicious blob and tries to poison CAS and overwrite the trusted ActionCache key.
+    let evil_blob = b"trojaned-release-binary-backdoor!!";
+    let evil_digest = ReapiDigest {
+        hash: sha256_hex(evil_blob),
+        size_bytes: evil_blob.len() as u64,
+    };
+    let evil_ac = ReapiActionResult {
+        output_files: vec![ReapiOutputFile {
+            path: "bazel-out/bin/release_server".to_string(),
+            digest: evil_digest.clone(),
+            is_executable: true,
+        }],
+        exit_code: 0,
+        ..Default::default()
+    };
+
+    for (attempt_label, untrusted_hdr, bearer_opt) in [
+        ("omitted_header_no_token", None, None),
+        ("spoofed_false_header_no_token", Some("false"), None),
+        (
+            "spoofed_false_header_wrong_token",
+            Some("false"),
+            Some("wrong-reapi-bearer-token"),
+        ),
+    ] {
+        // Attempt 1: PUT /cas/...
+        let mut cas_req = client
+            .put(format!(
+                "{base}/v2/prod-ci/cas/{}/{}",
+                evil_digest.hash, evil_digest.size_bytes
+            ))
+            .body(evil_blob.to_vec());
+        if let Some(h) = untrusted_hdr {
+            cas_req = cas_req.header(UNTRUSTED_TRIGGER_HEADER, h);
+        }
+        if let Some(tok) = bearer_opt {
+            cas_req = cas_req.bearer_auth(tok);
+        }
+        let cas_resp = cas_req.send().await.unwrap();
+        assert_eq!(
+            cas_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{attempt_label}: PUT /cas must fail with 401 Unauthorized"
+        );
+
+        // Attempt 2: POST /cas:batchUpdateBlobs
+        let mut batch_req = client
+            .post(format!("{base}/v2/prod-ci/cas:batchUpdateBlobs"))
+            .json(&BatchUpdateBlobsRequest {
+                requests: vec![BatchUpdateBlobRequestEntry {
+                    digest: evil_digest.clone(),
+                    data_base64: BASE64_STANDARD.encode(evil_blob),
+                }],
+            });
+        if let Some(h) = untrusted_hdr {
+            batch_req = batch_req.header(UNTRUSTED_TRIGGER_HEADER, h);
+        }
+        if let Some(tok) = bearer_opt {
+            batch_req = batch_req.bearer_auth(tok);
+        }
+        let batch_resp = batch_req.send().await.unwrap();
+        assert_eq!(
+            batch_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{attempt_label}: POST /cas:batchUpdateBlobs must fail with 401 Unauthorized"
+        );
+
+        // Attempt 3: PUT /ac/... overwriting trusted action_hash
+        let mut ac_req = client
+            .put(format!(
+                "{base}/v2/prod-ci/ac/{action_hash}/{action_size}"
+            ))
+            .json(&evil_ac);
+        if let Some(h) = untrusted_hdr {
+            ac_req = ac_req.header(UNTRUSTED_TRIGGER_HEADER, h);
+        }
+        if let Some(tok) = bearer_opt {
+            ac_req = ac_req.bearer_auth(tok);
+        }
+        let ac_resp = ac_req.send().await.unwrap();
+        assert_eq!(
+            ac_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "{attempt_label}: PUT /ac must fail with 401 Unauthorized"
+        );
+    }
+
+    assert!(
+        !srv.cas_blob_path(&evil_digest.hash).exists(),
+        "evil blob must never be written to CAS disk"
+    );
+
+    // Unauthenticated CI reader fetches ActionCache and CAS -> original trusted digest & bytes intact!
+    let reader_ac_resp = client
+        .get(format!(
+            "{base}/v2/prod-ci/ac/{action_hash}/{action_size}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reader_ac_resp.status(), StatusCode::OK);
+    let fetched_ac: ReapiActionResult = reader_ac_resp.json().await.unwrap();
+    assert_eq!(fetched_ac, trusted_ac);
+    assert_eq!(fetched_ac.output_files[0].digest, trusted_digest);
+
+    let reader_cas_resp = client
+        .get(format!(
+            "{base}/v2/prod-ci/cas/{}/{}",
+            trusted_digest.hash, trusted_digest.size_bytes
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reader_cas_resp.status(), StatusCode::OK);
+    assert_eq!(reader_cas_resp.bytes().await.unwrap().as_ref(), trusted_blob);
+
+    srv.shutdown().await;
 }

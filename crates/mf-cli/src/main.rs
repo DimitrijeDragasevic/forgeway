@@ -336,6 +336,8 @@ enum Commands {
         storage_dir: Option<PathBuf>,
         #[arg(long)]
         read_only_untrusted: bool,
+        #[arg(long)]
+        write_token: Option<String>,
     },
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
@@ -2126,11 +2128,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             bind,
             storage_dir,
             read_only_untrusted,
+            write_token,
         } => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let dir = storage_dir.unwrap_or_else(|| engine.state_dir().join("reapi-cache"));
             fs::create_dir_all(&dir)?;
-            let cfg = ReapiCacheConfig::new(dir).with_read_only_for_untrusted(read_only_untrusted);
+            let mut cfg =
+                ReapiCacheConfig::new(dir).with_read_only_for_untrusted(read_only_untrusted);
+            if let Some(tok) =
+                write_token.or_else(|| std::env::var("MAKEFAST_REAPI_WRITE_TOKEN").ok())
+            {
+                cfg = cfg.with_write_token(tok);
+            }
             let handle = ReapiCacheServer::new(cfg).start(bind).await?;
             eprintln!(
                 "Makefast Bazel REAPI v2 Cache server listening on {}",

@@ -278,20 +278,26 @@ exit 1
     assert_eq!(fc_hits.load(Ordering::Relaxed), 1);
     let _ = fc_srv.await;
 
-    // 4. Test P4 Bazel REAPI v2 CAS + ActionCache Server + Untrusted PR `403` Cache-Poisoning Guard!
+    // 4. Test P4 Bazel REAPI v2 CAS + ActionCache Server + Authenticated Writes & Untrusted PR Guard!
     let reapi_dir = temp.path().join("reapi-store");
     std::fs::create_dir_all(&reapi_dir).unwrap();
-    let reapi_handle = ReapiCacheServer::new(ReapiCacheConfig::new(&reapi_dir))
-        .start("127.0.0.1:0".parse().unwrap())
-        .await
-        .expect("start REAPI server");
+    let reapi_write_token = "p4-reapi-write-token";
+    let reapi_handle = ReapiCacheServer::new(
+        ReapiCacheConfig::new(&reapi_dir).with_write_token(reapi_write_token),
+    )
+    .start("127.0.0.1:0".parse().unwrap())
+    .await
+    .expect("start REAPI server");
     let blob_payload = b"compiled-rust-rlib-artifact-p4";
     let blob_hash = sha256_hex(blob_payload);
     let (put_cas_code, _) = http_req(
         reapi_handle.local_addr(),
         "PUT",
         &format!("/v2/main-ci/cas/{blob_hash}/{}", blob_payload.len()),
-        &[],
+        &[(
+            "authorization",
+            &format!("Bearer {reapi_write_token}"),
+        )],
         blob_payload,
     )
     .await;
@@ -315,14 +321,28 @@ exit 1
         reapi_handle.local_addr(),
         "PUT",
         &format!("/v2/main-ci/ac/{action_hash}/{}", action_payload.len()),
-        &[("content-type", "application/json")],
+        &[
+            ("authorization", &format!("Bearer {reapi_write_token}")),
+            ("content-type", "application/json"),
+        ],
         &serde_json::to_vec(&action_res).unwrap(),
     )
     .await;
     assert!(matches!(put_ac_code, 200 | 201));
 
-    // Untrusted PR trigger attempting cache poisoning (`PUT`) MUST be blocked (`403 Forbidden`)!
+    // Unauthenticated client omitting `x-makefast-untrusted-trigger` MUST ALSO be blocked (`401`)!
     let poison = b"poisoned-binary";
+    let (unauth_put_code, _) = http_req(
+        reapi_handle.local_addr(),
+        "PUT",
+        &format!("/v2/main-ci/cas/{}/{}", sha256_hex(poison), poison.len()),
+        &[],
+        poison,
+    )
+    .await;
+    assert_eq!(unauth_put_code, 401);
+
+    // Untrusted PR trigger attempting cache poisoning (`PUT`) MUST be blocked (`403 Forbidden`)!
     let (poison_code, _) = http_req(
         reapi_handle.local_addr(),
         "PUT",
