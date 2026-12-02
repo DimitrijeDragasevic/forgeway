@@ -1,28 +1,28 @@
-{"kind": "install", "measured_in_run": 1, "seconds": 8.1, "size_bytes": 757514041}
-{"kind": "build", "rep": 1, "network": 1, "measured_in_run": 1, "seconds": 18.7, "size_total_bytes": 960482734, "size_output_bytes": 202968693}
+{"kind": "install", "measured_in_run": 1, "seconds": 11.6, "size_bytes": 757514041}
+{"kind": "build", "rep": 1, "network": 1, "measured_in_run": 1, "seconds": 15.9, "size_total_bytes": 960385394, "size_output_bytes": 202871353}
 {"kind": "dump", "bytes": 138366240, "sha256": "1f26d9e4b4957e05cd8fc2ee3f475f7d01824fc4d1adfeb26b6710e0fce2f7ca"}
 {"kind": "dump_toc", "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21}
-{"kind": "restore", "rep": 1, "seconds": 6.68, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
+{"kind": "restore", "rep": 1, "seconds": 6.41, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
 {"kind": "schema_check", "when": "as_restored", "rep": 1, "exit": 0, "files": 93, "recorded": 85, "matching": 81, "differing": 1, "unrecorded": 11, "recorded_without_file": 3, "out_of_order": 0}
-{"kind": "prepare", "rep": 1, "exit": 0, "seconds": 0.2, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
+{"kind": "prepare", "rep": 1, "exit": 0, "seconds": 0.19, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
 {"kind": "schema_check", "when": "after_prepare", "rep": 1, "exit": 0, "files": 93, "recorded": 96, "matching": 92, "differing": 1, "unrecorded": 0, "recorded_without_file": 3, "out_of_order": 0}
 {"kind": "prepared_state", "rep": 1, "tables": 61, "rows": 2065434, "table": 61, "view": 1, "sequence": 3, "index": 78, "constraint": 74, "fk_constraint": 70, "trigger": 27, "function": 24, "indexes_all": 152, "constraints_all": 449, "extensions": 2}
-{"kind": "restore", "rep": 2, "seconds": 6.54, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
+{"kind": "restore", "rep": 2, "seconds": 6.15, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
 {"kind": "schema_check", "when": "as_restored", "rep": 2, "exit": 0, "files": 93, "recorded": 85, "matching": 81, "differing": 1, "unrecorded": 11, "recorded_without_file": 3, "out_of_order": 0}
-{"kind": "prepare", "rep": 2, "exit": 0, "seconds": 0.18, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
+{"kind": "prepare", "rep": 2, "exit": 0, "seconds": 0.17, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
 {"kind": "schema_check", "when": "after_prepare", "rep": 2, "exit": 0, "files": 93, "recorded": 96, "matching": 92, "differing": 1, "unrecorded": 0, "recorded_without_file": 3, "out_of_order": 0}
 {"kind": "prepared_state", "rep": 2, "tables": 61, "rows": 2065434, "table": 61, "view": 1, "sequence": 3, "index": 78, "constraint": 74, "fk_constraint": 70, "trigger": 27, "function": 24, "indexes_all": 152, "constraints_all": 449, "extensions": 2}
-{"kind": "restore", "rep": 3, "seconds": 6.58, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
+{"kind": "restore", "rep": 3, "seconds": 6.27, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
 {"kind": "schema_check", "when": "as_restored", "rep": 3, "exit": 0, "files": 93, "recorded": 85, "matching": 81, "differing": 1, "unrecorded": 11, "recorded_without_file": 3, "out_of_order": 0}
-{"kind": "prepare", "rep": 3, "exit": 0, "seconds": 0.17, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
+{"kind": "prepare", "rep": 3, "exit": 0, "seconds": 0.16, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
 {"kind": "schema_check", "when": "after_prepare", "rep": 3, "exit": 0, "files": 93, "recorded": 96, "matching": 92, "differing": 1, "unrecorded": 0, "recorded_without_file": 3, "out_of_order": 0}
 {"kind": "prepared_state", "rep": 3, "tables": 61, "rows": 2065434, "table": 61, "view": 1, "sequence": 3, "index": 78, "constraint": 74, "fk_constraint": 70, "trigger": 27, "function": 24, "indexes_all": 152, "constraints_all": 449, "extensions": 2}
-{"kind": "restore", "rep": 4, "seconds": 6.6, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
+{"kind": "restore", "rep": 4, "seconds": 6.48, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
 {"kind": "schema_check", "when": "as_restored", "rep": 4, "exit": 0, "files": 93, "recorded": 85, "matching": 81, "differing": 1, "unrecorded": 11, "recorded_without_file": 3, "out_of_order": 0}
 {"kind": "prepare", "rep": 4, "exit": 0, "seconds": 0.17, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
 {"kind": "schema_check", "when": "after_prepare", "rep": 4, "exit": 0, "files": 93, "recorded": 96, "matching": 92, "differing": 1, "unrecorded": 0, "recorded_without_file": 3, "out_of_order": 0}
 {"kind": "prepared_state", "rep": 4, "tables": 61, "rows": 2065434, "table": 61, "view": 1, "sequence": 3, "index": 78, "constraint": 74, "fk_constraint": 70, "trigger": 27, "function": 24, "indexes_all": 152, "constraints_all": 449, "extensions": 2}
-{"kind": "restore", "rep": 5, "seconds": 6.52, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
+{"kind": "restore", "rep": 5, "seconds": 6.41, "exit": 0, "error_lines": 0, "database_bytes": 1201929239, "datadir_bytes": 2299574034, "table": 56, "view": 1, "sequence": 3, "index": 73, "constraint": 69, "fk_constraint": 67, "trigger": 23, "function": 21, "indexes_all": 142, "constraints_all": 428, "extensions": 2}
 {"kind": "schema_check", "when": "as_restored", "rep": 5, "exit": 0, "files": 93, "recorded": 85, "matching": 81, "differing": 1, "unrecorded": 11, "recorded_without_file": 3, "out_of_order": 0}
 {"kind": "prepare", "rep": 5, "exit": 0, "seconds": 0.18, "top_level_statements": 85, "database_bytes": 1222007831, "applied": 11}
 {"kind": "schema_check", "when": "after_prepare", "rep": 5, "exit": 0, "files": 93, "recorded": 96, "matching": 92, "differing": 1, "unrecorded": 0, "recorded_without_file": 3, "out_of_order": 0}
@@ -37,126 +37,126 @@
 {"kind": "control_step", "step": "D", "status": 0, "items": 0, "expect_status": 200, "expect_items": 5}
 {"kind": "control_step", "step": "E", "status": 503, "items": 0, "expect_status": 200, "expect_items": 3}
 {"kind": "control_step", "step": "F", "status": 503, "items": 0, "expect_status": 200, "expect_items": 487}
-{"kind": "step", "rep": 1, "pass_": "cold", "step": "A", "status": 200, "ms": 111.98, "bytes": 253, "items": null}
-{"kind": "step", "rep": 1, "pass_": "cold", "step": "B", "status": 200, "ms": 546.4, "bytes": 491097, "items": 50}
-{"kind": "step", "rep": 1, "pass_": "cold", "step": "C", "status": 200, "ms": 212.11, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 1, "pass_": "cold", "step": "D", "status": 200, "ms": 239.12, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 1, "pass_": "cold", "step": "E", "status": 200, "ms": 188.33, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 1, "pass_": "cold", "step": "F", "status": 200, "ms": 152.64, "bytes": 140424, "items": 487}
-{"kind": "step", "rep": 1, "pass_": "warm", "step": "A", "status": 200, "ms": 51.59, "bytes": 253, "items": null}
-{"kind": "step", "rep": 1, "pass_": "warm", "step": "B", "status": 200, "ms": 30.82, "bytes": 483090, "items": 50}
+{"kind": "step", "rep": 1, "pass_": "cold", "step": "A", "status": 200, "ms": 109.0, "bytes": 253, "items": null}
+{"kind": "step", "rep": 1, "pass_": "cold", "step": "B", "status": 200, "ms": 519.56, "bytes": 491097, "items": 50}
+{"kind": "step", "rep": 1, "pass_": "cold", "step": "C", "status": 200, "ms": 194.28, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 1, "pass_": "cold", "step": "D", "status": 200, "ms": 231.12, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 1, "pass_": "cold", "step": "E", "status": 200, "ms": 179.21, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 1, "pass_": "cold", "step": "F", "status": 200, "ms": 143.34, "bytes": 140424, "items": 487}
+{"kind": "step", "rep": 1, "pass_": "warm", "step": "A", "status": 200, "ms": 50.3, "bytes": 253, "items": null}
+{"kind": "step", "rep": 1, "pass_": "warm", "step": "B", "status": 200, "ms": 28.53, "bytes": 483090, "items": 50}
 {"kind": "step", "rep": 1, "pass_": "warm", "step": "C", "status": 200, "ms": 10.19, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 1, "pass_": "warm", "step": "D", "status": 200, "ms": 5.59, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 1, "pass_": "warm", "step": "E", "status": 200, "ms": 5.94, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 1, "pass_": "warm", "step": "F", "status": 200, "ms": 4.85, "bytes": 140424, "items": 487}
-{"kind": "start", "rep": 1, "ready_ms": 558.5, "workspace_complete_ms": 1217.0, "between_requests_ms": 0.1, "workspace_warm_ms": 30.82}
-{"kind": "server", "rep": 1, "rss_mib": 253.1, "pss_mib": 250.3, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
+{"kind": "step", "rep": 1, "pass_": "warm", "step": "D", "status": 200, "ms": 5.45, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 1, "pass_": "warm", "step": "E", "status": 200, "ms": 6.2, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 1, "pass_": "warm", "step": "F", "status": 200, "ms": 4.07, "bytes": 140424, "items": 487}
+{"kind": "start", "rep": 1, "ready_ms": 524.3, "workspace_complete_ms": 1153.0, "between_requests_ms": 0.1, "workspace_warm_ms": 28.53}
+{"kind": "server", "rep": 1, "rss_mib": 253.8, "pss_mib": 251.2, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
 {"kind": "statements", "rep": 1, "pass_": "cold", "step": "A", "count": 7}
-{"kind": "statements", "rep": 1, "pass_": "cold", "step": "B", "count": 17}
+{"kind": "statements", "rep": 1, "pass_": "cold", "step": "B", "count": 16}
 {"kind": "statements", "rep": 1, "pass_": "cold", "step": "C", "count": 11}
 {"kind": "statements", "rep": 1, "pass_": "cold", "step": "D", "count": 11}
 {"kind": "statements", "rep": 1, "pass_": "cold", "step": "E", "count": 15}
-{"kind": "statements", "rep": 1, "pass_": "cold", "step": "F", "count": 12}
+{"kind": "statements", "rep": 1, "pass_": "cold", "step": "F", "count": 11}
 {"kind": "statements", "rep": 1, "pass_": "warm", "step": "A", "count": 5}
 {"kind": "statements", "rep": 1, "pass_": "warm", "step": "B", "count": 5}
 {"kind": "statements", "rep": 1, "pass_": "warm", "step": "C", "count": 4}
 {"kind": "statements", "rep": 1, "pass_": "warm", "step": "D", "count": 5}
 {"kind": "statements", "rep": 1, "pass_": "warm", "step": "E", "count": 4}
 {"kind": "statements", "rep": 1, "pass_": "warm", "step": "F", "count": 4}
-{"kind": "step", "rep": 2, "pass_": "cold", "step": "A", "status": 200, "ms": 109.56, "bytes": 253, "items": null}
-{"kind": "step", "rep": 2, "pass_": "cold", "step": "B", "status": 200, "ms": 489.8, "bytes": 491097, "items": 50}
-{"kind": "step", "rep": 2, "pass_": "cold", "step": "C", "status": 200, "ms": 197.11, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 2, "pass_": "cold", "step": "D", "status": 200, "ms": 233.82, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 2, "pass_": "cold", "step": "E", "status": 200, "ms": 191.58, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 2, "pass_": "cold", "step": "F", "status": 200, "ms": 155.94, "bytes": 140424, "items": 487}
-{"kind": "step", "rep": 2, "pass_": "warm", "step": "A", "status": 200, "ms": 50.39, "bytes": 253, "items": null}
-{"kind": "step", "rep": 2, "pass_": "warm", "step": "B", "status": 200, "ms": 29.98, "bytes": 483090, "items": 50}
-{"kind": "step", "rep": 2, "pass_": "warm", "step": "C", "status": 200, "ms": 10.29, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 2, "pass_": "warm", "step": "D", "status": 200, "ms": 5.38, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 2, "pass_": "warm", "step": "E", "status": 200, "ms": 6.46, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 2, "pass_": "warm", "step": "F", "status": 200, "ms": 4.49, "bytes": 140424, "items": 487}
-{"kind": "start", "rep": 2, "ready_ms": 532.4, "workspace_complete_ms": 1131.8, "between_requests_ms": 0.1, "workspace_warm_ms": 29.98}
-{"kind": "server", "rep": 2, "rss_mib": 259.3, "pss_mib": 256.5, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
+{"kind": "step", "rep": 2, "pass_": "cold", "step": "A", "status": 200, "ms": 107.5, "bytes": 253, "items": null}
+{"kind": "step", "rep": 2, "pass_": "cold", "step": "B", "status": 200, "ms": 469.38, "bytes": 491097, "items": 50}
+{"kind": "step", "rep": 2, "pass_": "cold", "step": "C", "status": 200, "ms": 192.78, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 2, "pass_": "cold", "step": "D", "status": 200, "ms": 226.5, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 2, "pass_": "cold", "step": "E", "status": 200, "ms": 174.42, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 2, "pass_": "cold", "step": "F", "status": 200, "ms": 140.86, "bytes": 140424, "items": 487}
+{"kind": "step", "rep": 2, "pass_": "warm", "step": "A", "status": 200, "ms": 49.92, "bytes": 253, "items": null}
+{"kind": "step", "rep": 2, "pass_": "warm", "step": "B", "status": 200, "ms": 28.22, "bytes": 483090, "items": 50}
+{"kind": "step", "rep": 2, "pass_": "warm", "step": "C", "status": 200, "ms": 10.08, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 2, "pass_": "warm", "step": "D", "status": 200, "ms": 5.42, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 2, "pass_": "warm", "step": "E", "status": 200, "ms": 6.07, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 2, "pass_": "warm", "step": "F", "status": 200, "ms": 4.06, "bytes": 140424, "items": 487}
+{"kind": "start", "rep": 2, "ready_ms": 531.1, "workspace_complete_ms": 1108.1, "between_requests_ms": 0.1, "workspace_warm_ms": 28.22}
+{"kind": "server", "rep": 2, "rss_mib": 254.8, "pss_mib": 252.3, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
 {"kind": "statements", "rep": 2, "pass_": "cold", "step": "A", "count": 7}
-{"kind": "statements", "rep": 2, "pass_": "cold", "step": "B", "count": 17}
+{"kind": "statements", "rep": 2, "pass_": "cold", "step": "B", "count": 16}
 {"kind": "statements", "rep": 2, "pass_": "cold", "step": "C", "count": 11}
 {"kind": "statements", "rep": 2, "pass_": "cold", "step": "D", "count": 11}
 {"kind": "statements", "rep": 2, "pass_": "cold", "step": "E", "count": 16}
-{"kind": "statements", "rep": 2, "pass_": "cold", "step": "F", "count": 12}
+{"kind": "statements", "rep": 2, "pass_": "cold", "step": "F", "count": 11}
 {"kind": "statements", "rep": 2, "pass_": "warm", "step": "A", "count": 5}
 {"kind": "statements", "rep": 2, "pass_": "warm", "step": "B", "count": 5}
 {"kind": "statements", "rep": 2, "pass_": "warm", "step": "C", "count": 4}
 {"kind": "statements", "rep": 2, "pass_": "warm", "step": "D", "count": 5}
 {"kind": "statements", "rep": 2, "pass_": "warm", "step": "E", "count": 4}
 {"kind": "statements", "rep": 2, "pass_": "warm", "step": "F", "count": 4}
-{"kind": "step", "rep": 3, "pass_": "cold", "step": "A", "status": 200, "ms": 108.86, "bytes": 253, "items": null}
-{"kind": "step", "rep": 3, "pass_": "cold", "step": "B", "status": 200, "ms": 480.0, "bytes": 491097, "items": 50}
-{"kind": "step", "rep": 3, "pass_": "cold", "step": "C", "status": 200, "ms": 200.36, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 3, "pass_": "cold", "step": "D", "status": 200, "ms": 231.46, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 3, "pass_": "cold", "step": "E", "status": 200, "ms": 181.93, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 3, "pass_": "cold", "step": "F", "status": 200, "ms": 144.61, "bytes": 140424, "items": 487}
-{"kind": "step", "rep": 3, "pass_": "warm", "step": "A", "status": 200, "ms": 49.57, "bytes": 253, "items": null}
-{"kind": "step", "rep": 3, "pass_": "warm", "step": "B", "status": 200, "ms": 28.73, "bytes": 483090, "items": 50}
-{"kind": "step", "rep": 3, "pass_": "warm", "step": "C", "status": 200, "ms": 10.36, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 3, "pass_": "warm", "step": "D", "status": 200, "ms": 5.34, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 3, "pass_": "warm", "step": "E", "status": 200, "ms": 6.59, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 3, "pass_": "warm", "step": "F", "status": 200, "ms": 4.37, "bytes": 140424, "items": 487}
-{"kind": "start", "rep": 3, "ready_ms": 548.2, "workspace_complete_ms": 1137.2, "between_requests_ms": 0.1, "workspace_warm_ms": 28.73}
-{"kind": "server", "rep": 3, "rss_mib": 257.7, "pss_mib": 254.9, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
+{"kind": "step", "rep": 3, "pass_": "cold", "step": "A", "status": 200, "ms": 105.73, "bytes": 253, "items": null}
+{"kind": "step", "rep": 3, "pass_": "cold", "step": "B", "status": 200, "ms": 465.6, "bytes": 491097, "items": 50}
+{"kind": "step", "rep": 3, "pass_": "cold", "step": "C", "status": 200, "ms": 194.08, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 3, "pass_": "cold", "step": "D", "status": 200, "ms": 227.45, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 3, "pass_": "cold", "step": "E", "status": 200, "ms": 174.52, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 3, "pass_": "cold", "step": "F", "status": 200, "ms": 139.19, "bytes": 140424, "items": 487}
+{"kind": "step", "rep": 3, "pass_": "warm", "step": "A", "status": 200, "ms": 49.74, "bytes": 253, "items": null}
+{"kind": "step", "rep": 3, "pass_": "warm", "step": "B", "status": 200, "ms": 28.51, "bytes": 483090, "items": 50}
+{"kind": "step", "rep": 3, "pass_": "warm", "step": "C", "status": 200, "ms": 10.11, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 3, "pass_": "warm", "step": "D", "status": 200, "ms": 5.29, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 3, "pass_": "warm", "step": "E", "status": 200, "ms": 6.36, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 3, "pass_": "warm", "step": "F", "status": 200, "ms": 4.43, "bytes": 140424, "items": 487}
+{"kind": "start", "rep": 3, "ready_ms": 523.9, "workspace_complete_ms": 1095.4, "between_requests_ms": 0.1, "workspace_warm_ms": 28.51}
+{"kind": "server", "rep": 3, "rss_mib": 259.1, "pss_mib": 256.6, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
 {"kind": "statements", "rep": 3, "pass_": "cold", "step": "A", "count": 7}
 {"kind": "statements", "rep": 3, "pass_": "cold", "step": "B", "count": 17}
 {"kind": "statements", "rep": 3, "pass_": "cold", "step": "C", "count": 11}
 {"kind": "statements", "rep": 3, "pass_": "cold", "step": "D", "count": 11}
 {"kind": "statements", "rep": 3, "pass_": "cold", "step": "E", "count": 16}
-{"kind": "statements", "rep": 3, "pass_": "cold", "step": "F", "count": 12}
+{"kind": "statements", "rep": 3, "pass_": "cold", "step": "F", "count": 11}
 {"kind": "statements", "rep": 3, "pass_": "warm", "step": "A", "count": 5}
 {"kind": "statements", "rep": 3, "pass_": "warm", "step": "B", "count": 5}
 {"kind": "statements", "rep": 3, "pass_": "warm", "step": "C", "count": 4}
 {"kind": "statements", "rep": 3, "pass_": "warm", "step": "D", "count": 5}
 {"kind": "statements", "rep": 3, "pass_": "warm", "step": "E", "count": 4}
 {"kind": "statements", "rep": 3, "pass_": "warm", "step": "F", "count": 4}
-{"kind": "step", "rep": 4, "pass_": "cold", "step": "A", "status": 200, "ms": 113.04, "bytes": 253, "items": null}
-{"kind": "step", "rep": 4, "pass_": "cold", "step": "B", "status": 200, "ms": 484.31, "bytes": 491097, "items": 50}
-{"kind": "step", "rep": 4, "pass_": "cold", "step": "C", "status": 200, "ms": 197.01, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 4, "pass_": "cold", "step": "D", "status": 200, "ms": 237.92, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 4, "pass_": "cold", "step": "E", "status": 200, "ms": 179.87, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 4, "pass_": "cold", "step": "F", "status": 200, "ms": 144.39, "bytes": 140424, "items": 487}
-{"kind": "step", "rep": 4, "pass_": "warm", "step": "A", "status": 200, "ms": 50.92, "bytes": 253, "items": null}
-{"kind": "step", "rep": 4, "pass_": "warm", "step": "B", "status": 200, "ms": 28.84, "bytes": 483090, "items": 50}
-{"kind": "step", "rep": 4, "pass_": "warm", "step": "C", "status": 200, "ms": 10.15, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 4, "pass_": "warm", "step": "D", "status": 200, "ms": 5.51, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 4, "pass_": "warm", "step": "E", "status": 200, "ms": 6.24, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 4, "pass_": "warm", "step": "F", "status": 200, "ms": 4.14, "bytes": 140424, "items": 487}
-{"kind": "start", "rep": 4, "ready_ms": 555.0, "workspace_complete_ms": 1152.4, "between_requests_ms": 0.1, "workspace_warm_ms": 28.84}
-{"kind": "server", "rep": 4, "rss_mib": 252.6, "pss_mib": 249.8, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
+{"kind": "step", "rep": 4, "pass_": "cold", "step": "A", "status": 200, "ms": 107.49, "bytes": 253, "items": null}
+{"kind": "step", "rep": 4, "pass_": "cold", "step": "B", "status": 200, "ms": 466.35, "bytes": 491097, "items": 50}
+{"kind": "step", "rep": 4, "pass_": "cold", "step": "C", "status": 200, "ms": 191.91, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 4, "pass_": "cold", "step": "D", "status": 200, "ms": 227.38, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 4, "pass_": "cold", "step": "E", "status": 200, "ms": 173.79, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 4, "pass_": "cold", "step": "F", "status": 200, "ms": 140.79, "bytes": 140424, "items": 487}
+{"kind": "step", "rep": 4, "pass_": "warm", "step": "A", "status": 200, "ms": 49.74, "bytes": 253, "items": null}
+{"kind": "step", "rep": 4, "pass_": "warm", "step": "B", "status": 200, "ms": 28.15, "bytes": 483090, "items": 50}
+{"kind": "step", "rep": 4, "pass_": "warm", "step": "C", "status": 200, "ms": 10.79, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 4, "pass_": "warm", "step": "D", "status": 200, "ms": 5.58, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 4, "pass_": "warm", "step": "E", "status": 200, "ms": 6.19, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 4, "pass_": "warm", "step": "F", "status": 200, "ms": 4.06, "bytes": 140424, "items": 487}
+{"kind": "start", "rep": 4, "ready_ms": 517.0, "workspace_complete_ms": 1091.0, "between_requests_ms": 0.1, "workspace_warm_ms": 28.15}
+{"kind": "server", "rep": 4, "rss_mib": 253.8, "pss_mib": 251.3, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
 {"kind": "statements", "rep": 4, "pass_": "cold", "step": "A", "count": 7}
 {"kind": "statements", "rep": 4, "pass_": "cold", "step": "B", "count": 17}
 {"kind": "statements", "rep": 4, "pass_": "cold", "step": "C", "count": 11}
 {"kind": "statements", "rep": 4, "pass_": "cold", "step": "D", "count": 11}
-{"kind": "statements", "rep": 4, "pass_": "cold", "step": "E", "count": 16}
-{"kind": "statements", "rep": 4, "pass_": "cold", "step": "F", "count": 11}
+{"kind": "statements", "rep": 4, "pass_": "cold", "step": "E", "count": 15}
+{"kind": "statements", "rep": 4, "pass_": "cold", "step": "F", "count": 12}
 {"kind": "statements", "rep": 4, "pass_": "warm", "step": "A", "count": 5}
 {"kind": "statements", "rep": 4, "pass_": "warm", "step": "B", "count": 5}
 {"kind": "statements", "rep": 4, "pass_": "warm", "step": "C", "count": 4}
 {"kind": "statements", "rep": 4, "pass_": "warm", "step": "D", "count": 5}
 {"kind": "statements", "rep": 4, "pass_": "warm", "step": "E", "count": 4}
 {"kind": "statements", "rep": 4, "pass_": "warm", "step": "F", "count": 4}
-{"kind": "step", "rep": 5, "pass_": "cold", "step": "A", "status": 200, "ms": 110.81, "bytes": 253, "items": null}
-{"kind": "step", "rep": 5, "pass_": "cold", "step": "B", "status": 200, "ms": 473.92, "bytes": 491097, "items": 50}
-{"kind": "step", "rep": 5, "pass_": "cold", "step": "C", "status": 200, "ms": 197.06, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 5, "pass_": "cold", "step": "D", "status": 200, "ms": 230.55, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 5, "pass_": "cold", "step": "E", "status": 200, "ms": 180.58, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 5, "pass_": "cold", "step": "F", "status": 200, "ms": 143.38, "bytes": 140424, "items": 487}
-{"kind": "step", "rep": 5, "pass_": "warm", "step": "A", "status": 200, "ms": 50.17, "bytes": 253, "items": null}
-{"kind": "step", "rep": 5, "pass_": "warm", "step": "B", "status": 200, "ms": 28.44, "bytes": 483090, "items": 50}
-{"kind": "step", "rep": 5, "pass_": "warm", "step": "C", "status": 200, "ms": 10.31, "bytes": 292189, "items": 50}
-{"kind": "step", "rep": 5, "pass_": "warm", "step": "D", "status": 200, "ms": 5.89, "bytes": 25055, "items": 5}
-{"kind": "step", "rep": 5, "pass_": "warm", "step": "E", "status": 200, "ms": 6.35, "bytes": 4479, "items": 3}
-{"kind": "step", "rep": 5, "pass_": "warm", "step": "F", "status": 200, "ms": 4.38, "bytes": 140424, "items": 487}
-{"kind": "start", "rep": 5, "ready_ms": 565.6, "workspace_complete_ms": 1150.5, "between_requests_ms": 0.1, "workspace_warm_ms": 28.44}
-{"kind": "server", "rep": 5, "rss_mib": 257.8, "pss_mib": 255.0, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
+{"kind": "step", "rep": 5, "pass_": "cold", "step": "A", "status": 200, "ms": 109.68, "bytes": 253, "items": null}
+{"kind": "step", "rep": 5, "pass_": "cold", "step": "B", "status": 200, "ms": 468.26, "bytes": 491097, "items": 50}
+{"kind": "step", "rep": 5, "pass_": "cold", "step": "C", "status": 200, "ms": 192.45, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 5, "pass_": "cold", "step": "D", "status": 200, "ms": 227.44, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 5, "pass_": "cold", "step": "E", "status": 200, "ms": 174.1, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 5, "pass_": "cold", "step": "F", "status": 200, "ms": 139.92, "bytes": 140424, "items": 487}
+{"kind": "step", "rep": 5, "pass_": "warm", "step": "A", "status": 200, "ms": 50.24, "bytes": 253, "items": null}
+{"kind": "step", "rep": 5, "pass_": "warm", "step": "B", "status": 200, "ms": 28.35, "bytes": 483090, "items": 50}
+{"kind": "step", "rep": 5, "pass_": "warm", "step": "C", "status": 200, "ms": 10.14, "bytes": 292189, "items": 50}
+{"kind": "step", "rep": 5, "pass_": "warm", "step": "D", "status": 200, "ms": 5.84, "bytes": 25055, "items": 5}
+{"kind": "step", "rep": 5, "pass_": "warm", "step": "E", "status": 200, "ms": 6.1, "bytes": 4479, "items": 3}
+{"kind": "step", "rep": 5, "pass_": "warm", "step": "F", "status": 200, "ms": 4.28, "bytes": 140424, "items": 487}
+{"kind": "start", "rep": 5, "ready_ms": 530.1, "workspace_complete_ms": 1108.1, "between_requests_ms": 0.1, "workspace_warm_ms": 28.35}
+{"kind": "server", "rep": 5, "rss_mib": 257.8, "pss_mib": 255.3, "processes": 1, "connections_held": 8, "connections_idle_state": 8, "connections_after_idle": 0, "files_written": 5, "files_written_bytes": 795398, "rows_written": 4, "tables_written": 2}
 {"kind": "statements", "rep": 5, "pass_": "cold", "step": "A", "count": 7}
-{"kind": "statements", "rep": 5, "pass_": "cold", "step": "B", "count": 17}
+{"kind": "statements", "rep": 5, "pass_": "cold", "step": "B", "count": 16}
 {"kind": "statements", "rep": 5, "pass_": "cold", "step": "C", "count": 11}
 {"kind": "statements", "rep": 5, "pass_": "cold", "step": "D", "count": 11}
 {"kind": "statements", "rep": 5, "pass_": "cold", "step": "E", "count": 15}
@@ -293,35 +293,35 @@
 {"kind": "pair", "pair": 20, "step": "D", "body_identical": true, "status_differs": 0, "header_date": 1, "header_set_cookie": 0, "header_etag": 0, "header_last_modified": 0, "header_expires": 0, "header_age": 0, "header_x_request_id": 0, "header_x_response_time": 0, "header_server_timing": 0, "header_vary": 0, "header_x_nextjs_cache": 0, "header_x_nextjs_stale_time": 0, "header_x_nextjs_prerender": 0, "header_other": 0, "declared_parts_differing": 0, "unexplained_segments": 0}
 {"kind": "pair", "pair": 20, "step": "E", "body_identical": true, "status_differs": 0, "header_date": 1, "header_set_cookie": 0, "header_etag": 0, "header_last_modified": 0, "header_expires": 0, "header_age": 0, "header_x_request_id": 0, "header_x_response_time": 0, "header_server_timing": 0, "header_vary": 0, "header_x_nextjs_cache": 0, "header_x_nextjs_stale_time": 0, "header_x_nextjs_prerender": 0, "header_other": 0, "declared_parts_differing": 0, "unexplained_segments": 0}
 {"kind": "pair", "pair": 20, "step": "F", "body_identical": true, "status_differs": 0, "header_date": 1, "header_set_cookie": 0, "header_etag": 0, "header_last_modified": 0, "header_expires": 0, "header_age": 0, "header_x_request_id": 0, "header_x_response_time": 0, "header_server_timing": 0, "header_vary": 0, "header_x_nextjs_cache": 0, "header_x_nextjs_stale_time": 0, "header_x_nextjs_prerender": 0, "header_other": 0, "declared_parts_differing": 0, "unexplained_segments": 0}
-{"kind": "browser_step", "rep": 1, "step": "A", "status": 200, "ms": 1187.75, "bytes": null, "items": null}
-{"kind": "browser_step", "rep": 1, "step": "B", "status": 200, "ms": 972.45, "bytes": 491097, "items": 50}
-{"kind": "browser_step", "rep": 1, "step": "C", "status": 200, "ms": 189.14, "bytes": 292189, "items": 50}
-{"kind": "browser_step", "rep": 1, "step": "D", "status": 200, "ms": 258.45, "bytes": 25055, "items": 5}
-{"kind": "browser_step", "rep": 1, "step": "E", "status": 200, "ms": 9.29, "bytes": 4479, "items": 3}
-{"kind": "browser_step", "rep": 1, "step": "F", "status": 200, "ms": 10.23, "bytes": 140424, "items": 487}
-{"kind": "browser_step", "rep": 2, "step": "A", "status": 200, "ms": 1196.64, "bytes": null, "items": null}
-{"kind": "browser_step", "rep": 2, "step": "B", "status": 200, "ms": 968.68, "bytes": 491097, "items": 50}
-{"kind": "browser_step", "rep": 2, "step": "C", "status": 200, "ms": 202.86, "bytes": 292189, "items": 50}
-{"kind": "browser_step", "rep": 2, "step": "D", "status": 200, "ms": 255.88, "bytes": 25055, "items": 5}
-{"kind": "browser_step", "rep": 2, "step": "E", "status": 200, "ms": 8.41, "bytes": 4479, "items": 3}
-{"kind": "browser_step", "rep": 2, "step": "F", "status": 200, "ms": 9.53, "bytes": 140424, "items": 487}
-{"kind": "browser_step", "rep": 3, "step": "A", "status": 200, "ms": 1174.8, "bytes": null, "items": null}
-{"kind": "browser_step", "rep": 3, "step": "B", "status": 200, "ms": 965.99, "bytes": 491097, "items": 50}
-{"kind": "browser_step", "rep": 3, "step": "C", "status": 200, "ms": 198.46, "bytes": 292189, "items": 50}
-{"kind": "browser_step", "rep": 3, "step": "D", "status": 200, "ms": 253.63, "bytes": 25055, "items": 5}
-{"kind": "browser_step", "rep": 3, "step": "E", "status": 200, "ms": 8.23, "bytes": 4479, "items": 3}
-{"kind": "browser_step", "rep": 3, "step": "F", "status": 200, "ms": 9.5, "bytes": 140424, "items": 487}
-{"kind": "browser_step", "rep": 4, "step": "A", "status": 200, "ms": 1179.3, "bytes": null, "items": null}
-{"kind": "browser_step", "rep": 4, "step": "B", "status": 200, "ms": 972.55, "bytes": 491097, "items": 50}
-{"kind": "browser_step", "rep": 4, "step": "C", "status": 200, "ms": 201.75, "bytes": 292189, "items": 50}
-{"kind": "browser_step", "rep": 4, "step": "D", "status": 200, "ms": 255.75, "bytes": 25055, "items": 5}
-{"kind": "browser_step", "rep": 4, "step": "E", "status": 200, "ms": 7.84, "bytes": 4479, "items": 3}
-{"kind": "browser_step", "rep": 4, "step": "F", "status": 200, "ms": 8.96, "bytes": 140424, "items": 487}
-{"kind": "browser_step", "rep": 5, "step": "A", "status": 200, "ms": 1195, "bytes": null, "items": null}
-{"kind": "browser_step", "rep": 5, "step": "B", "status": 200, "ms": 971.32, "bytes": 491097, "items": 50}
-{"kind": "browser_step", "rep": 5, "step": "C", "status": 200, "ms": 199.45, "bytes": 292189, "items": 50}
-{"kind": "browser_step", "rep": 5, "step": "D", "status": 200, "ms": 251.57, "bytes": 25055, "items": 5}
-{"kind": "browser_step", "rep": 5, "step": "E", "status": 200, "ms": 10.69, "bytes": 4479, "items": 3}
-{"kind": "browser_step", "rep": 5, "step": "F", "status": 200, "ms": 9.8, "bytes": 140424, "items": 487}
-{"kind": "outbound", "app_out": 0, "app_dns": 0, "postgres_out": 0, "other_out": 872, "app_destinations": 0}
-{"kind": "run", "mode": "full", "minutes": 41.2, "phase": 9}
+{"kind": "browser_step", "rep": 1, "step": "A", "status": 200, "ms": 1181.5, "bytes": null, "items": null}
+{"kind": "browser_step", "rep": 1, "step": "B", "status": 200, "ms": 1000.3, "bytes": 491097, "items": 50}
+{"kind": "browser_step", "rep": 1, "step": "C", "status": 200, "ms": 186.44, "bytes": 292189, "items": 50}
+{"kind": "browser_step", "rep": 1, "step": "D", "status": 200, "ms": 225.93, "bytes": 25055, "items": 5}
+{"kind": "browser_step", "rep": 1, "step": "E", "status": 200, "ms": 6.93, "bytes": 4479, "items": 3}
+{"kind": "browser_step", "rep": 1, "step": "F", "status": 200, "ms": 7.7, "bytes": 140424, "items": 487}
+{"kind": "browser_step", "rep": 2, "step": "A", "status": 200, "ms": 1173.03, "bytes": null, "items": null}
+{"kind": "browser_step", "rep": 2, "step": "B", "status": 200, "ms": 976, "bytes": 491097, "items": 50}
+{"kind": "browser_step", "rep": 2, "step": "C", "status": 200, "ms": 185.8, "bytes": 292189, "items": 50}
+{"kind": "browser_step", "rep": 2, "step": "D", "status": 200, "ms": 228.03, "bytes": 25055, "items": 5}
+{"kind": "browser_step", "rep": 2, "step": "E", "status": 200, "ms": 7.18, "bytes": 4479, "items": 3}
+{"kind": "browser_step", "rep": 2, "step": "F", "status": 200, "ms": 8.28, "bytes": 140424, "items": 487}
+{"kind": "browser_step", "rep": 3, "step": "A", "status": 200, "ms": 1168.88, "bytes": null, "items": null}
+{"kind": "browser_step", "rep": 3, "step": "B", "status": 200, "ms": 976.81, "bytes": 491097, "items": 50}
+{"kind": "browser_step", "rep": 3, "step": "C", "status": 200, "ms": 198.33, "bytes": 292189, "items": 50}
+{"kind": "browser_step", "rep": 3, "step": "D", "status": 200, "ms": 228.09, "bytes": 25055, "items": 5}
+{"kind": "browser_step", "rep": 3, "step": "E", "status": 200, "ms": 7.12, "bytes": 4479, "items": 3}
+{"kind": "browser_step", "rep": 3, "step": "F", "status": 200, "ms": 8.13, "bytes": 140424, "items": 487}
+{"kind": "browser_step", "rep": 4, "step": "A", "status": 200, "ms": 1157.93, "bytes": null, "items": null}
+{"kind": "browser_step", "rep": 4, "step": "B", "status": 200, "ms": 985.92, "bytes": 491097, "items": 50}
+{"kind": "browser_step", "rep": 4, "step": "C", "status": 200, "ms": 183.46, "bytes": 292189, "items": 50}
+{"kind": "browser_step", "rep": 4, "step": "D", "status": 200, "ms": 225.86, "bytes": 25055, "items": 5}
+{"kind": "browser_step", "rep": 4, "step": "E", "status": 200, "ms": 6.87, "bytes": 4479, "items": 3}
+{"kind": "browser_step", "rep": 4, "step": "F", "status": 200, "ms": 8.14, "bytes": 140424, "items": 487}
+{"kind": "browser_step", "rep": 5, "step": "A", "status": 200, "ms": 1159.2, "bytes": null, "items": null}
+{"kind": "browser_step", "rep": 5, "step": "B", "status": 200, "ms": 975.7, "bytes": 491097, "items": 50}
+{"kind": "browser_step", "rep": 5, "step": "C", "status": 200, "ms": 185.81, "bytes": 292189, "items": 50}
+{"kind": "browser_step", "rep": 5, "step": "D", "status": 200, "ms": 227.16, "bytes": 25055, "items": 5}
+{"kind": "browser_step", "rep": 5, "step": "E", "status": 200, "ms": 7.27, "bytes": 4479, "items": 3}
+{"kind": "browser_step", "rep": 5, "step": "F", "status": 200, "ms": 7.9, "bytes": 140424, "items": 487}
+{"kind": "outbound", "app_out": 0, "app_dns": 0, "postgres_out": 0, "other_out": 1041, "forward_out": 0, "app_destinations": 0}
+{"kind": "run", "mode": "full", "minutes": 40.1, "phase": 9}
