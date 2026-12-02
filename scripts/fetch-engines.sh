@@ -6,13 +6,30 @@ set -euo pipefail
 TOFU_VERSION="1.13.11"
 TERRAFORM_VERSION="1.17.2"
 
-# Pinned linux_amd64 archive digests (verified in addition to SHA256SUMS).
-TOFU_LINUX_AMD64_SHA256="3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba"
-TERRAFORM_LINUX_AMD64_SHA256="e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b"
+# Pinned archive SHA-256 digests from each release's published SHA256SUMS across all 4 platforms.
+pinned_tofu_sha() {
+  case "$1" in
+    darwin_amd64) printf '52cb9745f7d2c0c60429afa2f775c5462345baed6888168c1df42b8ac32d873e\n' ;;
+    darwin_arm64) printf '4566b9368d342ea4761705f2b617a05af78fac37970aa9e7b572bd5027c50449\n' ;;
+    linux_amd64)  printf '3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba\n' ;;
+    linux_arm64)  printf '9ac9aba534832edfa9d667a818841374ec04c3355dd22d746fc3ca66a50f4c6a\n' ;;
+    *) return 1 ;;
+  esac
+}
+
+pinned_terraform_sha() {
+  case "$1" in
+    darwin_amd64) printf '66b472dcc36cf770d83757ed4d002c476174842c05c68637b40a7e99519cf3e1\n' ;;
+    darwin_arm64) printf 'da0c7ef278a911347862758e7573a5907365e66485c2637cf5c217c5e227992e\n' ;;
+    linux_amd64)  printf 'e6f16b2f0b137ee5729caa8c4e79a3bae4ee261acd198a1fcfa8584a6296605b\n' ;;
+    linux_arm64)  printf '858e08c181a76b6b223e8c767a8e983922eebe2d062db949a2de66ce040c368c\n' ;;
+    *) return 1 ;;
+  esac
+}
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 DEFAULT_CACHE_DIR="${RUNNER_TEMP:-/tmp}/makefast-engines-$(id -u)"
-RAW_CACHE_DIR="${MAKEFAST_ENGINE_CACHE-$DEFAULT_CACHE_DIR}"
+RAW_CACHE_DIR="${MAKEFAST_ENGINE_CACHE-${MAKEFAST_ENGINE_DIR-$DEFAULT_CACHE_DIR}}"
 
 verify_versions_file() {
   local versions_file="$REPO_ROOT/crates/mf-cloud/tests/fixtures/plans/versions.txt"
@@ -108,8 +125,7 @@ verify_sha256() {
   local archive_path="$1"
   local archive_name="$2"
   local sums_file="$3"
-  local pinned_linux_amd64="$4"
-  local os_arch="$5"
+  local pinned_sha="$4"
 
   local expected
   expected="$(
@@ -130,9 +146,9 @@ verify_sha256() {
     return 1
   fi
 
-  if [ "$os_arch" = "linux_amd64" ] && [ "$expected" != "$pinned_linux_amd64" ]; then
+  if [ -n "$pinned_sha" ] && [ "$expected" != "$pinned_sha" ]; then
     printf 'fetch-engines: SHA256SUMS mismatch for %s: expected %s, got %s\n' \
-      "$archive_name" "$pinned_linux_amd64" "$expected" >&2
+      "$archive_name" "$pinned_sha" "$expected" >&2
     return 1
   fi
 
@@ -319,7 +335,7 @@ ensure_engine() {
   local archive_name="$6"
   local archive_url="$7"
   local sums_url="$8"
-  local pinned_linux_amd64="$9"
+  local pinned_sha="$9"
 
   local target_bin="$target_dir/$bin_name"
   if [ -O "$target_bin" ] && version_matches "$target_bin" "$expected_prefix"; then
@@ -347,8 +363,7 @@ ensure_engine() {
     "$stage_dir/$archive_name" \
     "$archive_name" \
     "$stage_dir/SHA256SUMS" \
-    "$pinned_linux_amd64" \
-    "$OS_ARCH"
+    "$pinned_sha"
 
   (umask 077 && mkdir -p "$stage_dir/extract")
   unzip -q "$stage_dir/$archive_name" "$bin_name" -d "$stage_dir/extract"
@@ -375,6 +390,9 @@ ensure_engine() {
   fi
 }
 
+TOFU_PINNED_SHA="$(pinned_tofu_sha "$OS_ARCH")"
+TERRAFORM_PINNED_SHA="$(pinned_terraform_sha "$OS_ARCH")"
+
 ensure_engine \
   "OpenTofu" \
   "tofu" \
@@ -384,7 +402,7 @@ ensure_engine \
   "tofu_${TOFU_VERSION}_${OS_ARCH}.zip" \
   "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_${OS}_${ARCH}.zip" \
   "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_SHA256SUMS" \
-  "$TOFU_LINUX_AMD64_SHA256"
+  "$TOFU_PINNED_SHA"
 
 ensure_engine \
   "Terraform" \
@@ -395,7 +413,7 @@ ensure_engine \
   "terraform_${TERRAFORM_VERSION}_${OS_ARCH}.zip" \
   "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_${OS}_${ARCH}.zip" \
   "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS" \
-  "$TERRAFORM_LINUX_AMD64_SHA256"
+  "$TERRAFORM_PINNED_SHA"
 
 printf "export MAKEFAST_TEST_TOFU='%s'\n" "$(printf '%s' "$TOFU_BIN" | sed "s/'/'\\\\''/g")"
 printf "export MAKEFAST_TEST_TERRAFORM='%s'\n" "$(printf '%s' "$TERRAFORM_BIN" | sed "s/'/'\\\\''/g")"

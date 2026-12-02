@@ -43,29 +43,18 @@ jobs:
 
   engines:
     # The plan tests against real OpenTofu and Terraform, which `verify` skips because it
-    # has no engines. Both are pinned in versions.txt and fetched via scripts/fetch-engines.sh,
-    # and MAKEFAST_REQUIRE_ENGINES makes a missing engine fail the tests instead of skipping.
+    # has no engines. scripts/engine-tests.sh fetches both via scripts/fetch-engines.sh,
+    # verifies their pinned SHA-256 sums, and fails if either is missing.
     runs-on: ubuntu-latest
     steps:
-      - id: checkout
-        name: Checkout repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - id: toolchain
-        name: Install stable Rust toolchain
+      - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - id: engine_tests
-        name: Fetch pinned engines and run plan tests against both engines
-        env:
-          MAKEFAST_REQUIRE_ENGINES: "1"
-        run: |
-          set -eu
-          eval "$(bash scripts/fetch-engines.sh)"
-          [ -n "${MAKEFAST_TEST_TOFU:-}" ] && [ -x "$MAKEFAST_TEST_TOFU" ]
-          [ -n "${MAKEFAST_TEST_TERRAFORM:-}" ] && [ -x "$MAKEFAST_TEST_TERRAFORM" ]
-          cargo test -p mf-cloud --test engine_plan_reader_tests
-          cargo test -p mf-cli --test plan_command_tests
+      - name: Run the plan tests against both engines
+        run: scripts/engine-tests.sh
 
   harness:
     # Runs lib-test.sh and cumulative stages 1..proven against the built makefast binary.
@@ -110,11 +99,10 @@ jobs:
       run:
         working-directory: ui
     steps:
-      - id: checkout
-        name: Checkout repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - id: Setup Node.js 22
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"

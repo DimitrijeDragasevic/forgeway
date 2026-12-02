@@ -653,21 +653,17 @@ assert_ok "normal fail record verdict is FAIL" grep -q "^verdict: FAIL$" <<<"$no
 
 # 6d. Red run MUST FAIL if a 'new' check accidentally passes on the baseline!
 printf 'green\n' > "$BIN_MODE_FILE"
-red_accidental_pass_out="$(
-  PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/makefast" 2>&1
-)"
+PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
+  bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/makefast" >/dev/null 2>&1
 red_accidental_pass_rc=$?
 assert_ok "run.sh --red fails when a 'new' check passes on baseline" [ "$red_accidental_pass_rc" -ne 0 ]
 
 # 6e. Normal run against green binary MUST PASS, write clean --record with zero host/user/local paths!
 RECORD_FILE="$E2E/proof-s1.record"
-green_out="$(
-  AWS_PROFILE="leak" \
-  TF_CLI_ARGS="-destroy" \
-  PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$RECORD_FILE" 2>&1
-)"
+AWS_PROFILE="leak" \
+TF_CLI_ARGS="-destroy" \
+PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
+  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$RECORD_FILE" >/dev/null 2>&1
 green_rc=$?
 assert_ok "normal run passes on green binary" [ "$green_rc" -eq 0 ]
 assert_ok "--record file was written" [ -f "$RECORD_FILE" ]
@@ -696,10 +692,8 @@ fi
 
 # 6f. Dirty harness tree MUST be refused when --record is passed!
 printf '# dirty\n' >> "$HREPO/harness/stages/s1.sh"
-dirty_rec_out="$(
-  PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$E2E/bad.record" 2>&1
-)"
+PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
+  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$E2E/bad.record" >/dev/null 2>&1
 dirty_rec_rc=$?
 git -C "$HREPO" checkout -- harness/stages/s1.sh
 assert_ok "run.sh refuses --record on dirty harness tree" [ "$dirty_rec_rc" -ne 0 ]
@@ -718,10 +712,8 @@ chmod +x "$HREPO/harness/stages/s2.sh"
 commit_all "$HREPO"
 
 # S1 passes (green mode), S2 baseline check fails -> --red for K=2 --vm MUST fail!
-red_base_fail_out="$(
-  PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 2 --vm --red --binary "$BREPO/bin/makefast" 2>&1
-)"
+PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
+  bash "$HREPO/harness/run.sh" 2 --vm --red --binary "$BREPO/bin/makefast" >/dev/null 2>&1
 red_base_fail_rc=$?
 assert_ok "run.sh --red fails when a 'baseline' check fails" [ "$red_base_fail_rc" -ne 0 ]
 
