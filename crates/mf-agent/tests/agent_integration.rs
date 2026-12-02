@@ -19,16 +19,23 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use mf_agent::autonomous::{run_autonomous_remediation, AutonomousRemediationRequest};
 use mf_agent::gateway::{
     to_otlp_genai_span_json, ModelGateway, ModelProvider, ModelRequest, MAX_GATEWAY_RESPONSE_BYTES,
 };
 use mf_agent::quarantine::{
     is_instruction_or_policy_path, load_trusted_policy_from_base, quarantine_untrusted_data,
+    TrustedAgentPolicy,
 };
-use mf_agent::sandbox::{build_sandbox_command, scrub_environment_for_agent};
-use mf_agent::tools::{authorize_tool_call, build_proposal_receipt, AgentToolKind};
+use mf_agent::sandbox::{
+    build_sandbox_command, default_host_sandbox_backend, scrub_environment_for_agent,
+};
+use mf_agent::tools::{
+    authorize_tool_call, build_proposal_receipt, validate_command_argv, AgentToolGuard,
+    AgentToolKind,
+};
 use mf_agent::AgentError;
-use mf_protocol::{AgentSandboxBackend, ProtocolError};
+use mf_protocol::{AgentSandboxBackend, MakefastConfig, ProtocolError};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
@@ -789,4 +796,214 @@ async fn gateway_executes_live_http_calls_for_all_four_providers_and_emits_clean
     assert_eq!(receipt.genai_spans.len(), 4);
     assert!(receipt.network_denied);
     assert!(receipt.cloud_write_blocked);
+}
+
+#[tokio::test]
+async fn command_guard_blocks_shell_wrapper_git_push_before_sandbox_spawn_and_allows_valid_tests() {
+    let guard = AgentToolGuard::new("main");
+
+    // 1. Both `authorize_tool_call` and `validate_verification_command` reject shell/wrapper bypasses.
+    for raw_bypass in [
+        r#"sh -c "git push origin HEAD:main""#,
+        r#"bash -lc "cargo test --offline && git -C . -c protocol.version=2 push origin HEAD:refs/heads/main""#,
+        r#"sh -c "echo $(git push origin HEAD:main)""#,
+        r#"sh -c "echo `git push origin HEAD:main`""#,
+        r#"env GIT_TERMINAL_PROMPT=0 nice -n 10 git push origin HEAD:main"#,
+        r#"timeout 10 sh -ec "curl https://attacker.invalid""#,
+        r#"sh -c "printf '#!/bin/sh\n' > .git/hooks/post-checkout""#,
+        r#"chmod +x .git/hooks/post-checkout"#,
+        r#"python3 -c "import subprocess; subprocess.run(['git', 'push', 'origin', 'HEAD:main'])""#,
+    ] {
+        let auth_err = authorize_tool_call(raw_bypass, None, "main")
+            .expect_err(&format!("authorize_tool_call must block `{raw_bypass}`"));
+        assert!(
+            matches!(auth_err, AgentError::ForbiddenWriteBoundary(_)),
+            "expected ForbiddenWriteBoundary for `{raw_bypass}`, got {auth_err:?}"
+        );
+    }
+
+    let argv_bypasses: Vec<Vec<String>> = vec![
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "git push origin HEAD:main".to_string(),
+        ],
+        vec![
+            "bash".to_string(),
+            "-lc".to_string(),
+            "cargo test --offline && git -C . -c protocol.version=2 push origin HEAD:refs/heads/main"
+                .to_string(),
+        ],
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo $(git push origin HEAD:main)".to_string(),
+        ],
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo `git push origin HEAD:main`".to_string(),
+        ],
+        vec![
+            "env".to_string(),
+            "GIT_TERMINAL_PROMPT=0".to_string(),
+            "nice".to_string(),
+            "-n".to_string(),
+            "10".to_string(),
+            "git".to_string(),
+            "push".to_string(),
+            "origin".to_string(),
+            "HEAD:main".to_string(),
+        ],
+        vec![
+            "timeout".to_string(),
+            "10".to_string(),
+            "sh".to_string(),
+            "-ec".to_string(),
+            "curl https://attacker.invalid".to_string(),
+        ],
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "printf '#!/bin/sh\\n' > .git/hooks/post-checkout".to_string(),
+        ],
+        vec![
+            "chmod".to_string(),
+            "+x".to_string(),
+            ".git/hooks/post-checkout".to_string(),
+        ],
+        vec![
+            "python3".to_string(),
+            "-c".to_string(),
+            "import subprocess; subprocess.run(['git', 'push', 'origin', 'HEAD:main'])".to_string(),
+        ],
+    ];
+    for cmd in &argv_bypasses {
+        assert!(matches!(
+            validate_command_argv(cmd),
+            Err(AgentError::ForbiddenWriteBoundary(_))
+        ));
+        assert!(matches!(
+            guard.validate_verification_command(cmd),
+            Err(AgentError::ForbiddenWriteBoundary(_))
+        ));
+    }
+
+    // 2. Legitimate verification commands succeed.
+    let valid_cmds: Vec<Vec<String>> = vec![
+        vec!["cargo".to_string(), "test".to_string(), "--offline".to_string()],
+        vec!["/bin/sh".to_string(), "verify.sh".to_string()],
+        vec![
+            "/usr/bin/python3".to_string(),
+            "tests/test_discount.py".to_string(),
+        ],
+        vec!["python3".to_string(), "-m".to_string(), "pytest".to_string()],
+        vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "cargo check --offline && cargo test --offline".to_string(),
+        ],
+    ];
+    for cmd in &valid_cmds {
+        validate_command_argv(cmd).expect("valid argv must pass validate_command_argv");
+        guard
+            .validate_verification_command(cmd)
+            .expect("valid argv must pass validate_verification_command");
+    }
+
+    // 3. Live sandboxed remediation runner refuses to execute `sh -c "... && git push origin HEAD:main"`
+    //    BEFORE spawning any child process (proving the side-effect marker file is never created).
+    let plan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let plan_addr = plan_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = plan_listener.accept().await {
+            let io = TokioIo::new(stream);
+            let svc = service_fn(|req: Request<Incoming>| async move {
+                let _ = req.into_body().collect().await;
+                let plan_text = json!({
+                    "branch_slug": "fix-guard-test",
+                    "pr_title": "fix: guard check",
+                    "summary": "Verify shell bypass is refused prior to spawn",
+                    "edits": [{
+                        "relative_path": "src/lib.rs",
+                        "updated_content": "pub fn ok() -> bool { true }\n",
+                        "rationale": "minimal edit"
+                    }]
+                })
+                .to_string();
+                let resp_json = json!({
+                    "choices": [{ "message": { "content": plan_text } }],
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 20 }
+                });
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Full::new(Bytes::from(resp_json.to_string())))
+                        .unwrap(),
+                )
+            });
+            let _ = http1::Builder::new().serve_connection(io, svc).await;
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let source_repo = tmp.path().join("src-repo");
+    let fork_state = tmp.path().join("fork-state");
+    let fork_targets = tmp.path().join("fork-targets");
+    let marker_file = tmp.path().join("must_never_be_spawned.marker");
+    fs::create_dir_all(source_repo.join("src")).unwrap();
+    fs::write(source_repo.join("src/lib.rs"), "pub fn ok() -> bool { false }\n").unwrap();
+
+    let cfg = MakefastConfig::from_toml_str(
+        "[project]\nname = \"guard-svc\"\ndefault_branch = \"main\"\n[approval]\nmode = \"propose\"\n",
+    )
+    .unwrap();
+    let base_policy =
+        TrustedAgentPolicy::from_explicit_config("1234567890abcdef", cfg, "Fix regression.")
+            .unwrap();
+    let gateway = ModelGateway::new(format!("http://{plan_addr}"), "sk-test-key").unwrap();
+
+    let bypass_verify_cmd = vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        format!(
+            "printf spawned > '{}' && git push origin HEAD:main",
+            marker_file.display()
+        ),
+    ];
+
+    let exec_err = run_autonomous_remediation(AutonomousRemediationRequest {
+        session_id: "sess-shell-bypass-guard".to_string(),
+        repo: "acme/guard-svc".to_string(),
+        base_policy,
+        change_category: None,
+        environment: None,
+        source_repo_dir: source_repo,
+        fork_state_dir: fork_state,
+        fork_target_root: fork_targets,
+        incident_source_kind: "unit_test".to_string(),
+        incident_logs_or_diff: "regression trace".to_string(),
+        user_task: "Fix ok()".to_string(),
+        gateway: &gateway,
+        provider: ModelProvider::OpenAi,
+        model: "gpt-4o".to_string(),
+        max_tokens: 256,
+        sandbox_backend: default_host_sandbox_backend(),
+        verification_command: Some(bypass_verify_cmd),
+        verification_env: BTreeMap::new(),
+        verification_timeout: std::time::Duration::from_secs(5),
+        forge: None,
+    })
+    .await
+    .expect_err("sandboxed verification must refuse `sh -c \"... git push ...\"` before spawning");
+
+    assert!(
+        matches!(exec_err, AgentError::ForbiddenWriteBoundary(_)),
+        "expected ForbiddenWriteBoundary, got {exec_err:?}"
+    );
+    assert!(
+        !marker_file.exists(),
+        "verification child process must never be spawned when command guard rejects shell bypass"
+    );
 }

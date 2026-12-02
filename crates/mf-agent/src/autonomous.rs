@@ -962,12 +962,13 @@ fn extract_command_argv(arguments: &Value) -> Result<Vec<String>, AgentError> {
             Ok(argv)
         }
         Some(Value::String(raw)) => {
-            let parts: Vec<String> = raw.split_whitespace().map(str::to_owned).collect();
-            if parts.is_empty() {
+            if raw.trim().is_empty() {
                 return Err(AgentError::InvalidSandboxCommand(
                     "`run_sandbox_test.command` must not be empty".to_string(),
                 ));
             }
+            crate::tools::validate_shell_command_str(raw)?;
+            let parts: Vec<String> = raw.split_whitespace().map(str::to_owned).collect();
             Ok(parts)
         }
         _ => Err(AgentError::InvalidSandboxCommand(
