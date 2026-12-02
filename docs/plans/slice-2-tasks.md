@@ -10,7 +10,7 @@ Design background: [product-plan.md §3.1](product-plan.md#31-fork-replay-and-pr
 
 | Task | Depends on | Status |
 |---|---|---|
-| T1 Baseline check | none | not started |
+| T1 Baseline check | none | done ([slice-2-check.md](slice-2-check.md)) |
 | T2 Design proposal | T1 | not started |
 | Owner decision on T2 | T2 | not started |
 | H3 Harness stage S2 (written by the owner's side, not a worker task) | owner decisions 2 and 3 | not started |
@@ -28,7 +28,7 @@ T3, T4 and T5 can run at the same time in separate worktrees. They start once ha
 - **Where to work:** your own git worktree, on a branch named `slice-2/t<n>-<short-name>`, made from the current `main`. Before handing back, merge `main` into your branch. Do not push. Do not merge into `main`; the owner reviews and merges.
 - **Stay inside slice 2.** `makefast init` and `makefast plan` are slice 1's and are proven by harness stage S1. Do not edit them, `crates/mf-cli/src/detect.rs`, `crates/mf-cli/src/iac_setup.rs`, `crates/mf-cloud/`, `crates/mf-forge-mcp/`, or the `project` and `approval` parts of `MakefastConfig` in `crates/mf-protocol/src/lib.rs`; if your task needs a change there, ask in your hand-back. To keep merge conflicts small:
   - put new protocol types in a new file, `crates/mf-protocol/src/fork.rs`, and add only a `mod` and `pub use` line to `lib.rs`;
-  - move the fork command's handling out of `crates/mf-cli/src/main.rs` (`Commands::Fork`, about line 1160) into `crates/mf-cli/src/fork_cmd.rs`, and leave only a one-line call to it in `main.rs`.
+  - move the fork command's handling out of `crates/mf-cli/src/main.rs` (`Commands::Fork`, about line 1192) into `crates/mf-cli/src/fork_cmd.rs`, and leave only a one-line call to it in `main.rs`.
 - **Never touch the harness.** Do not change `harness/`, `measurements/real-app/sample/` or `scripts/cargo-safe.sh`; your branch must pass `git diff --quiet main...HEAD -- harness/ measurements/real-app/sample/ scripts/cargo-safe.sh`. From T3 on, stage S2 (`harness/stages/s2.sh` on the `slice-2-audit` branch; read it there, keep your branch based on `main`) is what your work is checked against. If you think one of its checks is wrong, say why in your hand-back instead of editing it.
 - **Decisions are the owner's.** Do not settle anything listed under "Decisions for the owner" below, or any design choice whose effects reach beyond your task. Write the question, the options and your recommendation in your hand-back, and keep working on whatever does not depend on the answer.
 - **Personal data:** never use `measurements/real-app/`'s private dump or any real customer data. Use generated data (pgbench, or a seeded sample app).
@@ -67,7 +67,7 @@ These are open until the owner records an answer here.
 
 **Goal:** find out what the existing fork code actually does, so the later tasks build on facts. This is the first step every slice takes ([product-plan.md §7](product-plan.md#7-build-order)). Slice 1's check is the model: [slice-1-check.md](slice-1-check.md).
 
-**Read:** `crates/mf-fork/` (storage, live_db, microvm, masker, manager, postgres, about 4,000 lines), the fork commands in `crates/mf-cli/src/main.rs` (`ForkCommands` at about line 537, handling at about line 1160), and the fork tests in `crates/mf-fork/tests/` and `crates/mf-cli/tests/`.
+**Read:** `crates/mf-fork/` (storage, live_db, microvm, masker, manager, postgres, about 4,000 lines), the fork commands in `crates/mf-cli/src/main.rs` (`ForkCommands` at about line 606, handling at about line 1192), and the fork tests in `crates/mf-fork/tests/` and `crates/mf-cli/tests/`.
 
 **Run:** build `makefast`, then fork a real small system. That means PostgreSQL with pgbench data plus one HTTP service that reads it, made in a scratch directory outside the repository. Run it on this Mac, and on a Linux VM made with Lima, the way the `measurements/` harnesses make theirs. Try each `makefast fork` subcommand (`create`, `list`, `destroy`, `firecracker-restore`, `neon-branch`).
 
