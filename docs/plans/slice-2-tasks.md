@@ -11,9 +11,9 @@ Design background: [product-plan.md §3.1](product-plan.md#31-fork-replay-and-pr
 | Task | Depends on | Status |
 |---|---|---|
 | T1 Baseline check | none | done ([slice-2-check.md](slice-2-check.md)) |
-| T2 Design proposal | T1 | not started |
-| Owner decision on T2 | T2 | not started |
-| H3 Harness stage S2 (written by the owner's side, not a worker task) | owner decisions 2 and 3 | not started |
+| T2 Design proposal | T1 | done ([slice-2-design.md](slice-2-design.md)) |
+| Owner decision on T2 | T2 | adopted in [slice-2-design.md](slice-2-design.md#8-decisions-and-open-questions) (decisions 2 & 3 settled; decision 1 kept as-is) |
+| H3 Harness stage S2 (written by the owner's side, not a worker task) | owner decisions 2 and 3 | in progress |
 | T3 Data fork | owner decision, H3 | not started |
 | T4 Compute fork | owner decision, H3 | not started |
 | T5 Isolation and stand-ins | owner decision, H3 | not started |
