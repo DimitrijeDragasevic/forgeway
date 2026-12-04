@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use http::header::{HeaderName, HeaderValue, CONTENT_TYPE};
-use http::{Request, Response, StatusCode};
+use http::header::{HeaderName, HeaderValue, CONTENT_TYPE, HOST};
+use http::{Request, Response, StatusCode, Uri};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
@@ -23,6 +23,7 @@ use crate::ReplayError;
 
 const SEALED_EGRESS_STATUS: u16 = 599;
 const SEALED_EGRESS_BODY: &str = r#"{"error":"makefast_network_sealed_unrecorded_egress"}"#;
+const TARGET_ORIGIN_HEADER: &str = "x-makefast-target-origin";
 
 #[derive(Debug, Default)]
 struct StubQueue {
@@ -60,12 +61,20 @@ impl StubQueue {
 
 struct StubIndex {
     stubs: Vec<OutboundCall>,
+    host_primary: HashMap<(String, String, String, String), StubQueue>,
+    host_secondary: HashMap<(String, String, String), StubQueue>,
+    wildcard_primary: HashMap<(String, String, String), StubQueue>,
+    wildcard_secondary: HashMap<(String, String), StubQueue>,
     primary: HashMap<(String, String, String), StubQueue>,
     secondary: HashMap<(String, String), StubQueue>,
 }
 
 impl StubIndex {
     fn new(stubs: Vec<OutboundCall>) -> Self {
+        let mut host_primary: HashMap<(String, String, String, String), StubQueue> = HashMap::new();
+        let mut host_secondary: HashMap<(String, String, String), StubQueue> = HashMap::new();
+        let mut wildcard_primary: HashMap<(String, String, String), StubQueue> = HashMap::new();
+        let mut wildcard_secondary: HashMap<(String, String), StubQueue> = HashMap::new();
         let mut primary: HashMap<(String, String, String), StubQueue> = HashMap::new();
         let mut secondary: HashMap<(String, String), StubQueue> = HashMap::new();
 
@@ -73,6 +82,31 @@ impl StubIndex {
             let method = stub.method.trim().to_ascii_uppercase();
             let pq = normalize_path_and_query(&stub.path_and_query);
             let body_sha = stub.request_body_sha256.trim().to_ascii_lowercase();
+
+            if let Some(origin_host) = normalize_origin_host(&stub.target_origin) {
+                host_primary
+                    .entry((
+                        origin_host.clone(),
+                        method.clone(),
+                        pq.clone(),
+                        body_sha.clone(),
+                    ))
+                    .or_default()
+                    .push(idx);
+                host_secondary
+                    .entry((origin_host, method.clone(), pq.clone()))
+                    .or_default()
+                    .push(idx);
+            } else {
+                wildcard_primary
+                    .entry((method.clone(), pq.clone(), body_sha.clone()))
+                    .or_default()
+                    .push(idx);
+                wildcard_secondary
+                    .entry((method.clone(), pq.clone()))
+                    .or_default()
+                    .push(idx);
+            }
 
             primary
                 .entry((method.clone(), pq.clone(), body_sha))
@@ -83,6 +117,10 @@ impl StubIndex {
 
         Self {
             stubs,
+            host_primary,
+            host_secondary,
+            wildcard_primary,
+            wildcard_secondary,
             primary,
             secondary,
         }
@@ -90,6 +128,8 @@ impl StubIndex {
 
     fn resolve(
         &mut self,
+        request_host: Option<&str>,
+        allow_host_agnostic_fallback: bool,
         method: &str,
         path_and_query: &str,
         body_sha256: &str,
@@ -98,25 +138,171 @@ impl StubIndex {
         let pq = normalize_path_and_query(path_and_query);
         let sha_lower = body_sha256.to_ascii_lowercase();
 
-        let primary_key = (method_upper.clone(), pq.clone(), sha_lower);
-        if let Some(queue) = self.primary.get_mut(&primary_key) {
+        // 1. Prefer exact target_origin / Host matching so different external APIs sharing a path
+        //    never collide.
+        if let Some(host) = request_host {
+            let host_primary_key = (
+                host.to_string(),
+                method_upper.clone(),
+                pq.clone(),
+                sha_lower.clone(),
+            );
+            if let Some(queue) = self.host_primary.get_mut(&host_primary_key) {
+                if let Some(idx) = queue.next_index() {
+                    if let Some(sec_queue) = self.host_secondary.get_mut(&(
+                        host.to_string(),
+                        method_upper.clone(),
+                        pq.clone(),
+                    )) {
+                        sec_queue.advance_if_head_matches(idx);
+                    }
+                    if let Some(sec_queue) =
+                        self.secondary.get_mut(&(method_upper.clone(), pq.clone()))
+                    {
+                        sec_queue.advance_if_head_matches(idx);
+                    }
+                    return self.stubs.get(idx);
+                }
+            }
+
+            let host_secondary_key = (host.to_string(), method_upper.clone(), pq.clone());
+            if let Some(sec_queue) = self.host_secondary.get_mut(&host_secondary_key) {
+                if let Some(idx) = sec_queue.next_index() {
+                    if let Some(all_sec) =
+                        self.secondary.get_mut(&(method_upper.clone(), pq.clone()))
+                    {
+                        all_sec.advance_if_head_matches(idx);
+                    }
+                    return self.stubs.get(idx);
+                }
+            }
+        }
+
+        // 2. Fall back to stubs recorded with an empty target_origin (host-agnostic stubs).
+        let wildcard_primary_key = (method_upper.clone(), pq.clone(), sha_lower.clone());
+        if let Some(queue) = self.wildcard_primary.get_mut(&wildcard_primary_key) {
             if let Some(idx) = queue.next_index() {
-                if let Some(sec_queue) = self.secondary.get_mut(&(method_upper, pq)) {
+                if let Some(sec_queue) = self
+                    .wildcard_secondary
+                    .get_mut(&(method_upper.clone(), pq.clone()))
+                {
                     sec_queue.advance_if_head_matches(idx);
+                }
+                if let Some(all_sec) = self.secondary.get_mut(&(method_upper.clone(), pq.clone())) {
+                    all_sec.advance_if_head_matches(idx);
                 }
                 return self.stubs.get(idx);
             }
         }
 
-        let secondary_key = (method_upper, pq);
-        if let Some(sec_queue) = self.secondary.get_mut(&secondary_key) {
+        let wildcard_secondary_key = (method_upper.clone(), pq.clone());
+        if let Some(sec_queue) = self.wildcard_secondary.get_mut(&wildcard_secondary_key) {
             if let Some(idx) = sec_queue.next_index() {
+                if let Some(all_sec) = self.secondary.get_mut(&(method_upper.clone(), pq.clone())) {
+                    all_sec.advance_if_head_matches(idx);
+                }
                 return self.stubs.get(idx);
+            }
+        }
+
+        // 3. When the request was addressed directly to the local stub listener (no virtual Host
+        //    or explicit target origin), allow matching against all recorded stubs by
+        //    (method, path, body_sha256) then (method, path).
+        if request_host.is_none() || allow_host_agnostic_fallback {
+            let primary_key = (method_upper.clone(), pq.clone(), sha_lower);
+            if let Some(queue) = self.primary.get_mut(&primary_key) {
+                if let Some(idx) = queue.next_index() {
+                    if let Some(sec_queue) = self.secondary.get_mut(&(method_upper, pq)) {
+                        sec_queue.advance_if_head_matches(idx);
+                    }
+                    return self.stubs.get(idx);
+                }
+            }
+
+            let secondary_key = (method_upper, pq);
+            if let Some(sec_queue) = self.secondary.get_mut(&secondary_key) {
+                if let Some(idx) = sec_queue.next_index() {
+                    return self.stubs.get(idx);
+                }
             }
         }
 
         None
     }
+}
+
+fn normalize_origin_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (has_scheme, candidate) = if trimmed.contains("://") {
+        (true, trimmed.to_string())
+    } else {
+        (false, format!("http://{trimmed}"))
+    };
+
+    let uri: Uri = candidate.parse().ok()?;
+    let host = uri.host()?.to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+
+    let scheme = if has_scheme {
+        uri.scheme_str().map(|s| s.to_ascii_lowercase())
+    } else {
+        None
+    };
+
+    let port = uri.port_u16().filter(|p| {
+        !matches!(
+            (scheme.as_deref(), *p),
+            (Some("http"), 80) | (Some("https"), 443) | (None, 80 | 443)
+        )
+    });
+
+    match port {
+        Some(p) => Some(format!("{host}:{p}")),
+        None => Some(host),
+    }
+}
+
+fn is_stub_server_local_host(host: &str, local_addr: SocketAddr) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    let port = local_addr.port();
+    lower == local_addr.to_string().to_ascii_lowercase()
+        || lower == format!("127.0.0.1:{port}")
+        || lower == format!("localhost:{port}")
+        || lower == format!("[::1]:{port}")
+}
+
+fn extract_request_target_host(
+    req: &Request<Incoming>,
+    local_addr: SocketAddr,
+) -> (Option<String>, bool) {
+    if let Some(origin_hdr) = req
+        .headers()
+        .get(TARGET_ORIGIN_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(host) = normalize_origin_host(origin_hdr) {
+            return (Some(host), false);
+        }
+    }
+
+    if let Some(authority) = req.uri().authority() {
+        if let Some(host) = normalize_origin_host(authority.as_str()) {
+            return (Some(host), false);
+        }
+    }
+
+    if let Some(host_hdr) = req.headers().get(HOST).and_then(|v| v.to_str().ok()) {
+        let is_local = is_stub_server_local_host(host_hdr, local_addr);
+        return (normalize_origin_host(host_hdr), is_local);
+    }
+
+    (None, true)
 }
 
 fn normalize_path_and_query(pq: &str) -> String {
@@ -130,6 +316,7 @@ fn normalize_path_and_query(pq: &str) -> String {
 }
 
 struct EgressStubState {
+    local_addr: SocketAddr,
     index: Mutex<StubIndex>,
     matched_calls: AtomicUsize,
     unmatched_blocked_calls: AtomicUsize,
@@ -182,9 +369,14 @@ impl Drop for EgressStubHandle {
 
 /// Starts a network-sealed outbound egress stub server bound to `bind_addr`.
 ///
-/// Incoming requests match first by `(method, path_and_query, request_body_sha256)` and
-/// secondarily by `(method, path_and_query)` with sequential queue consumption (repeating the
-/// final recorded stub once exhausted). Any unmatched call is rejected with HTTP `599`
+/// Incoming requests match first by normalized `target_origin` / `Host` (or
+/// `x-makefast-target-origin` / absolute URI authority) together with
+/// `(method, path_and_query, request_body_sha256)` and secondarily by
+/// `(target_origin, method, path_and_query)` so two external APIs sharing a path never collide.
+/// Stubs with an empty `target_origin` act as host-agnostic fallbacks, and direct calls
+/// addressed to the stub listener's own loopback `Host` also fall back to host-agnostic
+/// `(method, path_and_query, request_body_sha256)` / `(method, path_and_query)` matching.
+/// Any unmatched call is rejected with HTTP `599`
 /// (`{"error":"makefast_network_sealed_unrecorded_egress"}`).
 pub async fn start_egress_stub_server(
     bind_addr: SocketAddr,
@@ -194,6 +386,7 @@ pub async fn start_egress_stub_server(
     let local_addr = listener.local_addr()?;
 
     let state = Arc::new(EgressStubState {
+        local_addr,
         index: Mutex::new(StubIndex::new(stubs)),
         matched_calls: AtomicUsize::new(0),
         unmatched_blocked_calls: AtomicUsize::new(0),
@@ -259,6 +452,8 @@ async fn handle_stub_request(
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
+    let (request_host, allow_host_agnostic_fallback) =
+        extract_request_target_host(&req, state.local_addr);
 
     let body_bytes = match req.into_body().collect().await {
         Ok(collected) => collected.to_bytes(),
@@ -269,7 +464,13 @@ async fn handle_stub_request(
     let matched = {
         let mut guard = state.index.lock().unwrap_or_else(|e| e.into_inner());
         guard
-            .resolve(&method, &path_and_query, &body_sha256)
+            .resolve(
+                request_host.as_deref(),
+                allow_host_agnostic_fallback,
+                &method,
+                &path_and_query,
+                &body_sha256,
+            )
             .cloned()
     };
 

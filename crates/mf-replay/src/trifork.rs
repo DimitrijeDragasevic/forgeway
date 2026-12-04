@@ -1,19 +1,48 @@
 //! Tri-Fork (`Base-A`, `Base-B`, `Candidate`) differential proof engine implementing
 //! Twitter Diffy-style automatic JSON noise subtraction and N+1 SQL regression detection.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use bytes::Bytes;
 use mf_protocol::{
     BehavioralDiffKind, DbLockProof, EndpointDelta, HttpMessage, ReplayCorpus, ReplayPolicyConfig,
     TriForkProofReport,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::http_client::{send_http1_request, ParsedOrigin};
 use crate::ReplayError;
 
 const SQL_QUERIES_HEADER: &str = "x-mf-sql-queries";
+const REPLAY_MARKER_HEADER: &str = "x-makefast-replay";
+const FIXED_CLOCK_HEADER: &str = "x-makefast-fixed-clock";
+
+/// Summary report produced by [`replay_corpus_repeatedly`], proving whether a recorded
+/// corpus replays deterministically across multiple sequential runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepeatReplayReport {
+    pub runs: usize,
+    pub exchanges_per_run: usize,
+    pub identical_runs: usize,
+    pub all_identical: bool,
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+    pub mismatches: Vec<String>,
+}
+
+/// Live Tri-Fork proof enriched with measured latency percentiles and 5xx error rates
+/// for Base (before) vs Candidate (after) comparisons.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TriForkMeasuredProof {
+    pub report: TriForkProofReport,
+    pub base_p50_ms: u64,
+    pub candidate_p50_ms: u64,
+    pub latency_delta_ms: i64,
+    pub base_error_rate_pct: f64,
+    pub candidate_error_rate_pct: f64,
+}
 
 struct ExchangeMeta<'a> {
     exchange_id: &'a str,
@@ -237,15 +266,26 @@ pub async fn replay_corpus_against_target(
     corpus: &ReplayCorpus,
     target_origin: &str,
 ) -> Result<(Vec<HttpMessage>, Vec<Option<u64>>), ReplayError> {
+    let (responses, sql_counts, _latencies_ms) =
+        replay_corpus_against_target_timed(corpus, target_origin).await?;
+    Ok((responses, sql_counts))
+}
+
+async fn replay_corpus_against_target_timed(
+    corpus: &ReplayCorpus,
+    target_origin: &str,
+) -> Result<(Vec<HttpMessage>, Vec<Option<u64>>, Vec<u64>), ReplayError> {
     let origin = ParsedOrigin::parse(target_origin)?;
     let mut responses = Vec::with_capacity(corpus.exchanges.len());
     let mut sql_counts = Vec::with_capacity(corpus.exchanges.len());
+    let mut latencies_ms = Vec::with_capacity(corpus.exchanges.len());
 
     for exchange in &corpus.exchanges {
         let method = exchange.inbound_request.method.as_deref().unwrap_or("GET");
         let path = exchange.inbound_request.path.as_deref().unwrap_or("/");
         let body = Bytes::from(exchange.inbound_request.body_utf8.clone());
 
+        let started = Instant::now();
         let raw_resp = send_http1_request(
             &origin,
             method,
@@ -254,6 +294,7 @@ pub async fn replay_corpus_against_target(
             body,
         )
         .await?;
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let sql_q = raw_resp
             .headers
@@ -269,9 +310,101 @@ pub async fn replay_corpus_against_target(
             body_utf8,
         });
         sql_counts.push(sql_q);
+        latencies_ms.push(elapsed_ms);
     }
 
-    Ok((responses, sql_counts))
+    Ok((responses, sql_counts, latencies_ms))
+}
+
+/// Replays every exchange in `corpus` against `target_origin` `runs` times sequentially,
+/// injecting `x-makefast-replay: 1` and optional `x-makefast-fixed-clock`, comparing status
+/// codes and normalized JSON/text response bodies across all runs, and computing real
+/// `p50_ms` / `p95_ms` latency percentiles.
+pub async fn replay_corpus_repeatedly(
+    corpus: &ReplayCorpus,
+    target_origin: &str,
+    runs: usize,
+    fixed_clock_utc: Option<&str>,
+) -> Result<RepeatReplayReport, ReplayError> {
+    if runs == 0 {
+        return Err(ReplayError::InvalidInput(
+            "repeat replay requires runs >= 1".to_string(),
+        ));
+    }
+
+    let origin = ParsedOrigin::parse(target_origin)?;
+    let exchanges_per_run = corpus.exchanges.len();
+    let mut baseline: Vec<(u16, String)> = Vec::with_capacity(exchanges_per_run);
+    let mut latencies_ms: Vec<u64> = Vec::with_capacity(runs.saturating_mul(exchanges_per_run));
+    let mut mismatches: Vec<String> = Vec::new();
+    let mut identical_runs = 0usize;
+
+    for run_idx in 0..runs {
+        let mut run_identical = true;
+
+        for (ex_idx, exchange) in corpus.exchanges.iter().enumerate() {
+            let method = exchange.inbound_request.method.as_deref().unwrap_or("GET");
+            let path = exchange.inbound_request.path.as_deref().unwrap_or("/");
+            let body = Bytes::from(exchange.inbound_request.body_utf8.clone());
+            let headers =
+                build_repeat_replay_headers(&exchange.inbound_request.headers, fixed_clock_utc);
+
+            let started = Instant::now();
+            let raw_resp = send_http1_request(&origin, method, path, &headers, body).await?;
+            let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            latencies_ms.push(elapsed_ms);
+
+            let body_utf8 = String::from_utf8_lossy(&raw_resp.body).into_owned();
+            let normalized_body = normalize_response_body(&body_utf8);
+
+            if run_idx == 0 {
+                baseline.push((raw_resp.status, normalized_body));
+            } else if let Some((base_status, base_body)) = baseline.get(ex_idx) {
+                if raw_resp.status != *base_status {
+                    run_identical = false;
+                    mismatches.push(format!(
+                        "run {} exchange {} ({} {}): status mismatch baseline={} got={}",
+                        run_idx + 1,
+                        exchange.exchange_id,
+                        method,
+                        path,
+                        base_status,
+                        raw_resp.status
+                    ));
+                }
+                if normalized_body != *base_body {
+                    run_identical = false;
+                    mismatches.push(format!(
+                        "run {} exchange {} ({} {}): body mismatch baseline={} got={}",
+                        run_idx + 1,
+                        exchange.exchange_id,
+                        method,
+                        path,
+                        truncate_summary(base_body),
+                        truncate_summary(&normalized_body)
+                    ));
+                }
+            }
+        }
+
+        if run_idx == 0 || run_identical {
+            identical_runs += 1;
+        }
+    }
+
+    let p50_ms = percentile_ms(&latencies_ms, 50);
+    let p95_ms = percentile_ms(&latencies_ms, 95);
+    let all_identical = identical_runs == runs && mismatches.is_empty();
+
+    Ok(RepeatReplayReport {
+        runs,
+        exchanges_per_run,
+        identical_runs,
+        all_identical,
+        p50_ms,
+        p95_ms,
+        mismatches,
+    })
 }
 
 /// Concurrently replays `corpus` against `Base-A`, `Base-B`, and `Candidate` origins using
@@ -300,6 +433,257 @@ pub async fn run_trifork_proof_live(
         policy,
         db_lock_proof,
     ))
+}
+
+/// Concurrently replays `corpus` against `Base-A`, `Base-B`, and `Candidate` origins,
+/// measuring per-exchange latency percentiles and 5xx error rates alongside the
+/// [`TriForkProofReport`].
+pub async fn run_trifork_proof_measured(
+    corpus: &ReplayCorpus,
+    base_a_origin: &str,
+    base_b_origin: &str,
+    candidate_origin: &str,
+    policy: &ReplayPolicyConfig,
+) -> Result<TriForkMeasuredProof, ReplayError> {
+    let (
+        (base_a, base_a_sql, base_a_latencies),
+        (base_b, _base_b_sql, _base_b_latencies),
+        (candidate, candidate_sql, candidate_latencies),
+    ) = tokio::try_join!(
+        replay_corpus_against_target_timed(corpus, base_a_origin),
+        replay_corpus_against_target_timed(corpus, base_b_origin),
+        replay_corpus_against_target_timed(corpus, candidate_origin),
+    )?;
+
+    let report = evaluate_trifork_responses(
+        corpus,
+        &base_a,
+        &base_b,
+        &candidate,
+        &base_a_sql,
+        &candidate_sql,
+        policy,
+        None,
+    );
+
+    let base_p50_ms = percentile_ms(&base_a_latencies, 50);
+    let candidate_p50_ms = percentile_ms(&candidate_latencies, 50);
+    let latency_delta_ms = i64::try_from(candidate_p50_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(base_p50_ms).unwrap_or(i64::MAX));
+    let base_error_rate_pct = error_rate_pct(report.base_5xx_count, report.total_exchanges);
+    let candidate_error_rate_pct =
+        error_rate_pct(report.candidate_5xx_count, report.total_exchanges);
+
+    Ok(TriForkMeasuredProof {
+        report,
+        base_p50_ms,
+        candidate_p50_ms,
+        latency_delta_ms,
+        base_error_rate_pct,
+        candidate_error_rate_pct,
+    })
+}
+
+/// Renders a crisp GitHub-flavored Markdown before-and-after PR summary table for a
+/// [`TriForkMeasuredProof`].
+pub fn render_measured_proof_markdown(
+    measured: &TriForkMeasuredProof,
+    repo: &str,
+    pr_number: Option<u64>,
+) -> String {
+    use std::fmt::Write as _;
+
+    let report = &measured.report;
+    let verdict = if report.passed { "PASS" } else { "FAIL" };
+    let responses_changed = report
+        .total_exchanges
+        .saturating_sub(report.identical_count);
+    let five_xx_delta = i64::try_from(report.candidate_5xx_count)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(report.base_5xx_count).unwrap_or(i64::MAX));
+    let sql_delta = i64::try_from(report.candidate_sql_queries)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::try_from(report.base_sql_queries).unwrap_or(i64::MAX));
+
+    let mut out = String::new();
+    match pr_number {
+        Some(pr) => {
+            let _ = writeln!(out, "### Makefast Tri-Fork Proof: `{repo}` (#{pr})");
+        }
+        None => {
+            let _ = writeln!(out, "### Makefast Tri-Fork Proof: `{repo}`");
+        }
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "**Verdict:** {verdict}");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Metric | Base (Before) | Candidate (After) | Delta |"
+    );
+    let _ = writeln!(out, "| --- | ---: | ---: | ---: |");
+    let _ = writeln!(
+        out,
+        "| Responses changed | 0 / {} | {} / {} | {} |",
+        report.total_exchanges,
+        responses_changed,
+        report.total_exchanges,
+        format_signed_i64(i64::try_from(responses_changed).unwrap_or(i64::MAX))
+    );
+    let _ = writeln!(
+        out,
+        "| Breaking deltas | 0 | {} | {} |",
+        report.breaking_deltas,
+        format_signed_i64(i64::try_from(report.breaking_deltas).unwrap_or(i64::MAX))
+    );
+    let _ = writeln!(
+        out,
+        "| p50 latency | {} ms | {} ms | {} ms |",
+        measured.base_p50_ms,
+        measured.candidate_p50_ms,
+        format_signed_i64(measured.latency_delta_ms)
+    );
+    let _ = writeln!(
+        out,
+        "| 5xx count | {} ({:.1}%) | {} ({:.1}%) | {} |",
+        report.base_5xx_count,
+        measured.base_error_rate_pct,
+        report.candidate_5xx_count,
+        measured.candidate_error_rate_pct,
+        format_signed_i64(five_xx_delta)
+    );
+    let _ = writeln!(
+        out,
+        "| SQL query count | {} | {} | {} |",
+        report.base_sql_queries,
+        report.candidate_sql_queries,
+        format_signed_i64(sql_delta)
+    );
+    let _ = writeln!(
+        out,
+        "| Auto-masked noise fields | {} | {} | masked |",
+        report.auto_masked_noise_paths.len(),
+        report.auto_masked_noise_paths.len()
+    );
+
+    if !report.auto_masked_noise_paths.is_empty() {
+        let masked_list = report
+            .auto_masked_noise_paths
+            .iter()
+            .map(|p| format!("`{p}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "**Auto-masked noise fields:** {masked_list}");
+    }
+
+    if !report.deltas.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "#### Behavioral Deltas");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| Exchange | Endpoint | Kind | Path | Base | Candidate | Breaking |"
+        );
+        let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- | --- |");
+        for delta in &report.deltas {
+            let breaking_label = if delta.is_breaking { "yes" } else { "no" };
+            let _ = writeln!(
+                out,
+                "| `{}` | `{} {}` | `{:?}` | `{}` | {} | {} | {} |",
+                escape_md_cell(&delta.exchange_id),
+                escape_md_cell(&delta.method),
+                escape_md_cell(&delta.path),
+                delta.kind,
+                escape_md_cell(&delta.json_path),
+                escape_md_cell(&delta.base_summary),
+                escape_md_cell(&delta.candidate_summary),
+                breaking_label
+            );
+        }
+    }
+
+    out
+}
+
+fn build_repeat_replay_headers(
+    base_headers: &BTreeMap<String, String>,
+    fixed_clock_utc: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    for (k, v) in base_headers {
+        if k.eq_ignore_ascii_case(REPLAY_MARKER_HEADER)
+            || (fixed_clock_utc.is_some() && k.eq_ignore_ascii_case(FIXED_CLOCK_HEADER))
+        {
+            continue;
+        }
+        headers.insert(k.clone(), v.clone());
+    }
+    headers.insert(REPLAY_MARKER_HEADER.to_string(), "1".to_string());
+    if let Some(clock) = fixed_clock_utc {
+        headers.insert(FIXED_CLOCK_HEADER.to_string(), clock.to_string());
+    }
+    headers
+}
+
+fn normalize_response_body(raw: &str) -> String {
+    if let Some(val) = parse_non_empty_json(raw) {
+        let canonical = canonicalize_json_value(&val);
+        serde_json::to_string(&canonical).unwrap_or_else(|_| raw.replace("\r\n", "\n"))
+    } else {
+        raw.replace("\r\n", "\n")
+    }
+}
+
+fn canonicalize_json_value(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let mut sorted_keys: Vec<&String> = map.keys().collect();
+            sorted_keys.sort();
+            let mut canonical_map = serde_json::Map::with_capacity(map.len());
+            for key in sorted_keys {
+                if let Some(child) = map.get(key) {
+                    canonical_map.insert(key.clone(), canonicalize_json_value(child));
+                }
+            }
+            Value::Object(canonical_map)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonicalize_json_value).collect()),
+        other => other.clone(),
+    }
+}
+
+fn percentile_ms(samples: &[u64], percentile: u8) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let rank = (sorted.len().saturating_mul(usize::from(percentile)))
+        .div_ceil(100)
+        .saturating_sub(1);
+    sorted[rank.min(sorted.len() - 1)]
+}
+
+fn error_rate_pct(error_count: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        (error_count as f64 / total as f64) * 100.0
+    }
+}
+
+fn format_signed_i64(delta: i64) -> String {
+    if delta > 0 {
+        format!("+{delta}")
+    } else {
+        delta.to_string()
+    }
+}
+
+fn escape_md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\r', '\n'], " ")
 }
 
 fn resolve_sql_count(explicit: Option<u64>, msg: &HttpMessage) -> Option<u64> {
