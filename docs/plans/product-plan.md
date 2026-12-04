@@ -290,7 +290,7 @@ A slice is marked done only when its "Done when" has been run, not when code for
 | # | Slice | Done when | Status |
 |---|---|---|---|
 | 1 | Foundation: workspace, CLI, project file, engine interface for OpenTofu and Terraform, plan reader, GitHub adapter | `makefast init` in a repository detects what exists and `makefast plan` shows a readable plan from either engine | done 2026-12-01 ([slice-1.md](slice-1.md)) |
-| 2 | Fork: a full copy of a running system, services and data, that cannot reach the outside | `makefast fork` gives a working copy of a running system with its database and data, on a laptop and in a cluster, and calls that leave the copy are answered by stand-ins | not started |
+| 2 | Fork: a full copy of a running system, services and data, that cannot reach the outside | `makefast fork` gives a working copy of a running system with its database and data, on a laptop and in a cluster, and calls that leave the copy are answered by stand-ins | done 2026-12-04 ([slice-2-design.md](slice-2-design.md), [s2.txt](../../harness/results/s2.txt)) |
 | 3 | Runner: local and cloud parity, recording, replay | A workflow gives the same result locally and in the cloud, and a failed cloud run replays on a laptop | not started |
 | 4 | Record, replay and proof | Recorded traffic replays against a fork with the same result on every run, and a pull request shows the measured before and after | not started |
 | 5 | Generate for AWS and GCP: landing zone, cluster, delivery and base stack | `makefast up` opens a pull request that, once merged, yields a working cluster with delivery on each cloud | not started |

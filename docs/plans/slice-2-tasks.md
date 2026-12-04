@@ -13,13 +13,13 @@ Design background: [product-plan.md §3.1](product-plan.md#31-fork-replay-and-pr
 | T1 Baseline check | none | done ([slice-2-check.md](slice-2-check.md)) |
 | T2 Design proposal | T1 | done ([slice-2-design.md](slice-2-design.md)) |
 | Owner decision on T2 | T2 | adopted in [slice-2-design.md](slice-2-design.md#8-decisions-and-open-questions) (decisions 2 & 3 settled; decision 1 kept as-is) |
-| H3 Harness stage S2 (written by the owner's side, not a worker task) | owner decisions 2 and 3 | in progress |
-| T3 Data fork | owner decision, H3 | not started |
-| T4 Compute fork | owner decision, H3 | not started |
-| T5 Isolation and stand-ins | owner decision, H3 | not started |
-| T6 `makefast fork` end to end on a laptop | T3, T4, T5 | not started |
-| T7 Fork in a cluster | T3, T5, owner decision, H3 | not started |
-| T8 Prove the row | T6, T7 | not started |
+| H3 Harness stage S2 (written by the owner's side, not a worker task) | owner decisions 2 and 3 | done ([s2.sh](../../harness/stages/s2.sh), [s2.coverage.md](../../harness/stages/s2.coverage.md)) |
+| T3 Data fork | owner decision, H3 | done |
+| T4 Compute fork | owner decision, H3 | done |
+| T5 Isolation and stand-ins | owner decision, H3 | done |
+| T6 `makefast fork` end to end on a laptop | T3, T4, T5 | done |
+| T7 Fork in a cluster | T3, T5, owner decision, H3 | done |
+| T8 Prove the row | T6, T7 | done ([s2.txt](../../harness/results/s2.txt)) |
 
 T3, T4 and T5 can run at the same time in separate worktrees. They start once harness stage S2 exists ([harness.md, S2](harness.md#s2-fork-outline-fixed-when-t2s-design-is-decided)), so every task builds toward the same fixed checks.
 
