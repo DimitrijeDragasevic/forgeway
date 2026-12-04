@@ -463,6 +463,9 @@ SYS_UTILS=(
   mount shasum sha256sum true false test printf seq diff cmp xargs tee id
   hostname perl readlink realpath stat
 )
+if [ "$HARNESS_VM" -eq 1 ]; then
+  SYS_UTILS+=(limactl ssh tar gzip curl python3 jq)
+fi
 for util in "${SYS_UTILS[@]}"; do
   if util_path="$(PATH="$CALLER_PATH:/usr/bin:/bin:/usr/sbin:/sbin" type -P "$util" 2>/dev/null)"; then
     if [ -n "$util_path" ] && [ -x "$util_path" ] && [ ! -e "$WORK/bins/sys/$util" ]; then
@@ -562,6 +565,15 @@ ENV_ARGS=(
   HARNESS_VM="$HARNESS_VM"
   HARNESS_RESULTS_FILE="$RESULTS_FILE"
 )
+if [ "$HARNESS_VM" -eq 1 ]; then
+  ENV_ARGS+=(
+    HARNESS_LIMA_HOME="$CALLER_HOME"
+    HARNESS_LIMA_VM="${HARNESS_LIMA_VM:-mf-slice-2-t1}"
+    HARNESS_BINARY_COMMIT="$BINARY_COMMIT"
+    HARNESS_BINARY_REPO_ROOT="$BINARY_REPO_ROOT"
+    MAKEFAST_LINUX_BIN="${MAKEFAST_LINUX_BIN:-}"
+  )
+fi
 
 STAGE_EXIT_RC=0
 set +m
