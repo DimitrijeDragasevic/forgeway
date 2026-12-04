@@ -34,7 +34,7 @@ static RE_COOKIE_JSON: LazyLock<Regex> = LazyLock::new(|| {
 
 static RE_VENDOR_API_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\b(?:sk-ant-[A-Za-z0-9_-]{10,}|sk-proj-[A-Za-z0-9_-]{12,}|sk_test_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{35})\b",
+        r"\b(?:sk-ant-[A-Za-z0-9_-]{10,}|sk-proj-[A-Za-z0-9_-]{12,}|sk_test_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{35})",
     )
     .expect("valid vendor API key regex")
 });
