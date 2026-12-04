@@ -616,6 +616,8 @@ fn seed_fork_postgres_from_source(
 ) -> Result<(), ForkError> {
     let src_pod = find_postgres_pod(kube_context, src_ns)?;
     let dst_pod = find_postgres_pod(kube_context, fork_ns)?;
+    wait_postgres_pod_ready(kube_context, src_ns, &src_pod)?;
+    wait_postgres_pod_ready(kube_context, fork_ns, &dst_pod)?;
     let dump_bytes = kubectl_ok(
         kube_context,
         &[
@@ -651,6 +653,25 @@ fn seed_fork_postgres_from_source(
         &dump_bytes,
     )?;
     Ok(())
+}
+
+fn wait_postgres_pod_ready(
+    kube_context: &Option<String>,
+    ns: &str,
+    pod: &str,
+) -> Result<(), ForkError> {
+    for _ in 0..45 {
+        if kubectl_exists(
+            kube_context,
+            &["-n", ns, "exec", pod, "--", "pg_isready", "-U", "postgres"],
+        ) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Err(ForkError::ClusterFork {
+        reason: format!("postgres pod `{ns}/{pod}` did not pass pg_isready within 45s"),
+    })
 }
 
 fn find_postgres_pod(kube_context: &Option<String>, ns: &str) -> Result<String, ForkError> {

@@ -46,7 +46,7 @@ pub fn derive_isolation_names(fork_id: &str) -> (String, String) {
 /// Fails closed if the host lacks required kernel isolation primitives.
 pub fn create_and_verify_sealed_network(
     fork_id: &str,
-    fork_dir: &Path,
+    #[cfg_attr(target_os = "linux", allow(unused_variables))] fork_dir: &Path,
 ) -> Result<SealedNetworkHandle, ForkError> {
     #[cfg(target_os = "linux")]
     {

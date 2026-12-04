@@ -114,6 +114,7 @@ fi
 ln -sfn "$APP_CACHE/node_modules" "$REPO_DIR/app/node_modules"
 
 # 3. Create loopback Btrfs filesystem with subvolume for PostgreSQL
+chmod 0777 "$RUN_DIR"
 mkdir -p "$BTRFS_MNT" "$EXT4_SRC" "$EXT4_FORKS"
 truncate -s 2G "$BTRFS_IMG"
 mkfs.btrfs -q "$BTRFS_IMG" >/dev/null 2>&1
@@ -502,9 +503,15 @@ K8S_SRC
     kubectl -n "$KSRC_NS" rollout status deploy/app --timeout=120s >/dev/null 2>&1 || true
   fi
 
-  # Seed source Postgres table
+  # Seed source Postgres table (wait for pg_isready first)
   SRC_PG_POD="$(kubectl -n "$KSRC_NS" get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   if [ -n "$SRC_PG_POD" ]; then
+    for _ in $(seq 1 45); do
+      if kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- pg_isready -U postgres >/dev/null 2>&1; then
+        break
+      fi
+      sleep 1
+    done
     kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- psql -U postgres -c "CREATE TABLE IF NOT EXISTS items(name TEXT PRIMARY KEY); INSERT INTO items VALUES ('cluster-seed') ON CONFLICT DO NOTHING; CHECKPOINT;" >/dev/null 2>&1 || true
   fi
 

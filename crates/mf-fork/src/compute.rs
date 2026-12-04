@@ -341,12 +341,25 @@ pub async fn http_get_with_fork_retry(url: &str) -> Result<(u16, String), ForkEr
     Ok(outcome.connection)
 }
 
-/// Checks whether a Unix process ID is currently alive.
+/// Checks whether a Unix process ID is currently alive (non-zombie), even when owned
+/// by another UID such as `postgres` or `root` on Linux.
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    {
+        let stat_path = format!("/proc/{pid}/stat");
+        if let Ok(raw) = fs::read_to_string(&stat_path) {
+            if let Some(after_comm) = raw.rfind(')') {
+                let state = raw[after_comm + 1..].trim_start().chars().next();
+                return !matches!(state, Some('Z' | 'X'));
+            }
+            return true;
+        }
+        false
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         Command::new("kill")
             .args(["-0", &pid.to_string()])
