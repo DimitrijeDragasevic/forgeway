@@ -136,6 +136,7 @@ fn aws_full_plan_includes_eks_karpenter_bottlerocket_soci_and_flux_oci() {
     assert_eq!(
         paths,
         vec![
+            flux::BASE_STACK_REL_PATH,
             flux::FLUX_OCI_SYNC_REL_PATH,
             "infra/aws/eks_karpenter.tf",
             "infra/aws/fork_pool.tf",

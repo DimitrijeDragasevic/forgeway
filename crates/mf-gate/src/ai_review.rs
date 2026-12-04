@@ -75,13 +75,24 @@ pub enum AiCouncilProviderKind {
     /// OpenAI-compatible Chat Completions (`/v1/chat/completions`).
     OpenAiCompatible,
     /// Anthropic Messages API (`/v1/messages`).
+    #[serde(alias = "anthropic_messages")]
     Anthropic,
+    /// AWS Bedrock Converse API (`/model/{model}/converse`).
+    #[serde(alias = "bedrock")]
+    AwsBedrockConverse,
+    /// Google Cloud Vertex AI `generateContent` API (`/v1/models/{model}:generateContent`).
+    #[serde(alias = "vertex", alias = "google_vertex")]
+    GcpVertexAi,
 }
 
 impl AiCouncilProviderKind {
     /// Alias for [`AiCouncilProviderKind::OpenAiCompatible`].
     #[allow(non_upper_case_globals)]
     pub const OpenAi: Self = Self::OpenAiCompatible;
+
+    /// Alias for [`AiCouncilProviderKind::Anthropic`].
+    #[allow(non_upper_case_globals)]
+    pub const AnthropicMessages: Self = Self::Anthropic;
 }
 
 /// Live HTTPS/HTTP BYOK LLM configuration for [`evaluate_ai_council_live`].
@@ -310,7 +321,6 @@ pub async fn evaluate_ai_council_live(
     input: &AiReviewInput<'_>,
     llm_cfg: &AiCouncilLlmConfig,
 ) -> Result<AiCouncilReview, GateError> {
-    let target_url = resolve_council_endpoint_url(&llm_cfg.endpoint_url, llm_cfg.provider_kind)?;
     let api_key = llm_cfg.api_key.trim();
     if api_key.is_empty() || api_key.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
         return Err(GateError::InvalidInput(
@@ -318,12 +328,9 @@ pub async fn evaluate_ai_council_live(
                 .to_string(),
         ));
     }
-    let model = llm_cfg.model.trim();
-    if model.is_empty() || model.chars().any(|c| c.is_control()) {
-        return Err(GateError::InvalidInput(
-            "AiCouncilLlmConfig.model must not be empty".to_string(),
-        ));
-    }
+    let model = validate_council_model(llm_cfg.provider_kind, &llm_cfg.model)?;
+    let target_url =
+        resolve_council_endpoint_url(&llm_cfg.endpoint_url, llm_cfg.provider_kind, model)?;
 
     // 1. Run deterministic static floor first so prompt injection can never clear static failures.
     let deterministic_floor = evaluate_ai_council(input);
@@ -409,9 +416,29 @@ fn build_council_reqwest_client(
         .map_err(|e| GateError::UpstreamTransport(format!("failed building TLS client: {e}")))
 }
 
+fn validate_council_model(
+    provider_kind: AiCouncilProviderKind,
+    raw_model: &str,
+) -> Result<&str, GateError> {
+    let model = raw_model.trim();
+    if model.is_empty()
+        || model.contains("..")
+        || model
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '?' | '#'))
+        || (provider_kind == AiCouncilProviderKind::AwsBedrockConverse && model.contains('/'))
+    {
+        return Err(GateError::InvalidInput(format!(
+            "AiCouncilLlmConfig.model `{model}` is empty or contains disallowed characters"
+        )));
+    }
+    Ok(model)
+}
+
 fn resolve_council_endpoint_url(
     raw_endpoint: &str,
     provider_kind: AiCouncilProviderKind,
+    model: &str,
 ) -> Result<String, GateError> {
     let trimmed = raw_endpoint.trim().trim_end_matches('/');
     if trimmed.is_empty() {
@@ -430,15 +457,39 @@ fn resolve_council_endpoint_url(
         )));
     }
 
-    let suffix = match provider_kind {
-        AiCouncilProviderKind::OpenAiCompatible => "/v1/chat/completions",
-        AiCouncilProviderKind::Anthropic => "/v1/messages",
-    };
-
-    if with_scheme.ends_with(suffix) {
-        Ok(with_scheme)
-    } else {
-        Ok(format!("{with_scheme}{suffix}"))
+    match provider_kind {
+        AiCouncilProviderKind::OpenAiCompatible => {
+            let suffix = "/v1/chat/completions";
+            if with_scheme.ends_with(suffix) {
+                Ok(with_scheme)
+            } else {
+                Ok(format!("{with_scheme}{suffix}"))
+            }
+        }
+        AiCouncilProviderKind::Anthropic => {
+            let suffix = "/v1/messages";
+            if with_scheme.ends_with(suffix) {
+                Ok(with_scheme)
+            } else {
+                Ok(format!("{with_scheme}{suffix}"))
+            }
+        }
+        AiCouncilProviderKind::AwsBedrockConverse => {
+            if with_scheme.ends_with("/converse") {
+                Ok(with_scheme)
+            } else {
+                Ok(format!("{with_scheme}/model/{model}/converse"))
+            }
+        }
+        AiCouncilProviderKind::GcpVertexAi => {
+            if with_scheme.ends_with(":generateContent") {
+                Ok(with_scheme)
+            } else if model.starts_with("projects/") || model.starts_with("publishers/") {
+                Ok(format!("{with_scheme}/v1/{model}:generateContent"))
+            } else {
+                Ok(format!("{with_scheme}/v1/models/{model}:generateContent"))
+            }
+        }
     }
 }
 
@@ -483,6 +534,49 @@ async fn query_specialist_role_llm(
                 "messages": [
                     { "role": "user", "content": user_prompt }
                 ]
+            })
+        }
+        AiCouncilProviderKind::AwsBedrockConverse => {
+            req_builder = req_builder.header("authorization", format!("Bearer {api_key}"));
+            json!({
+                "system": [
+                    { "text": system_prompt }
+                ],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            { "text": user_prompt }
+                        ]
+                    }
+                ],
+                "inferenceConfig": {
+                    "maxTokens": 1024,
+                    "temperature": 0.0
+                }
+            })
+        }
+        AiCouncilProviderKind::GcpVertexAi => {
+            req_builder = req_builder.header("authorization", format!("Bearer {api_key}"));
+            json!({
+                "systemInstruction": {
+                    "parts": [
+                        { "text": system_prompt }
+                    ]
+                },
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            { "text": user_prompt }
+                        ]
+                    }
+                ],
+                "generationConfig": {
+                    "maxOutputTokens": 1024,
+                    "temperature": 0.0,
+                    "responseMimeType": "application/json"
+                }
             })
         }
     };
@@ -573,6 +667,53 @@ fn extract_council_llm_text(
             Ok(content
                 .iter()
                 .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(""))
+        }
+        AiCouncilProviderKind::AwsBedrockConverse => {
+            let content = resp_json
+                .get("output")
+                .and_then(|o| o.get("message"))
+                .and_then(|m| m.get("content"))
+                .and_then(Value::as_array)
+                .filter(|arr| !arr.is_empty())
+                .ok_or_else(|| {
+                    GateError::InvalidInput(
+                        "missing non-empty `output.message.content` in AWS Bedrock Converse council response"
+                            .to_string(),
+                    )
+                })?;
+            Ok(content
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(""))
+        }
+        AiCouncilProviderKind::GcpVertexAi => {
+            let candidates = resp_json
+                .get("candidates")
+                .and_then(Value::as_array)
+                .filter(|c| !c.is_empty())
+                .ok_or_else(|| {
+                    GateError::InvalidInput(
+                        "missing non-empty `candidates` array in GCP Vertex AI council response"
+                            .to_string(),
+                    )
+                })?;
+            let parts = candidates[0]
+                .get("content")
+                .and_then(|c| c.get("parts"))
+                .and_then(Value::as_array)
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| {
+                    GateError::InvalidInput(
+                        "missing non-empty `candidates[0].content.parts` in GCP Vertex AI council response"
+                            .to_string(),
+                    )
+                })?;
+            Ok(parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join(""))
         }

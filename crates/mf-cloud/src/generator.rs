@@ -4,13 +4,13 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use mf_protocol::{sha256_hex, CloudGenerationPlan, CloudProvider, GeneratedFile};
+use mf_protocol::{sha256_hex, CloudGenerationPlan, CloudProvider, GeneratedFile, IacEngineKind};
 use serde::{Deserialize, Serialize};
 
-use crate::aws::{render_aws_files, DEFAULT_AWS_FORK_INSTANCE_TYPE};
-use crate::azure::{render_azure_files, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
-use crate::flux::render_flux_oci_sync;
-use crate::gcp::{render_gcp_files, DEFAULT_GCP_FORK_INSTANCE_TYPE};
+use crate::aws::{render_aws_files_for_engine, DEFAULT_AWS_FORK_INSTANCE_TYPE};
+use crate::azure::{render_azure_files_for_engine, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
+use crate::flux::{render_base_stack_manifest, render_flux_oci_sync};
+use crate::gcp::{render_gcp_files_for_engine, DEFAULT_GCP_FORK_INSTANCE_TYPE};
 use crate::validator::{
     validate_control_plane_url, validate_hcl_with_context, validate_instance_type,
     validate_project_name, validate_region, validate_yaml_with_context,
@@ -167,20 +167,40 @@ fn estimate_azure_sku_monthly(sku: &str) -> f64 {
     }
 }
 
-/// Generates a deterministic, validated `CloudGenerationPlan` for AWS, GCP, or Azure.
-/// Automatically runs `validate_hcl_syntax_balance` on every `.tf` file and
-/// `validate_yaml_manifest` on every `.yaml` / `.yml` file before returning.
+/// Generates a deterministic, validated `CloudGenerationPlan` for AWS, GCP, or Azure
+/// targeting OpenTofu (`IacEngineKind::OpenTofu`). Automatically runs
+/// `validate_hcl_syntax_balance` on every `.tf` file and `validate_yaml_manifest` on
+/// every `.yaml` / `.yml` file before returning.
 pub fn generate_cloud_plan(opts: &CloudUpOptions) -> Result<CloudGenerationPlan, CloudError> {
+    generate_cloud_plan_for_engine(opts, IacEngineKind::OpenTofu)
+}
+
+/// Generates a deterministic, validated `CloudGenerationPlan` for AWS, GCP, or Azure
+/// targeting `engine` (`IacEngineKind::OpenTofu` or `IacEngineKind::Terraform`).
+///
+/// When `engine == IacEngineKind::Terraform`, OpenTofu-only `encryption { ... }` blocks
+/// are omitted from `versions.tf` so generated root modules stay inside the HCL subset
+/// accepted cleanly by both OpenTofu and Terraform (`product-plan.md §3.2`).
+/// When both `include_managed_k8s` and `include_flux_gitops` are enabled, the pinned
+/// base platform stack (`gitops/base-stack.yaml`) is included alongside Flux OCI sync.
+pub fn generate_cloud_plan_for_engine(
+    opts: &CloudUpOptions,
+    engine: IacEngineKind,
+) -> Result<CloudGenerationPlan, CloudError> {
     opts.validate()?;
 
     let mut raw_files = match opts.provider {
-        CloudProvider::Aws => render_aws_files(opts),
-        CloudProvider::Gcp => render_gcp_files(opts),
-        CloudProvider::Azure => render_azure_files(opts),
+        CloudProvider::Aws => render_aws_files_for_engine(opts, engine),
+        CloudProvider::Gcp => render_gcp_files_for_engine(opts, engine),
+        CloudProvider::Azure => render_azure_files_for_engine(opts, engine),
     };
 
     if opts.include_flux_gitops {
         raw_files.push(render_flux_oci_sync(opts));
+    }
+
+    if opts.include_managed_k8s && opts.include_flux_gitops {
+        raw_files.push(render_base_stack_manifest(opts));
     }
 
     raw_files.sort_by(|a, b| a.0.cmp(&b.0));
