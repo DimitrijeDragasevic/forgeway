@@ -373,14 +373,31 @@ impl ClusterAgentWorker {
             let decision = evaluate_gate(&self.cfg.makefast_config, &bundle);
             let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
 
-            self.persist_run_and_receipt(&job, &decision, &receipt).await?;
-
-            let completed = self
-                .client
-                .complete_job(&job.job_id, &self.cfg.worker_id)
+            let proof_run = self
+                .persist_run_and_receipt(&job, &decision, &receipt)
                 .await?;
 
             let fork_count = created_fork_ids.len();
+            let result_summary = serde_json::json!({
+                "job_id": job.job_id,
+                "worker_id": self.cfg.worker_id,
+                "kind": job.kind,
+                "repo": job.repo,
+                "pr_number": job.pr_number,
+                "commit_sha": job.commit_sha,
+                "run_id": proof_run.run_id,
+                "receipt_id": receipt.receipt_id,
+                "forks_created": fork_count,
+                "decision": decision,
+                "proof_run": proof_run,
+                "receipt": receipt,
+            });
+
+            let completed = self
+                .client
+                .complete_job_with_result(&job.job_id, &self.cfg.worker_id, Some(result_summary))
+                .await?;
+
             let detail = format!(
                 "verified {:?} job `{}` (forks_created_and_cleaned={}, action={:?}, risk={:?}, receipt=`{}`, completed={})",
                 job.kind,
@@ -496,11 +513,28 @@ impl ClusterAgentWorker {
             }
         };
 
-        self.persist_run_and_receipt(job, &decision, &receipt)
+        let proof_run = self
+            .persist_run_and_receipt(job, &decision, &receipt)
             .await?;
+        let result_summary = serde_json::json!({
+            "job_id": job.job_id,
+            "worker_id": self.cfg.worker_id,
+            "kind": job.kind,
+            "repo": job.repo,
+            "pr_number": job.pr_number,
+            "commit_sha": job.commit_sha,
+            "run_id": proof_run.run_id,
+            "receipt_id": receipt.receipt_id,
+            "incident_id": report.incident_id,
+            "incident_status": report.status,
+            "decision": decision,
+            "proof_run": proof_run,
+            "receipt": receipt,
+            "incident": report,
+        });
         let completed = self
             .client
-            .complete_job(&job.job_id, &self.cfg.worker_id)
+            .complete_job_with_result(&job.job_id, &self.cfg.worker_id, Some(result_summary))
             .await?;
 
         Ok(Some(WorkerExecutionOutcome {
@@ -599,7 +633,7 @@ impl ClusterAgentWorker {
         job: &ControlJob,
         decision: &mf_protocol::GateDecision,
         receipt: &mf_protocol::SignedAuditReceipt,
-    ) -> Result<(), WorkerError> {
+    ) -> Result<ProofRunSummary, WorkerError> {
         let store = Arc::clone(&self.state_store);
         let receipt_clone = receipt.clone();
         let run_seed = format!(
@@ -620,6 +654,7 @@ impl ClusterAgentWorker {
             decision: decision.clone(),
             receipt_id: Some(receipt.receipt_id.clone()),
         };
+        let summary_out = summary.clone();
 
         tokio::task::spawn_blocking(move || -> Result<(), WorkerError> {
             store.save_receipt(&receipt_clone)?;
@@ -627,7 +662,9 @@ impl ClusterAgentWorker {
             Ok(())
         })
         .await
-        .map_err(|e| WorkerError::TaskJoin(e.to_string()))?
+        .map_err(|e| WorkerError::TaskJoin(e.to_string()))??;
+
+        Ok(summary_out)
     }
 }
 

@@ -2072,6 +2072,7 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
                     serde_json::to_vec(&CompleteJobRequest {
                         job_id: env.job.job_id.clone(),
                         worker_id: "pg-http-worker".to_string(),
+                        result_summary: None,
                     })
                     .unwrap(),
                 )))

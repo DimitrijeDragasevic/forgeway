@@ -356,6 +356,18 @@ impl ControlPlaneClient {
 
     /// Dials `POST /api/v1/jobs/complete` to mark `job_id` as `Succeeded` for `worker_id`.
     pub async fn complete_job(&self, job_id: &str, worker_id: &str) -> Result<bool, WorkerError> {
+        self.complete_job_with_result(job_id, worker_id, None).await
+    }
+
+    /// Dials `POST /api/v1/jobs/complete` to mark `job_id` as `Succeeded` for `worker_id`,
+    /// attaching an optional structured `result_summary` payload (proof run, DSSE receipt,
+    /// and/or incident reproduction summary).
+    pub async fn complete_job_with_result(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        result_summary: Option<serde_json::Value>,
+    ) -> Result<bool, WorkerError> {
         let trimmed_job = job_id.trim();
         let trimmed_worker = worker_id.trim();
         if trimmed_job.is_empty() || trimmed_worker.is_empty() {
@@ -367,6 +379,7 @@ impl ControlPlaneClient {
         let payload = serde_json::to_vec(&CompleteJobRequest {
             job_id: trimmed_job.to_string(),
             worker_id: trimmed_worker.to_string(),
+            result_summary,
         })?;
 
         let resp = self

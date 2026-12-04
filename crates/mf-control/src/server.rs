@@ -18,7 +18,12 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use mf_forge_mcp::StateStore;
 use mf_protocol::{
-    now_utc_rfc3339, ControlEvent, ControlJob, ForkHandle, ProofRunSummary, SignedAuditReceipt,
+    now_utc_rfc3339, ApprovalMode, ControlEvent, ControlJob, DashboardSnapshot, ForkHandle,
+    ProofRunSummary, SignedAuditReceipt,
+};
+use mf_ui::{
+    ConsoleDistAssets, ConsoleExtendedSnapshot, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
+    MANIFEST_JSON, SERVICE_WORKER_JS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -38,7 +43,7 @@ use crate::oidc_audit::{
     AuthenticatedPrincipal, OidcConfig, OidcJwksVerifier, SignedActionAuditEntry,
 };
 use crate::pg_store::PostgresControlStore;
-use crate::queue::JobQueue;
+use crate::queue::{CompletedJobResult, JobQueue};
 use mf_gate::ReceiptSigner;
 
 /// Maximum permitted HTTP POST request body size (16 MiB).
@@ -82,6 +87,8 @@ pub struct ClaimJobRequest {
 pub struct CompleteJobRequest {
     pub job_id: String,
     pub worker_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_summary: Option<Value>,
 }
 
 /// Response payload for `POST /api/v1/jobs/complete`.
@@ -104,6 +111,8 @@ pub struct ControlStateResponse {
     pub active_forks: Vec<ForkHandle>,
     pub proof_runs: Vec<ProofRunSummary>,
     pub audit_receipts: Vec<SignedAuditReceipt>,
+    #[serde(default)]
+    pub completed_job_results: Vec<CompletedJobResult>,
 }
 
 /// Response payload for `GET /api/v1/audit`.
@@ -528,15 +537,18 @@ async fn handle_http_request(
                 .unwrap_or(DEFAULT_LIST_LIMIT)
                 .min(MAX_LIST_LIMIT);
             let store = Arc::clone(&server.state_store);
+            let queue = Arc::clone(&server.queue);
             let res = tokio::task::spawn_blocking(
                 move || -> Result<ControlStateResponse, ControlError> {
                     let active_forks = store.list_forks()?;
                     let proof_runs = store.list_proof_runs(limit)?;
                     let audit_receipts = store.list_receipts(limit)?;
+                    let completed_job_results = queue.list_job_results(limit)?;
                     Ok(ControlStateResponse {
                         active_forks,
                         proof_runs,
                         audit_receipts,
+                        completed_job_results,
                     })
                 },
             )
@@ -552,9 +564,23 @@ async fn handle_http_request(
             }
         }
 
+        (Method::GET, "/api/snapshot") => handle_get_snapshot(server, query.as_deref()).await,
+
+        (Method::GET, "/api/extended-snapshot") => {
+            handle_get_extended_snapshot(server, query.as_deref()).await
+        }
+
         (Method::GET, "/api/v1/events") => handle_get_events(server, query.as_deref(), shutdown_rx),
 
         (Method::GET, "/api/v1/audit") => handle_get_audit(server, req, query.as_deref()).await,
+
+        (Method::GET, static_path) => {
+            if let Some(static_resp) = try_serve_console_static_asset(static_path) {
+                static_resp
+            } else {
+                error_response(StatusCode::NOT_FOUND, "not found")
+            }
+        }
 
         _ => error_response(StatusCode::NOT_FOUND, "not found"),
     }
@@ -1033,19 +1059,56 @@ async fn handle_post_complete(
     }
 
     let complete_res = if let Some(pg) = server.postgres_store() {
-        Ok(pg
+        let pg_res = pg
             .complete_job(&complete_req.job_id, &complete_req.worker_id)
-            .await)
+            .await;
+        if matches!(pg_res, Ok(true)) {
+            if let Some(summary) = complete_req.result_summary.clone() {
+                let queue = Arc::clone(&server.queue);
+                let job_id = complete_req.job_id.clone();
+                let worker_id = complete_req.worker_id.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    queue.record_job_result(&job_id, &worker_id, &summary)
+                })
+                .await;
+            }
+        }
+        Ok(pg_res)
     } else {
         let queue = Arc::clone(&server.queue);
         let job_id = complete_req.job_id.clone();
         let worker_id = complete_req.worker_id.clone();
+        let summary_opt = complete_req.result_summary.clone();
 
-        tokio::task::spawn_blocking(move || queue.complete(&job_id, &worker_id)).await
+        tokio::task::spawn_blocking(move || {
+            queue.complete_with_result(&job_id, &worker_id, summary_opt.as_ref())
+        })
+        .await
     };
 
     match complete_res {
         Ok(Ok(true)) => {
+            if let Some(summary_for_store) = complete_req.result_summary.clone() {
+                let store = Arc::clone(&server.state_store);
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(receipt_val) = summary_for_store.get("receipt") {
+                        if let Ok(receipt) =
+                            serde_json::from_value::<SignedAuditReceipt>(receipt_val.clone())
+                        {
+                            let _ = store.save_receipt(&receipt);
+                        }
+                    }
+                    if let Some(run_val) = summary_for_store.get("proof_run") {
+                        if let Ok(proof_run) =
+                            serde_json::from_value::<ProofRunSummary>(run_val.clone())
+                        {
+                            let _ = store.record_proof_run(&proof_run);
+                        }
+                    }
+                })
+                .await;
+            }
+
             server
                 .record_audit(
                     &complete_req.worker_id,
@@ -1055,20 +1118,25 @@ async fn handle_post_complete(
                     json!({
                         "worker_id": complete_req.worker_id,
                         "completed": true,
+                        "has_result_summary": complete_req.result_summary.is_some(),
                     }),
                 )
                 .await;
+            let mut event_payload = json!({
+                "job_id": complete_req.job_id,
+                "worker_id": complete_req.worker_id,
+                "status": "succeeded",
+            });
+            if let Some(ref summary) = complete_req.result_summary {
+                event_payload["result_summary"] = summary.clone();
+            }
             server.publish_event(
                 "job.completed",
                 format!(
                     "Job `{}` completed by worker `{}`",
                     complete_req.job_id, complete_req.worker_id
                 ),
-                json!({
-                    "job_id": complete_req.job_id,
-                    "worker_id": complete_req.worker_id,
-                    "status": "succeeded",
-                }),
+                event_payload,
             );
             json_response(
                 StatusCode::OK,
@@ -1292,4 +1360,199 @@ fn json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<Cont
 
 fn error_response(status: StatusCode, message: impl Into<String>) -> Response<ControlBody> {
     json_response(status, &json!({ "error": message.into() }))
+}
+
+async fn build_dashboard_snapshot(
+    server: &ControlPlaneServer,
+    limit: usize,
+) -> Result<DashboardSnapshot, ControlError> {
+    let queued_jobs = if let Some(pg) = server.postgres_store() {
+        pg.list_jobs(limit).await?
+    } else {
+        let queue = Arc::clone(&server.queue);
+        tokio::task::spawn_blocking(move || queue.list_jobs(limit))
+            .await
+            .map_err(|e| ControlError::InvalidInput(format!("task join error: {e}")))??
+    };
+
+    let store = Arc::clone(&server.state_store);
+    let (active_forks, recent_runs, recent_receipts) = tokio::task::spawn_blocking(move || {
+        Ok::<_, ControlError>((
+            store.list_forks()?,
+            store.list_proof_runs(limit)?,
+            store.list_receipts(limit)?,
+        ))
+    })
+    .await
+    .map_err(|e| ControlError::InvalidInput(format!("task join error: {e}")))??;
+
+    Ok(DashboardSnapshot {
+        project_name: "makefast-control-plane".to_string(),
+        approval_mode: ApprovalMode::Ask,
+        cloud: None,
+        public_key_hex: server.public_key_hex(),
+        active_forks,
+        recent_runs,
+        recent_receipts,
+        recent_incidents: Vec::new(),
+        queued_jobs,
+    })
+}
+
+async fn handle_get_snapshot(
+    server: Arc<ControlPlaneServer>,
+    query: Option<&str>,
+) -> Response<ControlBody> {
+    let limit = parse_query_usize(query, "limit")
+        .unwrap_or(DEFAULT_LIST_LIMIT)
+        .min(MAX_LIST_LIMIT);
+    match build_dashboard_snapshot(&server, limit).await {
+        Ok(snapshot) => {
+            let body = serde_json::to_vec(&snapshot)
+                .map(Bytes::from)
+                .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .body(ControlBody::Full(Full::new(body.clone())))
+                .unwrap_or_else(|_| Response::new(ControlBody::Full(Full::new(body))))
+        }
+        Err(err) => error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+async fn handle_get_extended_snapshot(
+    server: Arc<ControlPlaneServer>,
+    query: Option<&str>,
+) -> Response<ControlBody> {
+    let limit = parse_query_usize(query, "limit")
+        .unwrap_or(DEFAULT_LIST_LIMIT)
+        .min(MAX_LIST_LIMIT);
+    let snapshot = match build_dashboard_snapshot(&server, limit).await {
+        Ok(s) => s,
+        Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    let store = Arc::clone(&server.state_store);
+    let changelog = tokio::task::spawn_blocking(move || store.list_changelog_entries(limit))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+
+    let extended = ConsoleExtendedSnapshot {
+        snapshot,
+        active_alarms: Vec::new(),
+        dashboards: Vec::new(),
+        changelog,
+        push_subscriptions_count: 0,
+    };
+    let body = serde_json::to_vec(&extended)
+        .map(Bytes::from)
+        .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(ControlBody::Full(Full::new(body.clone())))
+        .unwrap_or_else(|_| Response::new(ControlBody::Full(Full::new(body))))
+}
+
+fn normalize_embedded_asset_key(path: &str) -> Option<&str> {
+    if path == "/" || path == "/index.html" {
+        return Some("index.html");
+    }
+    let rel = path.strip_prefix('/')?;
+    if rel.is_empty() || rel.contains("..") || rel.contains('\\') {
+        return None;
+    }
+    Some(rel)
+}
+
+fn content_type_for_asset_path(rel_path: &str) -> String {
+    if rel_path.ends_with(".html") {
+        "text/html; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".webmanifest") {
+        "application/manifest+json; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".js") || rel_path.ends_with(".mjs") {
+        "text/javascript; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".css") {
+        "text/css; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".svg") {
+        "image/svg+xml; charset=utf-8".to_string()
+    } else if rel_path.ends_with(".json") {
+        "application/json; charset=utf-8".to_string()
+    } else {
+        mime_guess::from_path(rel_path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_string()
+    }
+}
+
+fn cache_control_for_asset_path(rel_path: &str) -> &'static str {
+    if rel_path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else if rel_path == "icon.svg" {
+        "public, max-age=3600"
+    } else {
+        "no-cache"
+    }
+}
+
+fn static_asset_response(
+    content_type: &str,
+    cache_control: &'static str,
+    body: Bytes,
+) -> Response<ControlBody> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, cache_control)
+        .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(ControlBody::Full(Full::new(body.clone())))
+        .unwrap_or_else(|_| Response::new(ControlBody::Full(Full::new(body))))
+}
+
+fn try_serve_console_static_asset(path: &str) -> Option<Response<ControlBody>> {
+    if let Some(rel_path) = normalize_embedded_asset_key(path) {
+        if let Some(file) = ConsoleDistAssets::get(rel_path) {
+            let content_type = content_type_for_asset_path(rel_path);
+            let cache_control = cache_control_for_asset_path(rel_path);
+            return Some(static_asset_response(
+                &content_type,
+                cache_control,
+                Bytes::copy_from_slice(file.data.as_ref()),
+            ));
+        }
+    }
+
+    match path {
+        "/" | "/index.html" => Some(static_asset_response(
+            "text/html; charset=utf-8",
+            "no-cache",
+            Bytes::from_static(INDEX_HTML.as_bytes()),
+        )),
+        "/manifest.webmanifest" => Some(static_asset_response(
+            "application/manifest+json; charset=utf-8",
+            "no-cache",
+            Bytes::from_static(MANIFEST_JSON.as_bytes()),
+        )),
+        "/sw.js" => Some(static_asset_response(
+            "text/javascript; charset=utf-8",
+            "no-cache",
+            Bytes::from_static(SERVICE_WORKER_JS.as_bytes()),
+        )),
+        "/icon.svg" => Some(static_asset_response(
+            "image/svg+xml; charset=utf-8",
+            "public, max-age=3600",
+            Bytes::from_static(ICON_SVG.as_bytes()),
+        )),
+        _ => None,
+    }
 }

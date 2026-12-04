@@ -313,6 +313,7 @@ async fn live_control_plane_openapi_3_1_oidc_jwt_auth_and_signed_audit_log() {
                     serde_json::to_vec(&CompleteJobRequest {
                         job_id: claimed_env.job.job_id.clone(),
                         worker_id: "vpc-worker-s6".to_string(),
+                        result_summary: None,
                     })
                     .unwrap(),
                 )))

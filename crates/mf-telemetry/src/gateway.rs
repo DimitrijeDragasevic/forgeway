@@ -1,7 +1,7 @@
-//! Async Hyper HTTP/1.1 OTLP Telemetry Gateway (`TelemetryGatewayServer`) ingesting
-//! `/v1/traces`, `/v1/metrics`, `/v1/logs`, `/v1/prometheus/ingest`, and answering
-//! `/api/v1/query` for Perses dashboards, Argo Rollouts web metrics, and KEDA scalers
-//! (`product-plan.md §3.8, §3.10, §8`).
+//! Async Hyper HTTP/1.1 & HTTP/2 (h2c) OTLP Telemetry Gateway (`TelemetryGatewayServer`) ingesting
+//! `/v1/traces`, `/v1/metrics`, `/v1/logs`, gRPC `/opentelemetry.proto.collector.*Service/Export`,
+//! `/v1/prometheus/ingest`, and answering `/api/v1/query` for Perses dashboards, Argo Rollouts
+//! web metrics, and KEDA scalers (`product-plan.md §3.8, §3.10, §8`).
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -13,9 +13,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use http::{header, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto as hyper_auto;
 use mf_protocol::now_utc_rfc3339;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -118,7 +118,7 @@ impl TelemetryGatewayServer {
         self.clickhouse_client.as_ref()
     }
 
-    /// Binds `bind_addr` and starts serving HTTP/1.1 OTLP & query endpoints.
+    /// Binds `bind_addr` and starts serving HTTP/1.1 & HTTP/2 (h2c) OTLP, gRPC, & query endpoints.
     pub async fn start_http_server(
         self: Arc<Self>,
         bind_addr: SocketAddr,
@@ -155,7 +155,8 @@ impl TelemetryGatewayServer {
                                 }
                             });
 
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let builder = hyper_auto::Builder::new(TokioExecutor::new());
+                            let conn = builder.serve_connection(io, svc);
                             tokio::pin!(conn);
 
                             loop {
