@@ -19,13 +19,13 @@ use mf_agent::{
 };
 use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
-    prove_routes_with_live_browser, RecordedBrowserSession,
+    prove_routes_with_live_browser, prove_session_determinism, RecordedBrowserSession,
 };
 use mf_cli::iac_setup::{plan_comment_marker, render_plan_comment, resolve_plan_engine};
 use mf_cli::init::{InitFlags, InquirePrompter, Prompter};
 use mf_cli::MakefastEngine;
 use mf_cloud::{
-    format_engine_timeout, generate_cloud_plan, parse_engine_timeout, read_plan_json,
+    format_engine_timeout, generate_cloud_plan_for_engine, parse_engine_timeout, read_plan_json,
     render_node_autoscaling_manifest, resolve_module_dir, write_cloud_plan, CloudUpOptions,
     IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec, DEFAULT_ENGINE_TIMEOUT,
 };
@@ -57,11 +57,15 @@ use mf_protocol::{
     MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
     StorageBackendPreference,
 };
-use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
+use mf_replay::{
+    load_corpus, prove_sqlite_migrations_under_replay, render_measured_proof_markdown,
+    replay_corpus_repeatedly, run_trifork_proof_measured, save_corpus, start_recording_proxy,
+};
 use mf_rollout::{
-    evaluate_canary_slo, ingest_focus_1_2_csv, select_impacted_tests, start_flagd_ofrep_server,
-    start_slo_webhook_server, CanaryTelemetryWindow, FlagEvaluator, FlakyTestStore,
-    SpeculativeMergeQueue,
+    evaluate_canary_slo, execute_impacted_tests_and_record_flakes, ingest_focus_1_2_csv,
+    select_impacted_tests, start_flagd_ofrep_server, start_slo_webhook_server,
+    CanaryTelemetryWindow, FlagEvaluator, FlakyTestStore, ReleaseFeedbackStore,
+    SpeculativeMergeQueue, TiaTestCommand,
 };
 use mf_runner::{
     detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
@@ -350,6 +354,43 @@ enum Commands {
         out: Option<PathBuf>,
     },
 
+    /// Replay a recorded browser user session N times against headless Chrome to prove determinism.
+    BrowserReplaySession {
+        session_path: PathBuf,
+        #[arg(long)]
+        origin: String,
+        #[arg(long, default_value_t = 3)]
+        runs: usize,
+        #[arg(long)]
+        binary: Option<String>,
+    },
+
+    /// Record live HTTP traffic through a scrubbing reverse proxy into a `ReplayCorpus` JSON file.
+    Record {
+        #[arg(long)]
+        upstream: String,
+        #[arg(long, default_value = "127.0.0.1:8890")]
+        bind: SocketAddr,
+        #[arg(long)]
+        corpus_out: PathBuf,
+        #[arg(long, default_value = "recorded-corpus")]
+        corpus_id: String,
+        #[arg(long)]
+        max_requests: Option<usize>,
+    },
+
+    /// Replay a recorded HTTP `ReplayCorpus` N times against a fork/target to verify identical responses.
+    Replay {
+        #[arg(long)]
+        corpus: PathBuf,
+        #[arg(long)]
+        target: String,
+        #[arg(long, default_value_t = 3)]
+        runs: usize,
+        #[arg(long)]
+        fixed_clock: Option<String>,
+    },
+
     /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
     Incident {
         #[command(subcommand)]
@@ -592,12 +633,24 @@ struct ProveArgs {
     diff_patch: Option<PathBuf>,
     #[arg(long)]
     ai_council_endpoint: Option<String>,
+    #[arg(long, default_value = "openai")]
+    ai_council_provider: String,
     #[arg(long, default_value = "gpt-4o")]
     ai_council_model: String,
     #[arg(long)]
     ai_council_api_key: Option<String>,
     #[arg(long)]
     ai_council_ca_cert: Option<PathBuf>,
+    /// Post or update the proof + AI review summary comment on this GitHub PR number.
+    #[arg(long)]
+    github_pr: Option<u64>,
+    #[arg(long)]
+    github_repo: Option<String>,
+    #[arg(long)]
+    github_api_url: Option<String>,
+    /// When `[approval]` resolves to `auto` and all checks pass, merge `--github-pr` automatically.
+    #[arg(long)]
+    apply_merge: bool,
     #[arg(long)]
     comment_out: Option<PathBuf>,
     #[arg(long)]
@@ -868,6 +921,26 @@ enum RolloutCommands {
         #[arg(long)]
         exclude_quarantined: bool,
     },
+    /// Execute test commands (`name=shell_cmd`) and auto-quarantine same-SHA flaky tests.
+    TiaRun {
+        #[arg(long)]
+        commit: String,
+        #[arg(long = "cmd")]
+        commands: Vec<String>,
+    },
+    /// Record a canary rollback linked to its offending PR in the Release Feedback Store.
+    FeedbackRecord {
+        #[arg(long)]
+        pr: u64,
+        #[arg(long)]
+        commit: String,
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long, value_delimiter = ',')]
+        files: Vec<String>,
+    },
     /// Manage the SQLite WAL Flaky-Test Quarantine Store.
     Flaky {
         #[command(subcommand)]
@@ -927,12 +1000,19 @@ enum MergeQueueCommands {
         author: String,
     },
     List,
+    /// Evaluate queued PRs with speculative O(log N) bisection.
+    Run {
+        #[arg(long, value_delimiter = ',')]
+        failing_prs: Vec<u64>,
+    },
 }
 
 #[derive(Debug, Args)]
 struct UpArgs {
     #[arg(long, value_enum)]
     cloud: CloudArg,
+    #[arg(long, value_enum, default_value_t = EngineArg::OpenTofu)]
+    engine: EngineArg,
     #[arg(long)]
     project: Option<String>,
     #[arg(long)]
@@ -949,6 +1029,17 @@ struct UpArgs {
     out: Option<PathBuf>,
     #[arg(long)]
     overwrite: bool,
+    /// Commit generated IaC/GitOps files on a new branch and open a GitHub pull request.
+    #[arg(long)]
+    open_pr: bool,
+    #[arg(long)]
+    branch: Option<String>,
+    #[arg(long)]
+    base_branch: Option<String>,
+    #[arg(long)]
+    github_repo: Option<String>,
+    #[arg(long)]
+    github_api_url: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1514,9 +1605,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 approver,
                 diff_patch,
                 ai_council_endpoint,
+                ai_council_provider,
                 ai_council_model,
                 ai_council_api_key,
                 ai_council_ca_cert,
+                github_pr,
+                github_repo,
+                github_api_url,
+                apply_merge,
                 comment_out,
                 receipt_out,
             } = *prove_args;
@@ -1579,6 +1675,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 })
             };
 
+            let mut measured_md: Option<String> = None;
             if let Some(corpus_path) = corpus {
                 let loaded_corpus = load_corpus(&corpus_path)?;
                 let ba =
@@ -1587,48 +1684,75 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     base_b.ok_or_else(|| anyhow::anyhow!("--base-b is required with --corpus"))?;
                 let cand = candidate
                     .ok_or_else(|| anyhow::anyhow!("--candidate is required with --corpus"))?;
-                let tri = run_trifork_proof_live(
+                let mut measured = run_trifork_proof_measured(
                     &loaded_corpus,
                     &ba,
                     &bb,
                     &cand,
                     &engine.config().replay,
-                    live_lock_proof,
                 )
                 .await?;
-                input.tri_fork = Some(tri);
+                if let Some(lock_proof) = live_lock_proof {
+                    if !lock_proof.passed {
+                        measured.report.passed = false;
+                    }
+                    measured.report.db_lock_proof = Some(lock_proof);
+                }
+                measured_md = Some(render_measured_proof_markdown(
+                    &measured,
+                    &input.repo,
+                    input.pr_number.or(github_pr),
+                ));
+                input.tri_fork = Some(measured.report);
             }
 
             let patch_str = match diff_patch {
                 Some(p) => Some(fs::read_to_string(p)?),
                 None => None,
             };
-            let (decision, receipt, comment_md) = if let Some(ep) = ai_council_endpoint {
-                let key = ai_council_api_key
-                    .or_else(|| std::env::var("MAKEFAST_AI_COUNCIL_API_KEY").ok())
-                    .unwrap_or_else(|| "byok-key".to_string());
-                let mut cfg = AiCouncilLlmConfig::new(
-                    ep,
-                    key,
-                    ai_council_model,
-                    AiCouncilProviderKind::OpenAiCompatible,
-                );
-                if let Some(ca) = ai_council_ca_cert {
-                    cfg = cfg.with_root_cert_pem(fs::read(ca)?);
-                }
-                let (d, r, _council, _chg, md) = engine
-                    .prove_evaluate_with_live_council(
+            let pr_num_for_github = github_pr.or(input.pr_number);
+            let repo_for_github = github_repo.unwrap_or_else(|| input.repo.clone());
+            let (decision, receipt, council_review, changelog_entry, mut comment_md) =
+                if let Some(ep) = ai_council_endpoint {
+                    let key = ai_council_api_key
+                        .or_else(|| std::env::var("MAKEFAST_AI_COUNCIL_API_KEY").ok())
+                        .unwrap_or_else(|| "byok-key".to_string());
+                    let provider_kind = match ai_council_provider.to_ascii_lowercase().as_str() {
+                        "anthropic" | "anthropic_messages" => AiCouncilProviderKind::Anthropic,
+                        "bedrock" | "aws_bedrock" | "aws_bedrock_converse" => {
+                            AiCouncilProviderKind::AwsBedrockConverse
+                        }
+                        "vertex" | "gcp_vertex" | "gcp_vertex_ai" => {
+                            AiCouncilProviderKind::GcpVertexAi
+                        }
+                        _ => AiCouncilProviderKind::OpenAiCompatible,
+                    };
+                    let mut cfg = AiCouncilLlmConfig::new(ep, key, ai_council_model, provider_kind);
+                    if let Some(ca) = ai_council_ca_cert {
+                        cfg = cfg.with_root_cert_pem(fs::read(ca)?);
+                    }
+                    engine
+                        .prove_evaluate_with_live_council(
+                            input,
+                            patch_str.as_deref(),
+                            &cfg,
+                            "Automated PR proof evaluation",
+                            "Evaluated with live 3-role AI Review Council",
+                        )
+                        .await?
+                } else {
+                    engine.prove_evaluate_with_council(
                         input,
                         patch_str.as_deref(),
-                        &cfg,
                         "Automated PR proof evaluation",
-                        "Evaluated with live 3-role AI Review Council",
-                    )
-                    .await?;
-                (d, r, md)
-            } else {
-                engine.prove_evaluate(input)?
-            };
+                        "Evaluated with 3-role AI Review Council and signed change log",
+                    )?
+                };
+
+            if let Some(m_md) = measured_md {
+                comment_md.push_str("\n\n");
+                comment_md.push_str(&m_md);
+            }
 
             if let Some(out_md) = comment_out {
                 fs::write(out_md, &comment_md)?;
@@ -1637,12 +1761,40 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 fs::write(out_rcpt, serde_json::to_string_pretty(&receipt)?)?;
             }
 
+            let mut merged_pr = false;
+            if let Some(pr_num) = pr_num_for_github {
+                if let Ok(token) = std::env::var("GITHUB_TOKEN") {
+                    if !token.trim().is_empty() {
+                        let api = github_api_url
+                            .or_else(|| std::env::var("GITHUB_API_URL").ok())
+                            .unwrap_or_else(|| "https://api.github.com".to_string());
+                        let adapter = GitHubRestAdapter::new(&api, token, "makefast/1.0")?;
+                        adapter
+                            .upsert_pr_proof_comment(&repo_for_github, pr_num, &comment_md)
+                            .await?;
+                        if apply_merge && decision.action == GateAction::AutoMergeAllowed {
+                            merged_pr = adapter
+                                .merge_pull_request_if_allowed(
+                                    &repo_for_github,
+                                    pr_num,
+                                    "Makefast automated merge (all checks passed)",
+                                    &decision,
+                                )
+                                .await?;
+                        }
+                    }
+                }
+            }
+
             if cli.json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "decision": decision,
                         "receipt": receipt,
+                        "ai_council": council_review,
+                        "changelog_entry": changelog_entry,
+                        "merged_pr": merged_pr,
                         "comment_markdown": comment_md,
                     }))?
                 );
@@ -1780,6 +1932,107 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             }
             Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::BrowserReplaySession {
+            session_path,
+            origin,
+            runs,
+            binary,
+        } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            let raw = fs::read_to_string(session_path)?;
+            let session: RecordedBrowserSession = serde_json::from_str(&raw)?;
+            let mut pol = engine.config().browser.clone();
+            if binary.is_some() {
+                pol.binary_path = binary;
+            }
+            let report = prove_session_determinism(&session, &origin, runs, &pol).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Browser Session Determinism `{}` — runs: {}, dom_identical: {}, png_identical: {}, passed: {}",
+                    report.session_id,
+                    report.runs,
+                    report.all_dom_identical,
+                    report.all_png_identical,
+                    report.passed
+                );
+            }
+            Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
+        }
+
+        Commands::Record {
+            upstream,
+            bind,
+            corpus_out,
+            corpus_id,
+            max_requests,
+        } => {
+            let handle = start_recording_proxy(bind, upstream.clone(), true).await?;
+            eprintln!(
+                "Makefast recording proxy listening on http://{} -> {}",
+                handle.local_addr(),
+                upstream
+            );
+            if let Some(limit) = max_requests {
+                loop {
+                    if handle.snapshot_corpus(&corpus_id).exchanges.len() >= limit {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } else {
+                tokio::signal::ctrl_c().await?;
+            }
+            let corpus = handle.snapshot_corpus(&corpus_id);
+            handle.shutdown();
+            save_corpus(&corpus_out, &corpus)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&corpus)?);
+            } else {
+                println!(
+                    "Recorded {} scrubbed HTTP exchange(s) to {}",
+                    corpus.exchanges.len(),
+                    corpus_out.display()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+
+        Commands::Replay {
+            corpus,
+            target,
+            runs,
+            fixed_clock,
+        } => {
+            let loaded = load_corpus(&corpus)?;
+            let report =
+                replay_corpus_repeatedly(&loaded, &target, runs, fixed_clock.as_deref()).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Replay `{}` against {} — {}/{} identical runs (p50={} ms, p95={} ms, all_identical={})",
+                    loaded.corpus_id,
+                    target,
+                    report.identical_runs,
+                    report.runs,
+                    report.p50_ms,
+                    report.p95_ms,
+                    report.all_identical
+                );
+            }
+            Ok(if report.all_identical {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            })
         }
 
         Commands::Incident { action } => {
@@ -2835,6 +3088,75 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            RolloutCommands::TiaRun { commit, commands } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let mut parsed_cmds = Vec::new();
+                for spec in commands {
+                    let (name, shell_cmd) = spec.split_once('=').ok_or_else(|| {
+                        anyhow::anyhow!("invalid --cmd `{spec}`: expected `<test_id>=<shell_cmd>`")
+                    })?;
+                    parsed_cmds.push(TiaTestCommand {
+                        test_name: name.trim().to_string(),
+                        language: "shell".to_string(),
+                        program: "sh".to_string(),
+                        args: vec!["-c".to_string(), shell_cmd.to_string()],
+                    });
+                }
+                let report = execute_impacted_tests_and_record_flakes(
+                    &cli.root,
+                    &commit,
+                    &parsed_cmds,
+                    engine.flaky_store(),
+                )?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else {
+                    println!(
+                        "TIA Run ({}) — executed: {}, passed: {}, quarantined_flakes: {}, blocking_failures: {}",
+                        report.commit_sha,
+                        report.executions.len(),
+                        report.passed_count,
+                        report.quarantined_tests.len(),
+                        report.blocking_failures.len()
+                    );
+                }
+                Ok(if report.blocking_failures.is_empty() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                })
+            }
+            RolloutCommands::FeedbackRecord {
+                pr,
+                commit,
+                service,
+                reason,
+                files,
+            } => {
+                let engine = MakefastEngine::open_or_default(&cli.root)?;
+                let fb =
+                    ReleaseFeedbackStore::open(engine.state_dir().join("release-feedback.db"))?;
+                let rollback_id = format!("rollback-{service}-pr{pr}");
+                fb.record_canary_rollback(pr, &commit, &rollback_id, &files)?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "rollback_id": rollback_id,
+                            "pr_number": pr,
+                            "commit": commit,
+                            "service": service,
+                            "reason": reason,
+                            "files": files,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Recorded rollback feedback `{rollback_id}` linked to PR #{pr} ({service}): {reason}"
+                    );
+                }
+                Ok(ExitCode::SUCCESS)
+            }
             RolloutCommands::Flaky { action } => {
                 let engine = MakefastEngine::open_or_default(&cli.root)?;
                 let store: &FlakyTestStore = engine.flaky_store();
@@ -2947,6 +3269,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         }
                         Ok(ExitCode::SUCCESS)
                     }
+                    MergeQueueCommands::Run { failing_prs } => {
+                        let fail_set: std::collections::HashSet<u64> =
+                            failing_prs.into_iter().collect();
+                        let report = mq.evaluate_batch_with_bisection_report(|batch| {
+                            batch.iter().all(|item| !fail_set.contains(&item.pr_number))
+                        })?;
+                        if cli.json {
+                            println!("{}", serde_json::to_string_pretty(&report)?);
+                        } else {
+                            println!(
+                                "Merge Queue bisection — merged: {:?}, evicted: {:?}, evaluations: {}",
+                                report.merged_prs, report.evicted_prs, report.evaluations_run
+                            );
+                        }
+                        Ok(ExitCode::SUCCESS)
+                    }
                 }
             }
             RolloutCommands::FlagdEval {
@@ -3048,6 +3386,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Up(up_args) => {
             let UpArgs {
                 cloud,
+                engine: iac_engine_arg,
                 project,
                 region,
                 instance_type,
@@ -3056,9 +3395,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 control_plane_url,
                 out,
                 overwrite,
+                open_pr,
+                branch,
+                base_branch,
+                github_repo,
+                github_api_url,
             } = *up_args;
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let provider: CloudProvider = cloud.into();
+            let iac_engine: IacEngineKind = iac_engine_arg.into();
             let default_region = match provider {
                 CloudProvider::Aws => "us-east-1",
                 CloudProvider::Gcp => "us-central1",
@@ -3068,29 +3413,88 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 project.unwrap_or_else(|| sanitize_cloud_name(&engine.config().project.name));
             let opts = CloudUpOptions {
                 provider,
-                project_name: raw_name,
+                project_name: raw_name.clone(),
                 region: region.unwrap_or_else(|| default_region.to_string()),
                 fork_instance_type: instance_type,
                 include_managed_k8s: k8s,
                 include_flux_gitops: flux,
                 control_plane_url,
             };
-            let plan = generate_cloud_plan(&opts)?;
+            let plan = generate_cloud_plan_for_engine(&opts, iac_engine)?;
             let out_dir = out.unwrap_or_else(|| cli.root.clone());
             let written = write_cloud_plan(&plan, &out_dir, overwrite)?;
+
+            let mut pr_info: Option<serde_json::Value> = None;
+            if open_pr {
+                let branch_name = branch.unwrap_or_else(|| {
+                    format!("makefast/up-{:?}-{}", provider, raw_name).to_ascii_lowercase()
+                });
+                let base =
+                    base_branch.unwrap_or_else(|| engine.config().project.default_branch.clone());
+                let _ = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&cli.root)
+                    .args(["checkout", "-B", &branch_name])
+                    .status();
+                let _ = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&cli.root)
+                    .args(["add", "-A"])
+                    .status();
+                let _ = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&cli.root)
+                    .args([
+                        "commit",
+                        "-m",
+                        &format!(
+                            "Provision {:?} infrastructure and GitOps delivery for {}",
+                            provider, raw_name
+                        ),
+                    ])
+                    .status();
+                if let (Some(repo_slug), Ok(token)) = (github_repo, std::env::var("GITHUB_TOKEN")) {
+                    if !token.trim().is_empty() {
+                        let api = github_api_url
+                            .or_else(|| std::env::var("GITHUB_API_URL").ok())
+                            .unwrap_or_else(|| "https://api.github.com".to_string());
+                        let adapter = GitHubRestAdapter::new(&api, token, "makefast/1.0")?;
+                        let pr = adapter
+                            .open_pull_request(
+                                &repo_slug,
+                                &branch_name,
+                                &base,
+                                &format!("Makefast up: {:?} cluster and delivery ({})", provider, raw_name),
+                                &format!(
+                                    "Generated {} {} + GitOps files for `{}` in `{}` (est. base ${:.2}/mo).",
+                                    written.len(),
+                                    iac_engine,
+                                    raw_name,
+                                    plan.region,
+                                    plan.estimated_base_monthly_usd
+                                ),
+                            )
+                            .await?;
+                        pr_info = Some(serde_json::to_value(&pr)?);
+                    }
+                }
+            }
 
             if cli.json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "plan": plan,
+                        "iac_engine": iac_engine,
                         "written_paths": written,
+                        "pull_request": pr_info,
                     }))?
                 );
             } else {
                 println!(
-                    "Generated {} OpenTofu/GitOps files for {:?} ({}) — est. base ${:.2}/mo:",
+                    "Generated {} {} / GitOps files for {:?} ({}) — est. base ${:.2}/mo:",
                     written.len(),
+                    iac_engine,
                     plan.provider,
                     plan.region,
                     plan.estimated_base_monthly_usd
@@ -3393,16 +3797,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::AwsEmulator { bind, state_dir } => {
-            let emu = match state_dir {
+            let emu = match &state_dir {
                 Some(dir) if dir.exists() => Arc::new(AwsEmulatorServer::open_from_dir(dir)?),
                 _ => Arc::new(AwsEmulatorServer::new()),
             };
-            let handle = emu.start_http_server(bind).await?;
+            let handle = Arc::clone(&emu).start_http_server(bind).await?;
             eprintln!(
-                "Makefast Local AWS Emulator (S3/SQS/DynamoDB/STS) listening on http://{}",
+                "Makefast Local AWS Emulator (9 services: S3/SQS/DynamoDB/STS/KMS/SecretsManager/SSM/IAM/EventBridge) listening on http://{}",
                 handle.local_addr()
             );
             tokio::signal::ctrl_c().await?;
+            if let Some(dir) = &state_dir {
+                let _ = emu.save_to_dir(dir);
+            }
             handle.shutdown().await;
             Ok(ExitCode::SUCCESS)
         }

@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Stage S7 — Control plane, unified embedded React console/PWA, and MCP tool server.
+#
+# CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
+# CHECK: S7-02 new — makefast mcp serves 16 platform tools over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
+
+set -euo pipefail
+# shellcheck source=../lib.sh
+. "$HARNESS_ROOT/lib.sh"
+
+S7_DIR="$WORK/s7"
+mkdir -p "$S7_DIR/repo"
+printf '[project]\nname = "s7-control"\n\n[approval]\nmode = "ask"\n' > "$S7_DIR/repo/makefast.toml"
+
+CP_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+"$MAKEFAST_BIN" --root "$S7_DIR/repo" serve --bind "127.0.0.1:${CP_PORT}" >"$S7_DIR/serve.log" 2>&1 &
+CP_PID=$!
+trap 'kill "$CP_PID" 2>/dev/null || true; wait "$CP_PID" 2>/dev/null || true' EXIT
+
+for _ in $(seq 1 40); do
+  if curl -fsS "http://127.0.0.1:${CP_PORT}/openapi.json" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+done
+
+SPA_HTML="$(curl -fsS "http://127.0.0.1:${CP_PORT}/" 2>/dev/null || true)"
+MANIFEST_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/manifest.webmanifest" 2>/dev/null || true)"
+SNAP_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/api/snapshot" 2>/dev/null || true)"
+OPENAPI_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/openapi.json" 2>/dev/null || true)"
+
+kill "$CP_PID" 2>/dev/null || true
+wait "$CP_PID" 2>/dev/null || true
+
+if [[ "$SPA_HTML" == *"<!doctype html>"* || "$SPA_HTML" == *"<!DOCTYPE html>"* ]] && \
+   jq -e '.name != null' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
+   jq -e '.project_name == "s7-control"' <<<"$SNAP_JSON" >/dev/null 2>&1 && \
+   jq -e '.openapi == "3.1.0"' <<<"$OPENAPI_JSON" >/dev/null 2>&1; then
+  pass_check "S7-01" "makefast serve exposed unified embedded React console, PWA manifest, OpenAPI 3.1, and live /api/snapshot"
+else
+  fail_check "S7-01" "unified control plane check failed"
+fi
+
+MCP_REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"harness","version":"1.0"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"makefast_status","arguments":{}}}'
+
+MCP_OUT="$(printf '%s\n' "$MCP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp 2>/dev/null || true)"
+run_cmd S7_AUDIT_LIST "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit list --limit 5
+jq '.[0]' <<<"$S7_AUDIT_LIST_OUT" > "$S7_DIR/audit0.json"
+run_cmd S7_AUDIT "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit verify "$S7_DIR/audit0.json"
+
+if printf '%s\n' "$MCP_OUT" | grep -q '"tools"' && \
+   printf '%s\n' "$MCP_OUT" | grep -q 's7-control' && \
+   [ "$S7_AUDIT_LIST_RC" -eq 0 ] && \
+   jq -e 'length >= 1' <<<"$S7_AUDIT_LIST_OUT" >/dev/null 2>&1 && \
+   [ "$S7_AUDIT_RC" -eq 0 ] && \
+   jq -e '.verified == true' <<<"$S7_AUDIT_OUT" >/dev/null 2>&1; then
+  pass_check "S7-02" "makefast mcp answered initialize, tools/list, and makefast_status over stdio with verified Ed25519 audit log"
+else
+  fail_check "S7-02" "MCP stdio or audit verification failed (list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
+fi

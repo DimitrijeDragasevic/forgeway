@@ -572,6 +572,7 @@ if [ "$HARNESS_VM" -eq 1 ]; then
     HARNESS_BINARY_COMMIT="$BINARY_COMMIT"
     HARNESS_BINARY_REPO_ROOT="$BINARY_REPO_ROOT"
     MAKEFAST_LINUX_BIN="${MAKEFAST_LINUX_BIN:-}"
+    HARNESS_CHROME_BIN="${HARNESS_CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
   )
 fi
 
