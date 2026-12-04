@@ -8,8 +8,20 @@ use std::time::Duration;
 
 use mf_protocol::{now_utc_rfc3339, CloudProvider, FocusCostSummary, RiskLevel};
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 
 use crate::error::RolloutError;
+
+/// Actionable review feedback hint derived from historical production incidents and
+/// canary rollbacks overlapping a candidate PR's modified files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseFeedbackHint {
+    pub risk_floor: RiskLevel,
+    pub offending_pr_numbers: Vec<u64>,
+    pub incident_ids: Vec<String>,
+    pub hotspot_files: Vec<String>,
+    pub summary: String,
+}
 
 /// SQLite WAL-backed store attributing production incidents and rollbacks to the PRs and
 /// source files that introduced them, raising the asymmetric risk floor on future PRs
@@ -199,6 +211,108 @@ impl ReleaseFeedbackStore {
         };
 
         Ok((risk, matched_prs.into_iter().collect()))
+    }
+
+    /// Records a canary rollback event linked to its offending PR, commit SHA, and touched
+    /// files so future PRs touching those hotspot files automatically receive elevated
+    /// review risk hints.
+    pub fn record_canary_rollback(
+        &self,
+        pr_number: u64,
+        commit_sha: &str,
+        rollback_id: &str,
+        touched_files: &[String],
+    ) -> Result<(), RolloutError> {
+        self.record_release_incident(pr_number, commit_sha, rollback_id, touched_files)
+    }
+
+    /// Retrieves a structured [`ReleaseFeedbackHint`] summarizing prior incidents/rollbacks,
+    /// offending PRs, overlapping hotspot files, and the resulting [`RiskLevel`] floor for
+    /// future code reviews touching `candidate_files`.
+    pub fn feedback_hints_for_files(
+        &self,
+        candidate_files: &[String],
+    ) -> Result<ReleaseFeedbackHint, RolloutError> {
+        let normalized: BTreeSet<String> = candidate_files
+            .iter()
+            .map(|f| normalize_file_path(f))
+            .filter(|f| !f.is_empty())
+            .collect();
+
+        if normalized.is_empty() {
+            return Ok(ReleaseFeedbackHint {
+                risk_floor: RiskLevel::Low,
+                offending_pr_numbers: Vec::new(),
+                incident_ids: Vec::new(),
+                hotspot_files: Vec::new(),
+                summary: "no prior release incidents or rollbacks on candidate files".to_string(),
+            });
+        }
+
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT ri.id, ri.incident_id, ri.pr_number
+             FROM release_incidents ri
+             INNER JOIN release_incident_files rif ON rif.incident_row_id = ri.id
+             WHERE rif.file_path = ?1",
+        )?;
+
+        let mut matched_row_ids: BTreeSet<i64> = BTreeSet::new();
+        let mut matched_incidents: BTreeSet<String> = BTreeSet::new();
+        let mut matched_prs: BTreeSet<u64> = BTreeSet::new();
+        let mut hotspot_files: BTreeSet<String> = BTreeSet::new();
+
+        for path in &normalized {
+            let rows = stmt.query_map(params![path], |row| {
+                let row_id: i64 = row.get(0)?;
+                let incident_id: String = row.get(1)?;
+                let pr_num: i64 = row.get(2)?;
+                Ok((row_id, incident_id, pr_num as u64))
+            })?;
+            for row in rows {
+                let (row_id, incident_id, pr_num) = row?;
+                matched_row_ids.insert(row_id);
+                matched_incidents.insert(incident_id);
+                matched_prs.insert(pr_num);
+                hotspot_files.insert(path.clone());
+            }
+        }
+
+        let risk_floor = match matched_row_ids.len() {
+            0 => RiskLevel::Low,
+            1 => RiskLevel::Medium,
+            _ => RiskLevel::High,
+        };
+
+        let offending_pr_numbers: Vec<u64> = matched_prs.into_iter().collect();
+        let incident_ids: Vec<String> = matched_incidents.into_iter().collect();
+        let hotspot_files: Vec<String> = hotspot_files.into_iter().collect();
+
+        let summary = if offending_pr_numbers.is_empty() {
+            "no prior release incidents or rollbacks on candidate files".to_string()
+        } else {
+            let prs_fmt = offending_pr_numbers
+                .iter()
+                .map(|p| format!("#{p}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "{:?} risk floor: {} prior release incident(s)/rollback(s) ({}) from PRs {} on hotspot file(s): {}",
+                risk_floor,
+                matched_row_ids.len(),
+                incident_ids.join(", "),
+                prs_fmt,
+                hotspot_files.join(", ")
+            )
+        };
+
+        Ok(ReleaseFeedbackHint {
+            risk_floor,
+            offending_pr_numbers,
+            incident_ids,
+            hotspot_files,
+            summary,
+        })
     }
 }
 

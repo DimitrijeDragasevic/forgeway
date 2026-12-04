@@ -181,11 +181,143 @@ impl Drop for SloServerHandle {
     }
 }
 
+/// Live telemetry provider supplying [`CanaryTelemetryWindow`] snapshots on demand for
+/// `GET /api/v1/slo-query?service=<svc>`.
+///
+/// Enables [`start_slo_webhook_server_with_telemetry`] and [`SloWebhookServer`] to evaluate
+/// live `TelemetryStore` metrics, dynamic callbacks, or static snapshot maps interchangeably.
+pub trait SloTelemetryProvider: Send + Sync + 'static {
+    fn telemetry_window(
+        &self,
+        service: &str,
+    ) -> Result<Option<CanaryTelemetryWindow>, RolloutError>;
+}
+
+impl SloTelemetryProvider for Mutex<BTreeMap<String, CanaryTelemetryWindow>> {
+    fn telemetry_window(
+        &self,
+        service: &str,
+    ) -> Result<Option<CanaryTelemetryWindow>, RolloutError> {
+        let guard = match self.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        Ok(guard.get(service).cloned())
+    }
+}
+
+/// Callback-backed [`SloTelemetryProvider`] wrapping any thread-safe closure.
+pub struct CallbackSloTelemetryProvider<F> {
+    callback: F,
+}
+
+impl<F> CallbackSloTelemetryProvider<F>
+where
+    F: Fn(&str) -> Result<Option<CanaryTelemetryWindow>, RolloutError> + Send + Sync + 'static,
+{
+    pub fn new(callback: F) -> Self {
+        Self { callback }
+    }
+}
+
+impl<F> SloTelemetryProvider for CallbackSloTelemetryProvider<F>
+where
+    F: Fn(&str) -> Result<Option<CanaryTelemetryWindow>, RolloutError> + Send + Sync + 'static,
+{
+    fn telemetry_window(
+        &self,
+        service: &str,
+    ) -> Result<Option<CanaryTelemetryWindow>, RolloutError> {
+        (self.callback)(service)
+    }
+}
+
+/// Composite [`SloTelemetryProvider`] that queries a live telemetry provider first and
+/// falls back to a static snapshot map when the live provider has no window for a service.
+pub struct LayeredSloTelemetryProvider {
+    primary: Arc<dyn SloTelemetryProvider>,
+    fallback: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>,
+}
+
+impl LayeredSloTelemetryProvider {
+    pub fn new(
+        primary: Arc<dyn SloTelemetryProvider>,
+        fallback: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>,
+    ) -> Self {
+        Self { primary, fallback }
+    }
+}
+
+impl SloTelemetryProvider for LayeredSloTelemetryProvider {
+    fn telemetry_window(
+        &self,
+        service: &str,
+    ) -> Result<Option<CanaryTelemetryWindow>, RolloutError> {
+        if let Some(live_window) = self.primary.telemetry_window(service)? {
+            return Ok(Some(live_window));
+        }
+        self.fallback.telemetry_window(service)
+    }
+}
+
+/// Configurable SLO webhook HTTP server supporting live telemetry providers and/or static
+/// window snapshots.
+pub struct SloWebhookServer {
+    provider: Arc<dyn SloTelemetryProvider>,
+}
+
+impl SloWebhookServer {
+    /// Creates an SLO webhook server backed by a static/mutable window map.
+    pub fn from_static_store(store: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>) -> Self {
+        Self { provider: store }
+    }
+
+    /// Creates an SLO webhook server backed by any [`SloTelemetryProvider`].
+    pub fn from_provider(provider: Arc<dyn SloTelemetryProvider>) -> Self {
+        Self { provider }
+    }
+
+    /// Creates an SLO webhook server backed by a live telemetry callback closure.
+    pub fn from_callback<F>(callback: F) -> Self
+    where
+        F: Fn(&str) -> Result<Option<CanaryTelemetryWindow>, RolloutError> + Send + Sync + 'static,
+    {
+        Self {
+            provider: Arc::new(CallbackSloTelemetryProvider::new(callback)),
+        }
+    }
+
+    /// Attaches a static fallback map consulted whenever the primary provider returns `Ok(None)`.
+    pub fn with_static_fallback(
+        self,
+        fallback: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>,
+    ) -> Self {
+        Self {
+            provider: Arc::new(LayeredSloTelemetryProvider::new(self.provider, fallback)),
+        }
+    }
+
+    /// Binds `bind_addr` and starts serving `GET /api/v1/slo-query?service=<svc>`.
+    pub async fn start(self, bind_addr: SocketAddr) -> Result<SloServerHandle, RolloutError> {
+        start_slo_webhook_server_with_telemetry(bind_addr, self.provider).await
+    }
+}
+
 /// Binds `bind_addr` and serves `GET /api/v1/slo-query?service=<svc>` for `Argo Rollouts`
 /// `AnalysisTemplate` `provider.web` (`jsonPath: "{$.ok}"`) and `KEDA` metrics without Prometheus.
 pub async fn start_slo_webhook_server(
     bind_addr: SocketAddr,
     store: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>,
+) -> Result<SloServerHandle, RolloutError> {
+    let provider: Arc<dyn SloTelemetryProvider> = store;
+    start_slo_webhook_server_with_telemetry(bind_addr, provider).await
+}
+
+/// Binds `bind_addr` and serves `GET /api/v1/slo-query?service=<svc>` using a live
+/// [`SloTelemetryProvider`] (e.g., querying `TelemetryStore` or a layered live+static provider).
+pub async fn start_slo_webhook_server_with_telemetry(
+    bind_addr: SocketAddr,
+    provider: Arc<dyn SloTelemetryProvider>,
 ) -> Result<SloServerHandle, RolloutError> {
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
@@ -208,14 +340,14 @@ pub async fn start_slo_webhook_server(
                     };
                     let _ = stream.set_nodelay(true);
                     let io = TokioIo::new(stream);
-                    let store_ref = Arc::clone(&store);
+                    let provider_ref = Arc::clone(&provider);
                     let mut watch_rx = conn_shutdown_rx.clone();
 
                     conn_tasks.spawn(async move {
                         let svc = service_fn(move |req: Request<Incoming>| {
-                            let store_ref = Arc::clone(&store_ref);
+                            let provider_ref = Arc::clone(&provider_ref);
                             async move {
-                                Ok::<_, Infallible>(handle_slo_request(store_ref, req))
+                                Ok::<_, Infallible>(handle_slo_request(provider_ref, req))
                             }
                         });
 
@@ -253,7 +385,7 @@ pub async fn start_slo_webhook_server(
 }
 
 fn handle_slo_request(
-    store: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>,
+    provider: Arc<dyn SloTelemetryProvider>,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let path = req.uri().path();
@@ -293,12 +425,14 @@ fn handle_slo_request(
         );
     };
 
-    let window_opt = {
-        let guard = match store.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.get(&service_name).cloned()
+    let window_opt = match provider.telemetry_window(&service_name) {
+        Ok(win) => win,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &json!({ "error": format!("telemetry provider error: {err}") }),
+            );
+        }
     };
 
     let Some(window) = window_opt else {

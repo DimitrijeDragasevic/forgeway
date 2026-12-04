@@ -288,6 +288,27 @@ impl FlakyTestStore {
         Ok(found.is_some())
     }
 
+    /// Returns `(pass_count, fail_count)` recorded for `(test_id, commit_sha)`.
+    pub fn commit_observation_counts(
+        &self,
+        test_id: &str,
+        commit_sha: &str,
+    ) -> Result<(u64, u64), RolloutError> {
+        let norm_test = normalize_test_identifier(test_id)?;
+        let norm_sha = normalize_non_empty(commit_sha, "commit_sha")?;
+        let conn = self.lock_conn()?;
+        let (passes, fails): (i64, i64) = conn.query_row(
+            "SELECT
+                 COALESCE(SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN passed = 0 THEN 1 ELSE 0 END), 0)
+             FROM test_observations
+             WHERE test_id = ?1 AND commit_sha = ?2",
+            params![norm_test, norm_sha],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((passes.max(0) as u64, fails.max(0) as u64))
+    }
+
     /// Removes `test_id` from quarantine (e.g. after a deflake fix lands), returning `true`
     /// if a quarantine entry existed.
     pub fn release_quarantine(&self, test_id: &str) -> Result<bool, RolloutError> {

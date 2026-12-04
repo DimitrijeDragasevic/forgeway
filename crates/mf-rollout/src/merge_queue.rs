@@ -11,8 +11,18 @@ use std::time::Duration;
 
 use mf_protocol::{now_utc_rfc3339, MergeQueueEntryStatus, MergeQueueItem};
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 
 use crate::error::RolloutError;
+
+/// Structured summary returned by [`SpeculativeMergeQueue::evaluate_batch_with_bisection_report`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeQueueBisectionReport {
+    pub items: Vec<MergeQueueItem>,
+    pub merged_prs: Vec<u64>,
+    pub evicted_prs: Vec<u64>,
+    pub evaluations_run: usize,
+}
 
 /// Durable, forge-agnostic speculative merge queue with `O(log N)` binary-search bisection.
 pub struct SpeculativeMergeQueue {
@@ -272,6 +282,39 @@ impl SpeculativeMergeQueue {
             }
         }
         Ok(results)
+    }
+
+    /// Evaluates the active speculative batch using [`Self::evaluate_batch_with_bisection`]
+    /// and returns a structured [`MergeQueueBisectionReport`] capturing `merged_prs`,
+    /// `evicted_prs`, and exact `evaluations_run` count.
+    pub fn evaluate_batch_with_bisection_report<F>(
+        &self,
+        mut run_batch_proof: F,
+    ) -> Result<MergeQueueBisectionReport, RolloutError>
+    where
+        F: FnMut(&[MergeQueueItem]) -> bool,
+    {
+        let mut evaluations_run = 0usize;
+        let items = self.evaluate_batch_with_bisection(|batch| {
+            evaluations_run += 1;
+            run_batch_proof(batch)
+        })?;
+        let merged_prs = items
+            .iter()
+            .filter(|i| i.status == MergeQueueEntryStatus::ReadyToMerge)
+            .map(|i| i.pr_number)
+            .collect();
+        let evicted_prs = items
+            .iter()
+            .filter(|i| i.status == MergeQueueEntryStatus::EvictedRegression)
+            .map(|i| i.pr_number)
+            .collect();
+        Ok(MergeQueueBisectionReport {
+            items,
+            merged_prs,
+            evicted_prs,
+            evaluations_run,
+        })
     }
 
     fn update_entry_status(
