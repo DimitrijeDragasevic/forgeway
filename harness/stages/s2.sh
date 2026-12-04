@@ -171,7 +171,7 @@ INSERT INTO demo_gadget (title, price, kind) VALUES
   ('Seed Alpha', 100, 'core'),
   ('Seed Beta', 250, 'core');
 SQL
-pgbench -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -i -s 2 >/dev/null 2>&1
+pgbench -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -i -s 2 postgres >/dev/null 2>&1
 psql -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -c "CHECKPOINT;" >/dev/null
 
 # 5. Start source app and create a real pre-fork signed-in session cookie
@@ -202,7 +202,7 @@ if curl -fsS --max-time 5 http://1.1.1.1 >/dev/null 2>&1 || \
 fi
 
 # 6. Start concurrent pgbench write load while running `makefast fork create`
-pgbench -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -c 2 -j 2 -T 8 >/dev/null 2>&1 &
+pgbench -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -c 2 -j 2 -T 8 postgres >/dev/null 2>&1 &
 PGBENCH_PID=$!
 sleep 0.4
 
