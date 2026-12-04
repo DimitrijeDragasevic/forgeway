@@ -632,7 +632,7 @@ async fn execute_uses_action(
     match action_name.as_str() {
         "actions/checkout" => {
             if workspace_dir.exists() && workspace_dir.is_dir() {
-                println!("[makefast] checkout verified");
+                eprintln!("[makefast] checkout verified");
                 Ok(0)
             } else {
                 eprintln!(
@@ -657,7 +657,7 @@ async fn execute_uses_action(
             execute_download_artifact(workspace_dir, step_ctx, &with_inputs)
         }
         _ => {
-            println!("[makefast] action {trimmed} emulated");
+            eprintln!("[makefast] action {trimmed} emulated");
             Ok(0)
         }
     }

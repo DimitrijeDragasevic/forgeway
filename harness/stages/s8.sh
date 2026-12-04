@@ -142,17 +142,22 @@ cat > "$S8_DIR/inc-corpus.json" <<'JSON'
 {
   "corpus_id": "inc-s8-corpus",
   "created_at_utc": "2026-12-04T11:59:00Z",
+  "pii_scrubbed": true,
   "exchanges": [
     {
       "exchange_id": "ex-1",
-      "method": "GET",
-      "path": "/checkout",
-      "request_headers": {},
-      "request_body": "",
-      "response_status": 500,
-      "response_headers": {},
-      "response_body": "{\"error\":\"null_pointer\"}",
-      "duration_ms": 12
+      "recorded_at_utc": "2026-12-04T11:59:01Z",
+      "inbound_request": {
+        "method": "GET",
+        "path": "/checkout",
+        "headers": {},
+        "body_utf8": ""
+      },
+      "recorded_response": {
+        "status": 500,
+        "headers": {},
+        "body_utf8": "{\"error\":\"null_pointer\"}"
+      }
     }
   ]
 }

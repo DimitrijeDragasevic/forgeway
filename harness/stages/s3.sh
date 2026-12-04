@@ -88,7 +88,7 @@ jobs:
           try:
               opener.open("http://127.0.0.1:${UP_PORT}/v1/fail")
           except urllib.error.HTTPError as e:
-              print("upstream_status", e.code)
+              print("upstream_status", e.code, file=sys.stderr)
               sys.exit(42)
           '
 YAML
@@ -110,7 +110,7 @@ run_cmd S3_REP_PASS "$MAKEFAST_BIN" --root "$WORK/repo" --json replay-workflow "
 
 if [ "$S3_REC_PASS_RC" -eq 0 ] && [ "$S3_REP_PASS_RC" -eq 0 ] && \
    [ -f "$S3_DIR/replay-pass/out.txt" ] && [ "$(cat "$S3_DIR/replay-pass/out.txt")" = "v3.1.0" ] && \
-   jq -e '.parity_matched == true' <<<"$S3_REP_PASS_OUT" >/dev/null 2>&1; then
+   jq -e '.deterministic_match == true and .workspace_digest_matched == true and .replay_report.passed == true' <<<"$S3_REP_PASS_OUT" >/dev/null 2>&1; then
   pass_check "S3-01" "run-workflow recorded OIDC + HTTP proxy exchanges and replay-workflow matched offline with upstream stopped"
 else
   fail_check "S3-01" "S3 pass record/replay failed (rec_rc=$S3_REC_PASS_RC rep_rc=$S3_REP_PASS_RC)"
@@ -120,7 +120,7 @@ run_cmd S3_REP_FAIL "$MAKEFAST_BIN" --root "$WORK/repo" --json replay-workflow "
   --workspace "$S3_DIR/replay-fail" --snapshot-root "$S3_DIR/snaps/rfail"
 
 if [ "$S3_REC_FAIL_RC" -ne 0 ] && \
-   jq -e '.parity_matched == true and .replayed_result.succeeded == false' <<<"$S3_REP_FAIL_OUT" >/dev/null 2>&1; then
+   jq -e '.deterministic_match == true and .step_outcomes_matched == true and .replay_report.passed == false' <<<"$S3_REP_FAIL_OUT" >/dev/null 2>&1; then
   pass_check "S3-02" "failed recorded workflow bundle reproduced exact failing step and outcome offline"
 else
   fail_check "S3-02" "failed workflow replay did not reproduce failure (rec_rc=$S3_REC_FAIL_RC rep_rc=$S3_REP_FAIL_RC out=${S3_REP_FAIL_OUT:0:200})"
