@@ -2,6 +2,7 @@
 //! live CDP session execution, and `@playwright/test` TypeScript exporter.
 
 use std::collections::VecDeque;
+use std::path::Path;
 
 use mf_protocol::{sha256_hex, BrowserPolicyConfig};
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,7 @@ use serde_json::{json, Value};
 use crate::cdp::{join_base_and_route, CdpClient, RouteCapture};
 use crate::injection::build_deterministic_preload_js;
 use crate::png_codec::{decode_png_to_rgba, PNG_SIGNATURE};
+use crate::supervisor::BrowserSupervisor;
 use crate::BrowserError;
 
 /// Default inter-response pacing gap (5 ms) established by `browser-determinism` Mode 5.
@@ -574,6 +576,159 @@ pub async fn replay_user_session(
         network_responses_replayed,
         passed,
     })
+}
+
+/// Multi-run repeatability report produced by [`prove_session_determinism`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionDeterminismReport {
+    pub session_id: String,
+    pub runs: usize,
+    pub all_dom_identical: bool,
+    pub all_png_identical: bool,
+    pub dom_sha256: String,
+    pub png_sha256: String,
+    pub console_errors: Vec<String>,
+    pub passed: bool,
+}
+
+/// Replays `session` `runs` times against `origin` using a real supervised headless
+/// Chrome/Chromium binary (`BrowserSupervisor` + [`replay_user_session`]) on fresh isolated
+/// page targets per run, verifying that every run produces the exact same DOM hash and PNG hash.
+///
+/// If `session.steps` does not include a [`BrowserSessionStep::Screenshot`] step, a final
+/// screenshot step is appended automatically so DOM and PNG digests are always captured.
+pub async fn prove_session_determinism(
+    session: &RecordedBrowserSession,
+    origin: &str,
+    runs: usize,
+    config: &BrowserPolicyConfig,
+) -> Result<SessionDeterminismReport, BrowserError> {
+    if runs == 0 {
+        return Err(BrowserError::InvalidInput(
+            "runs must be at least 1 for prove_session_determinism".to_string(),
+        ));
+    }
+    if crate::cdp::extract_origin(origin).is_none() {
+        return Err(BrowserError::InvalidInput(format!(
+            "origin '{origin}' is missing scheme://host"
+        )));
+    }
+
+    let viewport = if session.viewport.0 > 0 && session.viewport.1 > 0 {
+        session.viewport
+    } else {
+        (config.viewport_width, config.viewport_height)
+    };
+
+    let mut effective_session = session.clone();
+    let has_screenshot = effective_session
+        .steps
+        .iter()
+        .any(|s| matches!(s, BrowserSessionStep::Screenshot { .. }));
+    if !has_screenshot {
+        effective_session
+            .steps
+            .push(BrowserSessionStep::Screenshot {
+                label: "__determinism_final__".to_string(),
+            });
+    }
+
+    let explicit_path = config.binary_path.as_deref().map(Path::new);
+    let mut supervisor = BrowserSupervisor::spawn(explicit_path, viewport).await?;
+
+    let run_result = async {
+        let mut baseline_dom_hashes: Option<Vec<String>> = None;
+        let mut baseline_png_hashes: Option<Vec<String>> = None;
+        let mut all_dom_identical = true;
+        let mut all_png_identical = true;
+        let mut all_runs_passed = true;
+        let mut console_errors = Vec::new();
+
+        for run_idx in 0..runs {
+            let ws_url = if run_idx == 0 {
+                supervisor.page_ws_url().to_string()
+            } else {
+                supervisor.new_page_ws_url().await?
+            };
+
+            let report = {
+                let cdp = CdpClient::connect(&ws_url).await?;
+                replay_user_session(&cdp, origin, &effective_session, config).await?
+            };
+
+            if !report.passed {
+                all_runs_passed = false;
+            }
+            console_errors.extend(report.console_errors);
+
+            let dom_hashes: Vec<String> = report
+                .captures
+                .iter()
+                .map(|c| c.dom_sha256.clone())
+                .collect();
+            let png_hashes: Vec<String> = report
+                .captures
+                .iter()
+                .map(|c| c.png_sha256.clone())
+                .collect();
+
+            if dom_hashes.is_empty() || png_hashes.is_empty() {
+                all_dom_identical = false;
+                all_png_identical = false;
+            }
+
+            match (&baseline_dom_hashes, &baseline_png_hashes) {
+                (None, None) => {
+                    baseline_dom_hashes = Some(dom_hashes);
+                    baseline_png_hashes = Some(png_hashes);
+                }
+                (Some(base_dom), Some(base_png)) => {
+                    if *base_dom != dom_hashes {
+                        all_dom_identical = false;
+                    }
+                    if *base_png != png_hashes {
+                        all_png_identical = false;
+                    }
+                }
+                _ => {
+                    all_dom_identical = false;
+                    all_png_identical = false;
+                }
+            }
+        }
+
+        let dom_sha256 = collapse_capture_hashes(baseline_dom_hashes.as_deref().unwrap_or(&[]));
+        let png_sha256 = collapse_capture_hashes(baseline_png_hashes.as_deref().unwrap_or(&[]));
+        let passed = all_runs_passed
+            && all_dom_identical
+            && all_png_identical
+            && console_errors.is_empty()
+            && !dom_sha256.is_empty()
+            && !png_sha256.is_empty();
+
+        Ok(SessionDeterminismReport {
+            session_id: session.session_id.clone(),
+            runs,
+            all_dom_identical,
+            all_png_identical,
+            dom_sha256,
+            png_sha256,
+            console_errors,
+            passed,
+        })
+    }
+    .await;
+
+    supervisor.shutdown().await;
+    run_result
+}
+
+fn collapse_capture_hashes(hashes: &[String]) -> String {
+    match hashes {
+        [] => String::new(),
+        [single] => single.clone(),
+        many => sha256_hex(many.join("\n").as_bytes()),
+    }
 }
 
 /// Generates a clean, runnable `@playwright/test` TypeScript specification from a
