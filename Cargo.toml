@@ -69,6 +69,7 @@ mime_guess = "2"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs", "with-serde"] }
 p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pem", "jwk"] }
 promql-parser = "0.11"
+proptest = "1.12"
 prost = "0.14"
 rand = "0.8"
 ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
