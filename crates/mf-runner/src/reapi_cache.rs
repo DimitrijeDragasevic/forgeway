@@ -935,11 +935,14 @@ pub struct RecordedProxyExchange {
     pub body_base64: String,
 }
 
-/// Recording and offline-replay HTTP proxy (`X-Makefast-Target-Url` or path-forwarded).
+/// Recording and offline-replay HTTP proxy supporting both standard `HTTP_PROXY`
+/// absolute-form requests and explicit `X-Makefast-Target-Url` forwarding.
 #[derive(Debug, Clone)]
 pub struct RecordingHttpProxy {
     entries: Arc<Mutex<BTreeMap<String, RecordedProxyExchange>>>,
     replay_only: bool,
+    unrecorded_status: u16,
+    passthrough_addrs: Vec<SocketAddr>,
 }
 
 impl Default for RecordingHttpProxy {
@@ -950,11 +953,14 @@ impl Default for RecordingHttpProxy {
 
 impl RecordingHttpProxy {
     /// Creates a [`RecordingHttpProxy`]. When `replay_only` is `true`, unrecorded outbound
-    /// requests fail closed with `502 Bad Gateway` instead of dialing upstream.
+    /// requests fail closed with `unrecorded_status` (default `502 Bad Gateway`) instead of
+    /// dialing upstream.
     pub fn new(replay_only: bool) -> Self {
         Self {
             entries: Arc::new(Mutex::new(BTreeMap::new())),
             replay_only,
+            unrecorded_status: StatusCode::BAD_GATEWAY.as_u16(),
+            passthrough_addrs: Vec::new(),
         }
     }
 
@@ -968,7 +974,23 @@ impl RecordingHttpProxy {
         Self {
             entries: Arc::new(Mutex::new(map)),
             replay_only: true,
+            unrecorded_status: StatusCode::BAD_GATEWAY.as_u16(),
+            passthrough_addrs: Vec::new(),
         }
+    }
+
+    /// Configures the HTTP status code returned when `replay_only` is `true` and an outbound
+    /// request is not present in the recorded exchanges (e.g., `599` for sealed replay stubs).
+    pub fn with_unrecorded_status(mut self, status: u16) -> Self {
+        self.unrecorded_status = status;
+        self
+    }
+
+    /// Registers a local socket address (such as an in-process [`crate::ActionsStandinHandle`])
+    /// that is forwarded transparently without recording or failing closed in replay mode.
+    pub fn with_passthrough_addr(mut self, addr: SocketAddr) -> Self {
+        self.passthrough_addrs.push(addr);
+        self
     }
 
     /// Exports all recorded HTTP exchanges sorted deterministically by key.
@@ -990,6 +1012,8 @@ impl RecordingHttpProxy {
         let local_addr = listener.local_addr()?;
         let entries = Arc::clone(&self.entries);
         let replay_only = self.replay_only;
+        let unrecorded_status = self.unrecorded_status;
+        let passthrough_addrs = Arc::new(self.passthrough_addrs.clone());
         let upstream_client = reqwest::Client::builder()
             .use_rustls_tls()
             .no_proxy()
@@ -1000,32 +1024,66 @@ impl RecordingHttpProxy {
             .map_err(|e| RunnerError::ReapiCache(format!("proxy client init failed: {e}")))?;
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
         let join_handle = tokio::spawn(async move {
+            let mut conn_tasks = JoinSet::new();
             loop {
                 tokio::select! {
-                    _ = &mut shutdown_rx => break,
+                    _ = &mut shutdown_rx => {
+                        let _ = conn_shutdown_tx.send(true);
+                        break;
+                    }
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else {
                             continue;
                         };
+                        let _ = stream.set_nodelay(true);
                         let io = TokioIo::new(stream);
                         let entries = Arc::clone(&entries);
                         let client = upstream_client.clone();
-                        tokio::spawn(async move {
+                        let passthrough_addrs = Arc::clone(&passthrough_addrs);
+                        let mut watch_rx = conn_shutdown_rx.clone();
+                        conn_tasks.spawn(async move {
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let entries = Arc::clone(&entries);
                                 let client = client.clone();
+                                let passthrough_addrs = Arc::clone(&passthrough_addrs);
                                 async move {
                                     Ok::<_, Infallible>(
-                                        handle_recording_proxy_req(entries, client, replay_only, req).await,
+                                        handle_recording_proxy_req(
+                                            entries,
+                                            client,
+                                            replay_only,
+                                            unrecorded_status,
+                                            passthrough_addrs,
+                                            req,
+                                        )
+                                        .await,
                                     )
                                 }
                             });
-                            let _ = http1::Builder::new().serve_connection(io, svc).await;
+                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            tokio::pin!(conn);
+                            loop {
+                                tokio::select! {
+                                    res = conn.as_mut() => {
+                                        let _ = res;
+                                        break;
+                                    }
+                                    changed = watch_rx.changed() => {
+                                        if changed.is_err() || *watch_rx.borrow() {
+                                            conn.as_mut().graceful_shutdown();
+                                            let _ = conn.as_mut().await;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
                         });
                     }
                 }
             }
+            while conn_tasks.join_next().await.is_some() {}
         });
 
         Ok(ReapiCacheServerHandle {
@@ -1037,70 +1095,144 @@ impl RecordingHttpProxy {
     }
 }
 
+fn is_hop_by_hop_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "connection"
+            | "proxy-connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "x-makefast-target-url"
+    )
+}
+
+fn target_matches_passthrough(target_url: &str, passthrough_addrs: &[SocketAddr]) -> bool {
+    if passthrough_addrs.is_empty() {
+        return false;
+    }
+    let Ok(uri) = target_url.parse::<http::Uri>() else {
+        return false;
+    };
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    let port = match uri.port_u16() {
+        Some(p) => p,
+        None => match uri.scheme_str() {
+            Some("http") => 80,
+            Some("https") => 443,
+            _ => return false,
+        },
+    };
+    let norm_host = host.trim_matches(['[', ']']);
+    passthrough_addrs.iter().any(|addr| {
+        if addr.port() != port {
+            return false;
+        }
+        if norm_host == addr.ip().to_string() {
+            return true;
+        }
+        addr.ip().is_loopback()
+            && (norm_host.eq_ignore_ascii_case("localhost")
+                || norm_host == "127.0.0.1"
+                || norm_host == "::1")
+    })
+}
+
 async fn handle_recording_proxy_req(
     entries: Arc<Mutex<BTreeMap<String, RecordedProxyExchange>>>,
     client: reqwest::Client,
     replay_only: bool,
+    unrecorded_status: u16,
+    passthrough_addrs: Arc<Vec<SocketAddr>>,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().as_str().to_uppercase();
-    let Some(target_url) = req
+    let target_url = req
         .headers()
         .get("x-makefast-target-url")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
         .map(str::to_string)
-    else {
+        .or_else(|| {
+            if matches!(req.uri().scheme_str(), Some("http" | "https")) {
+                Some(req.uri().to_string())
+            } else {
+                None
+            }
+        });
+
+    let Some(target_url) = target_url else {
         return reapi_error(
             StatusCode::BAD_REQUEST,
-            "missing valid `X-Makefast-Target-Url` header",
+            "missing valid `X-Makefast-Target-Url` header or absolute proxy request URI",
         );
     };
 
+    let is_passthrough = target_matches_passthrough(&target_url, &passthrough_addrs);
     let key = proxy_cache_key(&method, &target_url);
-    if let Some(hit) = entries
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .cloned()
-    {
-        let raw = BASE64_STANDARD
-            .decode(hit.body_base64.trim())
-            .unwrap_or_default();
-        let mut builder = Response::builder()
-            .status(StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK))
-            .header("x-makefast-proxy-replay", "hit");
-        if let Some(ct) = hit.content_type {
-            builder = builder.header(header::CONTENT_TYPE, ct);
-        }
-        return builder
-            .body(Full::new(Bytes::from(raw)))
-            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
-    }
 
-    if replay_only {
-        return reapi_error(
-            StatusCode::BAD_GATEWAY,
-            format!("offline replay cache miss for `{method} {target_url}`"),
-        );
+    if !is_passthrough {
+        if let Some(hit) = entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned()
+        {
+            let raw = BASE64_STANDARD
+                .decode(hit.body_base64.trim())
+                .unwrap_or_default();
+            let mut builder = Response::builder()
+                .status(StatusCode::from_u16(hit.status).unwrap_or(StatusCode::OK))
+                .header("x-makefast-proxy-replay", "hit");
+            if let Some(ct) = hit.content_type {
+                builder = builder.header(header::CONTENT_TYPE, ct);
+            }
+            return builder
+                .body(Full::new(Bytes::from(raw)))
+                .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+        }
+
+        if replay_only {
+            let status = StatusCode::from_u16(unrecorded_status).unwrap_or(StatusCode::BAD_GATEWAY);
+            if unrecorded_status == 599 {
+                return reapi_error(status, "makefast_network_sealed_unrecorded_egress");
+            }
+            return reapi_error(
+                status,
+                format!("offline replay cache miss for `{method} {target_url}`"),
+            );
+        }
     }
 
     let req_method = match reqwest::Method::from_bytes(method.as_bytes()) {
         Ok(m) => m,
         Err(_) => return reapi_error(StatusCode::BAD_REQUEST, "invalid HTTP method"),
     };
+    let forward_headers: Vec<(String, Vec<u8>)> = req
+        .headers()
+        .iter()
+        .filter(|(k, _)| !is_hop_by_hop_header(k.as_str()))
+        .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+        .collect();
     let req_body = match read_bounded_reapi_body(req.into_body()).await {
         Ok(b) => b,
         Err(resp) => return resp,
     };
 
-    let upstream_resp = match client
-        .request(req_method, &target_url)
-        .body(req_body)
-        .send()
-        .await
-    {
+    let mut req_builder = client.request(req_method, &target_url).body(req_body);
+    for (k, v) in forward_headers {
+        req_builder = req_builder.header(k, v);
+    }
+
+    let upstream_resp = match req_builder.send().await {
         Ok(r) => r,
         Err(e) => {
             return reapi_error(
@@ -1138,22 +1270,31 @@ async fn handle_recording_proxy_req(
     }
     let body_bytes = Bytes::from(streamed);
 
-    let rec = RecordedProxyExchange {
-        method,
-        target_url,
-        status: status_u16,
-        content_type: content_type.clone(),
-        body_sha256: sha256_hex(&body_bytes),
-        body_base64: BASE64_STANDARD.encode(&body_bytes),
-    };
-    entries
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(key, rec);
+    if !is_passthrough {
+        let rec = RecordedProxyExchange {
+            method,
+            target_url,
+            status: status_u16,
+            content_type: content_type.clone(),
+            body_sha256: sha256_hex(&body_bytes),
+            body_base64: BASE64_STANDARD.encode(&body_bytes),
+        };
+        entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, rec);
+    }
 
     let mut builder = Response::builder()
         .status(StatusCode::from_u16(status_u16).unwrap_or(StatusCode::OK))
-        .header("x-makefast-proxy-replay", "recorded");
+        .header(
+            "x-makefast-proxy-replay",
+            if is_passthrough {
+                "passthrough"
+            } else {
+                "recorded"
+            },
+        );
     if let Some(ct) = content_type {
         builder = builder.header(header::CONTENT_TYPE, ct);
     }
