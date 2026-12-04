@@ -1,0 +1,75 @@
+harness_commit: 84f3e36eb11b950a900f5284986a2d120a3feea8
+binary_commit: 84f3e36eb11b950a900f5284986a2d120a3feea8
+binary_sha256: 8c7423c5709e5cc7a36ec86386b083ea355a418e5befd909e21753c05631b3ab
+os_arch: darwin/arm64
+mode: normal
+vm: 1
+stages: 1..11
+tool_git: git version 2.50.1 (Apple Git-155)
+tool_tofu: OpenTofu v1.13.11
+tool_terraform: Terraform v1.17.2
+check S1-01 [stage=1 kind=baseline] PASS — init without --force refused to overwrite existing makefast.toml and preserved its contents
+check S1-02 [stage=1 kind=new] PASS — bare --no-prompt init creates makefast.toml without creating .makefast/
+check S1-03 [stage=1 kind=new] PASS — bare --no-prompt init reported scan findings and wrote only [project], [iac] (opentofu, infra), and [approval] (ask)
+check S1-04 [stage=1 kind=new] PASS — init (opentofu) exited 0 and reported root module infra/, CI workflow, Dockerfile, and compose.yaml
+check S1-05 [stage=1 kind=new] PASS — makefast.toml (opentofu) has [project], [iac] (opentofu, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only
+check S1-06 [stage=1 kind=new] PASS — opentofu init creates makefast.toml without creating .makefast/
+check S1-07 [stage=1 kind=new] PASS — bare makefast plan (OpenTofu) exited 0, initialized infra/.terraform, and reported expected counts
+check S1-08 [stage=1 kind=new] PASS — bare makefast plan (OpenTofu) listed + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed
+check S1-09 [stage=1 kind=new] PASS — opentofu bare plan read infra/state/custom.tfstate so terraform_data.kept is a no-op
+check S1-10 [stage=1 kind=new] PASS — opentofu bare plan creates no .makefast/ state directory
+check S1-11 [stage=1 kind=new] PASS — plan (OpenTofu) on invalid HCL exited 1 with engine error naming main.tf
+check S1-12 [stage=1 kind=new] PASS — plan (OpenTofu) exited 1 naming OpenTofu / tofu when missing from PATH
+check S1-13 [stage=1 kind=new] PASS — opentofu plan with only terraform on PATH did not initialize infra/.terraform
+check S1-14 [stage=1 kind=new] PASS — opentofu plan with only terraform on PATH never printed terraform version 1.17.2
+check S1-15 [stage=1 kind=new] PASS — opentofu runs initialized infra/.terraform and left no makefast.tfplan in infra/
+check S1-16 [stage=1 kind=new] PASS — init (terraform) exited 0 and reported root module infra/, CI workflow, Dockerfile, and compose.yaml
+check S1-17 [stage=1 kind=new] PASS — makefast.toml (terraform) has [project], [iac] (terraform, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only
+check S1-18 [stage=1 kind=new] PASS — terraform init creates makefast.toml without creating .makefast/
+check S1-19 [stage=1 kind=new] PASS — bare makefast plan (Terraform) exited 0, initialized infra/.terraform, and reported expected counts
+check S1-20 [stage=1 kind=new] PASS — bare makefast plan (Terraform) listed + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed
+check S1-21 [stage=1 kind=new] PASS — terraform bare plan read infra/state/custom.tfstate so terraform_data.kept is a no-op
+check S1-22 [stage=1 kind=new] PASS — terraform bare plan creates no .makefast/ state directory
+check S1-23 [stage=1 kind=new] PASS — plan (Terraform) on invalid HCL exited 1 with engine error naming main.tf
+check S1-24 [stage=1 kind=new] PASS — plan (Terraform) exited 1 naming Terraform / terraform when missing from PATH
+check S1-25 [stage=1 kind=new] PASS — terraform plan with only tofu on PATH did not initialize infra/.terraform
+check S1-26 [stage=1 kind=new] PASS — terraform plan with only tofu on PATH never printed opentofu version 1.13.11
+check S1-27 [stage=1 kind=new] PASS — terraform runs initialized infra/.terraform and left no makefast.tfplan in infra/
+check S1-28 [stage=1 kind=new] PASS — makefast.toml (terraform) has [project], [iac] (terraform, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only
+check S1-29 [stage=1 kind=new] PASS — --json init emitted valid JSON with no banner, wrote matching makefast.toml, and created no .makefast/
+check S1-30 [stage=1 kind=new] PASS — dangling-symlink makefast.toml stopped bare plan naming makefast.toml without initializing infra/.terraform
+check S1-31 [stage=1 kind=new] PASS — module-dir .terraform-version selected Terraform ignoring examples/demo/, and conflicting .opentofu-version stopped plan before running an engine
+check S1-32 [stage=1 kind=new] PASS — live text and --json plan hid refreshed prior_state output and sensitive root variable values while keeping PUBLIC-CONTROL-7733
+check S2-01 [stage=2 kind=new] PASS — fork f1 created via btrfs under pgbench load (logical=88797613 B, delta=7999488 B)
+check S2-02 [stage=2 kind=new] PASS — forked PostgreSQL on port 34441 answered with 200000 pgbench_accounts and 2 demo_gadget rows
+check S2-03 [stage=2 kind=new] PASS — forked service at http://127.0.0.1:42985 passed /healthz and preserved pre-fork alice session on /demo-workspace
+check S2-04 [stage=2 kind=new] PASS — bidirectional write isolation proven (fork_has_fork=1, src_has_fork=0, src_has_src=1, fork_has_src=0)
+check S2-05 [stage=2 kind=new] PASS — outbound HTTP call answered by Makefast stand-in and recorded in egress log
+check S2-06 [stage=2 kind=new] PASS — raw TCP/UDP/DNS blocked inside netns mf-fork-f1-3f524cdc (out_dropped 1->4; outside positive control passed)
+check S2-07 [stage=2 kind=new] PASS — fork list reported live running state, btrfs backend, sealed network, service URL, and stand-in endpoint
+check S2-08 [stage=2 kind=new] PASS — concurrent fork f2 (http://127.0.0.1:40767) ran alongside f1 (http://127.0.0.1:42985) with isolated DB state
+check S2-09 [stage=2 kind=new] PASS — fork create on ext4 exited 1 naming missing CoW support and created no copy
+check S2-10 [stage=2 kind=new] PASS — fork destroy stopped DB/service/stand-in, removed netns and Btrfs snapshot, and preserved source
+check S2-11 [stage=2 kind=new] PASS — cluster fork created namespace mf-fork-kfork1 with cloned DB, running app pod, and egress NetworkPolicy
+check S2-12 [stage=2 kind=new] PASS — cluster fork preserved seed data, isolated writes, answered outbound HTTP via stand-in, and blocked raw egress
+check S2-13 [stage=2 kind=new] PASS — cluster fork destroy removed namespace mf-fork-kfork1, PVCs, and snapshots cleanly
+check S3-01 [stage=3 kind=new] PASS — run-workflow recorded OIDC + HTTP proxy exchanges and replay-workflow matched offline with upstream stopped
+check S3-02 [stage=3 kind=new] PASS — failed recorded workflow bundle reproduced exact failing step and outcome offline
+check S4-01 [stage=4 kind=new] PASS — recorded 2 live HTTP exchanges and replayed 3/3 identical runs against base
+check S4-02 [stage=4 kind=new] PASS — Tri-Fork proof measured before/after latency & diffs, wrote PR markdown, and signed a verified Ed25519 receipt
+check S5-01 [stage=5 kind=new] PASS — AWS up generated OpenTofu & Terraform subsets, EKS, and Flux base stack (cilium/envoy/otel/clickhouse/perses)
+check S5-02 [stage=5 kind=new] PASS — GCP up generated GKE + Flux stack, committed branch makefast/gcp-up, and opened PR #77
+check S6-01 [stage=6 kind=new] PASS — makefast.toml enforced ask/propose/auto overrides and rejected self-approval
+check S6-02 [stage=6 kind=new] PASS — prove ran 3-role AI Review Council and persisted Ed25519-verified Change Log entries
+check S7-01 [stage=7 kind=new] PASS — makefast serve exposed unified embedded React console, PWA manifest, OpenAPI 3.1, and live /api/snapshot
+check S7-02 [stage=7 kind=new] PASS — makefast mcp answered initialize, tools/list (16 tools), and status_snapshot over stdio with verified Ed25519 audit log
+check S8-01 [stage=8 kind=new] PASS — OTLP gateway ingested error spans, generated Perses/SLO bundle, served PromQL, fired & acknowledged alarm alm-f68b6c3d94b2
+check S8-02 [stage=8 kind=new] PASS — incident reproduce forked pre-incident snapshot, reproduced 5xx on broken target, proved 0 errors on fix target, and signed receipt
+check S9-01 [stage=9 kind=new] PASS — browser-replay-session proved 3/3 byte-identical DOM+PNG on dynamic Date.now()/Math.random() page and exported Playwright spec
+check S9-02 [stage=9 kind=new] PASS — tia-run auto-quarantined same-SHA flaky test and aws-emulator served local S3 PUT/GET + STS GetCallerIdentity
+check S10-01 [stage=10 kind=new] PASS — canary-eval promoted/rolled back, feedback linked PR #99, and speculative merge queue evicted PR #102 while merging #101 & #103
+check S10-02 [stage=10 kind=new] PASS — FOCUS 1.2 FinOps, brownfield drift import HCL, expand-contract migration governance, and stack --audit passed
+check S11-01 [stage=11 kind=new] PASS — Azure init, OpenTofu & Terraform up (AKS + Flux base stack), and AKS node autoscaling manifest succeeded
+check S11-02 [stage=11 kind=new] PASS — Azure brownfield drift emitted azurerm import HCL and FOCUS 1.2 reconciled Microsoft Azure spend
+leftovers: PASS
+verdict: PASS
