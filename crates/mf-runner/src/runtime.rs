@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -14,11 +16,14 @@ use mf_fork::ShadowMasker;
 use mf_gate::ReceiptSigner;
 use mf_protocol::{now_utc_rfc3339, sha256_hex, DsseEnvelope, WorkflowJobRunReport};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 
 use crate::executor::{execute_workflow_job_with_context, JobExecutionOverrides};
+use crate::reapi_cache::{RecordedProxyExchange, RecordingHttpProxy};
 use crate::slsa::{
     compute_directory_manifest_sha256, SlsaInTotoStatement, SLSA_PROVENANCE_V1_TYPE,
 };
+use crate::standin::start_actions_standin_server;
 use crate::workflow::parse_workflow_str;
 use crate::RunnerError;
 
@@ -201,12 +206,61 @@ impl IsolationRuntimeSpec {
     }
 }
 
+/// Detects a running Lima VM via `limactl list --format '{{.Name}}\t{{.Status}}'` on macOS.
+pub fn detect_running_lima_vm() -> Option<String> {
+    if !cfg!(target_os = "macos") || !binary_exists_in_path("limactl") {
+        return None;
+    }
+    let output = StdCommand::new("limactl")
+        .args(["list", "--format", "{{.Name}}\t{{.Status}}"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for line in stdout.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let Some(status) = parts.next() else {
+            continue;
+        };
+        if status.eq_ignore_ascii_case("Running") {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// Reports whether the current host supports executing jobs with `kind`.
+pub fn is_runtime_host_supported(kind: IsolationRuntimeKind) -> bool {
+    match kind {
+        IsolationRuntimeKind::MacosSeatbelt => {
+            cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").exists()
+        }
+        IsolationRuntimeKind::HostCow => true,
+        IsolationRuntimeKind::AppleVzLima => {
+            cfg!(target_os = "macos") && detect_running_lima_vm().is_some()
+        }
+        IsolationRuntimeKind::CloudHypervisor => {
+            cfg!(target_os = "linux")
+                && binary_exists_in_path("cloud-hypervisor")
+                && Path::new("/dev/kvm").exists()
+        }
+        IsolationRuntimeKind::CrunContainer => {
+            cfg!(target_os = "linux") && binary_exists_in_path("crun")
+        }
+    }
+}
+
 /// Detects the preferred local isolation runtime available on the current host.
 pub fn detect_preferred_local_runtime() -> IsolationRuntimeKind {
     if cfg!(target_os = "macos") {
         if Path::new("/usr/bin/sandbox-exec").exists() {
             IsolationRuntimeKind::MacosSeatbelt
-        } else if binary_exists_in_path("limactl") {
+        } else if detect_running_lima_vm().is_some() {
             IsolationRuntimeKind::AppleVzLima
         } else {
             IsolationRuntimeKind::HostCow
@@ -289,6 +343,8 @@ pub struct RecordedWorkflowBundle {
     pub secret_refs: Vec<SecretReference>,
     #[serde(default)]
     pub cache_entries: BTreeMap<String, String>,
+    #[serde(default)]
+    pub recorded_network_exchanges: Vec<RecordedProxyExchange>,
     pub initial_report: WorkflowJobRunReport,
     #[serde(default)]
     pub recorded_workspace_sha256: String,
@@ -334,6 +390,42 @@ impl RecordedWorkflowBundle {
         }
         for key in self.cache_entries.keys() {
             validate_cache_entry_key(key)?;
+        }
+        for ex in &self.recorded_network_exchanges {
+            if ex.method.trim().is_empty() || ex.target_url.trim().is_empty() {
+                return Err(RunnerError::InvalidRecordingBundle(
+                    "recorded_network_exchanges entries must have non-empty method and target_url"
+                        .to_string(),
+                ));
+            }
+            let (_, _, url_secrets) = masker.mask_str(&ex.target_url);
+            if url_secrets > 0 {
+                return Err(RunnerError::InvalidRecordingBundle(format!(
+                    "recorded_network_exchanges target_url `{}` embeds a raw credential/token",
+                    ex.target_url
+                )));
+            }
+            let decoded = BASE64_STANDARD.decode(ex.body_base64.trim()).map_err(|e| {
+                RunnerError::InvalidRecordingBundle(format!(
+                    "invalid base64 body in recorded_network_exchanges for `{}`: {e}",
+                    ex.target_url
+                ))
+            })?;
+            if !ex.body_sha256.is_empty() && sha256_hex(&decoded) != ex.body_sha256 {
+                return Err(RunnerError::InvalidRecordingBundle(format!(
+                    "body_sha256 mismatch in recorded_network_exchanges for `{}`",
+                    ex.target_url
+                )));
+            }
+            if let Ok(text) = std::str::from_utf8(&decoded) {
+                let (_, _, body_secrets) = masker.mask_str(text);
+                if body_secrets > 0 {
+                    return Err(RunnerError::InvalidRecordingBundle(format!(
+                        "recorded_network_exchanges body for `{}` embeds a raw credential/token",
+                        ex.target_url
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -455,8 +547,10 @@ pub fn partition_env_and_secret_refs(
     Ok((safe_env, refs_by_name.into_values().collect()))
 }
 
-/// Executes a workflow job, hashes all secrets into [`SecretReference`]s, snapshots each step,
-/// optionally signs SLSA v1.0 provenance, and returns `(WorkflowJobRunReport, RecordedWorkflowBundle)`.
+/// Executes a workflow job with an in-process [`crate::ActionsStandinHandle`] and
+/// [`RecordingHttpProxy`], hashes all secrets into [`SecretReference`]s, scrubs captured
+/// network exchanges via [`ShadowMasker`], snapshots each step, optionally signs SLSA v1.0
+/// provenance, and returns `(WorkflowJobRunReport, RecordedWorkflowBundle)`.
 pub async fn record_workflow_job_run(
     req: &WorkflowRecordRequest,
     signer: Option<&ReceiptSigner>,
@@ -474,23 +568,71 @@ pub async fn record_workflow_job_run(
     fs::create_dir_all(&req.snapshot_root)?;
     let cache_dir = materialize_cache_entries(&req.snapshot_root, &req.cache_entries)?;
 
+    let commit_sha = req.commit_sha.trim().to_string();
+    let oidc_signer = signer.cloned().unwrap_or_else(|| {
+        derive_deterministic_standin_signer(&spec.name, &req.job_id, &commit_sha)
+    });
+    let repo = safe_env
+        .get("GITHUB_REPOSITORY")
+        .cloned()
+        .unwrap_or_else(|| format!("makefast/{}", sanitize_repo_slug(&spec.name)));
+    let git_ref = safe_env
+        .get("GITHUB_REF")
+        .cloned()
+        .unwrap_or_else(|| "refs/heads/main".to_string());
+
+    let standin_handle = start_actions_standin_server(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        cache_dir.clone(),
+        oidc_signer,
+        repo,
+        git_ref,
+        commit_sha.clone(),
+    )
+    .await?;
+
+    let recording_proxy =
+        RecordingHttpProxy::new(false).with_passthrough_addr(standin_handle.local_addr());
+    let proxy_handle = match recording_proxy
+        .start(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+    {
+        Ok(h) => h,
+        Err(err) => {
+            standin_handle.shutdown().await;
+            return Err(err);
+        }
+    };
+
+    let mut exec_env = safe_env.clone();
+    inject_runtime_service_env(&mut exec_env, &standin_handle, &proxy_handle.base_url());
+    let step_with = extract_step_with_maps(&req.workflow_yaml, &req.job_id);
+
     let exec_runtime = resolve_effective_exec_runtime(&req.runtime);
-    let report = execute_workflow_job_with_context(
+    let exec_res = execute_workflow_job_with_context(
         &spec,
         &req.job_id,
         &req.workspace_dir,
         &req.snapshot_root,
-        req.commit_sha.trim(),
+        &commit_sha,
         None,
         signer,
         JobExecutionOverrides {
             inputs: &req.inputs,
-            safe_env: &safe_env,
+            safe_env: &exec_env,
             runtime: Some(&exec_runtime),
             cache_dir: Some(&cache_dir),
+            step_with: Some(&step_with),
         },
     )
-    .await?;
+    .await;
+
+    let raw_exchanges = recording_proxy.export_recordings();
+    proxy_handle.shutdown().await;
+    standin_handle.shutdown().await;
+
+    let report = exec_res?;
+    let recorded_network_exchanges = scrub_recorded_exchanges(raw_exchanges);
 
     let recorded_workspace_sha256 = compute_directory_manifest_sha256(&req.workspace_dir)?;
     let recorded_at_utc = now_utc_rfc3339();
@@ -499,11 +641,7 @@ pub async fn record_workflow_job_run(
         &sha256_hex(
             format!(
                 "{}:{}:{}:{}:{}",
-                spec.name,
-                req.job_id,
-                req.commit_sha.trim(),
-                req.runtime.pinned_image_digest,
-                recorded_at_utc
+                spec.name, req.job_id, commit_sha, req.runtime.pinned_image_digest, recorded_at_utc
             )
             .as_bytes()
         )[..16]
@@ -514,12 +652,13 @@ pub async fn record_workflow_job_run(
         recorded_at_utc,
         workflow_yaml: req.workflow_yaml.clone(),
         job_id: req.job_id.clone(),
-        commit_sha: req.commit_sha.trim().to_string(),
+        commit_sha,
         runtime: req.runtime.clone(),
         inputs: req.inputs.clone(),
         safe_env,
         secret_refs,
         cache_entries: req.cache_entries.clone(),
+        recorded_network_exchanges,
         initial_report: report.clone(),
         recorded_workspace_sha256,
     };
@@ -528,9 +667,12 @@ pub async fn record_workflow_job_run(
     Ok((report, bundle))
 }
 
-/// Replays a [`RecordedWorkflowBundle`] locally inside `replay_workspace` (optionally resuming
-/// from `resume_step` using `snapshot_root`) and verifies step count, step outcomes, workspace
-/// output digest, and SLSA v1.0 provenance subject parity against the recorded run.
+/// Replays a [`RecordedWorkflowBundle`] locally inside `replay_workspace` using an in-process
+/// deterministic replay stub (serving `bundle.recorded_network_exchanges` and failing closed with
+/// HTTP `599` on unrecorded egress) plus a local [`crate::ActionsStandinHandle`], optionally
+/// resuming from `resume_step` using `snapshot_root`, and verifies step count, step outcomes,
+/// exit codes, workspace output digest, and SLSA v1.0 provenance subject parity against the
+/// recorded run (including faithful reproduction of failed recorded runs).
 pub async fn replay_recorded_workflow_job(
     bundle: &RecordedWorkflowBundle,
     replay_workspace: &Path,
@@ -543,7 +685,57 @@ pub async fn replay_recorded_workflow_job(
 
     fs::create_dir_all(replay_workspace)?;
     fs::create_dir_all(snapshot_root)?;
+    if resume_step.is_none() {
+        let stale_cache = snapshot_root.join(".recorded-cache");
+        if stale_cache.exists() {
+            let _ = fs::remove_dir_all(&stale_cache);
+        }
+    }
     let cache_dir = materialize_cache_entries(snapshot_root, &bundle.cache_entries)?;
+
+    let oidc_signer = signer.cloned().unwrap_or_else(|| {
+        derive_deterministic_standin_signer(&spec.name, &bundle.job_id, &bundle.commit_sha)
+    });
+    let repo = bundle
+        .safe_env
+        .get("GITHUB_REPOSITORY")
+        .cloned()
+        .unwrap_or_else(|| format!("makefast/{}", sanitize_repo_slug(&spec.name)));
+    let git_ref = bundle
+        .safe_env
+        .get("GITHUB_REF")
+        .cloned()
+        .unwrap_or_else(|| "refs/heads/main".to_string());
+
+    let standin_handle = start_actions_standin_server(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        cache_dir.clone(),
+        oidc_signer,
+        repo,
+        git_ref,
+        bundle.commit_sha.clone(),
+    )
+    .await?;
+
+    let replay_proxy =
+        RecordingHttpProxy::from_recordings(bundle.recorded_network_exchanges.iter().cloned())
+            .with_unrecorded_status(599)
+            .with_passthrough_addr(standin_handle.local_addr());
+
+    let proxy_handle = match replay_proxy
+        .start(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+    {
+        Ok(h) => h,
+        Err(err) => {
+            standin_handle.shutdown().await;
+            return Err(err);
+        }
+    };
+
+    let mut exec_env = bundle.safe_env.clone();
+    inject_runtime_service_env(&mut exec_env, &standin_handle, &proxy_handle.base_url());
+    let step_with = extract_step_with_maps(&bundle.workflow_yaml, &bundle.job_id);
 
     let local_kind = detect_preferred_local_runtime();
     let replay_runtime_spec = IsolationRuntimeSpec {
@@ -554,7 +746,7 @@ pub async fn replay_recorded_workflow_job(
         network_sealed: bundle.runtime.network_sealed,
     };
 
-    let replay_report = execute_workflow_job_with_context(
+    let exec_res = execute_workflow_job_with_context(
         &spec,
         &bundle.job_id,
         replay_workspace,
@@ -564,12 +756,18 @@ pub async fn replay_recorded_workflow_job(
         signer,
         JobExecutionOverrides {
             inputs: &bundle.inputs,
-            safe_env: &bundle.safe_env,
+            safe_env: &exec_env,
             runtime: Some(&replay_runtime_spec),
             cache_dir: Some(&cache_dir),
+            step_with: Some(&step_with),
         },
     )
-    .await?;
+    .await;
+
+    proxy_handle.shutdown().await;
+    standin_handle.shutdown().await;
+
+    let replay_report = exec_res?;
 
     let replay_workspace_sha256 = compute_directory_manifest_sha256(replay_workspace)?;
     let expected_workspace_sha256 = if !bundle.recorded_workspace_sha256.is_empty() {
@@ -634,16 +832,11 @@ pub async fn replay_recorded_workflow_job(
     })
 }
 
-fn resolve_effective_exec_runtime(requested: &IsolationRuntimeSpec) -> IsolationRuntimeSpec {
-    let host_supported = match requested.kind {
-        IsolationRuntimeKind::MacosSeatbelt => {
-            cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").exists()
-        }
-        IsolationRuntimeKind::HostCow => true,
-        IsolationRuntimeKind::AppleVzLima
-        | IsolationRuntimeKind::CloudHypervisor
-        | IsolationRuntimeKind::CrunContainer => false,
-    };
+/// Resolves the effective local execution runtime specification for `requested`, honoring
+/// host-supported backends (including live Lima VM detection for `AppleVzLima`) and falling
+/// back deterministically to [`detect_preferred_local_runtime`] otherwise.
+pub fn resolve_effective_exec_runtime(requested: &IsolationRuntimeSpec) -> IsolationRuntimeSpec {
+    let host_supported = is_runtime_host_supported(requested.kind);
 
     if host_supported {
         requested.clone()
@@ -655,6 +848,248 @@ fn resolve_effective_exec_runtime(requested: &IsolationRuntimeSpec) -> Isolation
             memory_mib: requested.memory_mib,
             network_sealed: requested.network_sealed,
         }
+    }
+}
+
+fn inject_runtime_service_env(
+    exec_env: &mut BTreeMap<String, String>,
+    standin: &crate::standin::ActionsStandinHandle,
+    proxy_url: &str,
+) {
+    for (k, v) in standin.actions_env() {
+        exec_env.insert(k, v);
+    }
+    exec_env.insert("HTTP_PROXY".to_string(), proxy_url.to_string());
+    exec_env.insert("http_proxy".to_string(), proxy_url.to_string());
+    let standin_addr = standin.local_addr().to_string();
+    exec_env.insert("NO_PROXY".to_string(), standin_addr.clone());
+    exec_env.insert("no_proxy".to_string(), standin_addr);
+}
+
+fn derive_deterministic_standin_signer(
+    workflow_name: &str,
+    job_id: &str,
+    commit_sha: &str,
+) -> ReceiptSigner {
+    let digest_hex =
+        sha256_hex(format!("mf-standin:{workflow_name}:{job_id}:{commit_sha}").as_bytes());
+    let mut seed = [0u8; 32];
+    if let Ok(decoded) = hex::decode(digest_hex) {
+        if decoded.len() == 32 {
+            seed.copy_from_slice(&decoded);
+        }
+    }
+    ReceiptSigner::from_seed_bytes(seed)
+}
+
+fn sanitize_repo_slug(name: &str) -> String {
+    let slug: String = name
+        .trim()
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.') {
+                (b as char).to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "workflow".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn scrub_recorded_exchanges(exchanges: Vec<RecordedProxyExchange>) -> Vec<RecordedProxyExchange> {
+    let masker = ShadowMasker::new("mf-recorded-network-guard");
+    exchanges
+        .into_iter()
+        .map(|mut ex| {
+            let (masked_url, _, _) = masker.mask_str(&ex.target_url);
+            ex.target_url = masked_url;
+            if let Some(ref ct) = ex.content_type {
+                let (masked_ct, _, _) = masker.mask_str(ct);
+                ex.content_type = Some(masked_ct);
+            }
+            if let Ok(raw_bytes) = BASE64_STANDARD.decode(ex.body_base64.trim()) {
+                if let Ok(text) = std::str::from_utf8(&raw_bytes) {
+                    let (masked_text, pii, secrets) = masker.mask_str(text);
+                    if pii > 0 || secrets > 0 {
+                        let scrubbed_bytes = masked_text.as_bytes();
+                        ex.body_sha256 = sha256_hex(scrubbed_bytes);
+                        ex.body_base64 = BASE64_STANDARD.encode(scrubbed_bytes);
+                    }
+                }
+            }
+            ex
+        })
+        .collect()
+}
+
+fn extract_step_with_maps(
+    workflow_yaml: &str,
+    job_id: &str,
+) -> BTreeMap<usize, BTreeMap<String, String>> {
+    let trimmed = workflow_yaml.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(Value::Object(root)) = serde_json::from_str::<Value>(trimmed) {
+            let mut result = BTreeMap::new();
+            if let Some(steps) = root
+                .get("jobs")
+                .and_then(Value::as_object)
+                .and_then(|jobs| jobs.get(job_id))
+                .and_then(Value::as_object)
+                .and_then(|job| job.get("steps"))
+                .and_then(Value::as_array)
+            {
+                for (idx, step) in steps.iter().enumerate() {
+                    if let Some(with_obj) = step.get("with").and_then(Value::as_object) {
+                        let mut map = BTreeMap::new();
+                        for (k, v) in with_obj {
+                            let val = match v {
+                                Value::String(s) => s.clone(),
+                                Value::Bool(b) => b.to_string(),
+                                Value::Number(n) => n.to_string(),
+                                Value::Null => String::new(),
+                                other => other.to_string(),
+                            };
+                            map.insert(k.clone(), val);
+                        }
+                        if !map.is_empty() {
+                            result.insert(idx, map);
+                        }
+                    }
+                }
+            }
+            return result;
+        }
+    }
+
+    extract_yaml_step_with_maps(workflow_yaml, job_id)
+}
+
+fn extract_yaml_step_with_maps(
+    workflow_yaml: &str,
+    target_job_id: &str,
+) -> BTreeMap<usize, BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    let mut jobs_indent: Option<usize> = None;
+    let mut target_job_indent: Option<usize> = None;
+    let mut steps_indent: Option<usize> = None;
+    let mut step_seq_indent: Option<usize> = None;
+    let mut current_step_idx: Option<usize> = None;
+    let mut with_indent: Option<usize> = None;
+
+    for raw_line in workflow_yaml.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let rest = line[indent..].trim();
+        if rest.is_empty() || rest.starts_with('#') || rest == "---" || rest == "..." {
+            continue;
+        }
+
+        if let Some(wi) = with_indent {
+            if indent > wi && !rest.starts_with("- ") {
+                if let Some((k, v)) = rest.split_once(':') {
+                    let key = unquote_yaml_scalar(k.trim());
+                    let val = unquote_yaml_scalar(v.trim());
+                    if !key.is_empty() {
+                        if let Some(idx) = current_step_idx {
+                            out.entry(idx)
+                                .or_insert_with(BTreeMap::new)
+                                .insert(key, val);
+                        }
+                    }
+                }
+                continue;
+            } else {
+                with_indent = None;
+            }
+        }
+
+        if let Some(ji) = jobs_indent {
+            if indent <= ji {
+                jobs_indent = None;
+                target_job_indent = None;
+                steps_indent = None;
+                step_seq_indent = None;
+                current_step_idx = None;
+            }
+        }
+
+        if jobs_indent.is_none() {
+            if rest == "jobs:" {
+                jobs_indent = Some(indent);
+            }
+            continue;
+        }
+
+        if let Some(tji) = target_job_indent {
+            if indent <= tji {
+                target_job_indent = None;
+                steps_indent = None;
+                step_seq_indent = None;
+                current_step_idx = None;
+            }
+        }
+
+        if target_job_indent.is_none() {
+            if let Some((k, v)) = rest.split_once(':') {
+                if unquote_yaml_scalar(k.trim()) == target_job_id && v.trim().is_empty() {
+                    target_job_indent = Some(indent);
+                }
+            }
+            continue;
+        }
+
+        if let Some(si) = steps_indent {
+            if indent < si || (indent == si && !rest.starts_with("- ") && rest != "-") {
+                steps_indent = None;
+                step_seq_indent = None;
+                current_step_idx = None;
+            }
+        }
+
+        if steps_indent.is_none() {
+            if rest == "steps:" {
+                steps_indent = Some(indent);
+            }
+            continue;
+        }
+
+        if (rest == "-" || rest.starts_with("- "))
+            && (step_seq_indent.is_none() || step_seq_indent == Some(indent))
+        {
+            step_seq_indent = Some(indent);
+            current_step_idx = Some(match current_step_idx {
+                None => 0,
+                Some(prev) => prev + 1,
+            });
+            let after_dash = rest.strip_prefix("- ").unwrap_or("").trim();
+            if after_dash == "with:" {
+                with_indent = Some(indent + 2);
+            }
+            continue;
+        }
+
+        if current_step_idx.is_some() && rest == "with:" {
+            with_indent = Some(indent);
+        }
+    }
+
+    out
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        trimmed[1..trimmed.len() - 1].to_string()
+    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        trimmed[1..trimmed.len() - 1].replace("''", "'")
+    } else {
+        trimmed.to_string()
     }
 }
 

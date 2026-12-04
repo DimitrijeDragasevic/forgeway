@@ -131,14 +131,12 @@ impl ActionsStandinHandle {
             "ACTIONS_ID_TOKEN_REQUEST_TOKEN".to_string(),
             self.runtime_token.clone(),
         );
-        env.insert(
-            "ACTIONS_CACHE_URL".to_string(),
-            format!("{}/", self.base_url()),
-        );
+        env.insert("ACTIONS_CACHE_URL".to_string(), self.cache_url());
         env.insert(
             "ACTIONS_RUNTIME_TOKEN".to_string(),
             self.runtime_token.clone(),
         );
+        env.insert("MAKEFAST_STANDIN_URL".to_string(), self.base_url());
         env
     }
 
