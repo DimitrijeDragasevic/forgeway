@@ -20,3 +20,6 @@ tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
