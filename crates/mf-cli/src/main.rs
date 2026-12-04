@@ -2176,6 +2176,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Arc::new(engine.cluster_job_signer()),
                 cp_cfg,
             )
+            .with_project_metadata(
+                engine.config().project.name.clone(),
+                engine.config().approval.mode,
+            )
             .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
             if let Some(pg_url) =
                 database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
@@ -3435,12 +3439,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     .arg("-C")
                     .arg(&cli.root)
                     .args(["checkout", "-B", &branch_name])
-                    .status();
-                let _ = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(&cli.root)
-                    .args(["add", "-A"])
-                    .status();
+                    .output();
+                let mut add_cmd = std::process::Command::new("git");
+                add_cmd.arg("-C").arg(&cli.root).args(["add", "--"]);
+                for path in &written {
+                    add_cmd.arg(path);
+                }
+                let _ = add_cmd.output();
                 let _ = std::process::Command::new("git")
                     .arg("-C")
                     .arg(&cli.root)
@@ -3452,7 +3457,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                             provider, raw_name
                         ),
                     ])
-                    .status();
+                    .output();
                 if let (Some(repo_slug), Ok(token)) = (github_repo, std::env::var("GITHUB_TOKEN")) {
                     if !token.trim().is_empty() {
                         let api = github_api_url
@@ -3798,7 +3803,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
 
         Commands::AwsEmulator { bind, state_dir } => {
             let emu = match &state_dir {
-                Some(dir) if dir.exists() => Arc::new(AwsEmulatorServer::open_from_dir(dir)?),
+                Some(dir) if dir.join("s3_manifest.json").is_file() => {
+                    Arc::new(AwsEmulatorServer::open_from_dir(dir)?)
+                }
                 _ => Arc::new(AwsEmulatorServer::new()),
             };
             let handle = Arc::clone(&emu).start_http_server(bind).await?;

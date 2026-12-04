@@ -94,11 +94,11 @@ jobs:
 YAML
 
 run_cmd S3_REC_PASS "$MAKEFAST_BIN" --root "$WORK/repo" --json run-workflow "$S3_DIR/pass.yml" \
-  --job build --workspace "$S3_DIR/ws-pass" --snapshot-root "$S3_DIR/snaps/pass" \
+  --job build --commit abcdef1234567 --workspace "$S3_DIR/ws-pass" --snapshot-root "$S3_DIR/snaps/pass" \
   --record-bundle "$S3_DIR/pass-bundle.json"
 
 run_cmd S3_REC_FAIL "$MAKEFAST_BIN" --root "$WORK/repo" --json run-workflow "$S3_DIR/fail.yml" \
-  --job failing --workspace "$S3_DIR/ws-fail" --snapshot-root "$S3_DIR/snaps/fail" \
+  --job failing --commit abcdef1234567 --workspace "$S3_DIR/ws-fail" --snapshot-root "$S3_DIR/snaps/fail" \
   --record-bundle "$S3_DIR/fail-bundle.json"
 
 # Stop upstream completely before offline replay!

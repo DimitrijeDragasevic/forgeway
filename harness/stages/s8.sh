@@ -41,41 +41,27 @@ done
 NOW_NS="$(python3 -c 'import time; print(int(time.time() * 1e9))')"
 END_NS="$((NOW_NS + 400000000))"
 
-cat > "$S8_DIR/otlp-spans.json" <<JSON
-{
-  "resourceSpans": [
-    {
-      "resource": {
-        "attributes": [
-          { "key": "service.name", "value": { "stringValue": "orders-api" } }
-        ]
-      },
-      "scopeSpans": [
-        {
-          "spans": [
-            {
-              "traceId": "0102030405060708090a0b0c0d0e0f10",
-              "spanId": "1112131415161718",
-              "name": "POST /checkout",
-              "startTimeUnixNano": "${NOW_NS}",
-              "endTimeUnixNano": "${END_NS}",
-              "status": { "code": 2, "message": "db timeout" }
-            },
-            {
-              "traceId": "0102030405060708090a0b0c0d0e0f11",
-              "spanId": "2122232425262728",
-              "name": "POST /checkout",
-              "startTimeUnixNano": "${NOW_NS}",
-              "endTimeUnixNano": "${END_NS}",
-              "status": { "code": 2, "message": "db timeout" }
-            }
-          ]
-        }
-      ]
-    }
-  ]
+python3 - "$NOW_NS" "$END_NS" "$S8_DIR/otlp-spans.json" <<'PY'
+import json, sys
+now_ns, end_ns, out_path = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+spans = []
+for i in range(6):
+    spans.append({
+        "traceId": f"0102030405060708090a0b0c0d0e0f1{i}",
+        "spanId": f"111213141516171{i}",
+        "name": "POST /checkout",
+        "startTimeUnixNano": str(now_ns + i * 1000),
+        "endTimeUnixNano": str(end_ns + i * 1000),
+        "status": {"code": 2, "message": "db timeout"},
+    })
+payload = {
+    "resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "orders-api"}}]},
+        "scopeSpans": [{"spans": spans}],
+    }]
 }
-JSON
+open(out_path, "w").write(json.dumps(payload))
+PY
 
 INGEST_CODE="$(curl -sS -o "$S8_DIR/ingest.out" -w '%{http_code}' \
   -H 'Content-Type: application/json' \
@@ -142,14 +128,13 @@ run_cmd S8_SNAP "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json incident snapshot-r
 
 cat > "$S8_DIR/alert.json" <<'JSON'
 {
-  "alert_id": "inc-s8-001",
+  "incident_id": "inc-s8-001",
   "source": "generic",
   "service": "orders-api",
   "title": "500 spike on /checkout",
-  "severity": "critical",
   "triggered_at_utc": "2026-12-04T12:00:00Z",
-  "failing_endpoint": "/checkout",
-  "error_fingerprint": "null_pointer"
+  "failing_route": "/checkout",
+  "error_rate_pct": 100.0
 }
 JSON
 

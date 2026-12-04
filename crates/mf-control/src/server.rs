@@ -130,6 +130,8 @@ pub struct ControlPlaneServer {
     state_store: Arc<StateStore>,
     job_signer: Arc<ClusterJobSigner>,
     config: ControlPlaneConfig,
+    project_name: String,
+    approval_mode: ApprovalMode,
     oidc_config: Option<OidcConfig>,
     jwks_verifier: Option<Arc<OidcJwksVerifier>>,
     pg_store: Option<Arc<PostgresControlStore>>,
@@ -172,6 +174,8 @@ impl ControlPlaneServer {
             state_store,
             job_signer,
             config,
+            project_name: "makefast-control-plane".to_string(),
+            approval_mode: ApprovalMode::Ask,
             oidc_config: None,
             jwks_verifier: None,
             pg_store: None,
@@ -181,6 +185,17 @@ impl ControlPlaneServer {
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
         }
+    }
+
+    /// Configures the project name and default approval mode reported on `/api/snapshot`.
+    pub fn with_project_metadata(
+        mut self,
+        project_name: impl Into<String>,
+        approval_mode: ApprovalMode,
+    ) -> Self {
+        self.project_name = project_name.into();
+        self.approval_mode = approval_mode;
+        self
     }
 
     /// Attaches an [`OidcConfig`] enforcing OIDC Bearer JWT verification on `/api/v1/audit`.
@@ -1387,8 +1402,8 @@ async fn build_dashboard_snapshot(
     .map_err(|e| ControlError::InvalidInput(format!("task join error: {e}")))??;
 
     Ok(DashboardSnapshot {
-        project_name: "makefast-control-plane".to_string(),
-        approval_mode: ApprovalMode::Ask,
+        project_name: server.project_name.clone(),
+        approval_mode: server.approval_mode,
         cloud: None,
         public_key_hex: server.public_key_hex(),
         active_forks,

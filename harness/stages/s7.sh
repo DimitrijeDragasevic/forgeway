@@ -43,20 +43,21 @@ fi
 
 MCP_REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"harness","version":"1.0"}}}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"makefast_status","arguments":{}}}'
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status_snapshot","arguments":{}}}'
 
 MCP_OUT="$(printf '%s\n' "$MCP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp 2>/dev/null || true)"
 run_cmd S7_AUDIT_LIST "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit list --limit 5
 jq '.[0]' <<<"$S7_AUDIT_LIST_OUT" > "$S7_DIR/audit0.json"
 run_cmd S7_AUDIT "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit verify "$S7_DIR/audit0.json"
 
-if printf '%s\n' "$MCP_OUT" | grep -q '"tools"' && \
-   printf '%s\n' "$MCP_OUT" | grep -q 's7-control' && \
+TOOL_COUNT="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
+if [ "$TOOL_COUNT" -eq 16 ] && \
+   printf '%s\n' "$MCP_OUT" | sed -n '3p' | grep -q 's7-control' && \
    [ "$S7_AUDIT_LIST_RC" -eq 0 ] && \
    jq -e 'length >= 1' <<<"$S7_AUDIT_LIST_OUT" >/dev/null 2>&1 && \
    [ "$S7_AUDIT_RC" -eq 0 ] && \
    jq -e '.verified == true' <<<"$S7_AUDIT_OUT" >/dev/null 2>&1; then
-  pass_check "S7-02" "makefast mcp answered initialize, tools/list, and makefast_status over stdio with verified Ed25519 audit log"
+  pass_check "S7-02" "makefast mcp answered initialize, tools/list (16 tools), and status_snapshot over stdio with verified Ed25519 audit log"
 else
-  fail_check "S7-02" "MCP stdio or audit verification failed (list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
+  fail_check "S7-02" "MCP stdio or audit verification failed (tools=$TOOL_COUNT list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
 fi
