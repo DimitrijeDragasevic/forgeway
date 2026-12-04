@@ -9,10 +9,21 @@ use std::time::Duration;
 use chrono::DateTime;
 use mf_protocol::{now_utc_rfc3339, sha256_hex, ControlJob, JobKind, JobStatus};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::error::ControlError;
 
 static JOB_NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Persisted worker execution summary attached when a job completes via `/api/v1/jobs/complete`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompletedJobResult {
+    pub job_id: String,
+    pub worker_id: String,
+    pub completed_at_utc: String,
+    pub result_summary: Value,
+}
 
 /// Thread-safe, crash-recoverable SQLite WAL job queue for the Makefast control plane.
 pub struct JobQueue {
@@ -72,7 +83,18 @@ impl JobQueue {
                  ON control_jobs(status, created_at_utc ASC, seq ASC);
 
              CREATE INDEX IF NOT EXISTS idx_control_jobs_status_updated
-                 ON control_jobs(status, updated_at_utc ASC);",
+                 ON control_jobs(status, updated_at_utc ASC);
+
+             CREATE TABLE IF NOT EXISTS control_job_results (
+                 seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+                 job_id           TEXT NOT NULL UNIQUE,
+                 worker_id        TEXT NOT NULL,
+                 completed_at_utc TEXT NOT NULL,
+                 result_json      TEXT NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_control_job_results_seq
+                 ON control_job_results(seq DESC);",
         )?;
 
         Ok(Self {
@@ -232,11 +254,23 @@ impl JobQueue {
 
     /// Marks `job_id` as `Succeeded` if and only if it is currently `Running` and owned by `worker_id`.
     pub fn complete(&self, job_id: &str, worker_id: &str) -> Result<bool, ControlError> {
+        self.complete_with_result(job_id, worker_id, None)
+    }
+
+    /// Marks `job_id` as `Succeeded` if and only if it is currently `Running` and owned by `worker_id`,
+    /// atomically persisting an optional structured `result_summary` payload.
+    pub fn complete_with_result(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        result_summary: Option<&Value>,
+    ) -> Result<bool, ControlError> {
         if job_id.trim().is_empty() || worker_id.trim().is_empty() {
             return Ok(false);
         }
 
         let now = now_utc_rfc3339();
+        let serialized_summary = result_summary.map(serde_json::to_string).transpose()?;
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let updated = tx.execute(
@@ -246,8 +280,127 @@ impl JobQueue {
              WHERE job_id = ?2 AND worker_id = ?3 AND status = 'running'",
             params![now, job_id, worker_id],
         )?;
+        if updated == 1 {
+            if let Some(ref result_json) = serialized_summary {
+                tx.execute(
+                    "INSERT INTO control_job_results (
+                         job_id,
+                         worker_id,
+                         completed_at_utc,
+                         result_json
+                     ) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(job_id) DO UPDATE SET
+                         worker_id = excluded.worker_id,
+                         completed_at_utc = excluded.completed_at_utc,
+                         result_json = excluded.result_json",
+                    params![job_id, worker_id, now, result_json],
+                )?;
+            }
+        }
         tx.commit()?;
         Ok(updated == 1)
+    }
+
+    /// Persists a completed job's `result_summary` directly (used when an external queue
+    /// backend such as PostgreSQL owns the job lease transition).
+    pub fn record_job_result(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        result_summary: &Value,
+    ) -> Result<(), ControlError> {
+        if job_id.trim().is_empty() || worker_id.trim().is_empty() {
+            return Err(ControlError::InvalidInput(
+                "job_id and worker_id must not be empty".to_string(),
+            ));
+        }
+
+        let now = now_utc_rfc3339();
+        let result_json = serde_json::to_string(result_summary)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO control_job_results (
+                 job_id,
+                 worker_id,
+                 completed_at_utc,
+                 result_json
+             ) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(job_id) DO UPDATE SET
+                 worker_id = excluded.worker_id,
+                 completed_at_utc = excluded.completed_at_utc,
+                 result_json = excluded.result_json",
+            params![job_id, worker_id, now, result_json],
+        )?;
+        Ok(())
+    }
+
+    /// Retrieves a single persisted [`CompletedJobResult`] by `job_id`, if present.
+    pub fn get_job_result(&self, job_id: &str) -> Result<Option<CompletedJobResult>, ControlError> {
+        let conn = self.lock_conn()?;
+        let row_opt = conn
+            .query_row(
+                "SELECT job_id, worker_id, completed_at_utc, result_json
+                 FROM control_job_results
+                 WHERE job_id = ?1",
+                params![job_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        match row_opt {
+            Some((job_id, worker_id, completed_at_utc, result_json)) => {
+                let result_summary: Value = serde_json::from_str(&result_json)?;
+                Ok(Some(CompletedJobResult {
+                    job_id,
+                    worker_id,
+                    completed_at_utc,
+                    result_summary,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Lists up to `limit` persisted [`CompletedJobResult`] records ordered from newest to oldest.
+    pub fn list_job_results(&self, limit: usize) -> Result<Vec<CompletedJobResult>, ControlError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let sql_limit = usize_to_sql_i64(limit);
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT job_id, worker_id, completed_at_utc, result_json
+             FROM control_job_results
+             ORDER BY seq DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![sql_limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (job_id, worker_id, completed_at_utc, result_json) = row?;
+            let result_summary: Value = serde_json::from_str(&result_json)?;
+            out.push(CompletedJobResult {
+                job_id,
+                worker_id,
+                completed_at_utc,
+                result_summary,
+            });
+        }
+        Ok(out)
     }
 
     /// Records a job execution failure for `worker_id`.

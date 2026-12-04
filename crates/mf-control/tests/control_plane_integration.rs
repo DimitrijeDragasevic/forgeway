@@ -578,6 +578,7 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
                     serde_json::to_vec(&CompleteJobRequest {
                         job_id: claimed_envelopes[0].job.job_id.clone(),
                         worker_id: "vpc-runner-1".to_string(),
+                        result_summary: None,
                     })
                     .unwrap(),
                 )))
