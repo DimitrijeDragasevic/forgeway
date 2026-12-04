@@ -22,12 +22,24 @@ fn cow_clone_on_macos_and_parent_immutability_with_delta_tracking() {
     fs::write(parent.join("config.txt"), "mode = production\n").expect("write config");
 
     let fork = ws.path().join("fork_one");
-    let (backend, logical, initial_delta) =
-        clone_directory_cow(&parent, &fork, StorageBackendPreference::Auto)
-            .expect("cow clone succeeds");
+    let clone_res = clone_directory_cow(&parent, &fork, StorageBackendPreference::Auto);
+    #[cfg(not(target_os = "macos"))]
+    let (_backend, logical, initial_delta) = match clone_res {
+        Ok(v) => v,
+        Err(ForkError::BackendFailed { reason, .. }) => {
+            assert!(
+                reason.contains("Copy-on-Write") || reason.contains("ext4"),
+                "expected clear CoW refusal on non-CoW filesystem, got: {reason}"
+            );
+            return;
+        }
+        Err(other) => panic!("unexpected error on non-macOS Auto clone: {other}"),
+    };
+    #[cfg(target_os = "macos")]
+    let (_backend, logical, initial_delta) = clone_res.expect("APFS cow clone succeeds");
 
     #[cfg(target_os = "macos")]
-    assert_eq!(backend, StorageBackendKind::ApfsClone);
+    assert_eq!(_backend, StorageBackendKind::ApfsClone);
 
     let expected_logical = (large_clean_payload.len() + "mode = production\n".len()) as u64;
     assert_eq!(logical, expected_logical);
@@ -523,7 +535,10 @@ fn fork_manager_create_list_get_and_destroy_lifecycle() {
     let iso: IsolationManifest = serde_json::from_str(&iso_raw).expect("parse isolation.json");
     assert!(iso.network_sealed);
     assert_eq!(iso.virtual_time_offset_sec, -7200);
+    #[cfg(target_os = "linux")]
     assert!(iso.linux_namespaces.contains(&"CLONE_NEWTIME".to_string()));
+    #[cfg(not(target_os = "linux"))]
+    assert!(iso.linux_namespaces.is_empty());
     assert_eq!(
         iso.egress_stub_endpoint.as_deref(),
         Some("http://127.0.0.1:19999")

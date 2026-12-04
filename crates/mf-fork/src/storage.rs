@@ -181,40 +181,358 @@ pub(crate) fn write_file_cow_safe(path: &Path, content: &[u8]) -> Result<(), For
 }
 
 fn clone_auto(source: &Path, target: &Path) -> Result<(StorageBackendKind, u64, u64), ForkError> {
+    let mut attempts: Vec<String> = Vec::new();
     if cfg!(target_os = "macos") {
-        if try_apfs_clone(source, target).is_ok() {
-            let logical = compute_logical_bytes(target)?;
-            return Ok((StorageBackendKind::ApfsClone, logical, 0));
+        match try_apfs_clone(source, target) {
+            Ok(()) => {
+                let (logical, delta) =
+                    measure_cow_storage_bytes(source, target, StorageBackendKind::ApfsClone)?;
+                return Ok((StorageBackendKind::ApfsClone, logical, delta));
+            }
+            Err(e) => {
+                attempts.push(format!("apfs: {e}"));
+                cleanup_partial_target(target);
+            }
         }
-        cleanup_partial_target(target);
 
-        if try_zfs_clone(source, target).is_ok() {
-            let logical = compute_logical_bytes(target)?;
-            return Ok((StorageBackendKind::Zfs, logical, 0));
+        match try_zfs_clone(source, target) {
+            Ok(()) => {
+                let (logical, delta) =
+                    measure_cow_storage_bytes(source, target, StorageBackendKind::Zfs)?;
+                return Ok((StorageBackendKind::Zfs, logical, delta));
+            }
+            Err(e) => {
+                attempts.push(format!("zfs: {e}"));
+                cleanup_partial_target(target);
+            }
         }
-        cleanup_partial_target(target);
     } else {
-        if try_btrfs_snapshot(source, target).is_ok() {
-            let logical = compute_logical_bytes(target)?;
-            return Ok((StorageBackendKind::Btrfs, logical, 0));
+        match try_btrfs_snapshot(source, target) {
+            Ok(()) => {
+                let (logical, delta) =
+                    measure_cow_storage_bytes(source, target, StorageBackendKind::Btrfs)?;
+                return Ok((StorageBackendKind::Btrfs, logical, delta));
+            }
+            Err(e) => {
+                attempts.push(format!("btrfs: {e}"));
+                cleanup_partial_target(target);
+            }
         }
-        cleanup_partial_target(target);
 
-        if try_zfs_clone(source, target).is_ok() {
-            let logical = compute_logical_bytes(target)?;
-            return Ok((StorageBackendKind::Zfs, logical, 0));
+        match try_zfs_clone(source, target) {
+            Ok(()) => {
+                let (logical, delta) =
+                    measure_cow_storage_bytes(source, target, StorageBackendKind::Zfs)?;
+                return Ok((StorageBackendKind::Zfs, logical, delta));
+            }
+            Err(e) => {
+                attempts.push(format!("zfs: {e}"));
+                cleanup_partial_target(target);
+            }
         }
-        cleanup_partial_target(target);
 
-        if try_xfs_reflink(source, target).is_ok() {
-            let logical = compute_logical_bytes(target)?;
-            return Ok((StorageBackendKind::XfsReflink, logical, 0));
+        match try_xfs_reflink(source, target) {
+            Ok(()) => {
+                let (logical, delta) =
+                    measure_cow_storage_bytes(source, target, StorageBackendKind::XfsReflink)?;
+                return Ok((StorageBackendKind::XfsReflink, logical, delta));
+            }
+            Err(e) => {
+                attempts.push(format!("reflink: {e}"));
+                cleanup_partial_target(target);
+            }
         }
-        cleanup_partial_target(target);
     }
 
-    let (logical, physical) = hardlink_or_copy_tree(source, target, true)?;
-    Ok((StorageBackendKind::HardlinkCopy, logical, physical))
+    let src_fs = detect_filesystem_type(source).unwrap_or_else(|| "unknown".to_string());
+    let target_parent = target.parent().unwrap_or(target);
+    let dst_fs = detect_filesystem_type(target_parent).unwrap_or_else(|| "unknown".to_string());
+    let required = if cfg!(target_os = "macos") {
+        "APFS or ZFS on the same volume"
+    } else {
+        "Btrfs, ZFS, or XFS (reflink=1) on the same filesystem mount"
+    };
+    Err(ForkError::BackendFailed {
+        backend: "auto".to_string(),
+        reason: format!(
+            "no Copy-on-Write filesystem backend succeeded (source fs=`{src_fs}`, target fs=`{dst_fs}`); requires {required}. Silent full copy/hardlink fallback is disabled. Attempts: {}",
+            attempts.join("; ")
+        ),
+    })
+}
+
+/// Detects the underlying filesystem type (e.g. `btrfs`, `xfs`, `ext4`, `zfs`, `apfs`) for `path`.
+pub fn detect_filesystem_type(path: &Path) -> Option<String> {
+    let probe = if path.exists() {
+        fs::canonicalize(path)
+            .ok()
+            .unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.parent()
+            .and_then(|p| fs::canonicalize(p).ok())
+            .unwrap_or_else(|| path.to_path_buf())
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("stat")
+            .args(["-f", "-c", "%T"])
+            .arg(&probe)
+            .output()
+        {
+            if out.status.success() {
+                let fs_name = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .to_ascii_lowercase();
+                if !fs_name.is_empty() {
+                    if fs_name == "ext2/ext3" {
+                        return Some("ext4".to_string());
+                    }
+                    return Some(fs_name);
+                }
+            }
+        }
+        if let Ok(mounts) = fs::read_to_string("/proc/mounts") {
+            let probe_str = probe.to_string_lossy();
+            let mut best: Option<(usize, String)> = None;
+            for line in mounts.lines() {
+                let mut parts = line.split_whitespace();
+                let _dev = parts.next();
+                let mnt = match parts.next() {
+                    Some(m) => m,
+                    None => continue,
+                };
+                let fstype = match parts.next() {
+                    Some(t) => t,
+                    None => continue,
+                };
+                if probe_str.starts_with(mnt)
+                    && (mnt == "/"
+                        || probe_str.len() == mnt.len()
+                        || probe_str.as_bytes().get(mnt.len()) == Some(&b'/'))
+                    && best.as_ref().is_none_or(|(len, _)| mnt.len() > *len)
+                {
+                    best = Some((mnt.len(), fstype.to_ascii_lowercase()));
+                }
+            }
+            return best.map(|(_, t)| t);
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("stat").args(["-f", "%T"]).arg(&probe).output() {
+            let _ = out;
+        }
+        if let Ok(out) = Command::new("df").arg("-T").arg(&probe).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if let Some(line) = text.lines().nth(1) {
+                    if let Some(fstype) = line.split_whitespace().nth(1) {
+                        return Some(fstype.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = probe;
+        None
+    }
+}
+
+/// Measures `(logical_bytes, physical_delta_bytes)` for a fork without reading
+/// unchanged multi-hundred-MB Copy-on-Write files twice.
+pub fn measure_cow_storage_bytes(
+    source: &Path,
+    fork: &Path,
+    backend: StorageBackendKind,
+) -> Result<(u64, u64), ForkError> {
+    let logical = compute_logical_bytes_best_effort(fork)?;
+    match backend {
+        StorageBackendKind::Btrfs => {
+            if let Some(excl) = query_btrfs_exclusive_bytes(fork) {
+                return Ok((logical, excl));
+            }
+            Ok((logical, 0))
+        }
+        StorageBackendKind::Zfs => {
+            if let Some(used) = query_zfs_used_bytes(fork) {
+                return Ok((logical, used));
+            }
+            Ok((logical, 0))
+        }
+        StorageBackendKind::ApfsClone | StorageBackendKind::XfsReflink => {
+            if logical <= 32 * 1024 * 1024 {
+                if let Ok((l, d)) = compute_delta_bytes_against_parent(source, fork) {
+                    return Ok((l, d));
+                }
+            }
+            Ok((logical, 0))
+        }
+        StorageBackendKind::HardlinkCopy => Ok((logical, logical)),
+    }
+}
+
+/// Removes a fork's storage tree using the backend-appropriate teardown
+/// (`btrfs subvolume delete`, `zfs destroy`, or `remove_dir_all`).
+pub fn remove_fork_storage(fork_dir: &Path, backend: StorageBackendKind) -> Result<(), ForkError> {
+    if !fork_dir.exists() && fs::symlink_metadata(fork_dir).is_err() {
+        return Ok(());
+    }
+
+    if backend == StorageBackendKind::Zfs {
+        let zfs_meta_path = fork_dir.join(".makefast").join("zfs_clone.json");
+        if let Ok(raw) = fs::read_to_string(&zfs_meta_path) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(clone_ds) = v["clone_dataset"].as_str() {
+                    let _ = Command::new("zfs")
+                        .args(["destroy", "-f", clone_ds])
+                        .output();
+                }
+                if let Some(snap) = v["snapshot_name"].as_str() {
+                    let _ = Command::new("zfs").args(["destroy", snap]).output();
+                }
+            }
+        }
+        if !fork_dir.exists() {
+            return Ok(());
+        }
+    }
+
+    if backend == StorageBackendKind::Btrfs {
+        let deleted_direct = Command::new("btrfs")
+            .args(["subvolume", "delete"])
+            .arg(fork_dir)
+            .output()
+            .is_ok_and(|out| out.status.success() && !fork_dir.exists());
+        if deleted_direct {
+            return Ok(());
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let deleted_sudo = crate::isolation::privileged_command("btrfs")
+                .args(["subvolume", "delete"])
+                .arg(fork_dir)
+                .output()
+                .is_ok_and(|out| out.status.success() && !fork_dir.exists());
+            if deleted_sudo {
+                return Ok(());
+            }
+        }
+    }
+
+    match fs::remove_dir_all(fork_dir) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            #[cfg(target_os = "linux")]
+            {
+                let rm_ok = crate::isolation::privileged_command("rm")
+                    .args(["-rf"])
+                    .arg(fork_dir)
+                    .output()
+                    .is_ok_and(|out| out.status.success() && !fork_dir.exists());
+                if rm_ok {
+                    return Ok(());
+                }
+            }
+            Err(ForkError::io_at(fork_dir, err))
+        }
+    }
+}
+
+fn query_btrfs_exclusive_bytes(fork: &Path) -> Option<u64> {
+    let parse_excl = |stdout: &[u8]| -> Option<u64> {
+        let text = String::from_utf8_lossy(stdout);
+        for line in text.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() >= 2 {
+                if let Ok(excl) = cols[1].parse::<u64>() {
+                    return Some(excl);
+                }
+            }
+        }
+        None
+    };
+
+    if let Ok(out) = Command::new("btrfs")
+        .args(["filesystem", "du", "-s", "--raw"])
+        .arg(fork)
+        .output()
+    {
+        if out.status.success() {
+            if let Some(v) = parse_excl(&out.stdout) {
+                return Some(v);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(out) = crate::isolation::privileged_command("btrfs")
+        .args(["filesystem", "du", "-s", "--raw"])
+        .arg(fork)
+        .output()
+    {
+        if out.status.success() {
+            if let Some(v) = parse_excl(&out.stdout) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn query_zfs_used_bytes(fork: &Path) -> Option<u64> {
+    let zfs_meta_path = fork.join(".makefast").join("zfs_clone.json");
+    let raw = fs::read_to_string(&zfs_meta_path).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let clone_ds = v["clone_dataset"].as_str()?;
+    let out = Command::new("zfs")
+        .args(["get", "-Hp", "-o", "value", "used", clone_ds])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+fn compute_logical_bytes_best_effort(root: &Path) -> Result<u64, ForkError> {
+    #[cfg(target_os = "linux")]
+    {
+        match compute_logical_bytes(root) {
+            Ok(n) => Ok(n),
+            Err(err) => {
+                if let Ok(out) = crate::isolation::privileged_command("du")
+                    .args(["-sb"])
+                    .arg(root)
+                    .output()
+                {
+                    if out.status.success() {
+                        if let Some(tok) = String::from_utf8_lossy(&out.stdout)
+                            .split_whitespace()
+                            .next()
+                        {
+                            if let Ok(bytes) = tok.parse::<u64>() {
+                                return Ok(bytes);
+                            }
+                        }
+                    }
+                }
+                Err(err)
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        compute_logical_bytes(root)
+    }
 }
 
 fn try_apfs_clone(source: &Path, target: &Path) -> Result<(), String> {
@@ -242,12 +560,27 @@ fn try_apfs_clone(source: &Path, target: &Path) -> Result<(), String> {
 }
 
 fn try_btrfs_snapshot(source: &Path, target: &Path) -> Result<(), String> {
-    let output = Command::new("btrfs")
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut output = Command::new("btrfs")
         .args(["subvolume", "snapshot"])
         .arg(source)
         .arg(target)
         .output()
         .map_err(|e| format!("failed to spawn `btrfs subvolume snapshot`: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    if !output.status.success() {
+        if let Ok(sudo_out) = crate::isolation::privileged_command("btrfs")
+            .args(["subvolume", "snapshot"])
+            .arg(source)
+            .arg(target)
+            .output()
+        {
+            if sudo_out.status.success() {
+                output = sudo_out;
+            }
+        }
+    }
 
     if !output.status.success() || !target.is_dir() {
         return Err(command_failure_message(
@@ -337,7 +670,15 @@ fn try_zfs_clone(source: &Path, target: &Path) -> Result<(), String> {
         .output();
 
     match clone_out {
-        Ok(out) if out.status.success() && target.is_dir() => Ok(()),
+        Ok(out) if out.status.success() && target.is_dir() => {
+            let meta_path = target.join(".makefast").join("zfs_clone.json");
+            let meta = serde_json::json!({
+                "snapshot_name": snapshot_name,
+                "clone_dataset": clone_dataset,
+            });
+            let _ = write_file_cow_safe(&meta_path, meta.to_string().as_bytes());
+            Ok(())
+        }
         Ok(out) => {
             let _ = Command::new("zfs")
                 .arg("destroy")

@@ -633,6 +633,7 @@ if [ -z "$GUEST_BIN" ]; then
 fi
 
 GUEST_RUN_DIR="/tmp/mf-s2-run-$$"
+GUEST_OUT_TSV="/tmp/mf-s2-results-$$.tsv"
 REPO_TAR="$WORK/s1-repo.tar.gz"
 tar -czf "$REPO_TAR" -C "$WORK" repo
 
@@ -652,10 +653,10 @@ HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- bash "${GUEST_RUN_DIR}/s2-guest.sh
   "$GUEST_BIN" \
   "${GUEST_RUN_DIR}/repo" \
   "${GUEST_RUN_DIR}" \
-  "${GUEST_RUN_DIR}/results.tsv" || true
+  "${GUEST_OUT_TSV}" || true
 
-HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- cat "${GUEST_RUN_DIR}/results.tsv" > "$S2_TSV" 2>/dev/null || true
-HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- rm -rf "${GUEST_RUN_DIR}" >/dev/null 2>&1 || true
+HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- cat "${GUEST_OUT_TSV}" > "$S2_TSV" 2>/dev/null || true
+HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- rm -rf "${GUEST_RUN_DIR}" "${GUEST_OUT_TSV}" >/dev/null 2>&1 || true
 
 if [ ! -s "$S2_TSV" ]; then
   record_all_fail "guest S2 script produced no results"

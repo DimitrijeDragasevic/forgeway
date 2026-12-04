@@ -1,3 +1,5 @@
+mod fork_cmd;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, IsTerminal};
@@ -8,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use fork_cmd::ForkCommands;
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
@@ -42,7 +45,6 @@ use mf_forge_mcp::{
     parse_slack_interaction_payload, verify_slack_signature, GitHubRestAdapter,
     MakefastPlatformExtensions, McpServer, PrApprovalRecord,
 };
-use mf_fork::{FirecrackerDriver, NeonBranchClient};
 use mf_gate::{
     evaluate_migration_governance, generate_ghost_command_plan, generate_pgroll_migration_plan,
     lint_migrations_dir, lint_sql_migrations, AiCouncilLlmConfig, AiCouncilProviderKind,
@@ -51,8 +53,8 @@ use mf_gate::{
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
-    CloudProvider, DbLockProof, ForkSpec, GateAction, GoldenSnapshotEntry, IacConfig,
-    IncidentReproStatus, MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
+    CloudProvider, DbLockProof, GateAction, GoldenSnapshotEntry, IacConfig, IncidentReproStatus,
+    MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
     StorageBackendPreference,
 };
 use mf_replay::{load_corpus, prove_sqlite_migrations_under_replay, run_trifork_proof_live};
@@ -603,55 +605,6 @@ struct ProveArgs {
 }
 
 #[derive(Debug, Subcommand)]
-enum ForkCommands {
-    Create {
-        fork_id: String,
-        #[arg(long)]
-        source: PathBuf,
-        #[arg(long)]
-        target_root: Option<PathBuf>,
-        #[arg(long)]
-        db_port: Option<u16>,
-        #[arg(long)]
-        no_mask: bool,
-        #[arg(long, default_value = "makefast-default-salt")]
-        salt: String,
-        #[arg(long, default_value_t = 0)]
-        virtual_time_offset_sec: i64,
-        #[arg(long)]
-        egress_stub: Option<String>,
-    },
-    List,
-    Destroy {
-        fork_id: String,
-    },
-    /// Restore a Firecracker microVM snapshot over its Unix domain API socket (`PUT /snapshot/load`).
-    FirecrackerRestore {
-        #[arg(long)]
-        socket: PathBuf,
-        #[arg(long)]
-        snapshot: PathBuf,
-        #[arg(long)]
-        mem_file: PathBuf,
-        #[arg(long)]
-        resume: bool,
-    },
-    /// Create an instant Copy-on-Write PostgreSQL branch via Neon API v2 (`POST /api/v2/projects/{id}/branches`).
-    NeonBranch {
-        #[arg(long)]
-        project_id: String,
-        #[arg(long)]
-        parent_id: Option<String>,
-        #[arg(long, default_value = "https://console.neon.tech")]
-        api_origin: String,
-        #[arg(long)]
-        api_key: Option<String>,
-        #[arg(long)]
-        ca_cert: Option<PathBuf>,
-    },
-}
-
-#[derive(Debug, Subcommand)]
 enum IncidentCommands {
     SnapshotRegister {
         snapshot_id: String,
@@ -1190,133 +1143,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Fork { action } => {
-            let engine = MakefastEngine::open_or_default(&cli.root)?;
-            match action {
-                ForkCommands::Create {
-                    fork_id,
-                    source,
-                    target_root,
-                    db_port,
-                    no_mask,
-                    salt,
-                    virtual_time_offset_sec,
-                    egress_stub,
-                } => {
-                    let target_dir =
-                        target_root.unwrap_or_else(|| engine.state_dir().join("forks"));
-                    fs::create_dir_all(&target_dir)?;
-                    let spec = ForkSpec {
-                        fork_id,
-                        source_dir: source.to_string_lossy().into_owned(),
-                        target_root: target_dir.to_string_lossy().into_owned(),
-                        backend: engine.config().fork.backend,
-                        mask_pii: !no_mask && engine.config().fork.mask_pii,
-                        mask_salt: salt,
-                        virtual_time_offset_sec,
-                        db_port,
-                        egress_stub_endpoint: egress_stub,
-                    };
-                    let handle = engine.fork_create(spec)?;
-                    if cli.json {
-                        println!("{}", serde_json::to_string_pretty(&handle)?);
-                    } else {
-                        println!(
-                            "Created fork `{}` at {} via {:?} in {} ms (delta: {} B, logical: {} B)",
-                            handle.fork_id,
-                            handle.fork_dir,
-                            handle.backend_used,
-                            handle.duration_ms,
-                            handle.physical_delta_bytes,
-                            handle.logical_bytes
-                        );
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-                ForkCommands::List => {
-                    let forks = engine.fork_list()?;
-                    if cli.json {
-                        println!("{}", serde_json::to_string_pretty(&forks)?);
-                    } else if forks.is_empty() {
-                        println!("No active forks.");
-                    } else {
-                        for f in forks {
-                            println!(
-                                "{}  {:?}  {}  ({} ms, delta {} B)",
-                                f.fork_id,
-                                f.backend_used,
-                                f.fork_dir,
-                                f.duration_ms,
-                                f.physical_delta_bytes
-                            );
-                        }
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-                ForkCommands::Destroy { fork_id } => {
-                    let removed = engine.fork_destroy(&fork_id)?;
-                    if cli.json {
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&serde_json::json!({
-                                "fork_id": fork_id,
-                                "removed": removed
-                            }))?
-                        );
-                    } else if removed {
-                        println!("Destroyed fork `{fork_id}`.");
-                    } else {
-                        println!("Fork `{fork_id}` did not exist.");
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-                ForkCommands::FirecrackerRestore {
-                    socket,
-                    snapshot,
-                    mem_file,
-                    resume,
-                } => {
-                    let drv = FirecrackerDriver::new();
-                    let rep = drv
-                        .restore_snapshot(&socket, &snapshot, &mem_file, resume)
-                        .await?;
-                    if cli.json {
-                        println!("{}", serde_json::to_string_pretty(&rep)?);
-                    } else {
-                        println!(
-                            "Restored Firecracker snapshot `{}` ({} us, resume={})",
-                            rep.snapshot_path, rep.duration_us, rep.resume_vm
-                        );
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-                ForkCommands::NeonBranch {
-                    project_id,
-                    parent_id,
-                    api_origin,
-                    api_key,
-                    ca_cert,
-                } => {
-                    let key = api_key
-                        .or_else(|| std::env::var("NEON_API_KEY").ok())
-                        .ok_or_else(|| anyhow::anyhow!("provide --api-key or NEON_API_KEY"))?;
-                    let mut client = NeonBranchClient::new(api_origin, key)?;
-                    if let Some(ca) = ca_cert {
-                        client = client.with_root_certificate_pem(&fs::read(ca)?)?;
-                    }
-                    let handle = client
-                        .create_branch(&project_id, parent_id.as_deref())
-                        .await?;
-                    if cli.json {
-                        println!("{}", serde_json::to_string_pretty(&handle)?);
-                    } else {
-                        println!(
-                            "Created Neon branch `{}` -> {} ({} ms)",
-                            handle.branch_id, handle.host, handle.duration_ms
-                        );
-                    }
-                    Ok(ExitCode::SUCCESS)
-                }
-            }
+            fork_cmd::handle_fork_command(&cli.root, cli.json, action).await
         }
 
         Commands::Plan {

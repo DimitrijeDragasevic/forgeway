@@ -2400,16 +2400,21 @@ dependencies = [
  "hyper",
  "hyper-util",
  "mf-protocol",
+ "rcgen",
  "regex",
  "reqwest",
  "rusqlite",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
 ]
 
 [[package]]

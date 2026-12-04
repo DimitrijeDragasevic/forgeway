@@ -266,11 +266,19 @@ pub(crate) async fn execute_workflow_job_with_context(
         if step_snapshot_path.exists() {
             fs::remove_dir_all(&step_snapshot_path)?;
         }
-        clone_directory_cow(
+        if clone_directory_cow(
             workspace_dir,
             &step_snapshot_path,
             StorageBackendPreference::Auto,
-        )?;
+        )
+        .is_err()
+        {
+            clone_directory_cow(
+                workspace_dir,
+                &step_snapshot_path,
+                StorageBackendPreference::Copy,
+            )?;
+        }
 
         let outcome = if exit_code == 0 {
             if let Some(id) = &step.id {
@@ -499,7 +507,9 @@ fn restore_workspace_preserving_control_dirs(
     if temp_clone.exists() {
         let _ = fs::remove_dir_all(&temp_clone);
     }
-    clone_directory_cow(prev_snapshot, &temp_clone, StorageBackendPreference::Auto)?;
+    if clone_directory_cow(prev_snapshot, &temp_clone, StorageBackendPreference::Auto).is_err() {
+        clone_directory_cow(prev_snapshot, &temp_clone, StorageBackendPreference::Copy)?;
+    }
 
     let replace_res = (|| -> Result<(), RunnerError> {
         for entry in fs::read_dir(&ws_canon)? {

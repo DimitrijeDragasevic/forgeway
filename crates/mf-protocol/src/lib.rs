@@ -1,6 +1,9 @@
 //! Shared configuration (`makefast.toml`), wire contracts, and cross-subsystem
 //! domain models for the Makefast workspace.
 
+pub mod fork;
+pub use fork::*;
+
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -377,20 +380,32 @@ pub struct ForkPolicyConfig {
     #[serde(default)]
     pub backend: StorageBackendPreference,
     #[serde(default)]
+    pub compute: ForkComputeMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_root: Option<String>,
+    #[serde(default)]
     pub golden_parent_path: Option<String>,
     #[serde(default = "default_true")]
     pub mask_pii: bool,
     #[serde(default = "default_max_lock_ms")]
     pub max_lock_ms: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standin_rules: Vec<ForkStandinRule>,
 }
 
 impl Default for ForkPolicyConfig {
     fn default() -> Self {
         Self {
             backend: StorageBackendPreference::Auto,
+            compute: ForkComputeMode::Auto,
+            data_dir: None,
+            target_root: None,
             golden_parent_path: None,
             mask_pii: true,
             max_lock_ms: default_max_lock_ms(),
+            standin_rules: Vec::new(),
         }
     }
 }

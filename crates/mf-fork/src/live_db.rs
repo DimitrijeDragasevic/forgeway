@@ -253,7 +253,8 @@ impl Drop for PostgresForkDaemon {
     }
 }
 
-/// Discovers `pg_ctl` via `PG_CTL_BIN` (if set) or `PATH`.
+/// Discovers `pg_ctl` via `PG_CTL_BIN` (if set), `PATH`, or standard Linux/Homebrew
+/// PostgreSQL installation directories.
 pub fn discover_pg_ctl() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("PG_CTL_BIN") {
         if explicit.is_empty() {
@@ -263,18 +264,253 @@ pub fn discover_pg_ctl() -> Option<PathBuf> {
         return is_executable_file(&candidate).then_some(candidate);
     }
 
-    let path_var = std::env::var_os("PATH")?;
     let bin_name = if cfg!(windows) {
         "pg_ctl.exe"
     } else {
         "pg_ctl"
     };
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(bin_name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
         }
     }
+
+    // Standard Homebrew (macOS) and Debian/Ubuntu (`/usr/lib/postgresql/*/bin`) locations.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for root in ["/usr/lib/postgresql", "/opt/homebrew/opt", "/usr/local/opt"] {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name_s = name.to_string_lossy();
+                if root == "/usr/lib/postgresql" || name_s.starts_with("postgresql") {
+                    let cand = entry.path().join("bin").join(bin_name);
+                    if is_executable_file(&cand) {
+                        candidates.push(cand);
+                    }
+                }
+            }
+        }
+    }
+    candidates.sort();
+    candidates.pop()
+}
+
+/// Metadata for a detached PostgreSQL daemon started for a live fork.
+#[derive(Debug, Clone)]
+pub struct DetachedPostgresInfo {
+    pub pid: u32,
+    pub port: u16,
+    pub pgdata: PathBuf,
+    pub pg_ctl_bin: PathBuf,
+    pub run_as_user: Option<String>,
+}
+
+/// Prepares `pgdata` and starts a detached PostgreSQL server on `127.0.0.1:<port>`
+/// (inside `netns_name` on Linux when provided), returning its live postmaster PID.
+pub fn start_detached_postgres(
+    pgdata: &Path,
+    fork_id: &str,
+    port: u16,
+    pg_ctl_override: Option<PathBuf>,
+    netns_name: Option<&str>,
+) -> Result<DetachedPostgresInfo, ForkError> {
+    prepare_postgres_fork(pgdata, fork_id, port)?;
+
+    let pg_ctl_bin = pg_ctl_override
+        .or_else(discover_pg_ctl)
+        .ok_or_else(|| ForkError::PostgresConfig {
+            path: pgdata.display().to_string(),
+            reason: "PostgreSQL server binary `pg_ctl` not found (set PG_CTL_BIN, pass --pg-ctl, or install PostgreSQL)".to_string(),
+        })?;
+
+    let log_path = pgdata.join("postgres.makefast.log");
+    let postmaster_opts = format!("-h 127.0.0.1 -p {port}");
+    let run_as_postgres = crate::postgres::is_linux_postgres_owned(pgdata);
+    let run_as_user = if run_as_postgres {
+        Some("postgres".to_string())
+    } else {
+        None
+    };
+
+    #[cfg(target_os = "linux")]
+    let output = {
+        let mut cmd = if let Some(ns) = netns_name {
+            let mut c = crate::isolation::privileged_command("ip");
+            c.args(["netns", "exec", ns]);
+            if run_as_postgres {
+                c.args(["sudo", "-n", "-u", "postgres"]);
+            } else if !crate::isolation::is_effective_root() {
+                if let Ok(user) = std::env::var("USER") {
+                    if !user.is_empty() && user != "root" {
+                        c.args(["sudo", "-n", "-u", &user]);
+                    }
+                }
+            }
+            c.arg(&pg_ctl_bin);
+            c
+        } else if run_as_postgres {
+            let mut c = Command::new("sudo");
+            c.args(["-n", "-u", "postgres"]).arg(&pg_ctl_bin);
+            c
+        } else {
+            Command::new(&pg_ctl_bin)
+        };
+        cmd.arg("-D")
+            .arg(pgdata)
+            .arg("-l")
+            .arg(&log_path)
+            .arg("-w")
+            .arg("-o")
+            .arg(&postmaster_opts)
+            .arg("start")
+            .output()
+            .map_err(|e| ForkError::PostgresConfig {
+                path: pgdata.display().to_string(),
+                reason: format!("failed to spawn `{}`: {e}", pg_ctl_bin.display()),
+            })?
+    };
+
+    #[cfg(not(target_os = "linux"))]
+    let output = {
+        let _ = netns_name;
+        Command::new(&pg_ctl_bin)
+            .env("PGHOST", "127.0.0.1")
+            .env("PGPORT", port.to_string())
+            .arg("-D")
+            .arg(pgdata)
+            .arg("-l")
+            .arg(&log_path)
+            .arg("-w")
+            .arg("-o")
+            .arg(&postmaster_opts)
+            .arg("start")
+            .output()
+            .map_err(|e| ForkError::PostgresConfig {
+                path: pgdata.display().to_string(),
+                reason: format!("failed to spawn `{}`: {e}", pg_ctl_bin.display()),
+            })?
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        let pg_log = fs::read_to_string(&log_path)
+            .ok()
+            .map(|s| {
+                s.lines()
+                    .rev()
+                    .take(12)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            })
+            .unwrap_or_default();
+        return Err(ForkError::PostgresConfig {
+            path: pgdata.display().to_string(),
+            reason: format!(
+                "`pg_ctl start` exited with {:?}: {detail}{}",
+                output.status.code(),
+                if pg_log.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [log: {pg_log}]")
+                }
+            ),
+        });
+    }
+
+    let pid = read_postmaster_pid(pgdata, run_as_postgres).unwrap_or(0);
+    Ok(DetachedPostgresInfo {
+        pid,
+        port,
+        pgdata: pgdata.to_path_buf(),
+        pg_ctl_bin,
+        run_as_user,
+    })
+}
+
+/// Cleanly stops a detached PostgreSQL daemon using `pg_ctl stop -m fast`
+/// (falling back to `-m immediate` and direct PID termination).
+pub fn stop_detached_postgres(
+    pgdata: &Path,
+    pg_ctl_bin: Option<&Path>,
+    pid: Option<u32>,
+    run_as_user: Option<&str>,
+) {
+    let bin = pg_ctl_bin.map(Path::to_path_buf).or_else(discover_pg_ctl);
+
+    if let Some(pg_ctl) = bin {
+        for mode in ["fast", "immediate"] {
+            #[cfg(target_os = "linux")]
+            let ok = {
+                let mut cmd = if let Some(user) = run_as_user {
+                    let mut c = Command::new("sudo");
+                    c.args(["-n", "-u", user]).arg(&pg_ctl);
+                    c
+                } else {
+                    Command::new(&pg_ctl)
+                };
+                cmd.arg("-D")
+                    .arg(pgdata)
+                    .args(["stop", "-m", mode])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            #[cfg(not(target_os = "linux"))]
+            let ok = {
+                let _ = run_as_user;
+                Command::new(&pg_ctl)
+                    .arg("-D")
+                    .arg(pgdata)
+                    .args(["stop", "-m", mode])
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            };
+            if ok {
+                break;
+            }
+        }
+    }
+
+    if let Some(p) = pid {
+        if crate::compute::is_pid_alive(p) {
+            crate::compute::stop_pid_gracefully(p);
+        }
+    }
+}
+
+fn read_postmaster_pid(pgdata: &Path, as_postgres: bool) -> Option<u32> {
+    let pid_file = pgdata.join("postmaster.pid");
+    if let Ok(raw) = fs::read_to_string(&pid_file) {
+        if let Some(first) = raw.lines().next() {
+            if let Ok(pid) = first.trim().parse::<u32>() {
+                return Some(pid);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if as_postgres {
+        if let Ok(out) = Command::new("sudo")
+            .args(["-n", "-u", "postgres", "head", "-n", "1"])
+            .arg(&pid_file)
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(pid) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = as_postgres;
     None
 }
 
@@ -608,7 +844,8 @@ pub fn is_stale_post_fork_connection_error(err_msg: &str) -> bool {
         "econnaborted",
         "unexpected eof",
         "early eof",
-        "eof",
+        "eof while",
+        "eof on",
         "server closed the connection",
         "connection closed",
         "closed connection",

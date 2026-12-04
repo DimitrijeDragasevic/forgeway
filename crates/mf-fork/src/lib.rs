@@ -1,18 +1,26 @@
 //! Subsystem 2: Copy-on-Write storage driver, Shadow-Masked PII stream
 //! transformer, and network-sealed Postgres/service fork lifecycle.
 
+pub mod cluster;
+pub mod compute;
+pub mod isolation;
 pub mod live_db;
 pub mod manager;
 pub mod masker;
 pub mod microvm;
 pub mod postgres;
+pub mod standin;
 pub mod storage;
 
+pub use cluster::*;
+pub use compute::*;
+pub use isolation::*;
 pub use live_db::*;
 pub use manager::*;
 pub use masker::*;
 pub use microvm::*;
 pub use postgres::*;
+pub use standin::*;
 pub use storage::*;
 
 /// Errors returned by Copy-on-Write storage, PII masking, PostgreSQL fork
@@ -59,6 +67,15 @@ pub enum ForkError {
 
     #[error("PostgreSQL live probe failed: {reason}")]
     PostgresConnect { reason: String },
+
+    #[error("network isolation failed: {reason}")]
+    IsolationFailed { reason: String },
+
+    #[error("stand-in server failed: {0}")]
+    StandinServer(String),
+
+    #[error("cluster fork failed: {reason}")]
+    ClusterFork { reason: String },
 
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
