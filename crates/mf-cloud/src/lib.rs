@@ -15,7 +15,8 @@ pub mod validator;
 
 pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
 pub use generator::{
-    estimate_base_monthly_usd, generate_cloud_plan, write_cloud_plan, CloudUpOptions,
+    estimate_base_monthly_usd, generate_cloud_plan, generate_cloud_plan_for_engine,
+    write_cloud_plan, CloudUpOptions,
 };
 pub use iac_driver::*;
 pub use plan_reader::*;

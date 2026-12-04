@@ -138,6 +138,7 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
     assert_eq!(
         paths,
         vec![
+            flux::BASE_STACK_REL_PATH,
             flux::FLUX_OCI_SYNC_REL_PATH,
             "infra/azure/aks.tf",
             "infra/azure/fork_pool.tf",
