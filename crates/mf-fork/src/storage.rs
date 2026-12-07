@@ -9,8 +9,149 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mf_protocol::{StorageBackendKind, StorageBackendPreference};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::ForkError;
+
+/// Host-owned ZFS clone metadata persisted outside the writable fork directory
+/// (at `<state_dir>/forks/<fork_id>.zfs.json` with `0o700` dir and `0o600` file).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZfsCloneMetadata {
+    pub snapshot_name: String,
+    pub clone_dataset: String,
+}
+
+/// Validates a ZFS dataset or snapshot identifier strictly against
+/// `^[A-Za-z0-9_./@-]+$` with no leading `-`, no `..`, and no leading/trailing `/`.
+pub fn validate_zfs_name(name: &str) -> Result<(), ForkError> {
+    if name.is_empty()
+        || name.len() > 255
+        || name.starts_with('-')
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b'@' | b'-'))
+    {
+        return Err(ForkError::BackendFailed {
+            backend: "zfs".to_string(),
+            reason: format!("invalid ZFS identifier `{name}`"),
+        });
+    }
+    Ok(())
+}
+
+/// Validates a ZFS clone dataset name (must satisfy [`validate_zfs_name`] and contain no `@`).
+pub fn validate_zfs_clone_dataset(dataset: &str) -> Result<(), ForkError> {
+    validate_zfs_name(dataset)?;
+    if dataset.contains('@') {
+        return Err(ForkError::BackendFailed {
+            backend: "zfs".to_string(),
+            reason: format!("ZFS clone dataset `{dataset}` must not contain `@`"),
+        });
+    }
+    Ok(())
+}
+
+/// Validates a ZFS snapshot name (must satisfy [`validate_zfs_name`] and have exact `dataset@snap` form).
+pub fn validate_zfs_snapshot_name(snapshot: &str) -> Result<(), ForkError> {
+    validate_zfs_name(snapshot)?;
+    let Some((ds, snap)) = snapshot.split_once('@') else {
+        return Err(ForkError::BackendFailed {
+            backend: "zfs".to_string(),
+            reason: format!("ZFS snapshot `{snapshot}` must be in `dataset@snapshot` form"),
+        });
+    };
+    if ds.is_empty() || snap.is_empty() || snap.contains('@') || snap.contains('/') {
+        return Err(ForkError::BackendFailed {
+            backend: "zfs".to_string(),
+            reason: format!("invalid ZFS snapshot `{snapshot}`"),
+        });
+    }
+    Ok(())
+}
+
+/// Computes a host-owned fallback ZFS metadata path outside the writable fork directory
+/// when callers invoke [`clone_directory_cow`] directly without a [`crate::ForkManager`] state dir.
+pub fn default_host_zfs_meta_path(fork_dir: &Path) -> PathBuf {
+    let canonical_or_raw = fs::canonicalize(fork_dir).unwrap_or_else(|_| fork_dir.to_path_buf());
+    let mut hasher = Sha256::new();
+    hasher.update(canonical_or_raw.to_string_lossy().as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    let uid = current_host_uid();
+    std::env::temp_dir()
+        .join(format!("makefast-zfs-state-{uid}"))
+        .join(format!("{}.zfs.json", &digest[..32]))
+}
+
+fn current_host_uid() -> u32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` is an async-signal-safe POSIX getter with no preconditions.
+        unsafe { libc::geteuid() }
+    }
+    #[cfg(not(unix))]
+    {
+        0
+    }
+}
+
+/// Atomically writes `content` to a host-owned private file (`0o700` parent dir, `0o600` file).
+pub(crate) fn write_host_private_file(path: &Path, content: &[u8]) -> Result<(), ForkError> {
+    let parent = path.parent().ok_or_else(|| {
+        ForkError::InvalidTargetDir(
+            path.display().to_string(),
+            "host metadata file path has no parent directory".to_string(),
+        )
+    })?;
+    fs::create_dir_all(parent).map_err(|e| ForkError::io_at(parent, e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
+            .map_err(|e| ForkError::io_at(parent, e))?;
+    }
+
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("payload");
+    let tmp_path = parent.join(format!(
+        ".mf_priv_tmp_{}_{}_{}",
+        std::process::id(),
+        seq,
+        file_name
+    ));
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path)?;
+        file.write_all(content)?;
+        file.flush()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ForkError::io_at(path, err));
+    }
+    Ok(())
+}
 
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -25,6 +166,17 @@ pub fn clone_directory_cow(
     source: &Path,
     target: &Path,
     preference: StorageBackendPreference,
+) -> Result<(StorageBackendKind, u64, u64), ForkError> {
+    clone_directory_cow_with_zfs_meta(source, target, preference, None)
+}
+
+/// Clones `source` into `target` using the requested Copy-on-Write backend, persisting
+/// any ZFS clone metadata into host-owned `zfs_meta_path` (never inside writable `target`).
+pub fn clone_directory_cow_with_zfs_meta(
+    source: &Path,
+    target: &Path,
+    preference: StorageBackendPreference,
+    zfs_meta_path: Option<&Path>,
 ) -> Result<(StorageBackendKind, u64, u64), ForkError> {
     let clean_source = normalize_trailing_slash(source);
     let clean_target = normalize_trailing_slash(target);
@@ -62,7 +214,7 @@ pub fn clone_directory_cow(
             Ok((StorageBackendKind::Btrfs, logical, 0))
         }
         StorageBackendPreference::Zfs => {
-            try_zfs_clone(&clean_source, &clean_target).map_err(|reason| {
+            try_zfs_clone(&clean_source, &clean_target, zfs_meta_path).map_err(|reason| {
                 cleanup_partial_target(&clean_target);
                 ForkError::BackendFailed {
                     backend: "zfs".to_string(),
@@ -87,7 +239,7 @@ pub fn clone_directory_cow(
             let (logical, physical) = hardlink_or_copy_tree(&clean_source, &clean_target, false)?;
             Ok((StorageBackendKind::HardlinkCopy, logical, physical))
         }
-        StorageBackendPreference::Auto => clone_auto(&clean_source, &clean_target),
+        StorageBackendPreference::Auto => clone_auto(&clean_source, &clean_target, zfs_meta_path),
     }
 }
 
@@ -180,13 +332,21 @@ pub(crate) fn write_file_cow_safe(path: &Path, content: &[u8]) -> Result<(), For
     Ok(())
 }
 
-fn clone_auto(source: &Path, target: &Path) -> Result<(StorageBackendKind, u64, u64), ForkError> {
+fn clone_auto(
+    source: &Path,
+    target: &Path,
+    zfs_meta_path: Option<&Path>,
+) -> Result<(StorageBackendKind, u64, u64), ForkError> {
     let mut attempts: Vec<String> = Vec::new();
     if cfg!(target_os = "macos") {
         match try_apfs_clone(source, target) {
             Ok(()) => {
-                let (logical, delta) =
-                    measure_cow_storage_bytes(source, target, StorageBackendKind::ApfsClone)?;
+                let (logical, delta) = measure_cow_storage_bytes_with_zfs_meta(
+                    source,
+                    target,
+                    StorageBackendKind::ApfsClone,
+                    zfs_meta_path,
+                )?;
                 return Ok((StorageBackendKind::ApfsClone, logical, delta));
             }
             Err(e) => {
@@ -195,10 +355,14 @@ fn clone_auto(source: &Path, target: &Path) -> Result<(StorageBackendKind, u64, 
             }
         }
 
-        match try_zfs_clone(source, target) {
+        match try_zfs_clone(source, target, zfs_meta_path) {
             Ok(()) => {
-                let (logical, delta) =
-                    measure_cow_storage_bytes(source, target, StorageBackendKind::Zfs)?;
+                let (logical, delta) = measure_cow_storage_bytes_with_zfs_meta(
+                    source,
+                    target,
+                    StorageBackendKind::Zfs,
+                    zfs_meta_path,
+                )?;
                 return Ok((StorageBackendKind::Zfs, logical, delta));
             }
             Err(e) => {
@@ -209,8 +373,12 @@ fn clone_auto(source: &Path, target: &Path) -> Result<(StorageBackendKind, u64, 
     } else {
         match try_btrfs_snapshot(source, target) {
             Ok(()) => {
-                let (logical, delta) =
-                    measure_cow_storage_bytes(source, target, StorageBackendKind::Btrfs)?;
+                let (logical, delta) = measure_cow_storage_bytes_with_zfs_meta(
+                    source,
+                    target,
+                    StorageBackendKind::Btrfs,
+                    zfs_meta_path,
+                )?;
                 return Ok((StorageBackendKind::Btrfs, logical, delta));
             }
             Err(e) => {
@@ -219,10 +387,14 @@ fn clone_auto(source: &Path, target: &Path) -> Result<(StorageBackendKind, u64, 
             }
         }
 
-        match try_zfs_clone(source, target) {
+        match try_zfs_clone(source, target, zfs_meta_path) {
             Ok(()) => {
-                let (logical, delta) =
-                    measure_cow_storage_bytes(source, target, StorageBackendKind::Zfs)?;
+                let (logical, delta) = measure_cow_storage_bytes_with_zfs_meta(
+                    source,
+                    target,
+                    StorageBackendKind::Zfs,
+                    zfs_meta_path,
+                )?;
                 return Ok((StorageBackendKind::Zfs, logical, delta));
             }
             Err(e) => {
@@ -233,8 +405,12 @@ fn clone_auto(source: &Path, target: &Path) -> Result<(StorageBackendKind, u64, 
 
         match try_xfs_reflink(source, target) {
             Ok(()) => {
-                let (logical, delta) =
-                    measure_cow_storage_bytes(source, target, StorageBackendKind::XfsReflink)?;
+                let (logical, delta) = measure_cow_storage_bytes_with_zfs_meta(
+                    source,
+                    target,
+                    StorageBackendKind::XfsReflink,
+                    zfs_meta_path,
+                )?;
                 return Ok((StorageBackendKind::XfsReflink, logical, delta));
             }
             Err(e) => {
@@ -352,6 +528,17 @@ pub fn measure_cow_storage_bytes(
     fork: &Path,
     backend: StorageBackendKind,
 ) -> Result<(u64, u64), ForkError> {
+    measure_cow_storage_bytes_with_zfs_meta(source, fork, backend, None)
+}
+
+/// Measures `(logical_bytes, physical_delta_bytes)` for a fork using an optional host-owned
+/// `zfs_meta_path` for ZFS `used` queries.
+pub fn measure_cow_storage_bytes_with_zfs_meta(
+    source: &Path,
+    fork: &Path,
+    backend: StorageBackendKind,
+    zfs_meta_path: Option<&Path>,
+) -> Result<(u64, u64), ForkError> {
     let logical = compute_logical_bytes_best_effort(fork)?;
     match backend {
         StorageBackendKind::Btrfs => {
@@ -361,7 +548,7 @@ pub fn measure_cow_storage_bytes(
             Ok((logical, 0))
         }
         StorageBackendKind::Zfs => {
-            if let Some(used) = query_zfs_used_bytes(fork) {
+            if let Some(used) = query_zfs_used_bytes(fork, zfs_meta_path) {
                 return Ok((logical, used));
             }
             Ok((logical, 0))
@@ -381,24 +568,31 @@ pub fn measure_cow_storage_bytes(
 /// Removes a fork's storage tree using the backend-appropriate teardown
 /// (`btrfs subvolume delete`, `zfs destroy`, or `remove_dir_all`).
 pub fn remove_fork_storage(fork_dir: &Path, backend: StorageBackendKind) -> Result<(), ForkError> {
+    remove_fork_storage_with_zfs_meta(fork_dir, backend, None)
+}
+
+/// Removes a fork's storage tree, reading ZFS clone metadata strictly from host-owned
+/// `zfs_meta_path` (never from writable `fork_dir/.makefast/`).
+pub fn remove_fork_storage_with_zfs_meta(
+    fork_dir: &Path,
+    backend: StorageBackendKind,
+    zfs_meta_path: Option<&Path>,
+) -> Result<(), ForkError> {
     if !fork_dir.exists() && fs::symlink_metadata(fork_dir).is_err() {
+        if backend == StorageBackendKind::Zfs {
+            let meta_path = zfs_meta_path
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| default_host_zfs_meta_path(fork_dir));
+            destroy_zfs_from_host_meta(&meta_path)?;
+        }
         return Ok(());
     }
 
     if backend == StorageBackendKind::Zfs {
-        let zfs_meta_path = fork_dir.join(".makefast").join("zfs_clone.json");
-        if let Ok(raw) = fs::read_to_string(&zfs_meta_path) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                if let Some(clone_ds) = v["clone_dataset"].as_str() {
-                    let _ = Command::new("zfs")
-                        .args(["destroy", "-f", clone_ds])
-                        .output();
-                }
-                if let Some(snap) = v["snapshot_name"].as_str() {
-                    let _ = Command::new("zfs").args(["destroy", snap]).output();
-                }
-            }
-        }
+        let meta_path = zfs_meta_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| default_host_zfs_meta_path(fork_dir));
+        destroy_zfs_from_host_meta(&meta_path)?;
         if !fork_dir.exists() {
             return Ok(());
         }
@@ -432,7 +626,7 @@ pub fn remove_fork_storage(fork_dir: &Path, backend: StorageBackendKind) -> Resu
             #[cfg(target_os = "linux")]
             {
                 let rm_ok = crate::isolation::privileged_command("rm")
-                    .args(["-rf"])
+                    .args(["-rf", "--"])
                     .arg(fork_dir)
                     .output()
                     .is_ok_and(|out| out.status.success() && !fork_dir.exists());
@@ -443,6 +637,32 @@ pub fn remove_fork_storage(fork_dir: &Path, backend: StorageBackendKind) -> Resu
             Err(ForkError::io_at(fork_dir, err))
         }
     }
+}
+
+fn load_validated_zfs_meta(meta_path: &Path) -> Result<Option<ZfsCloneMetadata>, ForkError> {
+    let raw = match fs::read_to_string(meta_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ForkError::io_at(meta_path, e)),
+    };
+    let meta: ZfsCloneMetadata = serde_json::from_str(&raw)?;
+    validate_zfs_clone_dataset(&meta.clone_dataset)?;
+    validate_zfs_snapshot_name(&meta.snapshot_name)?;
+    Ok(Some(meta))
+}
+
+fn destroy_zfs_from_host_meta(meta_path: &Path) -> Result<(), ForkError> {
+    let Some(meta) = load_validated_zfs_meta(meta_path)? else {
+        return Ok(());
+    };
+    let _ = Command::new("zfs")
+        .args(["destroy", "-f", &meta.clone_dataset])
+        .output();
+    let _ = Command::new("zfs")
+        .args(["destroy", &meta.snapshot_name])
+        .output();
+    let _ = fs::remove_file(meta_path);
+    Ok(())
 }
 
 fn query_btrfs_exclusive_bytes(fork: &Path) -> Option<u64> {
@@ -485,13 +705,13 @@ fn query_btrfs_exclusive_bytes(fork: &Path) -> Option<u64> {
     None
 }
 
-fn query_zfs_used_bytes(fork: &Path) -> Option<u64> {
-    let zfs_meta_path = fork.join(".makefast").join("zfs_clone.json");
-    let raw = fs::read_to_string(&zfs_meta_path).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let clone_ds = v["clone_dataset"].as_str()?;
+fn query_zfs_used_bytes(fork: &Path, zfs_meta_path: Option<&Path>) -> Option<u64> {
+    let meta_path = zfs_meta_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_host_zfs_meta_path(fork));
+    let meta = load_validated_zfs_meta(&meta_path).ok()??;
     let out = Command::new("zfs")
-        .args(["get", "-Hp", "-o", "value", "used", clone_ds])
+        .args(["get", "-Hp", "-o", "value", "used", &meta.clone_dataset])
         .output()
         .ok()?;
     if !out.status.success() {
@@ -599,7 +819,7 @@ fn try_btrfs_snapshot(source: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn try_zfs_clone(source: &Path, target: &Path) -> Result<(), String> {
+fn try_zfs_clone(source: &Path, target: &Path, zfs_meta_path: Option<&Path>) -> Result<(), String> {
     let source_canon = fs::canonicalize(source).map_err(|e| {
         format!(
             "failed to canonicalize ZFS source `{}`: {e}",
@@ -629,6 +849,7 @@ fn try_zfs_clone(source: &Path, target: &Path) -> Result<(), String> {
     let (dataset, mountpoint) = line
         .split_once('\t')
         .ok_or_else(|| format!("unexpected `zfs list` output: {line}"))?;
+    let dataset = dataset.trim();
 
     if Path::new(mountpoint.trim()) != source_canon {
         return Err(format!(
@@ -647,6 +868,9 @@ fn try_zfs_clone(source: &Path, target: &Path) -> Result<(), String> {
     let parent_pool = dataset.split('/').next().unwrap_or(dataset);
     let clone_dataset = format!("{parent_pool}/{tag}");
 
+    validate_zfs_snapshot_name(&snapshot_name).map_err(|e| e.to_string())?;
+    validate_zfs_clone_dataset(&clone_dataset).map_err(|e| e.to_string())?;
+
     let snap_out = Command::new("zfs")
         .arg("snapshot")
         .arg(&snapshot_name)
@@ -661,6 +885,17 @@ fn try_zfs_clone(source: &Path, target: &Path) -> Result<(), String> {
         ));
     }
 
+    let cleanup_zfs = |destroy_clone: bool| {
+        if destroy_clone {
+            let _ = Command::new("zfs")
+                .args(["destroy", "-f", &clone_dataset])
+                .output();
+        }
+        let _ = Command::new("zfs")
+            .args(["destroy", &snapshot_name])
+            .output();
+    };
+
     let mount_opt = format!("mountpoint={}", target.display());
     let clone_out = Command::new("zfs")
         .args(["clone", "-o"])
@@ -671,30 +906,45 @@ fn try_zfs_clone(source: &Path, target: &Path) -> Result<(), String> {
 
     match clone_out {
         Ok(out) if out.status.success() && target.is_dir() => {
-            let meta_path = target.join(".makefast").join("zfs_clone.json");
-            let meta = serde_json::json!({
-                "snapshot_name": snapshot_name,
-                "clone_dataset": clone_dataset,
-            });
-            let _ = write_file_cow_safe(&meta_path, meta.to_string().as_bytes());
+            let meta_path = zfs_meta_path
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| default_host_zfs_meta_path(target));
+            let meta = ZfsCloneMetadata {
+                snapshot_name: snapshot_name.clone(),
+                clone_dataset: clone_dataset.clone(),
+            };
+            let encoded = serde_json::to_vec_pretty(&meta).map_err(|e| {
+                cleanup_zfs(true);
+                format!("failed to serialize ZFS clone metadata: {e}")
+            })?;
+            write_host_private_file(&meta_path, &encoded).map_err(|e| {
+                cleanup_zfs(true);
+                format!(
+                    "failed to persist host ZFS metadata `{}`: {e}",
+                    meta_path.display()
+                )
+            })?;
             Ok(())
         }
         Ok(out) => {
-            let _ = Command::new("zfs")
-                .arg("destroy")
-                .arg(&snapshot_name)
-                .output();
-            Err(command_failure_message(
-                "zfs clone",
-                &out.stderr,
-                out.status.code(),
-            ))
+            // Destroy clone first (it may have been created even if the mount check failed),
+            // then destroy the snapshot.
+            cleanup_zfs(true);
+            if out.status.success() {
+                Err(format!(
+                    "`zfs clone` succeeded but target mountpoint `{}` is not a mounted directory",
+                    target.display()
+                ))
+            } else {
+                Err(command_failure_message(
+                    "zfs clone",
+                    &out.stderr,
+                    out.status.code(),
+                ))
+            }
         }
         Err(err) => {
-            let _ = Command::new("zfs")
-                .arg("destroy")
-                .arg(&snapshot_name)
-                .output();
+            cleanup_zfs(false);
             Err(format!("failed to spawn `zfs clone`: {err}"))
         }
     }

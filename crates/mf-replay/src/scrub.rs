@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use mf_fork::ShadowMasker;
 use mf_protocol::{sha256_hex, ReplayCorpus};
 
 use crate::ReplayError;
 
 const REDACTED_PREFIX: &str = "REDACTED-SHA256:";
+const DEFAULT_REPLAY_SCRUB_SALT: &str = "mf-replay-corpus-hmac-v1";
 
 /// Sensitive HTTP headers that must never persist in unredacted form in a replay corpus.
 const SENSITIVE_HEADERS: &[&str] = &[
@@ -44,11 +46,33 @@ const SENSITIVE_JSON_KEYS: &[&str] = &[
     "secret",
     "client_secret",
     "api_key",
+    "apikey",
     "access_token",
     "refresh_token",
     "id_token",
     "private_key",
+    "token",
+    "auth_token",
+    "session_token",
+    "webhook_secret",
+    "authorization",
+    "cookie",
+    "ssn",
+    "credit_card",
+    "card_number",
+    "cvv",
+    "encryption_key",
 ];
+
+fn is_sensitive_json_key(lower_key: &str) -> bool {
+    SENSITIVE_JSON_KEYS.contains(&lower_key)
+        || lower_key.ends_with("_secret")
+        || lower_key.ends_with("_token")
+        || lower_key.ends_with("_key")
+        || lower_key.ends_with("_password")
+        || lower_key.ends_with("_passwd")
+        || lower_key.ends_with("_credential")
+}
 
 /// Lowercases all header names and deterministically redacts sensitive authentication
 /// and session headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`,
@@ -97,42 +121,81 @@ pub fn scrub_path_and_query(path_and_query: &str) -> String {
     format!("{path}?{}", parts.join("&"))
 }
 
-/// Scrubs sensitive credential fields inside JSON HTTP bodies when `scrub_pii = true`.
+/// Scrubs PII (emails, phone numbers) and credentials/secrets inside both JSON
+/// and non-JSON HTTP bodies using keyed HMAC-SHA256 via [`ShadowMasker`].
 pub fn scrub_body_text(body: &str) -> String {
-    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(body) else {
-        return body.to_string();
-    };
-    if scrub_json_value(&mut val) {
-        serde_json::to_string(&val).unwrap_or_else(|_| body.to_string())
-    } else {
-        body.to_string()
-    }
+    let masker = ShadowMasker::new(DEFAULT_REPLAY_SCRUB_SALT);
+    scrub_body_text_with_masker(body, &masker)
 }
 
-fn scrub_json_value(val: &mut serde_json::Value) -> bool {
+/// Scrubs PII and credentials/secrets inside both JSON and non-JSON HTTP bodies
+/// using an explicit caller-keyed [`ShadowMasker`].
+pub fn scrub_body_text_with_masker(body: &str, masker: &ShadowMasker) -> String {
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(body) {
+        if scrub_json_value(&mut val, masker) {
+            return serde_json::to_string(&val).unwrap_or_else(|_| body.to_string());
+        }
+        return body.to_string();
+    }
+    let (masked, _, _) = masker.mask_str(body);
+    masked
+}
+
+/// Scrubs sensitive HTTP headers using a caller-keyed [`ShadowMasker`] (HMAC-SHA256)
+/// while also scrubbing embedded secrets/PII in non-sensitive header values.
+pub fn scrub_headers_with_masker(
+    headers: &BTreeMap<String, String>,
+    masker: &ShadowMasker,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        let scrubbed_val = if is_sensitive_header(&lower) {
+            if is_already_redacted(value) {
+                value.clone()
+            } else {
+                masker.scrub_token(value)
+            }
+        } else {
+            masker.mask_str(value).0
+        };
+        out.insert(lower, scrubbed_val);
+    }
+    out
+}
+
+fn scrub_json_value(val: &mut serde_json::Value, masker: &ShadowMasker) -> bool {
     let mut changed = false;
     match val {
         serde_json::Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 let lower = k.to_ascii_lowercase();
-                if SENSITIVE_JSON_KEYS.contains(&lower.as_str()) {
+                if is_sensitive_json_key(&lower) {
                     if let serde_json::Value::String(s) = v {
-                        if !is_already_redacted(s) {
-                            let digest = sha256_hex(s.as_bytes());
-                            *s = format!("{REDACTED_PREFIX}{}", &digest[..12]);
+                        if !s.is_empty() && !is_already_redacted(s) {
+                            *s = masker.scrub_token(s);
                             changed = true;
                         }
+                    } else if scrub_json_value(v, masker) {
+                        changed = true;
                     }
-                } else if scrub_json_value(v) {
+                } else if scrub_json_value(v, masker) {
                     changed = true;
                 }
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                if scrub_json_value(item) {
+                if scrub_json_value(item, masker) {
                     changed = true;
                 }
+            }
+        }
+        serde_json::Value::String(s) if !s.is_empty() && !is_already_redacted(s) => {
+            let (masked, _, _) = masker.mask_str(s);
+            if masked != *s {
+                *s = masked;
+                changed = true;
             }
         }
         _ => {}
@@ -141,6 +204,9 @@ fn scrub_json_value(val: &mut serde_json::Value) -> bool {
 }
 
 fn is_already_redacted(value: &str) -> bool {
+    if value.starts_with("SCRUBBED_") {
+        return true;
+    }
     if let Some(hex_suffix) = value.strip_prefix(REDACTED_PREFIX) {
         hex_suffix.len() == 12
             && hex_suffix

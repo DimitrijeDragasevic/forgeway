@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -13,24 +14,38 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use mf_protocol::{now_utc_rfc3339, HttpMessage, RecordedExchange, ReplayCorpus};
+use mf_protocol::{
+    now_utc_rfc3339, sha256_hex, HttpMessage, OutboundCall, RecordedExchange, ReplayCorpus,
+};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::http_client::{
-    header_map_to_btree, is_hop_by_hop_or_framing, send_http1_request, ParsedOrigin,
+    extract_connection_nominated_from_pairs, header_map_to_btree, is_hop_by_hop_or_framing,
+    send_http1_request, ParsedOrigin, MAX_HTTP_BODY_BYTES,
 };
-use crate::scrub::scrub_headers;
+use crate::scrub::{scrub_body_text, scrub_headers, scrub_path_and_query};
 use crate::ReplayError;
 
 const SQL_QUERIES_HEADER: &str = "x-mf-sql-queries";
+
+/// Callback hook invoked at the end of each recorded inbound HTTP exchange to drain
+/// any captured [`OutboundCall`] entries observed by an attached egress proxy/stand-in.
+pub type OutboundCallsHook = Arc<dyn Fn() -> Vec<OutboundCall> + Send + Sync>;
+
+struct StandinLogCursor {
+    path: PathBuf,
+    byte_offset: usize,
+}
 
 struct RecorderState {
     upstream: ParsedOrigin,
     scrub_pii: bool,
     seq: AtomicU64,
     exchanges: Mutex<Vec<RecordedExchange>>,
+    outbound_hook: Mutex<Option<OutboundCallsHook>>,
+    standin_log: Mutex<Option<StandinLogCursor>>,
 }
 
 /// Handle to a running HTTP/1.1 recording reverse proxy.
@@ -46,6 +61,80 @@ impl RecordingProxyHandle {
     /// Bound local socket address of the proxy listener.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Attaches a live callback hook that drains outbound egress calls captured
+    /// during each recorded inbound HTTP exchange into `RecordedExchange::outbound_calls`.
+    pub fn set_outbound_calls_hook(&self, hook: OutboundCallsHook) {
+        let mut guard = self
+            .state
+            .outbound_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(hook);
+    }
+
+    /// Attaches an egress stand-in/proxy JSONL log file (such as `egress-log.jsonl`
+    /// written by `mf-fork::standin`) so newly appended entries during each exchange
+    /// automatically populate `RecordedExchange::outbound_calls`.
+    pub fn attach_standin_egress_log(&self, log_path: impl Into<PathBuf>) {
+        let path = log_path.into();
+        let initial_offset = std::fs::metadata(&path)
+            .map(|m| m.len() as usize)
+            .unwrap_or(0);
+        let mut guard = self
+            .state
+            .standin_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(StandinLogCursor {
+            path,
+            byte_offset: initial_offset,
+        });
+    }
+
+    /// Appends captured [`OutboundCall`] records to an already-recorded exchange by ID
+    /// (applying PII scrubbing when the proxy was started with `scrub_pii = true`).
+    /// Returns `true` if `exchange_id` was found.
+    pub fn record_outbound_calls_for_exchange(
+        &self,
+        exchange_id: &str,
+        calls: Vec<OutboundCall>,
+    ) -> bool {
+        let scrubbed = if self.scrub_pii {
+            calls.into_iter().map(scrub_outbound_call).collect()
+        } else {
+            calls
+        };
+        let mut guard = self
+            .state
+            .exchanges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ex) = guard.iter_mut().find(|e| e.exchange_id == exchange_id) {
+            ex.outbound_calls.extend(scrubbed);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Parses outbound call entries from a stand-in/proxy JSONL log file and attaches
+    /// them to `exchange_id`, returning the number of outbound calls attached.
+    pub fn attach_standin_log_entries(
+        &self,
+        exchange_id: &str,
+        log_path: &Path,
+    ) -> Result<usize, ReplayError> {
+        let raw = std::fs::read_to_string(log_path)?;
+        let calls = parse_egress_log_lines(&raw);
+        let count = calls.len();
+        if !self.record_outbound_calls_for_exchange(exchange_id, calls) {
+            return Err(ReplayError::InvalidInput(format!(
+                "recorded exchange `{exchange_id}` not found"
+            )));
+        }
+        Ok(count)
     }
 
     /// Snapshots all recorded exchanges captured so far into a [`ReplayCorpus`].
@@ -101,6 +190,8 @@ pub async fn start_recording_proxy(
         scrub_pii,
         seq: AtomicU64::new(1),
         exchanges: Mutex::new(Vec::new()),
+        outbound_hook: Mutex::new(None),
+        standin_log: Mutex::new(None),
     });
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -166,7 +257,7 @@ async fn handle_proxy_request(
         .unwrap_or_else(|| "/".to_string());
     let raw_req_headers = header_map_to_btree(req.headers());
 
-    let req_body_bytes = match http_body_util::Limited::new(req.into_body(), 16 * 1024 * 1024)
+    let req_body_bytes = match http_body_util::Limited::new(req.into_body(), MAX_HTTP_BODY_BYTES)
         .collect()
         .await
     {
@@ -223,20 +314,28 @@ async fn handle_proxy_request(
     };
 
     let recorded_path = if state.scrub_pii {
-        crate::scrub::scrub_path_and_query(&path_and_query)
+        scrub_path_and_query(&path_and_query)
     } else {
         path_and_query
     };
     let recorded_req_body = if state.scrub_pii {
-        crate::scrub::scrub_body_text(&req_body_utf8)
+        scrub_body_text(&req_body_utf8)
     } else {
         req_body_utf8
     };
     let recorded_resp_body = if state.scrub_pii {
-        crate::scrub::scrub_body_text(&resp_body_utf8)
+        scrub_body_text(&resp_body_utf8)
     } else {
         resp_body_utf8
     };
+
+    let mut outbound_calls = drain_attached_outbound_calls(&state);
+    if state.scrub_pii {
+        outbound_calls = outbound_calls
+            .into_iter()
+            .map(scrub_outbound_call)
+            .collect();
+    }
 
     let seq_num = state.seq.fetch_add(1, Ordering::Relaxed);
     let exchange = RecordedExchange {
@@ -256,7 +355,7 @@ async fn handle_proxy_request(
             headers: recorded_resp_headers,
             body_utf8: recorded_resp_body,
         },
-        outbound_calls: Vec::new(),
+        outbound_calls,
         sql_query_count,
     };
 
@@ -268,16 +367,17 @@ async fn handle_proxy_request(
 
     let status = StatusCode::from_u16(upstream_resp.status).unwrap_or(StatusCode::OK);
     let mut resp_builder = Response::builder().status(status);
+    let nominated = extract_connection_nominated_from_pairs(&upstream_resp.raw_headers);
     if let Some(hdr_map) = resp_builder.headers_mut() {
-        for (k, v) in &upstream_resp.headers {
-            if is_hop_by_hop_or_framing(k) {
+        for (k, v) in &upstream_resp.raw_headers {
+            if is_hop_by_hop_or_framing(k) || nominated.contains(k) {
                 continue;
             }
             if let (Ok(hn), Ok(hv)) = (
                 HeaderName::from_bytes(k.as_bytes()),
                 HeaderValue::from_str(v),
             ) {
-                hdr_map.insert(hn, hv);
+                hdr_map.append(hn, hv);
             }
         }
     }
@@ -291,6 +391,103 @@ async fn handle_proxy_request(
             )
         });
     Ok(response)
+}
+
+fn drain_attached_outbound_calls(state: &RecorderState) -> Vec<OutboundCall> {
+    let mut calls = Vec::new();
+    if let Some(hook) = state
+        .outbound_hook
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned()
+    {
+        calls.extend(hook());
+    }
+
+    if let Some(cursor) = state
+        .standin_log
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+    {
+        if let Ok(bytes) = std::fs::read(&cursor.path) {
+            if bytes.len() > cursor.byte_offset {
+                let slice = &bytes[cursor.byte_offset..];
+                let text = String::from_utf8_lossy(slice);
+                calls.extend(parse_egress_log_lines(&text));
+                cursor.byte_offset = bytes.len();
+            }
+        }
+    }
+
+    calls
+}
+
+fn parse_egress_log_lines(raw: &str) -> Vec<OutboundCall> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(call) = serde_json::from_str::<OutboundCall>(trimmed) {
+            out.push(call);
+            continue;
+        }
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+            let Some(host) = val.get("host").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let method = val
+                .get("method")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("GET")
+                .to_ascii_uppercase();
+            let path = val
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("/")
+                .to_string();
+            let status = val
+                .get("status")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|s| u16::try_from(s).ok())
+                .unwrap_or(200);
+            let target_origin = if host.contains("://") {
+                host.to_string()
+            } else {
+                format!("https://{host}")
+            };
+            let req_sha = val
+                .get("request_body_sha256")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| sha256_hex(b""));
+            let response_body_utf8 = val
+                .get("response_body_utf8")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            out.push(OutboundCall {
+                target_origin,
+                method,
+                path_and_query: path,
+                request_body_sha256: req_sha,
+                status,
+                response_headers: BTreeMap::new(),
+                response_body_utf8,
+            });
+        }
+    }
+    out
+}
+
+fn scrub_outbound_call(mut call: OutboundCall) -> OutboundCall {
+    call.path_and_query = scrub_path_and_query(&call.path_and_query);
+    call.response_headers = scrub_headers(&call.response_headers);
+    call.response_body_utf8 = scrub_body_text(&call.response_body_utf8);
+    call
 }
 
 fn json_error_response(status: StatusCode, body: String) -> Response<Full<Bytes>> {

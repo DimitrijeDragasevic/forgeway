@@ -4,6 +4,7 @@
 //! and HTTPS `CONNECT host:443` tunnels (terminating TLS with an ephemeral fork-local CA
 //! generated via `rcgen`), logging every intercepted call as JSONL.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -12,7 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -26,6 +27,60 @@ use tokio::sync::oneshot;
 use tokio_rustls::TlsAcceptor;
 
 use crate::ForkError;
+
+/// Maximum HTTP request body size accepted by the stand-in server (16 MiB).
+pub const MAX_STANDIN_REQUEST_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CACHED_LEAF_CERTS: usize = 256;
+
+/// Extracts the bare hostname or IP literal (without brackets or `:port`) from an
+/// HTTP authority or `Host` header, properly handling IPv6 literals such as `[::1]:443`.
+pub fn extract_authority_host(authority: &str) -> String {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() {
+        return "unknown.invalid".to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let inner = &rest[..end];
+            if !inner.is_empty() {
+                return inner.to_string();
+            }
+        }
+        return "unknown.invalid".to_string();
+    }
+    // Single colon -> `host:port`; multiple colons -> bare IPv6 address without port.
+    if trimmed.matches(':').count() == 1 {
+        let host = trimmed.split(':').next().unwrap_or("").trim();
+        if !host.is_empty() {
+            return host.to_string();
+        }
+        return "unknown.invalid".to_string();
+    }
+    trimmed.to_string()
+}
+
+/// Matches `host` against a stand-in `host_pattern` using exact match or `.suffix`
+/// domain boundary matching (never substring `.contains()`).
+pub fn host_matches_pattern(host: &str, pattern: &str) -> bool {
+    let norm_host = extract_authority_host(host)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let norm_pat = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
+    if norm_pat.is_empty() {
+        return false;
+    }
+    if norm_pat == "*" {
+        return true;
+    }
+    if let Some(suffix) = norm_pat.strip_prefix("*.") {
+        let dotted = format!(".{suffix}");
+        return norm_host.ends_with(&dotted) && norm_host.len() > dotted.len();
+    }
+    if norm_pat.starts_with('.') {
+        return norm_host.ends_with(&norm_pat) && norm_host.len() > norm_pat.len();
+    }
+    norm_host == norm_pat || norm_host.ends_with(&format!(".{norm_pat}"))
+}
 
 /// Configuration for the fork-scoped HTTP/HTTPS stand-in server.
 #[derive(Debug, Clone)]
@@ -63,6 +118,7 @@ struct StandinState {
     log_path: Option<PathBuf>,
     log_lock: Mutex<()>,
     ca: ForkCaMaterial,
+    leaf_tls_cache: Mutex<HashMap<String, TlsAcceptor>>,
 }
 
 /// Running in-process handle for a stand-in server.
@@ -141,6 +197,7 @@ pub async fn start_standin_server(
         log_path: config.log_path,
         log_lock: Mutex::new(()),
         ca,
+        leaf_tls_cache: Mutex::new(HashMap::new()),
     });
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
@@ -186,15 +243,11 @@ async fn handle_proxy_or_origin_request(
             .authority()
             .map(|a| a.as_str().to_string())
             .unwrap_or_else(|| "unknown.invalid:443".to_string());
-        let host_only = authority
-            .split(':')
-            .next()
-            .unwrap_or("unknown.invalid")
-            .to_string();
+        let host_only = extract_authority_host(&authority);
         let st = Arc::clone(&state);
         tokio::spawn(async move {
             if let Ok(upgraded) = hyper::upgrade::on(req).await {
-                if let Ok(acceptor) = build_leaf_tls_acceptor(&st.ca, &host_only) {
+                if let Ok(acceptor) = get_or_build_leaf_tls_acceptor(&st, &host_only) {
                     let io = TokioIo::new(upgraded);
                     if let Ok(tls_stream) = acceptor.accept(io).await {
                         let tls_io = TokioIo::new(tls_stream);
@@ -261,15 +314,29 @@ async fn respond_standin(
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
 
-    // Drain request body cleanly so keep-alive / HTTP clients don't see premature close.
-    let _ = req.into_body().collect().await;
+    // Drain request body with a strict 16 MiB cap so oversized payloads cannot OOM the stand-in.
+    if let Err(err) = Limited::new(req.into_body(), MAX_STANDIN_REQUEST_BODY_BYTES)
+        .collect()
+        .await
+    {
+        if err.downcast_ref::<LengthLimitError>().is_some() {
+            return Response::builder()
+                .status(StatusCode::PAYLOAD_TOO_LARGE)
+                .header("content-type", "application/json")
+                .header("x-makefast-standin", "true")
+                .body(Full::new(Bytes::from(
+                    serde_json::json!({
+                        "error": "makefast_standin_payload_too_large",
+                        "max_bytes": MAX_STANDIN_REQUEST_BODY_BYTES,
+                    })
+                    .to_string(),
+                )))
+                .expect("valid 413 response");
+        }
+    }
 
     let matched = state.rules.iter().find(|r| {
-        let host_ok = r.host_pattern == "*"
-            || host.eq_ignore_ascii_case(&r.host_pattern)
-            || host
-                .to_ascii_lowercase()
-                .contains(&r.host_pattern.to_ascii_lowercase());
+        let host_ok = host_matches_pattern(&host, &r.host_pattern);
         let path_ok = path.starts_with(&r.path_prefix);
         host_ok && path_ok
     });
@@ -369,6 +436,27 @@ fn generate_fork_ca() -> Result<ForkCaMaterial, ForkError> {
     })
 }
 
+fn get_or_build_leaf_tls_acceptor(
+    state: &StandinState,
+    host: &str,
+) -> Result<TlsAcceptor, ForkError> {
+    let cache_key = host.to_ascii_lowercase();
+    if let Ok(cache) = state.leaf_tls_cache.lock() {
+        if let Some(acceptor) = cache.get(&cache_key) {
+            return Ok(acceptor.clone());
+        }
+    }
+
+    let acceptor = build_leaf_tls_acceptor(&state.ca, host)?;
+    if let Ok(mut cache) = state.leaf_tls_cache.lock() {
+        if cache.len() >= MAX_CACHED_LEAF_CERTS {
+            cache.clear();
+        }
+        cache.insert(cache_key, acceptor.clone());
+    }
+    Ok(acceptor)
+}
+
 fn build_leaf_tls_acceptor(ca: &ForkCaMaterial, host: &str) -> Result<TlsAcceptor, ForkError> {
     let leaf_params = CertificateParams::new(vec![host.to_string()])
         .map_err(|e| ForkError::StandinServer(format!("leaf cert params for `{host}`: {e}")))?;
@@ -410,7 +498,8 @@ pub async fn run_unix_to_tcp_bridge(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(unix_socket_path, fs::Permissions::from_mode(0o666));
+        fs::set_permissions(unix_socket_path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| ForkError::io_at(unix_socket_path, e))?;
     }
     loop {
         let (mut unix_stream, _) = listener

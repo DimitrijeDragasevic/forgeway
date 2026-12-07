@@ -322,7 +322,7 @@ sql_snippet="UPDATE credentials SET password = 'db_raw_password';"
         );
     }
 
-    let scrubbed_re = Regex::new(r"SCRUBBED_[0-9a-f]{8}").unwrap();
+    let scrubbed_re = Regex::new(r"SCRUBBED_[0-9a-f]{24}").unwrap();
     assert_eq!(scrubbed_re.find_iter(&masked).count(), 11);
 
     // Second pass is strictly idempotent.

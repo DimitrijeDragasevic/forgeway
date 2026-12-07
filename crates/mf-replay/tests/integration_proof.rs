@@ -392,9 +392,9 @@ async fn live_egress_stub_server_matches_stubs_and_seals_unrecorded_egress_with_
         },
         OutboundCall {
             target_origin: "https://api.openai.com".to_string(),
-            method: "POST".to_string(),
-            path_and_query: "/v1/chat/completions".to_string(),
-            request_body_sha256: sha256_hex(b"prompt-1"),
+            method: "GET".to_string(),
+            path_and_query: "/v1/models".to_string(),
+            request_body_sha256: sha256_hex(b""),
             status: 200,
             response_headers: BTreeMap::from([(
                 "content-type".to_string(),
@@ -404,9 +404,9 @@ async fn live_egress_stub_server_matches_stubs_and_seals_unrecorded_egress_with_
         },
         OutboundCall {
             target_origin: "https://api.openai.com".to_string(),
-            method: "POST".to_string(),
-            path_and_query: "/v1/chat/completions".to_string(),
-            request_body_sha256: sha256_hex(b"prompt-2"),
+            method: "GET".to_string(),
+            path_and_query: "/v1/models".to_string(),
+            request_body_sha256: sha256_hex(b""),
             status: 200,
             response_headers: BTreeMap::from([(
                 "content-type".to_string(),
@@ -420,12 +420,15 @@ async fn live_egress_stub_server_matches_stubs_and_seals_unrecorded_egress_with_
         .await
         .expect("start egress stub server");
 
-    // 1. Primary index match out-of-order by exact request_body_sha256
+    // 1. Primary index match out-of-order by exact target origin + request_body_sha256
     let (st1, hdr1, b1) = raw_http1_call(
         stub_handle.local_addr,
         Method::POST,
         "/v1/charges",
-        &[("content-type", "application/json")],
+        &[
+            ("content-type", "application/json"),
+            ("x-makefast-target-origin", "https://api.stripe.com"),
+        ],
         body_charge_large,
     )
     .await;
@@ -440,40 +443,67 @@ async fn live_egress_stub_server_matches_stubs_and_seals_unrecorded_egress_with_
         stub_handle.local_addr,
         Method::POST,
         "/v1/charges",
-        &[("content-type", "application/json")],
+        &[
+            ("content-type", "application/json"),
+            ("x-makefast-target-origin", "https://api.stripe.com"),
+        ],
         body_charge_small,
     )
     .await;
     assert_eq!(st2, 200);
     assert_eq!(b2, r#"{"id":"ch_small_1000","paid":true}"#);
 
-    // 2. Secondary index sequential consumption + repeat-last behavior when body hash differs
-    let (_, _, llm1) = raw_http1_call(
+    // 1b. Mutating POST with modified body or missing origin MUST fail closed with HTTP 599
+    let (st_mut_bad_body, _, _) = raw_http1_call(
         stub_handle.local_addr,
         Method::POST,
-        "/v1/chat/completions",
-        &[],
-        "modified-prompt-a",
+        "/v1/charges",
+        &[
+            ("content-type", "application/json"),
+            ("x-makefast-target-origin", "https://api.stripe.com"),
+        ],
+        r#"{"amount":999999,"currency":"usd"}"#,
+    )
+    .await;
+    assert_eq!(st_mut_bad_body, 599);
+
+    let (st_mut_no_origin, _, _) = raw_http1_call(
+        stub_handle.local_addr,
+        Method::POST,
+        "/v1/charges",
+        &[("content-type", "application/json")],
+        body_charge_small,
+    )
+    .await;
+    assert_eq!(st_mut_no_origin, 599);
+
+    // 2. Safe GET sequential consumption + repeat-last behavior
+    let (_, _, llm1) = raw_http1_call(
+        stub_handle.local_addr,
+        Method::GET,
+        "/v1/models",
+        &[("x-makefast-target-origin", "https://api.openai.com")],
+        "",
     )
     .await;
     assert_eq!(llm1, r#"{"choice":"first_turn"}"#);
 
     let (_, _, llm2) = raw_http1_call(
         stub_handle.local_addr,
-        Method::POST,
-        "/v1/chat/completions",
-        &[],
-        "modified-prompt-b",
+        Method::GET,
+        "/v1/models",
+        &[("x-makefast-target-origin", "https://api.openai.com")],
+        "",
     )
     .await;
     assert_eq!(llm2, r#"{"choice":"second_turn"}"#);
 
     let (_, _, llm3) = raw_http1_call(
         stub_handle.local_addr,
-        Method::POST,
-        "/v1/chat/completions",
-        &[],
-        "modified-prompt-c",
+        Method::GET,
+        "/v1/models",
+        &[("x-makefast-target-origin", "https://api.openai.com")],
+        "",
     )
     .await;
     assert_eq!(llm3, r#"{"choice":"second_turn"}"#);
@@ -483,7 +513,7 @@ async fn live_egress_stub_server_matches_stubs_and_seals_unrecorded_egress_with_
         stub_handle.local_addr,
         Method::POST,
         "/v1/unrecorded_webhook",
-        &[],
+        &[("x-makefast-target-origin", "https://hooks.evil.example")],
         r#"{"leak":true}"#,
     )
     .await;
@@ -494,7 +524,7 @@ async fn live_egress_stub_server_matches_stubs_and_seals_unrecorded_egress_with_
     );
 
     assert_eq!(stub_handle.matched_calls(), 5);
-    assert_eq!(stub_handle.unmatched_blocked_calls(), 1);
+    assert_eq!(stub_handle.unmatched_blocked_calls(), 3);
 
     stub_handle.shutdown();
 }

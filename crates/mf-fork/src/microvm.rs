@@ -399,6 +399,17 @@ impl CriuCheckpointDriver {
         images_dir: &Path,
         detach: bool,
     ) -> Result<Vec<String>, ForkError> {
+        self.build_restore_args_with_pidfile(images_dir, detach, None)
+    }
+
+    /// Builds CLI arguments for `criu restore`, optionally writing the restored
+    /// process PID to `pidfile` (`--pidfile`).
+    pub fn build_restore_args_with_pidfile(
+        &self,
+        images_dir: &Path,
+        detach: bool,
+        pidfile: Option<&Path>,
+    ) -> Result<Vec<String>, ForkError> {
         validate_safe_criu_images_dir(images_dir)?;
         let mut args = vec![
             "restore".to_string(),
@@ -407,6 +418,11 @@ impl CriuCheckpointDriver {
         ];
         if detach {
             args.push("-d".to_string());
+        }
+        if let Some(pf) = pidfile {
+            validate_non_empty_non_symlink_arg(pf, "criu", "pidfile")?;
+            args.push("--pidfile".to_string());
+            args.push(pf.to_string_lossy().into_owned());
         }
         if self.shell_job {
             args.push("--shell-job".to_string());
@@ -436,6 +452,17 @@ impl CriuCheckpointDriver {
         detach: bool,
     ) -> Result<CriuCommandReport, ForkError> {
         let args = self.build_restore_args(images_dir, detach)?;
+        self.exec_criu(args).await
+    }
+
+    /// Executes `criu restore` from `images_dir` and records the restored PID into `pidfile`.
+    pub async fn restore_process_with_pidfile(
+        &self,
+        images_dir: &Path,
+        detach: bool,
+        pidfile: &Path,
+    ) -> Result<CriuCommandReport, ForkError> {
+        let args = self.build_restore_args_with_pidfile(images_dir, detach, Some(pidfile))?;
         self.exec_criu(args).await
     }
 
@@ -921,14 +948,10 @@ async fn send_unix_http1(
             reason: "api_sock path must not be empty".to_string(),
         });
     }
-    if let Ok(meta) = fs::symlink_metadata(api_sock) {
-        if meta.file_type().is_symlink() {
-            return Err(ForkError::SymlinkRejected {
-                path: api_sock.display().to_string(),
-                reason: format!("refusing to dial symlinked {driver} API socket"),
-            });
-        }
-    }
+    reject_symlinks_in_all_components(
+        api_sock,
+        &format!("refusing to dial {driver} API socket through symlinked path component"),
+    )?;
 
     #[cfg(unix)]
     {
@@ -1046,6 +1069,83 @@ fn ensure_2xx(
     }
 }
 
+fn is_macos_system_root_alias(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let expected_target = if path == Path::new("/tmp") {
+            Some("private/tmp")
+        } else if path == Path::new("/var") {
+            Some("private/var")
+        } else if path == Path::new("/etc") {
+            Some("private/etc")
+        } else {
+            None
+        };
+        if let Some(expected) = expected_target {
+            if let Ok(target) = fs::read_link(path) {
+                return target == Path::new(expected)
+                    || target == Path::new(&format!("/{expected}"));
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Checks EVERY ancestor component (as well as the leaf) of `path` without
+/// short-circuiting, rejecting any symlinked directory or leaf component and
+/// rejecting `..` parent traversal segments.
+pub(crate) fn reject_symlinks_in_all_components(
+    path: &Path,
+    reason: &str,
+) -> Result<(), ForkError> {
+    use std::path::Component;
+
+    let mut current = PathBuf::new();
+    let mut first_violation: Option<PathBuf> = None;
+
+    for comp in path.components() {
+        match comp {
+            Component::Prefix(p) => {
+                current.push(p.as_os_str());
+            }
+            Component::RootDir => {
+                current.push(comp.as_os_str());
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                current.push("..");
+                if first_violation.is_none() {
+                    first_violation = Some(current.clone());
+                }
+            }
+            Component::Normal(seg) => {
+                current.push(seg);
+                if let Ok(meta) = fs::symlink_metadata(&current) {
+                    if meta.file_type().is_symlink()
+                        && !is_macos_system_root_alias(&current)
+                        && first_violation.is_none()
+                    {
+                        first_violation = Some(current.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(bad_path) = first_violation {
+        return Err(ForkError::SymlinkRejected {
+            path: bad_path.display().to_string(),
+            reason: reason.to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn validate_non_empty_non_symlink_arg(
     path: &Path,
     backend: &'static str,
@@ -1058,14 +1158,7 @@ fn validate_non_empty_non_symlink_arg(
             reason: format!("{field} must not be empty or contain NUL"),
         });
     }
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(ForkError::SymlinkRejected {
-                path: path.display().to_string(),
-                reason: format!("refusing symlinked `{field}`"),
-            });
-        }
-    }
+    reject_symlinks_in_all_components(path, &format!("refusing symlinked `{field}`"))?;
     Ok(())
 }
 
@@ -1077,14 +1170,7 @@ fn validate_safe_criu_images_dir(images_dir: &Path) -> Result<(), ForkError> {
             reason: "images_dir must not be empty or contain NUL".to_string(),
         });
     }
-    if let Ok(meta) = fs::symlink_metadata(images_dir) {
-        if meta.file_type().is_symlink() {
-            return Err(ForkError::SymlinkRejected {
-                path: images_dir.display().to_string(),
-                reason: "CRIU images_dir must not be a symlink".to_string(),
-            });
-        }
-    }
+    reject_symlinks_in_all_components(images_dir, "CRIU images_dir must not contain symlinks")?;
     Ok(())
 }
 

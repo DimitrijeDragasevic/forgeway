@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use http::header::{HeaderName, HeaderValue, CONTENT_TYPE, HOST};
 use http::{Request, Response, StatusCode, Uri};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -18,7 +18,9 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::http_client::is_hop_by_hop_or_framing;
+use crate::http_client::{
+    extract_connection_nominated_from_btree, is_hop_by_hop_or_framing, MAX_HTTP_BODY_BYTES,
+};
 use crate::ReplayError;
 
 const SEALED_EGRESS_STATUS: u16 = 599;
@@ -137,6 +139,40 @@ impl StubIndex {
         let method_upper = method.to_ascii_uppercase();
         let pq = normalize_path_and_query(path_and_query);
         let sha_lower = body_sha256.to_ascii_lowercase();
+        let is_mutating = matches!(method_upper.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
+
+        // For mutating HTTP methods (POST, PUT, PATCH, DELETE), require an explicit
+        // target origin AND exact request body SHA-256 match. Never fall back to
+        // body-blind secondary queues or host-agnostic matching so unrecorded mutations
+        // fail closed with HTTP 599.
+        if is_mutating {
+            if allow_host_agnostic_fallback {
+                return None;
+            }
+            let host = request_host?;
+            let host_primary_key = (
+                host.to_string(),
+                method_upper.clone(),
+                pq.clone(),
+                sha_lower,
+            );
+            if let Some(queue) = self.host_primary.get_mut(&host_primary_key) {
+                if let Some(idx) = queue.next_index() {
+                    if let Some(sec_queue) = self.host_secondary.get_mut(&(
+                        host.to_string(),
+                        method_upper.clone(),
+                        pq.clone(),
+                    )) {
+                        sec_queue.advance_if_head_matches(idx);
+                    }
+                    if let Some(sec_queue) = self.secondary.get_mut(&(method_upper, pq)) {
+                        sec_queue.advance_if_head_matches(idx);
+                    }
+                    return self.stubs.get(idx);
+                }
+            }
+            return None;
+        }
 
         // 1. Prefer exact target_origin / Host matching so different external APIs sharing a path
         //    never collide.
@@ -455,8 +491,20 @@ async fn handle_stub_request(
     let (request_host, allow_host_agnostic_fallback) =
         extract_request_target_host(&req, state.local_addr);
 
-    let body_bytes = match req.into_body().collect().await {
+    let body_bytes = match Limited::new(req.into_body(), MAX_HTTP_BODY_BYTES)
+        .collect()
+        .await
+    {
         Ok(collected) => collected.to_bytes(),
+        Err(err) if err.downcast_ref::<LengthLimitError>().is_some() => {
+            let mut resp = Response::new(Full::new(Bytes::from_static(
+                br#"{"error":"makefast_stub_payload_too_large"}"#,
+            )));
+            *resp.status_mut() = StatusCode::PAYLOAD_TOO_LARGE;
+            resp.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            return Ok(resp);
+        }
         Err(_) => Bytes::new(),
     };
     let body_sha256 = sha256_hex(&body_bytes);
@@ -478,17 +526,25 @@ async fn handle_stub_request(
         state.matched_calls.fetch_add(1, Ordering::Relaxed);
         let status = StatusCode::from_u16(stub.status).unwrap_or(StatusCode::OK);
         let mut builder = Response::builder().status(status);
+        let nominated = extract_connection_nominated_from_btree(&stub.response_headers);
         if let Some(hdr_map) = builder.headers_mut() {
             for (k, v) in &stub.response_headers {
                 let lower = k.to_ascii_lowercase();
-                if is_hop_by_hop_or_framing(&lower) {
+                if is_hop_by_hop_or_framing(&lower) || nominated.contains(&lower) {
                     continue;
                 }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(lower.as_bytes()),
-                    HeaderValue::from_str(v),
-                ) {
-                    hdr_map.insert(hn, hv);
+                if let Ok(hn) = HeaderName::from_bytes(lower.as_bytes()) {
+                    if lower == "set-cookie" && v.contains('\n') {
+                        for part in v.split('\n') {
+                            if !part.is_empty() {
+                                if let Ok(hv) = HeaderValue::from_str(part) {
+                                    hdr_map.append(hn.clone(), hv);
+                                }
+                            }
+                        }
+                    } else if let Ok(hv) = HeaderValue::from_str(v) {
+                        hdr_map.append(hn, hv);
+                    }
                 }
             }
         }

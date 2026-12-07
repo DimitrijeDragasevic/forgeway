@@ -252,7 +252,9 @@ pub async fn prove_sqlite_migrations_under_replay(
     let blocked_queries_observed = blocked_queries_counter.load(Ordering::Relaxed);
     let reader_queries_executed = reader_queries_counter.load(Ordering::Relaxed);
 
+    let no_blocked_queries = active_readers == 0 || blocked_queries_observed == 0;
     let passed = max_access_exclusive_ms <= max_allowed_lock_ms
+        && no_blocked_queries
         && plan_regressions.is_empty()
         && integrity_ok;
 
@@ -663,6 +665,12 @@ fn lex_word_and_cast_spans(stmt: &str) -> SpanAnalysis {
             i = skip_quoted_literal(stmt, i, b'\'');
             continue;
         }
+        if b == b'$' {
+            if let Some(tag) = parse_dollar_quote_tag(bytes, i) {
+                i = skip_dollar_quoted_literal(stmt, i, tag);
+                continue;
+            }
+        }
         if b == b'"' || b == b'`' {
             let start = i;
             let end = skip_quoted_literal(stmt, i, b);
@@ -738,7 +746,9 @@ fn first_sql_keyword_upper(sql: &str) -> Option<String> {
     spans.words.first().map(|w| w.upper.clone())
 }
 
-fn split_sql_statements(sql: &str) -> Vec<String> {
+/// Splits a SQL script into individual statements, preserving quoted strings,
+/// line/block comments, and PostgreSQL `$$ ... $$` / `$tag$ ... $tag$` dollar-quoted blocks.
+pub fn split_sql_statements(sql: &str) -> Vec<String> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -798,6 +808,13 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
             continue;
         }
 
+        if b == b'$' {
+            if let Some(tag) = parse_dollar_quote_tag(bytes, i) {
+                i = skip_dollar_quoted_literal(sql, i, tag);
+                continue;
+            }
+        }
+
         let ch = sql[i..].chars().next().unwrap_or(' ');
         i += ch.len_utf8();
     }
@@ -810,6 +827,47 @@ fn split_sql_statements(sql: &str) -> Vec<String> {
     }
 
     out
+}
+
+/// Parses a PostgreSQL dollar-quote delimiter starting at `start` (`$$` or `$tag$`,
+/// where `tag` starts with `[A-Za-z_]` followed by `[A-Za-z0-9_]*`, never matching
+/// positional parameters like `$1`).
+fn parse_dollar_quote_tag(bytes: &[u8], start: usize) -> Option<&[u8]> {
+    if bytes.get(start).copied() != Some(b'$') {
+        return None;
+    }
+    let next = bytes.get(start + 1).copied()?;
+    if next == b'$' {
+        return Some(&bytes[start..start + 2]);
+    }
+    if !(next.is_ascii_alphabetic() || next == b'_') {
+        return None;
+    }
+    let mut j = start + 2;
+    while j < bytes.len() {
+        let b = bytes[j];
+        if b == b'$' {
+            return Some(&bytes[start..=j]);
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'_') {
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
+fn skip_dollar_quoted_literal(sql: &str, start: usize, tag: &[u8]) -> usize {
+    let bytes = sql.as_bytes();
+    let tag_len = tag.len();
+    let mut i = start + tag_len;
+    while i + tag_len <= bytes.len() {
+        if &bytes[i..i + tag_len] == tag {
+            return i + tag_len;
+        }
+        i += 1;
+    }
+    bytes.len()
 }
 
 fn skip_quoted_literal(sql: &str, start: usize, quote_byte: u8) -> usize {

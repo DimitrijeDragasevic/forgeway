@@ -18,6 +18,15 @@ use crate::ReplayError;
 const SQL_QUERIES_HEADER: &str = "x-mf-sql-queries";
 const REPLAY_MARKER_HEADER: &str = "x-makefast-replay";
 const FIXED_CLOCK_HEADER: &str = "x-makefast-fixed-clock";
+const CRITICAL_RESPONSE_HEADERS: &[&str] = &["content-type", "location"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct NoisePathInfo {
+    present_in_both: bool,
+    agreed_type: Option<&'static str>,
+    variable_length_array: bool,
+    agreed_array_elem_type: Option<&'static str>,
+}
 
 /// Summary report produced by [`replay_corpus_repeatedly`], proving whether a recorded
 /// corpus replays deterministically across multiple sequential runs.
@@ -128,17 +137,27 @@ pub fn evaluate_trifork_responses(
             continue;
         };
 
-        let base_status = msg_a.status.unwrap_or(200);
+        let base_a_status = msg_a.status.unwrap_or(200);
+        let base_b_status = msg_b.status.unwrap_or(200);
         let cand_status = msg_cand.status.unwrap_or(200);
 
-        if is_5xx(base_status) {
+        if is_5xx(base_a_status) || is_5xx(base_b_status) {
             base_5xx_count += 1;
         }
         if is_5xx(cand_status) {
             candidate_5xx_count += 1;
         }
 
-        let bq_opt = resolve_sql_count(base_sql.get(idx).copied().flatten(), msg_a);
+        // Calibrate base SQL counts across both Base-A and Base-B so inherent
+        // baseline query jitter between Base-A and Base-B does not cause false positives.
+        let bq_a_opt = resolve_sql_count(base_sql.get(idx).copied().flatten(), msg_a);
+        let bq_b_opt = resolve_sql_count(None, msg_b);
+        let bq_opt = match (bq_a_opt, bq_b_opt) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         let cq_opt = resolve_sql_count(candidate_sql.get(idx).copied().flatten(), msg_cand);
 
         if let Some(bq) = bq_opt {
@@ -152,21 +171,47 @@ pub fn evaluate_trifork_responses(
             exchange_id: &exchange.exchange_id,
             method,
             path,
-            base_status,
+            base_status: base_a_status,
             candidate_status: cand_status,
         };
 
         let deltas_before = deltas.len();
 
-        // 1. HTTP Status Comparison
-        if base_status != cand_status {
+        // 1. HTTP Status Comparison (calibrated against Base-A and Base-B)
+        let status_matches_base = if base_a_status == base_b_status {
+            cand_status == base_a_status
+        } else {
+            cand_status == base_a_status || cand_status == base_b_status
+        };
+        if !status_matches_base {
+            let base_summary = if base_a_status == base_b_status {
+                base_a_status.to_string()
+            } else {
+                format!("{base_a_status}|{base_b_status}")
+            };
             deltas.push(meta.make_delta(
                 BehavioralDiffKind::StatusChanged,
                 "$".to_string(),
-                base_status.to_string(),
+                base_summary,
                 cand_status.to_string(),
                 true,
             ));
+        }
+
+        // 1b. Critical Response Header Comparison (`content-type`, `location`)
+        for hdr_name in CRITICAL_RESPONSE_HEADERS {
+            let ha = normalized_response_header(msg_a, hdr_name);
+            let hb = normalized_response_header(msg_b, hdr_name);
+            let hc = normalized_response_header(msg_cand, hdr_name);
+            if ha == hb && hc != ha {
+                deltas.push(meta.make_delta(
+                    BehavioralDiffKind::BodyTextChanged,
+                    format!("$header.{hdr_name}"),
+                    ha.unwrap_or_else(|| "<absent>".to_string()),
+                    hc.unwrap_or_else(|| "<absent>".to_string()),
+                    true,
+                ));
+            }
         }
 
         // 2. Body Comparison: JSON AST Noise Calibration & Diffing, or Plain Text Fallback
@@ -176,9 +221,15 @@ pub fn evaluate_trifork_responses(
 
         match (parsed_a, parsed_b, parsed_cand) {
             (Some(val_a), Some(val_b), Some(val_cand)) => {
-                let mut exchange_noise: BTreeSet<String> = BTreeSet::new();
+                let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
                 collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
-                all_noise_paths.extend(exchange_noise.iter().cloned());
+                for (noise_path, info) in &exchange_noise {
+                    if noise_path == "$" && info.variable_length_array {
+                        all_noise_paths.insert("$[*]".to_string());
+                    } else {
+                        all_noise_paths.insert(noise_path.clone());
+                    }
+                }
 
                 diff_json_values(
                     &val_a,
@@ -191,11 +242,20 @@ pub fn evaluate_trifork_responses(
                 );
             }
             (Some(val_a), Some(val_b), None) => {
-                let mut exchange_noise: BTreeSet<String> = BTreeSet::new();
+                let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
                 collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
-                all_noise_paths.extend(exchange_noise.iter().cloned());
+                for (noise_path, info) in &exchange_noise {
+                    if noise_path == "$" && info.variable_length_array {
+                        all_noise_paths.insert("$[*]".to_string());
+                    } else {
+                        all_noise_paths.insert(noise_path.clone());
+                    }
+                }
 
-                if !exchange_noise.contains("$") {
+                let root_untyped_noise = exchange_noise
+                    .get("$")
+                    .is_some_and(|info| !info.variable_length_array && info.agreed_type.is_none());
+                if !root_untyped_noise {
                     deltas.push(meta.make_delta(
                         BehavioralDiffKind::BodyTextChanged,
                         "$".to_string(),
@@ -417,18 +477,19 @@ pub async fn run_trifork_proof_live(
     policy: &ReplayPolicyConfig,
     db_lock_proof: Option<DbLockProof>,
 ) -> Result<TriForkProofReport, ReplayError> {
-    let ((base_a, base_a_sql), (base_b, _base_b_sql), (candidate, candidate_sql)) = tokio::try_join!(
+    let ((base_a, base_a_sql), (base_b, base_b_sql), (candidate, candidate_sql)) = tokio::try_join!(
         replay_corpus_against_target(corpus, base_a_origin),
         replay_corpus_against_target(corpus, base_b_origin),
         replay_corpus_against_target(corpus, candidate_origin),
     )?;
+    let calibrated_base_sql = merge_base_sql_counts(&base_a_sql, &base_b_sql);
 
     Ok(evaluate_trifork_responses(
         corpus,
         &base_a,
         &base_b,
         &candidate,
-        &base_a_sql,
+        &calibrated_base_sql,
         &candidate_sql,
         policy,
         db_lock_proof,
@@ -447,20 +508,21 @@ pub async fn run_trifork_proof_measured(
 ) -> Result<TriForkMeasuredProof, ReplayError> {
     let (
         (base_a, base_a_sql, base_a_latencies),
-        (base_b, _base_b_sql, _base_b_latencies),
+        (base_b, base_b_sql, _base_b_latencies),
         (candidate, candidate_sql, candidate_latencies),
     ) = tokio::try_join!(
         replay_corpus_against_target_timed(corpus, base_a_origin),
         replay_corpus_against_target_timed(corpus, base_b_origin),
         replay_corpus_against_target_timed(corpus, candidate_origin),
     )?;
+    let calibrated_base_sql = merge_base_sql_counts(&base_a_sql, &base_b_sql);
 
     let report = evaluate_trifork_responses(
         corpus,
         &base_a,
         &base_b,
         &candidate,
-        &base_a_sql,
+        &calibrated_base_sql,
         &candidate_sql,
         policy,
         None,
@@ -707,11 +769,55 @@ fn parse_non_empty_json(raw: &str) -> Option<Value> {
     serde_json::from_str::<Value>(trimmed).ok()
 }
 
+fn merge_base_sql_counts(a: &[Option<u64>], b: &[Option<u64>]) -> Vec<Option<u64>> {
+    let len = a.len().max(b.len());
+    (0..len)
+        .map(
+            |i| match (a.get(i).copied().flatten(), b.get(i).copied().flatten()) {
+                (Some(x), Some(y)) => Some(x.max(y)),
+                (Some(x), None) => Some(x),
+                (None, Some(y)) => Some(y),
+                (None, None) => None,
+            },
+        )
+        .collect()
+}
+
+fn normalized_response_header(msg: &HttpMessage, header_lower: &str) -> Option<String> {
+    let raw = msg
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(header_lower))
+        .map(|(_, v)| v.trim())?;
+    if header_lower == "content-type" {
+        // Normalize media-type casing and parameter spacing (`Application/JSON; charset=UTF-8`).
+        let normalized = raw
+            .split(';')
+            .map(|part| part.trim().to_ascii_lowercase())
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        Some(normalized)
+    } else {
+        Some(raw.to_string())
+    }
+}
+
+fn uniform_array_element_type(arr_a: &[Value], arr_b: &[Value]) -> Option<&'static str> {
+    let mut iter = arr_a.iter().chain(arr_b.iter());
+    let first = json_type_name(iter.next()?);
+    if iter.all(|v| json_type_name(v) == first) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
 fn collect_json_noise_paths(
     base_a: &Value,
     base_b: &Value,
     path: &str,
-    noise_paths: &mut BTreeSet<String>,
+    noise_paths: &mut BTreeMap<String, NoisePathInfo>,
 ) {
     if base_a == base_b {
         return;
@@ -731,14 +837,30 @@ fn collect_json_noise_paths(
                         collect_json_noise_paths(va, vb, &child_path, noise_paths);
                     }
                     _ => {
-                        noise_paths.insert(child_path);
+                        noise_paths.insert(
+                            child_path,
+                            NoisePathInfo {
+                                present_in_both: false,
+                                agreed_type: None,
+                                variable_length_array: false,
+                                agreed_array_elem_type: None,
+                            },
+                        );
                     }
                 }
             }
         }
         (Value::Array(arr_a), Value::Array(arr_b)) => {
             if arr_a.len() != arr_b.len() {
-                noise_paths.insert(path.to_string());
+                noise_paths.insert(
+                    path.to_string(),
+                    NoisePathInfo {
+                        present_in_both: true,
+                        agreed_type: Some("array"),
+                        variable_length_array: true,
+                        agreed_array_elem_type: uniform_array_element_type(arr_a, arr_b),
+                    },
+                );
             } else {
                 for (idx, (va, vb)) in arr_a.iter().zip(arr_b.iter()).enumerate() {
                     let elem_path = format!("{path}[{idx}]");
@@ -747,7 +869,18 @@ fn collect_json_noise_paths(
             }
         }
         _ => {
-            noise_paths.insert(path.to_string());
+            let type_a = json_type_name(base_a);
+            let type_b = json_type_name(base_b);
+            let agreed_type = if type_a == type_b { Some(type_a) } else { None };
+            noise_paths.insert(
+                path.to_string(),
+                NoisePathInfo {
+                    present_in_both: true,
+                    agreed_type,
+                    variable_length_array: false,
+                    agreed_array_elem_type: None,
+                },
+            );
         }
     }
 }
@@ -756,12 +889,48 @@ fn diff_json_values(
     base_a: &Value,
     candidate: &Value,
     path: &str,
-    noise_paths: &BTreeSet<String>,
+    noise_paths: &BTreeMap<String, NoisePathInfo>,
     policy: &ReplayPolicyConfig,
     meta: &ExchangeMeta<'_>,
     deltas: &mut Vec<EndpointDelta>,
 ) {
-    if noise_paths.contains(path) {
+    if let Some(noise_info) = noise_paths.get(path) {
+        // Even on noise-masked paths, enforce JSON type compatibility whenever
+        // Base-A and Base-B agreed on the field's JSON type.
+        if let Some(expected_type) = noise_info.agreed_type {
+            let cand_type = json_type_name(candidate);
+            if cand_type != expected_type {
+                deltas.push(meta.make_delta(
+                    BehavioralDiffKind::JsonTypeChanged,
+                    path.to_string(),
+                    format!("{expected_type}: {}", summarize_json_value(base_a)),
+                    format!("{cand_type}: {}", summarize_json_value(candidate)),
+                    true,
+                ));
+                return;
+            }
+        }
+
+        // For variable-length arrays (especially root `$`), verify element type
+        // compatibility rather than blindly ignoring the entire array payload.
+        if noise_info.variable_length_array {
+            if let (Value::Array(arr_cand), Some(expected_elem_type)) =
+                (candidate, noise_info.agreed_array_elem_type)
+            {
+                for (idx, elem) in arr_cand.iter().enumerate() {
+                    let elem_type = json_type_name(elem);
+                    if elem_type != expected_elem_type {
+                        deltas.push(meta.make_delta(
+                            BehavioralDiffKind::JsonTypeChanged,
+                            format!("{path}[{idx}]"),
+                            expected_elem_type.to_string(),
+                            format!("{elem_type}: {}", summarize_json_value(elem)),
+                            true,
+                        ));
+                    }
+                }
+            }
+        }
         return;
     }
 
@@ -775,11 +944,12 @@ fn diff_json_values(
 
             for key in keys {
                 let child_path = format!("{path}.{key}");
-                if noise_paths.contains(&child_path) {
-                    continue;
-                }
+                let child_noise = noise_paths.get(&child_path);
                 match (map_base.get(key), map_cand.get(key)) {
                     (None, Some(vc)) => {
+                        if child_noise.is_some_and(|n| !n.present_in_both) {
+                            continue;
+                        }
                         deltas.push(meta.make_delta(
                             BehavioralDiffKind::JsonFieldAdded,
                             child_path,
@@ -789,6 +959,11 @@ fn diff_json_values(
                         ));
                     }
                     (Some(vb), None) => {
+                        // If a noise-masked field was present in BOTH Base-A and Base-B,
+                        // removing it in Candidate is still a schema regression!
+                        if child_noise.is_some_and(|n| !n.present_in_both) {
+                            continue;
+                        }
                         deltas.push(meta.make_delta(
                             BehavioralDiffKind::JsonFieldRemoved,
                             child_path,

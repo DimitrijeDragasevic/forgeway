@@ -66,6 +66,23 @@ static RE_GITHUB_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("valid GitHub token regex")
 });
 
+static RE_ANTHROPIC_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bsk-ant-[A-Za-z0-9_-]{16,}\b").expect("valid Anthropic API key regex")
+});
+
+static RE_OPENAI_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}\b")
+        .expect("valid OpenAI API key regex")
+});
+
+static RE_GOOGLE_API_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bAIza[0-9A-Za-z_-]{20,}\b").expect("valid Google API key regex")
+});
+
+static RE_SLACK_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b").expect("valid Slack token regex")
+});
+
 static RE_BEARER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})").expect("valid Bearer token regex")
 });
@@ -151,6 +168,10 @@ impl ShadowMasker {
         let text = self.scrub_standalone_tokens(&text, &RE_AWS_KEY, &mut secrets_scrubbed);
         let text = self.scrub_standalone_tokens(&text, &RE_STRIPE_LIVE, &mut secrets_scrubbed);
         let text = self.scrub_standalone_tokens(&text, &RE_GITHUB_TOKEN, &mut secrets_scrubbed);
+        let text = self.scrub_standalone_tokens(&text, &RE_ANTHROPIC_KEY, &mut secrets_scrubbed);
+        let text = self.scrub_standalone_tokens(&text, &RE_OPENAI_KEY, &mut secrets_scrubbed);
+        let text = self.scrub_standalone_tokens(&text, &RE_GOOGLE_API_KEY, &mut secrets_scrubbed);
+        let text = self.scrub_standalone_tokens(&text, &RE_SLACK_TOKEN, &mut secrets_scrubbed);
         let text = self.scrub_bearer_tokens(&text, &mut secrets_scrubbed);
         let text = self.scrub_kv_secrets(&text, &mut secrets_scrubbed);
 
@@ -376,8 +397,10 @@ impl ShadowMasker {
             .into_owned()
     }
 
-    pub(crate) fn scrub_token(&self, secret: &str) -> String {
-        format!("SCRUBBED_{}", self.hmac_hex("secret", secret, 4))
+    /// Produces a deterministic 96-bit (24-hex-char) HMAC-SHA256 scrubbed token
+    /// (`SCRUBBED_<24hex>`) keyed by this masker's salt.
+    pub fn scrub_token(&self, secret: &str) -> String {
+        format!("SCRUBBED_{}", self.hmac_hex("secret", secret, 12))
     }
 
     fn hmac_hex(&self, domain: &str, value: &str, byte_len: usize) -> String {

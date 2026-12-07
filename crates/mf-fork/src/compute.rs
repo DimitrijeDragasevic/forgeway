@@ -144,6 +144,127 @@ pub async fn launch_fork_service(spec: &ComputeLaunchSpec) -> Result<LaunchedSer
     }
 }
 
+const SAFE_BASELINE_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Resolves a real non-zero `(uid, gid)` for executing isolated fork workloads.
+/// Fails closed if the current process has UID 0 or GID 0 and no valid non-zero
+/// `SUDO_UID`/`SUDO_GID` pair is present, preventing workloads from silently
+/// running as root inside a network namespace.
+pub fn resolve_non_root_uid_gid() -> Result<(u32, u32), ForkError> {
+    #[cfg(unix)]
+    {
+        // SAFETY: `getuid` and `getgid` are async-signal-safe POSIX getters.
+        let ruid = unsafe { libc::getuid() };
+        let rgid = unsafe { libc::getgid() };
+        if ruid != 0 && rgid != 0 {
+            return Ok((ruid, rgid));
+        }
+
+        // If invoked via `sudo`, recover the invoking non-root numeric UID/GID
+        // rather than trusting the spoofable `$USER` environment variable.
+        let sudo_uid = std::env::var("SUDO_UID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&id| id != 0);
+        let sudo_gid = std::env::var("SUDO_GID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&id| id != 0);
+        if let (Some(uid), Some(gid)) = (sudo_uid, sudo_gid) {
+            return Ok((uid, gid));
+        }
+
+        Err(ForkError::ComputeFork {
+            backend: "process",
+            reason: format!(
+                "refusing to launch isolated workload as root (uid={ruid}, gid={rgid}); run as a non-root user"
+            ),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok((1000, 1000))
+    }
+}
+
+fn validate_env_key(key: &str) -> Result<(), ForkError> {
+    if key.is_empty()
+        || key.starts_with('-')
+        || key.contains('=')
+        || key.contains('\0')
+        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(ForkError::ComputeFork {
+            backend: "process",
+            reason: format!("invalid environment variable name `{key}`"),
+        });
+    }
+    Ok(())
+}
+
+fn build_isolated_env(spec: &ComputeLaunchSpec) -> Result<BTreeMap<String, String>, ForkError> {
+    let mut env_map = BTreeMap::new();
+
+    // Start from an explicit minimal safe baseline so host secrets (AWS, OpenAI,
+    // GitHub, DB credentials) are never inherited by forked services.
+    let path_val = std::env::var("PATH")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| SAFE_BASELINE_PATH.to_string());
+    env_map.insert("PATH".to_string(), path_val);
+    for key in ["LANG", "LC_ALL", "TERM", "TZ"] {
+        if let Ok(val) = std::env::var(key) {
+            if !val.contains('\0') {
+                env_map.insert(key.to_string(), val);
+            }
+        }
+    }
+
+    // If a macOS Seatbelt profile has a sibling private tmpdir, direct TMPDIR there.
+    if let Some(sb) = &spec.seatbelt_profile {
+        if let (Some(parent), Some(stem)) = (sb.parent(), sb.file_stem().and_then(|s| s.to_str())) {
+            let private_tmp = parent.join(format!("tmp-{stem}"));
+            if private_tmp.is_dir() {
+                env_map.insert(
+                    "TMPDIR".to_string(),
+                    private_tmp.to_string_lossy().into_owned(),
+                );
+            }
+        }
+    }
+
+    for (k, v) in &spec.env {
+        validate_env_key(k)?;
+        if v.contains('\0') {
+            return Err(ForkError::ComputeFork {
+                backend: "process",
+                reason: format!("environment variable `{k}` contains NUL byte"),
+            });
+        }
+        env_map.insert(k.clone(), v.clone());
+    }
+    prepare_go_criu_env(&mut env_map);
+    Ok(env_map)
+}
+
+fn spawn_and_reap(mut cmd: Command, service_name: &str) -> Result<u32, ForkError> {
+    let mut child = cmd.spawn().map_err(|e| ForkError::ComputeFork {
+        backend: "process",
+        reason: format!("failed to spawn forked service `{service_name}`: {e}"),
+    })?;
+    let pid = child.id();
+
+    // Reap the child handle asynchronously so terminated services never accumulate
+    // as zombie processes and `is_pid_alive` accurately observes process exit.
+    let _ = std::thread::Builder::new()
+        .name(format!("mf-reaper-{pid}"))
+        .spawn(move || {
+            let _ = child.wait();
+        });
+
+    Ok(pid)
+}
+
 fn launch_isolated_process(spec: &ComputeLaunchSpec) -> Result<LaunchedService, ForkError> {
     if let Some(parent) = spec.log_path.parent() {
         fs::create_dir_all(parent).map_err(|e| ForkError::io_at(parent, e))?;
@@ -157,56 +278,77 @@ fn launch_isolated_process(spec: &ComputeLaunchSpec) -> Result<LaunchedService, 
         .try_clone()
         .map_err(|e| ForkError::io_at(&spec.log_path, e))?;
 
-    let mut env_map = spec.env.clone();
-    prepare_go_criu_env(&mut env_map);
+    let env_map = build_isolated_env(spec)?;
     let env_pairs: Vec<(String, String)> = env_map.into_iter().collect();
 
     #[cfg(target_os = "linux")]
     let mut cmd = if let Some(netns) = &spec.netns_name {
+        let (uid, gid) = resolve_non_root_uid_gid()?;
         let mut c = crate::isolation::privileged_command("ip");
-        c.args(["netns", "exec", netns]);
-        if !crate::isolation::is_effective_root() {
-            if let Ok(user) = std::env::var("USER") {
-                if !user.is_empty() && user != "root" {
-                    c.args(["sudo", "-n", "-u", &user]);
-                }
-            }
-        }
-        c.arg("env");
+        c.env_clear();
+        c.env(
+            "PATH",
+            std::env::var_os("PATH").unwrap_or_else(|| SAFE_BASELINE_PATH.into()),
+        );
+        c.args([
+            "netns",
+            "exec",
+            netns,
+            "sudo",
+            "-n",
+            "-u",
+            &format!("#{uid}"),
+            "-g",
+            &format!("#{gid}"),
+            "--",
+            "env",
+            "-i",
+            "--",
+        ]);
         for (k, v) in &env_pairs {
             c.arg(format!("{k}={v}"));
         }
         c.args(["sh", "-c", &spec.command]);
         c
     } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", &spec.command]);
+        let _ = resolve_non_root_uid_gid()?;
+        let mut c = Command::new("env");
+        c.env_clear();
+        c.arg("--");
         for (k, v) in &env_pairs {
-            c.env(k, v);
+            c.arg(format!("{k}={v}"));
         }
+        c.args(["sh", "-c", &spec.command]);
         c
     };
 
     #[cfg(target_os = "macos")]
     let mut cmd = if let Some(sb) = &spec.seatbelt_profile {
+        let _ = resolve_non_root_uid_gid()?;
         let mut c = Command::new("/usr/bin/sandbox-exec");
-        c.arg("-f").arg(sb).args(["sh", "-c", &spec.command]);
+        c.env_clear();
+        c.arg("-f").arg(sb).arg("env").arg("--");
         for (k, v) in &env_pairs {
-            c.env(k, v);
+            c.arg(format!("{k}={v}"));
         }
+        c.args(["sh", "-c", &spec.command]);
         c
     } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", &spec.command]);
+        let _ = resolve_non_root_uid_gid()?;
+        let mut c = Command::new("env");
+        c.env_clear();
+        c.arg("--");
         for (k, v) in &env_pairs {
-            c.env(k, v);
+            c.arg(format!("{k}={v}"));
         }
+        c.args(["sh", "-c", &spec.command]);
         c
     };
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let mut cmd = {
         let mut c = Command::new("sh");
+        c.env_clear();
         c.args(["-c", &spec.command]);
         for (k, v) in &env_pairs {
             c.env(k, v);
@@ -219,16 +361,10 @@ fn launch_isolated_process(spec: &ComputeLaunchSpec) -> Result<LaunchedService, 
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
 
-    let child = cmd.spawn().map_err(|e| ForkError::ComputeFork {
-        backend: "process",
-        reason: format!(
-            "failed to spawn forked service `{}`: {e}",
-            spec.service_name
-        ),
-    })?;
+    let pid = spawn_and_reap(cmd, &spec.service_name)?;
 
     Ok(LaunchedService {
-        pid: child.id(),
+        pid,
         port: spec.port,
         url: format!("http://127.0.0.1:{}", spec.port),
         compute_mode: ForkComputeMode::Process,
@@ -251,15 +387,46 @@ async fn launch_via_criu(spec: &ComputeLaunchSpec) -> Result<LaunchedService, Fo
         .unwrap_or_else(|| spec.working_dir.join(".makefast").join("criu-images"));
     fs::create_dir_all(&images_dir).map_err(|e| ForkError::io_at(&images_dir, e))?;
 
+    let pidfile = images_dir.join("restored.pid");
+    let _ = fs::remove_file(&pidfile);
+
     drv.dump_process(source_pid, &images_dir, true).await?;
-    drv.restore_process(&images_dir, true).await?;
+    drv.restore_process_with_pidfile(&images_dir, true, &pidfile)
+        .await?;
+
+    let restored_pid = parse_criu_restored_pid(&pidfile, source_pid)?;
 
     Ok(LaunchedService {
-        pid: source_pid,
+        pid: restored_pid,
         port: spec.port,
         url: format!("http://127.0.0.1:{}", spec.port),
         compute_mode: ForkComputeMode::Criu,
     })
+}
+
+/// Parses a CRIU `--pidfile` and refuses any PID that is missing, zero, or identical
+/// to the live `source_pid` so fork teardown can NEVER signal the live production process.
+pub fn parse_criu_restored_pid(pidfile: &Path, source_pid: u32) -> Result<u32, ForkError> {
+    let raw = fs::read_to_string(pidfile).map_err(|e| ForkError::ComputeFork {
+        backend: "criu",
+        reason: format!(
+            "CRIU restore did not produce restored PID file `{}`: {e}",
+            pidfile.display()
+        ),
+    })?;
+    let restored_pid: u32 = raw.trim().parse().map_err(|e| ForkError::ComputeFork {
+        backend: "criu",
+        reason: format!("invalid restored PID `{}` in pidfile: {e}", raw.trim()),
+    })?;
+    if restored_pid == 0 || restored_pid == source_pid {
+        return Err(ForkError::ComputeFork {
+            backend: "criu",
+            reason: format!(
+                "refusing to track CRIU restored PID {restored_pid} because it is zero or matches live source_pid {source_pid}"
+            ),
+        });
+    }
+    Ok(restored_pid)
 }
 
 /// Waits for an HTTP endpoint (`<base_url><health_path>`) to respond with a 2xx/3xx status,

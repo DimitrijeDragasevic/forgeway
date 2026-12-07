@@ -8,6 +8,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+use base64::Engine as _;
 use mf_protocol::{
     now_utc_rfc3339, ForkComputeMode, ForkDatabaseEndpoint, ForkHandle, ForkRuntimeState,
     ForkRuntimeStatus, ForkServiceEndpoint, StorageBackendKind,
@@ -15,6 +16,7 @@ use mf_protocol::{
 use serde_json::{json, Value};
 
 use crate::manager::validate_fork_id;
+use crate::masker::ShadowMasker;
 use crate::ForkError;
 
 /// Parameters for creating an isolated fork inside a Kubernetes cluster.
@@ -91,25 +93,21 @@ pub fn create_cluster_fork(
     let detected_vsc =
         discover_volume_snapshot_class(&req.kube_context, req.snapshot_class.as_deref())?;
 
-    // Create the target namespace first; on any subsequent failure, roll back completely.
-    let ns_manifest = json!({
-        "apiVersion": "v1",
-        "kind": "Namespace",
-        "metadata": {
-            "name": fork_ns,
-            "labels": {
-                "makefast.io/managed": "true",
-                "makefast.io/fork-id": req.fork_id,
-                "makefast.io/source-namespace": req.source_namespace
-            }
-        }
-    });
+    // Create the target namespace with Pod Security Admission `restricted` labels first;
+    // on any subsequent failure, roll back completely.
+    let ns_manifest = build_fork_namespace_manifest(&fork_ns, &req.fork_id, &req.source_namespace);
     kubectl_apply_json(&req.kube_context, &ns_manifest)?;
 
+    let masker = ShadowMasker::new(&format!("mf-cluster-fork:{}", req.fork_id));
     let mut created_snapshots: Vec<String> = Vec::new();
     let work_res =
         (|| -> Result<(Vec<ForkDatabaseEndpoint>, Vec<ForkServiceEndpoint>), ForkError> {
-            // 1. Copy non-system ConfigMaps & Secrets.
+            // 0. Apply strict default-deny Ingress+Egress NetworkPolicy BEFORE creating
+            //    any secret, configmap, PVC, or pod so workloads never run unsealed.
+            let netpol = build_fork_network_policy_manifest(&fork_ns, &req.fork_id);
+            kubectl_apply_json(&req.kube_context, &netpol)?;
+
+            // 1. Copy non-system ConfigMaps & masked Secrets.
             for cm in items_array(&configmaps_json) {
                 let name = cm["metadata"]["name"].as_str().unwrap_or("");
                 if name.is_empty() || name == "kube-root-ca.crt" {
@@ -129,6 +127,7 @@ pub fn create_cluster_fork(
                 let mut cloned = clean_metadata(sec, &fork_ns, &req.fork_id);
                 cloned["apiVersion"] = json!("v1");
                 cloned["kind"] = json!("Secret");
+                mask_secret_manifest(&mut cloned, &masker);
                 kubectl_apply_json(&req.kube_context, &cloned)?;
             }
 
@@ -224,6 +223,8 @@ pub fn create_cluster_fork(
                     cloned["spec"]["template"]["spec"]["runtimeClassName"] = json!(rc);
                 }
 
+                sanitize_deployment_for_fork(&mut cloned);
+
                 if !is_postgres {
                     inject_standin_env(&mut cloned);
                 }
@@ -283,57 +284,15 @@ pub fn create_cluster_fork(
             }
 
             // 7. When running on a local cluster without CSI VolumeSnapshotClass (e.g. k3s local-path),
-            //    synchronize the source PostgreSQL state into the fork's isolated PVC before sealing.
+            //    synchronize the masked source PostgreSQL state into the fork's isolated PVC.
             if needs_pg_seed && !db_endpoints.is_empty() {
-                seed_fork_postgres_from_source(&req.kube_context, &req.source_namespace, &fork_ns)?;
+                seed_fork_postgres_from_source(
+                    &req.kube_context,
+                    &req.source_namespace,
+                    &fork_ns,
+                    &masker,
+                )?;
             }
-
-            // 8. Apply strict default-deny egress NetworkPolicy allowing ONLY intra-namespace pods
-            //    and in-cluster kube-dns (blocking all external TCP/UDP/IP destinations).
-            let netpol = json!({
-                "apiVersion": "networking.k8s.io/v1",
-                "kind": "NetworkPolicy",
-                "metadata": {
-                    "name": "makefast-fork-egress-seal",
-                    "namespace": fork_ns,
-                    "labels": {
-                        "makefast.io/managed": "true",
-                        "makefast.io/fork-id": req.fork_id
-                    }
-                },
-                "spec": {
-                    "podSelector": {},
-                    "policyTypes": ["Egress"],
-                    "egress": [
-                        {
-                            "to": [
-                                { "podSelector": {} }
-                            ]
-                        },
-                        {
-                            "to": [
-                                {
-                                    "namespaceSelector": {
-                                        "matchLabels": {
-                                            "kubernetes.io/metadata.name": "kube-system"
-                                        }
-                                    },
-                                    "podSelector": {
-                                        "matchLabels": {
-                                            "k8s-app": "kube-dns"
-                                        }
-                                    }
-                                }
-                            ],
-                            "ports": [
-                                { "protocol": "UDP", "port": 53 },
-                                { "protocol": "TCP", "port": 53 }
-                            ]
-                        }
-                    ]
-                }
-            });
-            kubectl_apply_json(&req.kube_context, &netpol)?;
 
             Ok((db_endpoints, svc_endpoints))
         })();
@@ -480,6 +439,213 @@ pub fn cluster_fork_namespace(fork_id: &str) -> String {
     format!("mf-fork-{sanitized}")
 }
 
+/// Builds the Kubernetes `Namespace` manifest with Pod Security Admission `restricted`
+/// enforcement labels.
+pub fn build_fork_namespace_manifest(
+    fork_ns: &str,
+    fork_id: &str,
+    source_namespace: &str,
+) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+            "name": fork_ns,
+            "labels": {
+                "makefast.io/managed": "true",
+                "makefast.io/fork-id": fork_id,
+                "makefast.io/source-namespace": source_namespace,
+                "pod-security.kubernetes.io/enforce": "restricted",
+                "pod-security.kubernetes.io/audit": "restricted",
+                "pod-security.kubernetes.io/warn": "restricted"
+            }
+        }
+    })
+}
+
+/// Builds the strict default-deny Ingress + Egress `NetworkPolicy` manifest applied
+/// before any pod or secret is created in the fork namespace.
+pub fn build_fork_network_policy_manifest(fork_ns: &str, fork_id: &str) -> Value {
+    json!({
+        "apiVersion": "networking.k8s.io/v1",
+        "kind": "NetworkPolicy",
+        "metadata": {
+            "name": "makefast-fork-egress-seal",
+            "namespace": fork_ns,
+            "labels": {
+                "makefast.io/managed": "true",
+                "makefast.io/fork-id": fork_id
+            }
+        },
+        "spec": {
+            "podSelector": {},
+            "policyTypes": ["Ingress", "Egress"],
+            "ingress": [
+                {
+                    "from": [
+                        { "podSelector": {} }
+                    ]
+                }
+            ],
+            "egress": [
+                {
+                    "to": [
+                        { "podSelector": {} }
+                    ]
+                },
+                {
+                    "to": [
+                        {
+                            "namespaceSelector": {
+                                "matchLabels": {
+                                    "kubernetes.io/metadata.name": "kube-system"
+                                }
+                            },
+                            "podSelector": {
+                                "matchLabels": {
+                                    "k8s-app": "kube-dns"
+                                }
+                            }
+                        }
+                    ],
+                    "ports": [
+                        { "protocol": "UDP", "port": 53 },
+                        { "protocol": "TCP", "port": 53 }
+                    ]
+                }
+            ]
+        }
+    })
+}
+
+/// Strips dangerous pod/container privileges (`privileged`, `hostNetwork`, `hostPID`,
+/// `hostIPC`, and `hostPath` volumes + mounts) and applies Pod Security Admission
+/// `restricted`-compatible defaults.
+pub fn sanitize_deployment_for_fork(dep: &mut Value) {
+    let Some(pod_spec) = dep
+        .pointer_mut("/spec/template/spec")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+
+    pod_spec.remove("hostNetwork");
+    pod_spec.remove("hostPID");
+    pod_spec.remove("hostIPC");
+
+    let mut removed_volumes = std::collections::HashSet::new();
+    if let Some(volumes) = pod_spec.get_mut("volumes").and_then(Value::as_array_mut) {
+        volumes.retain(|v| {
+            let is_host_path = v.get("hostPath").is_some();
+            if is_host_path {
+                if let Some(name) = v.get("name").and_then(Value::as_str) {
+                    removed_volumes.insert(name.to_string());
+                }
+            }
+            !is_host_path
+        });
+    }
+
+    let pod_sc = pod_spec
+        .entry("securityContext".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(sc_map) = pod_sc.as_object_mut() {
+        sc_map.insert("runAsNonRoot".to_string(), json!(true));
+        sc_map
+            .entry("seccompProfile".to_string())
+            .or_insert_with(|| json!({ "type": "RuntimeDefault" }));
+    }
+
+    for container_field in ["containers", "initContainers", "ephemeralContainers"] {
+        if let Some(containers) = pod_spec
+            .get_mut(container_field)
+            .and_then(Value::as_array_mut)
+        {
+            for container in containers {
+                if let Some(c_obj) = container.as_object_mut() {
+                    if !removed_volumes.is_empty() {
+                        if let Some(mounts) =
+                            c_obj.get_mut("volumeMounts").and_then(Value::as_array_mut)
+                        {
+                            mounts.retain(|m| {
+                                m.get("name")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|n| !removed_volumes.contains(n))
+                            });
+                        }
+                    }
+                    let sc = c_obj
+                        .entry("securityContext".to_string())
+                        .or_insert_with(|| json!({}));
+                    if let Some(sc_obj) = sc.as_object_mut() {
+                        sc_obj.remove("privileged");
+                        sc_obj.insert("allowPrivilegeEscalation".to_string(), json!(false));
+                        sc_obj.insert("runAsNonRoot".to_string(), json!(true));
+                        sc_obj.insert("capabilities".to_string(), json!({ "drop": ["ALL"] }));
+                        sc_obj.insert(
+                            "seccompProfile".to_string(),
+                            json!({ "type": "RuntimeDefault" }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Deterministically masks all copied Kubernetes `Secret` values (`data` and `stringData`)
+/// using [`ShadowMasker`] so live production credentials never enter a fork namespace.
+pub fn mask_secret_manifest(sec: &mut Value, masker: &ShadowMasker) {
+    if let Some(string_data) = sec.get_mut("stringData").and_then(Value::as_object_mut) {
+        for (_k, v) in string_data.iter_mut() {
+            if let Some(raw) = v.as_str() {
+                let masked = mask_secret_scalar(raw, masker);
+                *v = Value::String(masked);
+            }
+        }
+    }
+
+    if let Some(data) = sec.get_mut("data").and_then(Value::as_object_mut) {
+        for (_k, v) in data.iter_mut() {
+            if let Some(b64_val) = v.as_str() {
+                if b64_val.trim().is_empty() {
+                    continue;
+                }
+                let masked_bytes =
+                    match base64::engine::general_purpose::STANDARD.decode(b64_val.trim()) {
+                        Ok(decoded) => match String::from_utf8(decoded) {
+                            Ok(utf8_raw) => mask_secret_scalar(&utf8_raw, masker).into_bytes(),
+                            Err(_) => masker.scrub_token(b64_val).into_bytes(),
+                        },
+                        Err(_) => masker.scrub_token(b64_val).into_bytes(),
+                    };
+                *v = Value::String(base64::engine::general_purpose::STANDARD.encode(masked_bytes));
+            }
+        }
+    }
+}
+
+fn mask_secret_scalar(raw: &str, masker: &ShadowMasker) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let (masked, fields, secrets) = masker.mask_str(raw);
+    if fields > 0 || secrets > 0 || masked != raw {
+        masked
+    } else if crate::masker::is_already_scrubbed(raw.trim()) {
+        raw.to_string()
+    } else {
+        masker.scrub_token(raw)
+    }
+}
+
+/// Masks PII and secrets inside a raw `pg_dump` SQL payload using [`ShadowMasker`].
+pub fn mask_pg_dump_sql(dump_bytes: &[u8], masker: &ShadowMasker) -> Vec<u8> {
+    let sql = String::from_utf8_lossy(dump_bytes);
+    let (masked, _, _) = masker.mask_str(&sql);
+    masked.into_bytes()
+}
+
 fn discover_volume_snapshot_class(
     kube_context: &Option<String>,
     requested: Option<&str>,
@@ -578,11 +744,22 @@ http.server.ThreadingHTTPServer(('0.0.0.0', 8080), H).serve_forever()
             "template": {
                 "metadata": { "labels": { "app": "makefast-standin" } },
                 "spec": {
+                    "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 1000,
+                        "seccompProfile": { "type": "RuntimeDefault" }
+                    },
                     "containers": [{
                         "name": "standin",
                         "image": "python:3.12-alpine",
                         "command": ["python3", "-u", "-c", py_standin],
-                        "ports": [{ "containerPort": 8080 }]
+                        "ports": [{ "containerPort": 8080 }],
+                        "securityContext": {
+                            "allowPrivilegeEscalation": false,
+                            "runAsNonRoot": true,
+                            "capabilities": { "drop": ["ALL"] },
+                            "seccompProfile": { "type": "RuntimeDefault" }
+                        }
                     }]
                 }
             }
@@ -613,6 +790,7 @@ fn seed_fork_postgres_from_source(
     kube_context: &Option<String>,
     src_ns: &str,
     fork_ns: &str,
+    masker: &ShadowMasker,
 ) -> Result<(), ForkError> {
     let src_pod = find_postgres_pod(kube_context, src_ns)?;
     let dst_pod = find_postgres_pod(kube_context, fork_ns)?;
@@ -634,6 +812,7 @@ fn seed_fork_postgres_from_source(
             "postgres",
         ],
     )?;
+    let masked_dump = mask_pg_dump_sql(&dump_bytes, masker);
     kubectl_stdin_ok(
         kube_context,
         &[
@@ -650,7 +829,7 @@ fn seed_fork_postgres_from_source(
             "ON_ERROR_STOP=1",
             "postgres",
         ],
-        &dump_bytes,
+        &masked_dump,
     )?;
     Ok(())
 }

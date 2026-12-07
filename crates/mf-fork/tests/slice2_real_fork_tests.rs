@@ -8,12 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mf_fork::{
-    allocate_free_loopback_port, clone_directory_cow, create_and_verify_sealed_network,
-    discover_pg_ctl, http_get_with_fork_retry, launch_fork_service, probe_fork_isolation,
-    probe_postgres_ready_with_retry, remove_fork_storage, resolve_app_runtime,
-    start_detached_postgres, start_standin_server, stop_detached_postgres, stop_pid_gracefully,
-    teardown_sealed_network, wait_for_http_health, ComputeLaunchSpec, PostgresBackupBarrier,
-    StandinServerConfig,
+    allocate_free_loopback_port, clone_directory_cow,
+    create_and_verify_sealed_network_with_options, discover_pg_ctl, http_get_with_fork_retry,
+    launch_fork_service, probe_fork_isolation, probe_postgres_ready_with_retry,
+    remove_fork_storage, resolve_app_runtime, start_detached_postgres, start_standin_server,
+    stop_detached_postgres, stop_pid_gracefully, teardown_sealed_network, wait_for_http_health,
+    ComputeLaunchSpec, PostgresBackupBarrier, SealedNetworkOptions, StandinServerConfig,
 };
 use mf_protocol::{
     ForkComputeMode, ForkRuntimeState, ForkRuntimeStatus, ForkStandinRule, MakefastConfig,
@@ -214,7 +214,16 @@ compose_service = "postgres"
 #[tokio::test]
 async fn real_macos_or_linux_sealed_service_blocks_egress_and_answers_loopback() {
     let dir = tempdir().expect("tempdir");
-    let sealed = match create_and_verify_sealed_network("seal-test-1", dir.path()) {
+    let state_dir = tempdir().expect("state tempdir");
+    let port = allocate_free_loopback_port().expect("port");
+    let sealed = match create_and_verify_sealed_network_with_options(
+        "seal-test-1",
+        dir.path(),
+        &SealedNetworkOptions {
+            state_dir: Some(state_dir.path().to_path_buf()),
+            allowed_loopback_ports: vec![port],
+        },
+    ) {
         Ok(h) => h,
         Err(err) => {
             #[cfg(target_os = "linux")]
@@ -228,6 +237,18 @@ async fn real_macos_or_linux_sealed_service_blocks_egress_and_answers_loopback()
         }
     };
     assert!(sealed.verified);
+    #[cfg(target_os = "macos")]
+    {
+        let sb_path = sealed
+            .seatbelt_profile
+            .as_ref()
+            .expect("seatbelt profile path");
+        assert!(
+            !sb_path.starts_with(dir.path()),
+            "seatbelt.sb must live outside writable fork_dir: {}",
+            sb_path.display()
+        );
+    }
 
     let rt = ForkRuntimeStatus {
         state: ForkRuntimeState::Running,
@@ -249,7 +270,6 @@ async fn real_macos_or_linux_sealed_service_blocks_egress_and_answers_loopback()
 
     #[cfg(target_os = "macos")]
     {
-        let port = allocate_free_loopback_port().expect("port");
         let launched = launch_fork_service(&ComputeLaunchSpec {
             fork_id: "seal-test-1".to_string(),
             service_name: "py-echo".to_string(),

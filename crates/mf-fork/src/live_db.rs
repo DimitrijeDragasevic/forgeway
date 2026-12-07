@@ -58,7 +58,6 @@ static RE_OBJECT_SECRET_JSON_KV: LazyLock<Regex> = LazyLock::new(|| {
 #[derive(Debug, Clone)]
 struct TableColumnMeta {
     name: String,
-    declared_type: String,
     pk_ordinal: i64,
 }
 
@@ -576,12 +575,11 @@ pub fn mask_sqlite_file(db_path: &Path, masker: &ShadowMasker) -> Result<Masking
 
         for table in tables {
             let cols = inspect_table_columns(&ro_conn, &table)?;
-            let text_cols: Vec<String> = cols
-                .iter()
-                .filter(|c| is_text_eligible_sqlite_type(&c.declared_type))
-                .map(|c| c.name.clone())
-                .collect();
-            if text_cols.is_empty() {
+            // SQLite uses dynamic (manifest) typing: any column regardless of declared
+            // type affinity (INTEGER, BLOB, NUMERIC, ANY, etc.) may store `ValueRef::Text`.
+            // Inspect every column and check each cell's actual runtime storage class.
+            let all_cols: Vec<String> = cols.iter().map(|c| c.name.clone()).collect();
+            if all_cols.is_empty() {
                 continue;
             }
 
@@ -591,7 +589,7 @@ pub fn mask_sqlite_file(db_path: &Path, masker: &ShadowMasker) -> Result<Masking
 
             let select_cols_sql = key_cols
                 .iter()
-                .chain(text_cols.iter())
+                .chain(all_cols.iter())
                 .map(|c| quote_sqlite_ident(c))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -611,7 +609,7 @@ pub fn mask_sqlite_file(db_path: &Path, masker: &ShadowMasker) -> Result<Masking
                 }
 
                 let mut updated_columns = Vec::new();
-                for (offset, col_name) in text_cols.iter().enumerate() {
+                for (offset, col_name) in all_cols.iter().enumerate() {
                     let val_ref = row.get_ref(key_cols.len() + offset)?;
                     if let ValueRef::Text(raw_bytes) = val_ref {
                         let Ok(raw_str) = std::str::from_utf8(raw_bytes) else {
@@ -705,6 +703,31 @@ pub fn mask_sqlite_file(db_path: &Path, masker: &ShadowMasker) -> Result<Masking
             .unwrap_or_default();
         if journal_mode.eq_ignore_ascii_case("wal") {
             let _ = rw_conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+
+        // Rebuild the database file via VACUUM to wipe unmasked PII remnants from
+        // SQLite freelist and overflow pages, then re-enable and verify foreign keys.
+        rw_conn.execute_batch("VACUUM;")?;
+        if journal_mode.eq_ignore_ascii_case("wal") {
+            let _ = rw_conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+        rw_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let fk_violations = {
+            let mut stmt = rw_conn.prepare("PRAGMA foreign_key_check;")?;
+            let mut rows = stmt.query([])?;
+            let mut count = 0usize;
+            while rows.next()?.is_some() {
+                count += 1;
+            }
+            count
+        };
+        if fk_violations > 0 {
+            return Err(ForkError::InvalidTargetDir(
+                db_path.display().to_string(),
+                format!(
+                    "SQLite masking verification failed: PRAGMA foreign_key_check reported {fk_violations} violation(s)"
+                ),
+            ));
         }
     }
 
@@ -1174,7 +1197,6 @@ fn inspect_table_columns(
     let rows = stmt.query_map([], |row| {
         Ok(TableColumnMeta {
             name: row.get::<_, String>(1)?,
-            declared_type: row.get::<_, String>(2)?,
             pk_ordinal: row.get::<_, i64>(5)?,
         })
     })?;
@@ -1209,19 +1231,6 @@ fn resolve_row_locator_columns(
     }
 
     None
-}
-
-fn is_text_eligible_sqlite_type(declared_type: &str) -> bool {
-    let trimmed = declared_type.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    let upper = trimmed.to_ascii_uppercase();
-    upper.contains("TEXT")
-        || upper.contains("CHAR")
-        || upper.contains("CLOB")
-        || upper.contains("JSON")
-        || upper.contains("STRING")
 }
 
 fn quote_sqlite_ident(ident: &str) -> String {

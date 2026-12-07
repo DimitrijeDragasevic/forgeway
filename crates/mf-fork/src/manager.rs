@@ -5,21 +5,35 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use mf_protocol::{
-    now_utc_rfc3339, ForkHandle, ForkRuntimeState, ForkRuntimeStatus, ForkSpec,
+    now_utc_rfc3339, ForkComputeMode, ForkHandle, ForkRuntimeState, ForkRuntimeStatus, ForkSpec,
     StorageBackendPreference,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::cluster::{destroy_cluster_fork, probe_cluster_fork_state};
 use crate::compute::{is_pid_alive, stop_pid_gracefully};
-use crate::isolation::{create_and_verify_sealed_network, teardown_sealed_network};
+use crate::isolation::{
+    create_and_verify_sealed_network_with_options, teardown_sealed_network, SealedNetworkHandle,
+    SealedNetworkOptions,
+};
 use crate::live_db::{mask_sqlite_databases_in_fork, stop_detached_postgres};
 use crate::masker::ShadowMasker;
 use crate::postgres::{is_pgdata_dir, prepare_postgres_fork};
 use crate::storage::{
-    clone_directory_cow, measure_cow_storage_bytes, remove_fork_storage, write_file_cow_safe,
+    clone_directory_cow_with_zfs_meta, measure_cow_storage_bytes_with_zfs_meta,
+    remove_fork_storage_with_zfs_meta, write_file_cow_safe,
 };
 use crate::ForkError;
+
+/// Optional overrides for [`ForkManager::create_fork_with_options`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkCreateOptions {
+    /// When `false` (default), `create_fork` fails closed if kernel network
+    /// sealing cannot be created and verified. Only opt in explicitly when
+    /// running in an unprivileged environment without root netns / Seatbelt.
+    #[serde(default)]
+    pub allow_unsealed: bool,
+}
 
 /// Sealed sandbox isolation policy persisted at `<fork_dir>/.makefast/isolation.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +70,7 @@ pub fn validate_fork_id(fork_id: &str) -> Result<(), ForkError> {
 #[derive(Debug, Clone)]
 pub struct ForkManager {
     state_dir: PathBuf,
+    allow_unsealed: bool,
 }
 
 impl ForkManager {
@@ -64,7 +79,23 @@ impl ForkManager {
         let state_dir = state_dir.into();
         let forks_dir = state_dir.join("forks");
         fs::create_dir_all(&forks_dir).map_err(|e| ForkError::io_at(&forks_dir, e))?;
-        Ok(Self { state_dir })
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&forks_dir, fs::Permissions::from_mode(0o700))
+                .map_err(|e| ForkError::io_at(&forks_dir, e))?;
+        }
+        Ok(Self {
+            state_dir,
+            allow_unsealed: false,
+        })
+    }
+
+    /// Explicitly configures whether [`Self::create_fork`] may proceed when kernel
+    /// network sealing is unavailable (default: `false`, fail-closed).
+    pub fn with_allow_unsealed(mut self, allow_unsealed: bool) -> Self {
+        self.allow_unsealed = allow_unsealed;
+        self
     }
 
     /// Returns the root state directory managed by this `ForkManager`.
@@ -73,9 +104,25 @@ impl ForkManager {
     }
 
     /// Creates a new isolated CoW fork from `spec`, configures PostgreSQL if
-    /// present, streams deterministic PII/secret masking when enabled, writes
-    /// `.makefast/isolation.json`, and persists `<state_dir>/forks/<fork_id>.json`.
+    /// present, streams deterministic PII/secret masking when enabled, verifies
+    /// kernel network sealing (failing closed unless `allow_unsealed` is explicitly
+    /// enabled), writes `.makefast/isolation.json`, and persists
+    /// `<state_dir>/forks/<fork_id>.json`.
     pub fn create_fork(&self, spec: &ForkSpec) -> Result<ForkHandle, ForkError> {
+        self.create_fork_with_options(
+            spec,
+            ForkCreateOptions {
+                allow_unsealed: self.allow_unsealed,
+            },
+        )
+    }
+
+    /// Creates a new isolated CoW fork from `spec` with explicit [`ForkCreateOptions`].
+    pub fn create_fork_with_options(
+        &self,
+        spec: &ForkSpec,
+        options: ForkCreateOptions,
+    ) -> Result<ForkHandle, ForkError> {
         let started = Instant::now();
         validate_fork_id(&spec.fork_id)?;
 
@@ -95,7 +142,17 @@ impl ForkManager {
             return Err(ForkError::ForkAlreadyExists(fork_dir.display().to_string()));
         }
 
-        let (backend_used, _, _) = clone_directory_cow(source_path, &fork_dir, spec.backend)?;
+        let zfs_meta_path = self.fork_zfs_meta_path(&spec.fork_id);
+        let (backend_used, _, _) = clone_directory_cow_with_zfs_meta(
+            source_path,
+            &fork_dir,
+            spec.backend,
+            Some(&zfs_meta_path),
+        )?;
+
+        // Keep the live sealed network handle outside the fallible closure so any
+        // error occurring before runtime status persistence tears down netns/Seatbelt.
+        let mut sealed_net_guard: Option<SealedNetworkHandle> = None;
 
         let finalize_res = (|| -> Result<ForkHandle, ForkError> {
             let mf_meta_dir = fork_dir.join(".makefast");
@@ -140,8 +197,51 @@ impl ForkManager {
             };
 
             let created_at_utc = now_utc_rfc3339();
-            let sealed_net = create_and_verify_sealed_network(&spec.fork_id, &fork_dir).ok();
-            let network_sealed = sealed_net.as_ref().is_some_and(|h| h.verified);
+            let mut allowed_loopback_ports = Vec::new();
+            if let Some(db_port) = spec.db_port {
+                allowed_loopback_ports.push(db_port);
+            }
+            if let Some(endpoint) = spec.egress_stub_endpoint.as_deref() {
+                if let Some(port) = extract_loopback_port(endpoint) {
+                    allowed_loopback_ports.push(port);
+                }
+            }
+            let seal_opts = SealedNetworkOptions {
+                state_dir: Some(self.state_dir.clone()),
+                allowed_loopback_ports,
+            };
+
+            match create_and_verify_sealed_network_with_options(
+                &spec.fork_id,
+                &fork_dir,
+                &seal_opts,
+            ) {
+                Ok(handle) if handle.verified => {
+                    sealed_net_guard = Some(handle);
+                }
+                Ok(handle) => {
+                    teardown_sealed_network(
+                        handle.netns_name.as_deref(),
+                        handle.seatbelt_profile.as_deref(),
+                    );
+                    if !options.allow_unsealed {
+                        return Err(ForkError::IsolationFailed {
+                            reason: format!(
+                                "network sealing for fork `{}` was not verified; pass explicit allow_unsealed to proceed unsealed",
+                                spec.fork_id
+                            ),
+                        });
+                    }
+                }
+                Err(err) => {
+                    if !options.allow_unsealed {
+                        return Err(err);
+                    }
+                }
+            }
+
+            let sealed_net = sealed_net_guard.as_ref();
+            let network_sealed = sealed_net.is_some_and(|h| h.verified);
             let mut linux_namespaces = if cfg!(target_os = "linux") && network_sealed {
                 vec!["CLONE_NEWNET".to_string()]
             } else {
@@ -164,10 +264,14 @@ impl ForkManager {
             let isolation_path = fork_dir.join(".makefast").join("isolation.json");
             let mut isolation_bytes = serde_json::to_vec_pretty(&isolation)?;
             isolation_bytes.push(b'\n');
-            let _ = write_file_cow_safe(&isolation_path, &isolation_bytes);
+            write_file_cow_safe(&isolation_path, &isolation_bytes)?;
 
-            let (logical_bytes, computed_delta) =
-                measure_cow_storage_bytes(source_path, &fork_dir, backend_used)?;
+            let (logical_bytes, computed_delta) = measure_cow_storage_bytes_with_zfs_meta(
+                source_path,
+                &fork_dir,
+                backend_used,
+                Some(&zfs_meta_path),
+            )?;
             let physical_delta_bytes = if spec.backend == StorageBackendPreference::Copy {
                 logical_bytes
             } else {
@@ -194,12 +298,11 @@ impl ForkManager {
                 state: ForkRuntimeState::FilesOnly,
                 network_sealed,
                 isolation_kind: sealed_net
-                    .as_ref()
                     .map(|h| h.isolation_kind.clone())
                     .unwrap_or_else(|| "unsealed".to_string()),
-                netns_name: sealed_net.as_ref().and_then(|h| h.netns_name.clone()),
-                nft_table: sealed_net.as_ref().and_then(|h| h.nft_table.clone()),
-                seatbelt_profile: sealed_net.as_ref().and_then(|h| {
+                netns_name: sealed_net.and_then(|h| h.netns_name.clone()),
+                nft_table: sealed_net.and_then(|h| h.nft_table.clone()),
+                seatbelt_profile: sealed_net.and_then(|h| {
                     h.seatbelt_profile
                         .as_ref()
                         .map(|p| p.to_string_lossy().into_owned())
@@ -217,13 +320,15 @@ impl ForkManager {
         })();
 
         if finalize_res.is_err() {
-            if let Ok(Some(rt)) = self.load_runtime_status(&spec.fork_id) {
+            if let Some(ref sealed) = sealed_net_guard {
                 teardown_sealed_network(
-                    rt.netns_name.as_deref(),
-                    rt.seatbelt_profile.as_deref().map(Path::new),
+                    sealed.netns_name.as_deref(),
+                    sealed.seatbelt_profile.as_deref(),
                 );
             }
-            let _ = remove_fork_storage(&fork_dir, backend_used);
+            let _ =
+                remove_fork_storage_with_zfs_meta(&fork_dir, backend_used, Some(&zfs_meta_path));
+            let _ = fs::remove_file(&zfs_meta_path);
             let _ = fs::remove_file(&meta_path);
             let _ = fs::remove_file(self.fork_runtime_path(&spec.fork_id));
         }
@@ -356,7 +461,10 @@ impl ForkManager {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name.starts_with('.') || !name.ends_with(".json") || name.ends_with(".runtime.json")
+            if name.starts_with('.')
+                || !name.ends_with(".json")
+                || name.ends_with(".runtime.json")
+                || name.ends_with(".zfs.json")
             {
                 continue;
             }
@@ -409,6 +517,11 @@ impl ForkManager {
             } else {
                 for svc in &rt.services {
                     if let Some(pid) = svc.pid {
+                        // Never signal an unisolated CRIU service whose PID is unset/zero,
+                        // or where CRIU did not isolate a distinct restored PID.
+                        if svc.compute_mode == ForkComputeMode::Criu && pid == 0 {
+                            continue;
+                        }
                         stop_pid_gracefully(pid);
                     }
                 }
@@ -440,15 +553,21 @@ impl ForkManager {
             }
         }
 
+        let zfs_meta_path = self.fork_zfs_meta_path(fork_id);
         if !handle.fork_dir.starts_with("k8s://") {
             let fork_dir = Path::new(&handle.fork_dir);
-            if fork_dir.exists() {
-                remove_fork_storage(fork_dir, handle.backend_used)?;
+            if fork_dir.exists() || zfs_meta_path.exists() {
+                remove_fork_storage_with_zfs_meta(
+                    fork_dir,
+                    handle.backend_used,
+                    Some(&zfs_meta_path),
+                )?;
             }
         }
 
         fs::remove_file(&meta_path).map_err(|e| ForkError::io_at(&meta_path, e))?;
         let _ = fs::remove_file(&rt_path);
+        let _ = fs::remove_file(&zfs_meta_path);
         Ok(true)
     }
 
@@ -463,5 +582,25 @@ impl ForkManager {
     fn fork_runtime_path(&self, fork_id: &str) -> PathBuf {
         self.forks_meta_dir()
             .join(format!("{fork_id}.runtime.json"))
+    }
+
+    pub fn fork_zfs_meta_path(&self, fork_id: &str) -> PathBuf {
+        self.forks_meta_dir().join(format!("{fork_id}.zfs.json"))
+    }
+}
+
+fn extract_loopback_port(endpoint: &str) -> Option<u16> {
+    let trimmed = endpoint.trim();
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let uri: http::Uri = candidate.parse().ok()?;
+    let host = uri.host()?.trim_matches(['[', ']']);
+    if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1" {
+        uri.port_u16()
+    } else {
+        None
     }
 }

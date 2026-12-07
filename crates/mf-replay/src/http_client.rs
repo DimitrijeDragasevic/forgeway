@@ -1,15 +1,21 @@
 //! Shared HTTP/1.1 client transport and header conversion utilities.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONNECTION, HOST};
 use http::{Method, Request, Uri};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 
 use crate::ReplayError;
+
+/// Maximum HTTP request/response body size buffered by `mf-replay` (16 MiB).
+pub(crate) const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedOrigin {
@@ -120,6 +126,7 @@ impl ParsedOrigin {
 pub(crate) struct RawHttpResponse {
     pub(crate) status: u16,
     pub(crate) headers: BTreeMap<String, String>,
+    pub(crate) raw_headers: Vec<(String, String)>,
     pub(crate) body: Bytes,
 }
 
@@ -140,21 +147,41 @@ pub(crate) async fn send_http1_request(
                 reason: e.to_string(),
             })?;
 
-    let stream = TcpStream::connect((origin.connect_host.as_str(), origin.port))
-        .await
-        .map_err(|e| ReplayError::Upstream {
-            target: origin.raw.clone(),
-            reason: e.to_string(),
-        })?;
+    let stream = tokio::time::timeout(
+        HTTP_CONNECT_TIMEOUT,
+        TcpStream::connect((origin.connect_host.as_str(), origin.port)),
+    )
+    .await
+    .map_err(|_| ReplayError::Upstream {
+        target: origin.raw.clone(),
+        reason: format!(
+            "connect timed out after {}s",
+            HTTP_CONNECT_TIMEOUT.as_secs()
+        ),
+    })?
+    .map_err(|e| ReplayError::Upstream {
+        target: origin.raw.clone(),
+        reason: e.to_string(),
+    })?;
     let _ = stream.set_nodelay(true);
 
     let io = TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
-        .await
-        .map_err(|e| ReplayError::Upstream {
-            target: origin.raw.clone(),
-            reason: e.to_string(),
-        })?;
+    let (mut sender, conn) = tokio::time::timeout(
+        HTTP_CONNECT_TIMEOUT,
+        hyper::client::conn::http1::handshake(io),
+    )
+    .await
+    .map_err(|_| ReplayError::Upstream {
+        target: origin.raw.clone(),
+        reason: format!(
+            "HTTP/1.1 handshake timed out after {}s",
+            HTTP_CONNECT_TIMEOUT.as_secs()
+        ),
+    })?
+    .map_err(|e| ReplayError::Upstream {
+        target: origin.raw.clone(),
+        reason: e.to_string(),
+    })?;
 
     tokio::spawn(async move {
         let _ = conn.await;
@@ -162,45 +189,73 @@ pub(crate) async fn send_http1_request(
 
     let mut req_builder = Request::builder().method(method).uri(uri);
     if let Some(hdr_map) = req_builder.headers_mut() {
-        for (name, val) in headers {
-            let lower = name.to_ascii_lowercase();
-            if is_hop_by_hop_or_framing(&lower) || lower == "host" {
-                continue;
-            }
-            let hdr_name = HeaderName::from_bytes(lower.as_bytes())?;
-            let hdr_val = HeaderValue::from_str(val)?;
-            hdr_map.insert(hdr_name, hdr_val);
-        }
+        append_btree_headers_to_map(headers, hdr_map, true)?;
         hdr_map.insert(HOST, HeaderValue::from_str(&origin.authority)?);
         hdr_map.insert(CONNECTION, HeaderValue::from_static("close"));
     }
 
     let req = req_builder.body(Full::new(body))?;
-    let resp = sender
-        .send_request(req)
-        .await
-        .map_err(|e| ReplayError::Upstream {
-            target: origin.raw.clone(),
-            reason: e.to_string(),
-        })?;
+    let (status, resp_headers, raw_headers, resp_body) =
+        tokio::time::timeout(HTTP_READ_TIMEOUT, async {
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| ReplayError::Upstream {
+                    target: origin.raw.clone(),
+                    reason: e.to_string(),
+                })?;
 
-    let status = resp.status().as_u16();
-    let resp_headers = header_map_to_btree(resp.headers());
-    let resp_body = resp
-        .into_body()
-        .collect()
+            let status = resp.status().as_u16();
+            let raw_headers = header_map_to_pairs(resp.headers());
+            let resp_headers = header_map_to_btree(resp.headers());
+            let resp_body = Limited::new(resp.into_body(), MAX_HTTP_BODY_BYTES)
+                .collect()
+                .await
+                .map_err(|e| {
+                    if e.downcast_ref::<LengthLimitError>().is_some() {
+                        ReplayError::Upstream {
+                            target: origin.raw.clone(),
+                            reason: format!(
+                                "upstream response body exceeded {MAX_HTTP_BODY_BYTES} bytes"
+                            ),
+                        }
+                    } else {
+                        ReplayError::Upstream {
+                            target: origin.raw.clone(),
+                            reason: e.to_string(),
+                        }
+                    }
+                })?
+                .to_bytes();
+
+            Ok::<_, ReplayError>((status, resp_headers, raw_headers, resp_body))
+        })
         .await
-        .map_err(|e| ReplayError::Upstream {
+        .map_err(|_| ReplayError::Upstream {
             target: origin.raw.clone(),
-            reason: e.to_string(),
-        })?
-        .to_bytes();
+            reason: format!(
+                "upstream read timed out after {}s",
+                HTTP_READ_TIMEOUT.as_secs()
+            ),
+        })??;
 
     Ok(RawHttpResponse {
         status,
         headers: resp_headers,
+        raw_headers,
         body: resp_body,
     })
+}
+
+pub(crate) fn header_map_to_pairs(map: &HeaderMap) -> Vec<(String, String)> {
+    map.iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_ascii_lowercase(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
 }
 
 pub(crate) fn header_map_to_btree(map: &HeaderMap) -> BTreeMap<String, String> {
@@ -209,7 +264,16 @@ pub(crate) fn header_map_to_btree(map: &HeaderMap) -> BTreeMap<String, String> {
         let key = name.as_str().to_ascii_lowercase();
         let val = String::from_utf8_lossy(value.as_bytes()).into_owned();
         if let Some(existing) = out.get_mut(&key) {
-            let sep = if key == "cookie" { "; " } else { ", " };
+            // `Set-Cookie` values contain commas inside `Expires=` dates, so joining
+            // them with `, ` corrupts the header; delimit distinct Set-Cookie values
+            // with `\n` (which can never appear inside a valid HTTP header value).
+            let sep = if key == "cookie" {
+                "; "
+            } else if key == "set-cookie" {
+                "\n"
+            } else {
+                ", "
+            };
             existing.push_str(sep);
             existing.push_str(&val);
         } else {
@@ -219,11 +283,77 @@ pub(crate) fn header_map_to_btree(map: &HeaderMap) -> BTreeMap<String, String> {
     out
 }
 
+pub(crate) fn extract_connection_nominated_from_btree(
+    headers: &BTreeMap<String, String>,
+) -> HashSet<String> {
+    let mut nominated = HashSet::new();
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("connection") {
+            for token in v.split(',') {
+                let t = token.trim().to_ascii_lowercase();
+                if !t.is_empty() {
+                    nominated.insert(t);
+                }
+            }
+        }
+    }
+    nominated
+}
+
+pub(crate) fn extract_connection_nominated_from_pairs(
+    pairs: &[(String, String)],
+) -> HashSet<String> {
+    let mut nominated = HashSet::new();
+    for (k, v) in pairs {
+        if k.eq_ignore_ascii_case("connection") {
+            for token in v.split(',') {
+                let t = token.trim().to_ascii_lowercase();
+                if !t.is_empty() {
+                    nominated.insert(t);
+                }
+            }
+        }
+    }
+    nominated
+}
+
+pub(crate) fn append_btree_headers_to_map(
+    headers: &BTreeMap<String, String>,
+    hdr_map: &mut HeaderMap,
+    skip_host: bool,
+) -> Result<(), ReplayError> {
+    let nominated = extract_connection_nominated_from_btree(headers);
+    for (name, val) in headers {
+        let lower = name.to_ascii_lowercase();
+        if is_hop_by_hop_or_framing(&lower)
+            || nominated.contains(&lower)
+            || (skip_host && lower == "host")
+        {
+            continue;
+        }
+        let hdr_name = HeaderName::from_bytes(lower.as_bytes())?;
+        if lower == "set-cookie" && val.contains('\n') {
+            for part in val.split('\n') {
+                if !part.is_empty() {
+                    let hdr_val = HeaderValue::from_str(part)?;
+                    hdr_map.append(hdr_name.clone(), hdr_val);
+                }
+            }
+        } else {
+            let hdr_val = HeaderValue::from_str(val)?;
+            hdr_map.append(hdr_name, hdr_val);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn is_hop_by_hop_or_framing(lower_name: &str) -> bool {
     matches!(
         lower_name,
         "connection"
             | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
             | "proxy-connection"
             | "transfer-encoding"
             | "te"

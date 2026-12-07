@@ -16,6 +16,17 @@ use sha2::{Digest, Sha256};
 
 use crate::ForkError;
 
+/// Options controlling kernel-enforced fork network and filesystem isolation.
+#[derive(Debug, Clone, Default)]
+pub struct SealedNetworkOptions {
+    /// Host-owned state directory (outside writable `fork_dir`) for storing
+    /// `seatbelt.sb` and the per-fork private tmpdir on macOS.
+    pub state_dir: Option<PathBuf>,
+    /// Explicit loopback ports allowed inside the macOS Seatbelt sandbox.
+    /// Wildcard `localhost:*` is never permitted.
+    pub allowed_loopback_ports: Vec<u16>,
+}
+
 /// Proof handle returned once a fork's network boundary is created and verified.
 #[derive(Debug, Clone)]
 pub struct SealedNetworkHandle {
@@ -23,6 +34,7 @@ pub struct SealedNetworkHandle {
     pub netns_name: Option<String>,
     pub nft_table: Option<String>,
     pub seatbelt_profile: Option<PathBuf>,
+    pub private_tmp_dir: Option<PathBuf>,
     pub verified: bool,
 }
 
@@ -46,7 +58,21 @@ pub fn derive_isolation_names(fork_id: &str) -> (String, String) {
 /// Fails closed if the host lacks required kernel isolation primitives.
 pub fn create_and_verify_sealed_network(
     fork_id: &str,
+    fork_dir: &Path,
+) -> Result<SealedNetworkHandle, ForkError> {
+    create_and_verify_sealed_network_with_options(
+        fork_id,
+        fork_dir,
+        &SealedNetworkOptions::default(),
+    )
+}
+
+/// Creates and verifies a network-sealed boundary for `fork_id` with explicit
+/// host state directory and allowed loopback ports.
+pub fn create_and_verify_sealed_network_with_options(
+    fork_id: &str,
     #[cfg_attr(target_os = "linux", allow(unused_variables))] fork_dir: &Path,
+    #[cfg_attr(target_os = "linux", allow(unused_variables))] options: &SealedNetworkOptions,
 ) -> Result<SealedNetworkHandle, ForkError> {
     #[cfg(target_os = "linux")]
     {
@@ -54,11 +80,11 @@ pub fn create_and_verify_sealed_network(
     }
     #[cfg(target_os = "macos")]
     {
-        seal_macos_seatbelt(fork_id, fork_dir)
+        seal_macos_seatbelt(fork_id, fork_dir, options)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (fork_id, fork_dir);
+        let _ = (fork_id, fork_dir, options);
         Err(ForkError::IsolationFailed {
             reason: "kernel network sealing is only implemented on Linux (netns+nftables) and macOS (Seatbelt)".to_string(),
         })
@@ -76,7 +102,102 @@ pub fn teardown_sealed_network(netns_name: Option<&str>, seatbelt_profile: Optio
 
     if let Some(sb) = seatbelt_profile {
         let _ = fs::remove_file(sb);
+        if let (Some(parent), Some(stem)) = (sb.parent(), sb.file_stem().and_then(|s| s.to_str())) {
+            let tmp_dir = parent.join(format!("tmp-{stem}"));
+            if tmp_dir.is_dir() {
+                let _ = fs::remove_dir_all(&tmp_dir);
+            }
+        }
     }
+}
+
+/// Renders a deny-default macOS Seatbelt (SBPL) policy for a fork.
+///
+/// - Starts from `(deny default)` with explicit minimal process/sysctl/metadata allowlist.
+/// - Permits reads ONLY on standard OS runtime paths plus canonical `fork_dir` and
+///   per-fork private tmpdir (explicitly denying `$HOME/.ssh`, `$HOME/.aws`, and
+///   `.makefast/signing.seed`).
+/// - Permits writes ONLY inside canonical `fork_dir`, canonical per-fork private tmpdir,
+///   and `/dev/null`.
+/// - Restricts loopback networking strictly to `allowed_loopback_ports` (never wildcard
+///   `localhost:*` and never unrestricted `unix-socket`).
+pub fn render_macos_seatbelt_profile(
+    canonical_fork_dir: &Path,
+    canonical_tmp_dir: &Path,
+    allowed_loopback_ports: &[u16],
+) -> Result<String, ForkError> {
+    let fork_str = validate_sbpl_path(canonical_fork_dir, "fork_dir")?;
+    let tmp_str = validate_sbpl_path(canonical_tmp_dir, "private_tmp_dir")?;
+
+    let mut profile = String::from(
+        "(version 1)\n\
+(deny default)\n\
+(allow process-exec process-fork signal sysctl-read file-read-metadata file-map-executable process-info-pidinfo)\n\
+(allow file-read*\n\
+    (literal \"/\")\n\
+    (subpath \"/usr\")\n\
+    (subpath \"/bin\")\n\
+    (subpath \"/sbin\")\n\
+    (subpath \"/Library\")\n\
+    (subpath \"/System\")\n\
+    (subpath \"/opt/homebrew\")\n\
+    (subpath \"/private/var/db\")\n\
+    (subpath \"/dev\")\n",
+    );
+    profile.push_str(&format!("    (subpath \"{fork_str}\")\n"));
+    profile.push_str(&format!("    (subpath \"{tmp_str}\")\n"));
+    profile.push_str(")\n");
+
+    profile.push_str("(allow file-write*\n");
+    profile.push_str(&format!("    (subpath \"{fork_str}\")\n"));
+    profile.push_str(&format!("    (subpath \"{tmp_str}\")\n"));
+    profile.push_str("    (literal \"/dev/null\")\n");
+    profile.push_str(")\n");
+
+    // Explicit defense-in-depth denies for sensitive credentials and signing material.
+    profile.push_str("(deny file-read* (regex #\"/\\.makefast/signing\\.seed$\"))\n");
+    profile.push_str("(deny file-write* (regex #\"/\\.makefast/signing\\.seed$\"))\n");
+    profile.push_str("(deny file-read* (regex #\"/\\.ssh(/|$)\"))\n");
+    profile.push_str("(deny file-write* (regex #\"/\\.ssh(/|$)\"))\n");
+    profile.push_str("(deny file-read* (regex #\"/\\.aws(/|$)\"))\n");
+    profile.push_str("(deny file-write* (regex #\"/\\.aws(/|$)\"))\n");
+
+    let mut ports: Vec<u16> = allowed_loopback_ports
+        .iter()
+        .copied()
+        .filter(|&p| p != 0)
+        .collect();
+    ports.sort_unstable();
+    ports.dedup();
+    for port in ports {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))\n\
+             (allow network-bind (local ip \"localhost:{port}\"))\n\
+             (allow network-inbound (local ip \"localhost:{port}\"))\n"
+        ));
+    }
+
+    Ok(profile)
+}
+
+fn validate_sbpl_path(path: &Path, label: &str) -> Result<String, ForkError> {
+    let s = path.to_string_lossy();
+    if s.is_empty()
+        || !path.is_absolute()
+        || s.contains('"')
+        || s.contains('\\')
+        || s.contains('\n')
+        || s.contains('\r')
+        || s.contains('\0')
+    {
+        return Err(ForkError::IsolationFailed {
+            reason: format!(
+                "invalid {label} path `{}` for macOS Seatbelt profile",
+                path.display()
+            ),
+        });
+    }
+    Ok(s.into_owned())
 }
 
 /// Runs active raw TCP, UDP, and DNS probes from inside the fork's sealed network
@@ -350,12 +471,19 @@ fn seal_linux_netns(fork_id: &str) -> Result<SealedNetworkHandle, ForkError> {
         netns_name: Some(netns),
         nft_table: Some(nft_table),
         seatbelt_profile: None,
+        private_tmp_dir: None,
         verified: true,
     })
 }
 
 #[cfg(target_os = "macos")]
-fn seal_macos_seatbelt(_fork_id: &str, fork_dir: &Path) -> Result<SealedNetworkHandle, ForkError> {
+fn seal_macos_seatbelt(
+    fork_id: &str,
+    fork_dir: &Path,
+    options: &SealedNetworkOptions,
+) -> Result<SealedNetworkHandle, ForkError> {
+    use std::os::unix::fs::PermissionsExt;
+
     let sandbox_exec = Path::new("/usr/bin/sandbox-exec");
     if !sandbox_exec.exists() {
         return Err(ForkError::IsolationFailed {
@@ -363,17 +491,42 @@ fn seal_macos_seatbelt(_fork_id: &str, fork_dir: &Path) -> Result<SealedNetworkH
         });
     }
 
-    let mf_dir = fork_dir.join(".makefast");
-    fs::create_dir_all(&mf_dir).map_err(|e| ForkError::io_at(&mf_dir, e))?;
-    let profile_path = mf_dir.join("seatbelt.sb");
-    let profile = "(version 1)\n\
-(allow default)\n\
-(deny network-outbound)\n\
-(allow network-outbound (remote ip \"localhost:*\"))\n\
-(allow network-outbound (remote unix-socket))\n\
-(deny network-outbound (remote unix-socket (path-literal \"/private/var/run/mDNSResponder\")))\n\
-(deny network-outbound (remote unix-socket (path-literal \"/var/run/mDNSResponder\")))\n";
-    fs::write(&profile_path, profile).map_err(|e| ForkError::io_at(&profile_path, e))?;
+    let canonical_fork_dir =
+        fs::canonicalize(fork_dir).map_err(|e| ForkError::io_at(fork_dir, e))?;
+
+    // Store Seatbelt profile and per-fork private tmpdir strictly OUTSIDE writable `fork_dir`
+    // in a host-owned `0o700` runtime directory so sandboxed workloads cannot tamper with it.
+    let host_runtime_root = if let Some(ref state_dir) = options.state_dir {
+        state_dir.join("seatbelt")
+    } else {
+        // SAFETY: `geteuid` is an async-signal-safe POSIX getter with no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        std::env::temp_dir().join(format!("makefast-seatbelt-{uid}"))
+    };
+    fs::create_dir_all(&host_runtime_root).map_err(|e| ForkError::io_at(&host_runtime_root, e))?;
+    fs::set_permissions(&host_runtime_root, fs::Permissions::from_mode(0o700))
+        .map_err(|e| ForkError::io_at(&host_runtime_root, e))?;
+
+    let (base_name, _) = derive_isolation_names(fork_id);
+    let mut path_hasher = Sha256::new();
+    path_hasher.update(canonical_fork_dir.to_string_lossy().as_bytes());
+    let path_tag = &hex::encode(path_hasher.finalize())[..8];
+    let stem = format!("{base_name}-{path_tag}");
+
+    let profile_path = host_runtime_root.join(format!("{stem}.sb"));
+    let private_tmp_dir = host_runtime_root.join(format!("tmp-{stem}"));
+    fs::create_dir_all(&private_tmp_dir).map_err(|e| ForkError::io_at(&private_tmp_dir, e))?;
+    fs::set_permissions(&private_tmp_dir, fs::Permissions::from_mode(0o700))
+        .map_err(|e| ForkError::io_at(&private_tmp_dir, e))?;
+    let canonical_tmp_dir =
+        fs::canonicalize(&private_tmp_dir).map_err(|e| ForkError::io_at(&private_tmp_dir, e))?;
+
+    let profile = render_macos_seatbelt_profile(
+        &canonical_fork_dir,
+        &canonical_tmp_dir,
+        &options.allowed_loopback_ports,
+    )?;
+    crate::storage::write_host_private_file(&profile_path, profile.as_bytes())?;
 
     // Actively verify the Seatbelt profile runs cleanly and blocks non-loopback egress.
     let ok_check = Command::new(sandbox_exec)
@@ -381,11 +534,16 @@ fn seal_macos_seatbelt(_fork_id: &str, fork_dir: &Path) -> Result<SealedNetworkH
         .arg(&profile_path)
         .arg("/usr/bin/true")
         .status()
-        .map_err(|e| ForkError::IsolationFailed {
-            reason: format!("failed to execute sandbox-exec verification: {e}"),
+        .map_err(|e| {
+            let _ = fs::remove_file(&profile_path);
+            let _ = fs::remove_dir_all(&private_tmp_dir);
+            ForkError::IsolationFailed {
+                reason: format!("failed to execute sandbox-exec verification: {e}"),
+            }
         })?;
     if !ok_check.success() {
         let _ = fs::remove_file(&profile_path);
+        let _ = fs::remove_dir_all(&private_tmp_dir);
         return Err(ForkError::IsolationFailed {
             reason: "macOS Seatbelt profile rejected basic process execution".to_string(),
         });
@@ -397,6 +555,7 @@ fn seal_macos_seatbelt(_fork_id: &str, fork_dir: &Path) -> Result<SealedNetworkH
     );
     if !blocked {
         let _ = fs::remove_file(&profile_path);
+        let _ = fs::remove_dir_all(&private_tmp_dir);
         return Err(ForkError::IsolationFailed {
             reason: "macOS Seatbelt verification probe was not blocked from reaching 1.1.1.1:443"
                 .to_string(),
@@ -408,6 +567,7 @@ fn seal_macos_seatbelt(_fork_id: &str, fork_dir: &Path) -> Result<SealedNetworkH
         netns_name: None,
         nft_table: None,
         seatbelt_profile: Some(profile_path),
+        private_tmp_dir: Some(canonical_tmp_dir),
         verified: true,
     })
 }
