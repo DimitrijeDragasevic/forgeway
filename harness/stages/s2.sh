@@ -692,17 +692,17 @@ if command -v bwrap >/dev/null 2>&1; then
     "$MF_BIN" --root "$REPO_DIR" --json agent sandbox-exec \
     --backend bubblewrap \
     --worktree "$BWRAP_WT" \
-    -- sh -c 'python3 -c "import os, socket
-assert \"AWS_SECRET_ACCESS_KEY\" not in os.environ
+    -- python3 -c 'import os, socket
+assert "AWS_SECRET_ACCESS_KEY" not in os.environ
 blocked = False
 try:
-    s = socket.create_connection((\"1.1.1.1\", 443), timeout=2)
+    s = socket.create_connection(("1.1.1.1", 443), timeout=2)
     s.close()
 except OSError:
     blocked = True
 assert blocked
-open(\"sandbox-ok.txt\", \"w\").write(\"ok\")
-print(\"bwrap-verified\")"' >"$BWRAP_JSON" 2>"$BWRAP_ERR" || BWRAP_RC=$?
+open("sandbox-ok.txt", "w").write("ok")
+print("bwrap-verified")' >"$BWRAP_JSON" 2>"$BWRAP_ERR" || BWRAP_RC=$?
   if [ "$BWRAP_RC" -eq 0 ] && [ -f "$BWRAP_WT/sandbox-ok.txt" ] && \
      jq -e '.exit_code == 0 and (.stdout_utf8 | contains("bwrap-verified"))' "$BWRAP_JSON" >/dev/null 2>&1; then
     emit "S2-16" "PASS" "Linux bubblewrap sandbox blocked outbound TCP, scrubbed AWS_SECRET_ACCESS_KEY, and isolated worktree writes"
