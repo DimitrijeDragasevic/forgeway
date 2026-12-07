@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+# Stage S12 — Hardware-Aware Performance Profiler, Feature A/B Comparison & Cost Sizing,
+# and "Makefast Tests Makefast" Self-Hosting UI / SSE / CSRF Gate.
+#
+# CHECK: S12-01 new — makefast profile hardware reports real host CPU model, positive cores, positive RAM GiB, and finite positive compute_power_index
+# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands, signs verified Ed25519 DSSE receipt, emits 4 strictly monotonic AWS tiers, and persists to profile list
+# CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
+
+set -euo pipefail
+# shellcheck source=../lib.sh
+. "$HARNESS_ROOT/lib.sh"
+
+S12_DIR="$WORK/s12"
+mkdir -p "$S12_DIR/repo"
+printf '[project]\nname = "makefast-self"\n\n[approval]\nmode = "ask"\n' > "$S12_DIR/repo/makefast.toml"
+
+SRV_PID=""
+UI_PID=""
+cleanup_s12() {
+  if [ -n "$UI_PID" ]; then
+    kill -TERM "$UI_PID" 2>/dev/null || true
+    wait "$UI_PID" 2>/dev/null || true
+    UI_PID=""
+  fi
+  if [ -n "$SRV_PID" ]; then
+    kill -TERM "$SRV_PID" 2>/dev/null || true
+    wait "$SRV_PID" 2>/dev/null || true
+    SRV_PID=""
+  fi
+}
+trap cleanup_s12 EXIT
+
+# ---------------------------------------------------------------------------
+# S12-01: Live host hardware profile detection
+# ---------------------------------------------------------------------------
+run_cmd S12_HW "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile hardware
+
+if [ "$S12_HW_RC" -eq 0 ] && \
+   jq -e '
+     (.cpu_model | type == "string" and length > 0) and
+     (.os | type == "string" and length > 0) and
+     (.arch | type == "string" and length > 0) and
+     (.physical_cores | type == "number" and . >= 1) and
+     (.logical_cores | type == "number") and
+     (.logical_cores >= .physical_cores) and
+     (.total_ram_gib | type == "number" and . > 0) and
+     (.compute_power_index | type == "number" and . > 0 and . < 1000)
+   ' <<<"$S12_HW_OUT" >/dev/null 2>&1; then
+  hw_model="$(jq -r '.cpu_model' <<<"$S12_HW_OUT")"
+  hw_cores="$(jq -r '"\(.physical_cores)c/\(.logical_cores)t"' <<<"$S12_HW_OUT")"
+  hw_idx="$(jq -r '.compute_power_index' <<<"$S12_HW_OUT")"
+  pass_check "S12-01" "profile hardware detected real host (${hw_model}, ${hw_cores}, compute_power_index=${hw_idx})"
+else
+  fail_check "S12-01" "profile hardware failed (rc=$S12_HW_RC out=${S12_HW_OUT:0:220})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-02: Feature A/B comparison against two real local HTTP servers + builds
+# ---------------------------------------------------------------------------
+BASE_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+CAND_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+
+python3 - "$BASE_PORT" "$CAND_PORT" >"$S12_DIR/servers.log" 2>&1 <<'PY' &
+import http.server, json, sys, threading
+bp, cp = int(sys.argv[1]), int(sys.argv[2])
+
+def make_handler(is_cand):
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/health":
+                status, payload = 200, {"status": "ok", "version": "v2" if is_cand else "v1"}
+            elif self.path == "/api/items":
+                if is_cand:
+                    status, payload = 200, {"version": "v2", "items": [1, 2, 3], "feature_x": True}
+                else:
+                    status, payload = 200, {"version": "v1", "items": [1, 2, 3]}
+            elif self.path == "/api/feature-x":
+                if is_cand:
+                    status, payload = 200, {"feature": "x", "enabled": True}
+                else:
+                    status, payload = 404, {"error": "not_found"}
+            else:
+                status, payload = 404, {"error": "unknown_route"}
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *args): pass
+    return H
+
+s1 = http.server.ThreadingHTTPServer(("127.0.0.1", bp), make_handler(False))
+s2 = http.server.ThreadingHTTPServer(("127.0.0.1", cp), make_handler(True))
+threading.Thread(target=s1.serve_forever, daemon=True).start()
+s2.serve_forever()
+PY
+SRV_PID=$!
+
+for _ in $(seq 1 40); do
+  if curl -fsS "http://127.0.0.1:${BASE_PORT}/health" >/dev/null 2>&1 && \
+     curl -fsS "http://127.0.0.1:${CAND_PORT}/health" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.1
+done
+
+run_cmd S12_COMPARE "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile compare \
+  --app makefast-self \
+  --feature feature-x \
+  --baseline-ref main \
+  --candidate-ref feat/feature-x \
+  --baseline-url "http://127.0.0.1:${BASE_PORT}" \
+  --candidate-url "http://127.0.0.1:${CAND_PORT}" \
+  --endpoint GET:/health \
+  --endpoint GET:/api/items \
+  --endpoint GET:/api/feature-x \
+  --rounds 4 \
+  --concurrency 2 \
+  --baseline-build-cmd "echo baseline-build-ok" \
+  --candidate-build-cmd "echo candidate-build-ok" \
+  --fork-ms 12 \
+  --ci-step "unit-tests:passed:320" \
+  --out "$S12_DIR/profile.json"
+
+kill -TERM "$SRV_PID" 2>/dev/null || true
+wait "$SRV_PID" 2>/dev/null || true
+SRV_PID=""
+
+run_cmd S12_LIST "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile list --limit 10
+
+PROFILE_ID="$(jq -r '.profile_id // empty' <<<"$S12_COMPARE_OUT" 2>/dev/null || true)"
+
+compare_ok=0
+if [ "$S12_COMPARE_RC" -eq 0 ] && [ "$S12_LIST_RC" -eq 0 ] && [ -n "$PROFILE_ID" ] && \
+   jq -e '
+     .receipt_verified == true and
+     (.receipt_id | type == "string" and length > 0) and
+     .baseline_build.succeeded == true and
+     .candidate_build.succeeded == true and
+     (.baseline_workload.endpoints | length) == 3 and
+     (.candidate_workload.endpoints | length) == 3 and
+     all(.baseline_workload.endpoints[]; .p50_ms >= 0 and .p50_ms <= .p95_ms and .p95_ms <= .p99_ms) and
+     all(.candidate_workload.endpoints[]; .p50_ms >= 0 and .p50_ms <= .p95_ms and .p95_ms <= .p99_ms) and
+     any(.candidate_workload.endpoints[]; .path == "/api/feature-x" and .baseline_status == 404 and .candidate_status == 200 and .body_changed == true) and
+     any(.candidate_workload.endpoints[]; .path == "/api/items" and .body_changed == true and (.json_diff_summary | type == "string" and length > 0)) and
+     (.recommendations | length) == 4 and
+     ([.recommendations[].tier_name] == ["Dev / Preview", "Staging", "Production 1x", "Peak 5x"]) and
+     (.recommendations[0].target_rpm < .recommendations[1].target_rpm) and
+     (.recommendations[1].target_rpm < .recommendations[2].target_rpm) and
+     (.recommendations[2].target_rpm < .recommendations[3].target_rpm) and
+     (.recommendations[0].monthly_total_usd < .recommendations[1].monthly_total_usd) and
+     (.recommendations[1].monthly_total_usd < .recommendations[2].monthly_total_usd) and
+     (.recommendations[2].monthly_total_usd < .recommendations[3].monthly_total_usd)
+   ' <<<"$S12_COMPARE_OUT" >/dev/null 2>&1 && \
+   jq -e --arg pid "$PROFILE_ID" 'any(.[]; .profile_id == $pid)' <<<"$S12_LIST_OUT" >/dev/null 2>&1; then
+  compare_ok=1
+fi
+
+if [ "$compare_ok" -eq 1 ]; then
+  pass_check "S12-02" "profile compare produced verified Ed25519 receipt, detected Feature X endpoint/body diffs, emitted 4 strictly monotonic AWS tiers, and persisted ${PROFILE_ID}"
+else
+  fail_check "S12-02" "profile compare/list failed (cmp_rc=$S12_COMPARE_RC list_rc=$S12_LIST_RC pid=$PROFILE_ID out=${S12_COMPARE_OUT:0:220})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-03: Makefast tests Makefast — UI auth, profiles, SSE, CSRF, clean shutdown
+# ---------------------------------------------------------------------------
+UI_PORT="$(python3 -c '
+import socket
+while True:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    if p != 3000:
+        print(p)
+        break
+')"
+UI_TOK="s12-self-test-token"
+
+"$MAKEFAST_BIN" --root "$S12_DIR/repo" ui --bind "127.0.0.1:${UI_PORT}" --token "$UI_TOK" >"$S12_DIR/ui.log" 2>&1 &
+UI_PID=$!
+
+ui_ready=0
+for _ in $(seq 1 50); do
+  if curl -fsS "http://127.0.0.1:${UI_PORT}/healthz" >/dev/null 2>&1; then
+    ui_ready=1
+    break
+  fi
+  sleep 0.1
+done
+
+unauth_code="$(curl -sS -o "$S12_DIR/unauth.json" -w '%{http_code}' \
+  "http://127.0.0.1:${UI_PORT}/api/v1/profiles" || true)"
+
+auth_prof_code="$(curl -sS -o "$S12_DIR/profiles.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  "http://127.0.0.1:${UI_PORT}/api/v1/profiles" || true)"
+
+auth_snap_code="$(curl -sS -o "$S12_DIR/snapshot.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  "http://127.0.0.1:${UI_PORT}/api/extended-snapshot" || true)"
+
+sse_code="$(curl -sS -D "$S12_DIR/sse.hdr" -o "$S12_DIR/sse.body" -w '%{http_code}' \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  "http://127.0.0.1:${UI_PORT}/api/v1/events?once=true" || true)"
+
+csrf_code="$(curl -sS -o "$S12_DIR/csrf.json" -w '%{http_code}' \
+  -X POST \
+  -H "Origin: http://localhost:3000" \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  -H "Content-Type: application/json" \
+  -d '{"alarm_id":"alm-s12","actor":"alice"}' \
+  "http://127.0.0.1:${UI_PORT}/api/actions/ack-alarm" || true)"
+
+# Clean shutdown of makefast ui (must leave zero processes behind).
+kill -TERM "$UI_PID" 2>/dev/null || true
+wait "$UI_PID" 2>/dev/null || true
+ui_stopped=0
+if ! kill -0 "$UI_PID" 2>/dev/null; then
+  ui_stopped=1
+fi
+UI_PID=""
+
+sse_ok=0
+if [ "$sse_code" = "200" ] && \
+   grep -qi '^content-type:[[:space:]]*text/event-stream' "$S12_DIR/sse.hdr" && \
+   grep -q 'event: makefast' "$S12_DIR/sse.body" && \
+   grep -q '"connected"' "$S12_DIR/sse.body"; then
+  sse_ok=1
+fi
+
+prof_ok=0
+if [ "$auth_prof_code" = "200" ] && [ -n "$PROFILE_ID" ] && \
+   jq -e --arg pid "$PROFILE_ID" 'any(.profiles[]; .profile_id == $pid)' "$S12_DIR/profiles.json" >/dev/null 2>&1; then
+  prof_ok=1
+fi
+
+snap_ok=0
+if [ "$auth_snap_code" = "200" ] && [ -n "$PROFILE_ID" ] && \
+   jq -e --arg pid "$PROFILE_ID" 'any(.feature_profiles[]; .profile_id == $pid)' "$S12_DIR/snapshot.json" >/dev/null 2>&1; then
+  snap_ok=1
+fi
+
+if [ "$ui_ready" -eq 1 ] && [ "$unauth_code" = "401" ] && \
+   [ "$prof_ok" -eq 1 ] && [ "$snap_ok" -eq 1 ] && \
+   [ "$sse_ok" -eq 1 ] && [ "$csrf_code" = "403" ] && [ "$ui_stopped" -eq 1 ]; then
+  pass_check "S12-03" "makefast ui self-test verified 401 unauth fail-closed, 200 profiles & extended-snapshot, 200 SSE stream, 403 cross-port Origin CSRF block, and clean shutdown"
+else
+  fail_check "S12-03" "makefast ui self-test failed (ready=$ui_ready unauth=$unauth_code prof=$auth_prof_code/$prof_ok snap=$auth_snap_code/$snap_ok sse=$sse_code/$sse_ok csrf=$csrf_code stopped=$ui_stopped)"
+fi

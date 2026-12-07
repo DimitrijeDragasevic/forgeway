@@ -461,7 +461,7 @@ SYS_UTILS=(
   sh bash env git cp mv rm mkdir cat grep sed awk tr cut head tail wc sort uniq
   find ls chmod ln dirname basename pwd uname mktemp touch date sleep kill ps
   mount shasum sha256sum true false test printf seq diff cmp xargs tee id
-  hostname perl readlink realpath stat
+  hostname perl readlink realpath stat sysctl vm_stat df
 )
 if [ "$HARNESS_VM" -eq 1 ]; then
   SYS_UTILS+=(limactl ssh tar gzip curl python3 jq)
