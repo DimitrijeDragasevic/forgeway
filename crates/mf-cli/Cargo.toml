@@ -30,7 +30,7 @@ mf-drift.workspace = true
 mf-rollout.workspace = true
 mf-telemetry.workspace = true
 anyhow.workspace = true
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 hex.workspace = true
 indicatif.workspace = true
 inquire.workspace = true

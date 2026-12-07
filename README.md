@@ -27,7 +27,6 @@ Production Copy-on-Write (CoW) stateful system fork, deterministic L7/browser/CI
 ## Empirical Benchmark Suites in This Repository
 
 - `measurements/` — Multi-slice fork, replay, concurrency, filesystem, and real-app measurements
-- `gemini-measurements/` & `gemini-measurements.md` — Independent clean-room 5-slice verification suite
 
 ## Quick Start
 

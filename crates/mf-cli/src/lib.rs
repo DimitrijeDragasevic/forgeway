@@ -21,7 +21,7 @@ pub mod iac_setup;
 pub mod init;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use mf_control::{
@@ -110,6 +110,96 @@ pub fn read_makefast_toml_raw(root_dir: &Path) -> anyhow::Result<Option<(PathBuf
     let raw = fs::read_to_string(&cfg_path)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", cfg_path.display()))?;
     Ok(Some((cfg_path, raw)))
+}
+
+/// Confines a path read from `makefast.toml` so it stays strictly inside `root_dir`:
+/// rejects empty strings, NUL bytes, absolute paths, `..` parent traversal, and any
+/// symlink component along the relative path (or canonical escape outside `root_dir`).
+pub fn confine_config_path_within_root(
+    root_dir: &Path,
+    raw: &str,
+    field_name: &str,
+) -> anyhow::Result<PathBuf> {
+    if raw.trim().is_empty() || raw.contains('\0') {
+        anyhow::bail!("invalid `{field_name}` in makefast.toml: path must not be empty or contain NUL bytes");
+    }
+    let rel = Path::new(raw);
+    if rel.is_absolute() {
+        anyhow::bail!(
+            "refusing absolute path `{raw}` in `{field_name}` from makefast.toml: \
+             repository config paths must stay inside the repository root; pass the CLI flag explicitly for external paths"
+        );
+    }
+
+    let canon_root = fs::canonicalize(root_dir).map_err(|e| {
+        anyhow::anyhow!(
+            "cannot resolve repository root `{}` while validating `{field_name}`: {e}",
+            root_dir.display()
+        )
+    })?;
+
+    let mut cursor = canon_root.clone();
+    let mut saw_normal = false;
+    let mut missing = false;
+    for comp in rel.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                anyhow::bail!(
+                    "refusing path `{raw}` in `{field_name}` from makefast.toml: \
+                     must stay inside the repository root without `..` or root prefixes"
+                );
+            }
+            Component::Normal(seg) => {
+                saw_normal = true;
+                cursor.push(seg);
+                if !missing {
+                    match fs::symlink_metadata(&cursor) {
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() {
+                                anyhow::bail!(
+                                    "refusing symlink `{}` referenced by `{field_name}` in makefast.toml",
+                                    cursor.display()
+                                );
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            missing = true;
+                        }
+                        Err(e) => {
+                            anyhow::bail!(
+                                "cannot inspect `{}` referenced by `{field_name}` in makefast.toml: {e}",
+                                cursor.display()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if !saw_normal {
+        anyhow::bail!(
+            "invalid `{field_name}` in makefast.toml: `{raw}` must name a path inside the repository"
+        );
+    }
+
+    if !missing {
+        let canon = fs::canonicalize(&cursor).map_err(|e| {
+            anyhow::anyhow!(
+                "cannot resolve `{}` referenced by `{field_name}` in makefast.toml: {e}",
+                cursor.display()
+            )
+        })?;
+        if !canon.starts_with(&canon_root) {
+            anyhow::bail!(
+                "refusing `{field_name}` path `{raw}` in makefast.toml: resolves outside repository root `{}`",
+                canon_root.display()
+            );
+        }
+    }
+
+    Ok(root_dir.join(rel))
 }
 
 impl MakefastEngine {
@@ -242,6 +332,46 @@ impl MakefastEngine {
             .and_then(|alarms| format_cli_alarm_banner(&alarms))
     }
 
+    fn load_prior_rollback_prs(&self, diff_patch: Option<&str>) -> Vec<u64> {
+        let fb_db = self.state_dir.join("release-feedback.db");
+        if !fb_db.is_file() {
+            return Vec::new();
+        }
+        let Some(patch) = diff_patch else {
+            return Vec::new();
+        };
+        let touched: Vec<String> = patch
+            .lines()
+            .filter_map(|line| line.strip_prefix("+++ b/"))
+            .map(|s| s.trim().to_string())
+            .collect();
+        if touched.is_empty() {
+            return Vec::new();
+        }
+        ReleaseFeedbackStore::open(&fb_db)
+            .ok()
+            .and_then(|fb_store| fb_store.historical_risk_floor_for_files(&touched).ok())
+            .map(|(_risk, prs)| prs)
+            .unwrap_or_default()
+    }
+
+    fn collect_checks_ran(council_check_name: &str, bundle: &ProofBundleInput) -> Vec<String> {
+        let mut checks_ran = vec![council_check_name.to_string()];
+        if bundle.tri_fork.is_some() {
+            checks_ran.push("tri-fork-replay".to_string());
+        }
+        if bundle.browser.is_some() {
+            checks_ran.push("deterministic-browser".to_string());
+        }
+        if bundle.iac.is_some() {
+            checks_ran.push("iac-blast-radius".to_string());
+        }
+        if bundle.sql_lint.is_some() {
+            checks_ran.push("sql-migration-lint".to_string());
+        }
+        checks_ran
+    }
+
     /// Evaluates a proof bundle together with the 3-role AI Review Council, resolves any
     /// stored Slack/Forge human approvals, emits a signed DSSE receipt, renders the single
     /// PR Proof Comment (with council table), and appends an Ed25519 `SignedChangeLogEntry`.
@@ -289,25 +419,7 @@ impl MakefastEngine {
             }
         }
 
-        let mut prior_rollbacks = Vec::new();
-        let fb_db = self.state_dir.join("release-feedback.db");
-        if fb_db.is_file() {
-            if let Some(patch) = diff_patch {
-                let touched: Vec<String> = patch
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("+++ b/"))
-                    .map(|s| s.trim().to_string())
-                    .collect();
-                if !touched.is_empty() {
-                    if let Ok(fb_store) = ReleaseFeedbackStore::open(&fb_db) {
-                        if let Ok((_risk, prs)) = fb_store.historical_risk_floor_for_files(&touched)
-                        {
-                            prior_rollbacks = prs;
-                        }
-                    }
-                }
-            }
-        }
+        let prior_rollbacks = self.load_prior_rollback_prs(diff_patch);
 
         let mut rev_input = AiReviewInput::new(&bundle).with_prior_rollback_prs(&prior_rollbacks);
         if let Some(patch) = diff_patch {
@@ -354,19 +466,7 @@ impl MakefastEngine {
             .record_proof_run(&summary)
             .map_err(forge_err_to_protocol)?;
 
-        let mut checks_ran = vec!["ai-review-council".to_string()];
-        if bundle.tri_fork.is_some() {
-            checks_ran.push("tri-fork-replay".to_string());
-        }
-        if bundle.browser.is_some() {
-            checks_ran.push("deterministic-browser".to_string());
-        }
-        if bundle.iac.is_some() {
-            checks_ran.push("iac-blast-radius".to_string());
-        }
-        if bundle.sql_lint.is_some() {
-            checks_ran.push("sql-migration-lint".to_string());
-        }
+        let checks_ran = Self::collect_checks_ran("ai-review-council", &bundle);
 
         let approved_by = bundle
             .approving_actor
@@ -443,7 +543,8 @@ impl MakefastEngine {
             }
         }
 
-        let mut rev_input = AiReviewInput::new(&bundle);
+        let prior_rollbacks = self.load_prior_rollback_prs(diff_patch);
+        let mut rev_input = AiReviewInput::new(&bundle).with_prior_rollback_prs(&prior_rollbacks);
         if let Some(patch) = diff_patch {
             rev_input = rev_input.with_diff_patch(patch);
         }
@@ -486,6 +587,7 @@ impl MakefastEngine {
             })
             .map_err(forge_err_to_protocol)?;
 
+        let checks_ran = Self::collect_checks_ran("ai-review-council-live", &bundle);
         let approved_by = bundle
             .approving_actor
             .clone()
@@ -498,7 +600,7 @@ impl MakefastEngine {
                 commit_sha: bundle.candidate_commit,
                 what_changed: what_changed.to_string(),
                 why_changed: why_changed.to_string(),
-                checks_ran: vec!["ai-review-council-live".to_string()],
+                checks_ran,
                 ai_council_passed: council.passed,
                 approved_by,
                 approval_source,
@@ -730,14 +832,14 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .alarm_engine()
             .acknowledge_alarm(&req.alarm_id, &req.actor)
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
-        let _ = self.record_audit(
+        self.record_audit(
             AuditSurface::Console,
             &req.actor,
             "alarm.ack",
             &req.alarm_id,
             true,
             &serde_json::json!({ "service": updated.service }),
-        );
+        )?;
         Ok(updated)
     }
 
@@ -755,7 +857,7 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .record_pr_approval(&record)
             .map_err(forge_err_to_protocol)?;
         let target = format!("{}#{}", record.repo, record.pr_number);
-        let _ = self.record_audit(
+        self.record_audit(
             AuditSurface::Console,
             &record.actor_handle,
             if record.approved {
@@ -769,20 +871,20 @@ impl InteractiveConsoleHandler for MakefastEngine {
                 "commit_sha": record.commit_sha,
                 "approved": record.approved,
             }),
-        );
+        )?;
         serde_json::to_value(&record).map_err(|e| ProtocolError::Serialization(e.to_string()))
     }
 
     fn destroy_fork(&self, req: DestroyForkRequest) -> Result<bool, ProtocolError> {
         let removed = MakefastOperations::fork_destroy(self, &req.fork_id)?;
-        let _ = self.record_audit(
+        self.record_audit(
             AuditSurface::Console,
             "console-operator",
             "fork.destroy",
             &req.fork_id,
             true,
             &serde_json::json!({ "removed": removed }),
-        );
+        )?;
         Ok(removed)
     }
 
@@ -795,14 +897,14 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .upsert(&sub)
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
         let _ = self.push_registry.upsert(sub.clone());
-        let _ = self.record_audit(
+        self.record_audit(
             AuditSurface::Console,
             "console-pwa",
             "push.subscribe",
             &sub.endpoint,
             true,
             &serde_json::json!({ "push_subscriptions_count": count }),
-        );
+        )?;
         Ok(())
     }
 

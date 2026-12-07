@@ -179,7 +179,7 @@ pub enum ForkCommands {
         parent_id: Option<String>,
         #[arg(long, default_value = "https://console.neon.tech")]
         api_origin: String,
-        #[arg(long)]
+        #[arg(long, env = "NEON_API_KEY")]
         api_key: Option<String>,
         #[arg(long)]
         ca_cert: Option<PathBuf>,
@@ -192,7 +192,7 @@ pub enum ForkCommands {
         branch_id: String,
         #[arg(long, default_value = "https://console.neon.tech")]
         api_origin: String,
-        #[arg(long)]
+        #[arg(long, env = "NEON_API_KEY")]
         api_key: Option<String>,
         #[arg(long)]
         ca_cert: Option<PathBuf>,
@@ -600,20 +600,17 @@ async fn create_laptop_fork(
     }
 
     let cfg = engine.config();
-    let source_path = args
-        .source
-        .or_else(|| cfg.fork.data_dir.as_ref().map(|p| repo_root.join(p)))
-        .or_else(|| {
-            cfg.fork
-                .golden_parent_path
-                .as_ref()
-                .map(|p| repo_root.join(p))
-        })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "no fork source data directory specified: pass `--source <path>` or set `[fork].data_dir` in makefast.toml"
-            )
-        })?;
+    let source_path = if let Some(src) = args.source {
+        src
+    } else if let Some(data_dir) = cfg.fork.data_dir.as_deref() {
+        mf_cli::confine_config_path_within_root(repo_root, data_dir, "[fork].data_dir")?
+    } else if let Some(golden) = cfg.fork.golden_parent_path.as_deref() {
+        mf_cli::confine_config_path_within_root(repo_root, golden, "[fork].golden_parent_path")?
+    } else {
+        bail!(
+            "no fork source data directory specified: pass `--source <path>` or set `[fork].data_dir` in makefast.toml"
+        );
+    };
 
     if !source_path.exists() || !source_path.is_dir() {
         bail!(
@@ -622,10 +619,13 @@ async fn create_laptop_fork(
         );
     }
 
-    let target_root = args
-        .target_root
-        .or_else(|| cfg.fork.target_root.as_ref().map(|p| repo_root.join(p)))
-        .unwrap_or_else(|| engine.state_dir().join("forks"));
+    let target_root = if let Some(tr) = args.target_root {
+        tr
+    } else if let Some(cfg_tr) = cfg.fork.target_root.as_deref() {
+        mf_cli::confine_config_path_within_root(repo_root, cfg_tr, "[fork].target_root")?
+    } else {
+        engine.state_dir().join("forks")
+    };
     fs::create_dir_all(&target_root)?;
 
     let fork_dir = target_root.join(&args.fork_id);
@@ -867,18 +867,8 @@ async fn create_laptop_fork(
             active_db_uri = Some(pg_uri);
         }
 
-        // 7. Start forked application service when `--service-cmd` is provided (or inferred).
-        let effective_svc_cmd = args.service_cmd.or_else(|| {
-            if repo_root.join("outbound-wrapper.js").is_file() && !cfg.app.services.is_empty() {
-                Some("node outbound-wrapper.js".to_string())
-            } else if repo_root.join("app").join("server.js").is_file()
-                && !cfg.app.services.is_empty()
-            {
-                Some("node app/server.js".to_string())
-            } else {
-                None
-            }
-        });
+        // 7. Start forked application service only when `--service-cmd` is explicitly provided.
+        let effective_svc_cmd = args.service_cmd;
 
         if let Some(cmd_str) = effective_svc_cmd {
             let svc_port = match args.service_port {
