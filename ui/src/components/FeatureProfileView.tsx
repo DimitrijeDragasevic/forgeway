@@ -1,0 +1,914 @@
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import {
+  Badge,
+  formatBytes,
+  formatDeltaMs,
+  formatDeltaPct,
+  formatDeltaUsd,
+  formatDurationMs,
+  formatNumber,
+  formatRps,
+  formatUsd,
+  verdictDisplay,
+} from '../formatters';
+import type {
+  EndpointLatencyStats,
+  FeatureComparisonProfile,
+  TrafficTierRecommendation,
+} from '../types';
+import { BuildProfileChart } from './charts/BuildProfileChart';
+import { CiWaterfallChart } from './charts/CiWaterfallChart';
+import { CostBreakdownBar, HeadroomGauge } from './charts/CostBreakdownBar';
+import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
+
+type EndpointFilter = 'all' | 'added' | 'changed' | 'regressed' | 'identical';
+
+interface ClassifiedEndpoint {
+  key: string;
+  endpoint: EndpointLatencyStats;
+  baselineEndpoint: EndpointLatencyStats | null;
+  category: Exclude<EndpointFilter, 'all'>;
+  p99DeltaMs: number | null;
+  p99DeltaPct: number | null;
+}
+
+interface FeatureProfileViewProps {
+  profiles: FeatureComparisonProfile[];
+  selectedProfileId?: string | null;
+  onSelectProfile?: (profileId: string) => void;
+}
+
+function classifyEndpoint(
+  cand: EndpointLatencyStats,
+  base: EndpointLatencyStats | null
+): ClassifiedEndpoint {
+  const key = `${cand.method.toUpperCase()} ${cand.path}`;
+  const baseStatus = cand.baseline_status ?? (base ? pickPrimaryStatus(base) : null);
+  const candStatus = cand.candidate_status ?? pickPrimaryStatus(cand);
+
+  const p99DeltaMs = base ? cand.p99_ms - base.p99_ms : null;
+  const p99DeltaPct =
+    base && base.p99_ms > 0.0001 ? ((cand.p99_ms - base.p99_ms) / base.p99_ms) * 100 : null;
+
+  const isAdded =
+    baseStatus === null ||
+    (baseStatus === 404 && candStatus !== null && candStatus >= 200 && candStatus < 400);
+
+  const isRegressed =
+    !isAdded &&
+    ((p99DeltaPct !== null && p99DeltaPct > 15 && (p99DeltaMs ?? 0) > 2) ||
+      (candStatus !== null && candStatus >= 500 && (baseStatus === null || baseStatus < 500)) ||
+      (base !== null && cand.errors > base.errors));
+
+  const isChanged =
+    !isAdded &&
+    !isRegressed &&
+    (Boolean(cand.body_changed) ||
+      Boolean(cand.json_diff_summary) ||
+      (baseStatus !== null && candStatus !== null && baseStatus !== candStatus));
+
+  const category: Exclude<EndpointFilter, 'all'> = isAdded
+    ? 'added'
+    : isRegressed
+      ? 'regressed'
+      : isChanged
+        ? 'changed'
+        : 'identical';
+
+  return {
+    key,
+    endpoint: cand,
+    baselineEndpoint: base,
+    category,
+    p99DeltaMs,
+    p99DeltaPct,
+  };
+}
+
+function pickPrimaryStatus(ep: EndpointLatencyStats): number | null {
+  if (ep.candidate_status != null) return ep.candidate_status;
+  if (ep.baseline_status != null) return ep.baseline_status;
+  const entries = Object.entries(ep.status_codes ?? {});
+  if (entries.length === 0) return null;
+  entries.sort((a, b) => Number(b[1]) - Number(a[1]));
+  const parsed = Number.parseInt(entries[0][0], 10);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function methodBadgeClass(method: string): string {
+  switch (method.toUpperCase()) {
+    case 'GET':
+      return 'method-badge method-get';
+    case 'POST':
+      return 'method-badge method-post';
+    case 'PUT':
+    case 'PATCH':
+      return 'method-badge method-put';
+    case 'DELETE':
+      return 'method-badge method-delete';
+    default:
+      return 'method-badge';
+  }
+}
+
+function categoryBadgeTone(cat: Exclude<EndpointFilter, 'all'>) {
+  switch (cat) {
+    case 'added':
+      return 'info' as const;
+    case 'changed':
+      return 'warn' as const;
+    case 'regressed':
+      return 'err' as const;
+    case 'identical':
+      return 'ok' as const;
+  }
+}
+
+function pickDefaultTier(recs: TrafficTierRecommendation[]): string {
+  const prod = recs.find((r) => r.tier_name.toLowerCase().includes('production'));
+  return prod?.tier_name ?? recs[0]?.tier_name ?? '';
+}
+
+export function FeatureProfileView({
+  profiles,
+  selectedProfileId,
+  onSelectProfile,
+}: FeatureProfileViewProps) {
+  const sortedProfiles = useMemo(() => {
+    return [...profiles].sort((a, b) =>
+      b.created_at_utc.localeCompare(a.created_at_utc)
+    );
+  }, [profiles]);
+
+  const [internalProfileId, setInternalProfileId] = useState<string>(
+    sortedProfiles[0]?.profile_id ?? ''
+  );
+  const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>('all');
+  const [endpointQuery, setEndpointQuery] = useState('');
+  const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
+  const [selectedTierName, setSelectedTierName] = useState<string>('');
+
+  const activeProfileId =
+    selectedProfileId && sortedProfiles.some((p) => p.profile_id === selectedProfileId)
+      ? selectedProfileId
+      : sortedProfiles.some((p) => p.profile_id === internalProfileId)
+        ? internalProfileId
+        : sortedProfiles[0]?.profile_id ?? '';
+
+  const activeProfile = useMemo(
+    () => sortedProfiles.find((p) => p.profile_id === activeProfileId) ?? null,
+    [sortedProfiles, activeProfileId]
+  );
+
+  useEffect(() => {
+    if (!activeProfile) return;
+    setSelectedTierName((prev) => {
+      if (prev && activeProfile.recommendations.some((r) => r.tier_name === prev)) {
+        return prev;
+      }
+      return pickDefaultTier(activeProfile.recommendations);
+    });
+    setExpandedEndpoints({});
+  }, [activeProfile]);
+
+  const handleProfileChange = (nextId: string) => {
+    setInternalProfileId(nextId);
+    onSelectProfile?.(nextId);
+  };
+
+  const classifiedEndpoints = useMemo(() => {
+    if (!activeProfile) return [];
+    const baseMap = new Map<string, EndpointLatencyStats>();
+    for (const ep of activeProfile.baseline_workload.endpoints ?? []) {
+      baseMap.set(`${ep.method.toUpperCase()} ${ep.path}`, ep);
+    }
+    return (activeProfile.candidate_workload.endpoints ?? []).map((cand) => {
+      const key = `${cand.method.toUpperCase()} ${cand.path}`;
+      return classifyEndpoint(cand, baseMap.get(key) ?? null);
+    });
+  }, [activeProfile]);
+
+  const filterCounts = useMemo(() => {
+    const counts: Record<EndpointFilter, number> = {
+      all: classifiedEndpoints.length,
+      added: 0,
+      changed: 0,
+      regressed: 0,
+      identical: 0,
+    };
+    for (const item of classifiedEndpoints) {
+      counts[item.category] += 1;
+    }
+    return counts;
+  }, [classifiedEndpoints]);
+
+  const visibleEndpoints = useMemo(() => {
+    const q = endpointQuery.trim().toLowerCase();
+    return classifiedEndpoints.filter((item) => {
+      if (endpointFilter !== 'all' && item.category !== endpointFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.endpoint.path.toLowerCase().includes(q) ||
+        item.endpoint.method.toLowerCase().includes(q) ||
+        (item.endpoint.json_diff_summary ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [classifiedEndpoints, endpointFilter, endpointQuery]);
+
+  if (!activeProfile) {
+    return (
+      <section aria-label="Feature Lab" className="feature-lab-empty-state">
+        <div className="hero-empty-card">
+          <div className="hero-empty-eyebrow">FEATURE LAB &amp; PERFORMANCE PROFILER</div>
+          <h2 className="hero-empty-title">No Baseline vs. Feature X Profiles Captured Yet</h2>
+          <p className="hero-empty-desc">
+            Run a hardware-calibrated A/B comparison on a Copy-on-Write system fork to inspect
+            endpoint diffs, latency distributions, build speeds, CI waterfalls, and AWS traffic-tier
+            cost sizing right here.
+          </p>
+          <div className="code-preview">
+            makefast profile compare --app payments-api --feature checkout-v2 --baseline main --candidate feat/checkout-v2
+          </div>
+        </div>
+      </section>
+    );
+  }
+
+  const verdict = verdictDisplay(activeProfile.delta.verdict);
+  const prodTier =
+    activeProfile.recommendations.find((r) =>
+      r.tier_name.toLowerCase().includes('production')
+    ) ?? activeProfile.recommendations[0];
+  const selectedTier =
+    activeProfile.recommendations.find((r) => r.tier_name === selectedTierName) ??
+    prodTier ??
+    null;
+
+  const { hardware, delta, baseline_workload: baseW, candidate_workload: candW } = activeProfile;
+  const usedRamGib = Math.max(0, hardware.total_ram_gib - hardware.available_ram_gib);
+  const ramPct =
+    hardware.total_ram_gib > 0 ? Math.min(100, (usedRamGib / hardware.total_ram_gib) * 100) : 0;
+  const usedDiskGib = Math.max(0, hardware.disk_total_gib - hardware.disk_free_gib);
+  const diskPct =
+    hardware.disk_total_gib > 0 ? Math.min(100, (usedDiskGib / hardware.disk_total_gib) * 100) : 0;
+
+  const p99Improved = delta.p99_delta_ms <= 0;
+  const p99Regressed = delta.p99_delta_pct > 15;
+  const rpsImproved = delta.rps_delta_pct >= 0;
+  const buildFaster = delta.build_duration_delta_ms <= 0;
+  const costLower = delta.prod_monthly_cost_delta_usd <= 0.005;
+
+  const toggleEndpointExpand = (key: string) => {
+    setExpandedEndpoints((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  return (
+    <section aria-label="Feature Lab" className="feature-lab">
+      {/* Profile Selector Strip */}
+      <div className="profile-selector-bar">
+        <div className="profile-selector-left">
+          <span className="eyebrow-tag">FEATURE LAB</span>
+          {sortedProfiles.length > 1 ? (
+            <label className="profile-select-wrap">
+              <span className="sr-only">Select feature profile</span>
+              <select
+                aria-label="Select feature profile"
+                className="profile-select"
+                value={activeProfile.profile_id}
+                onChange={(e) => handleProfileChange(e.target.value)}
+              >
+                {sortedProfiles.map((p) => (
+                  <option key={p.profile_id} value={p.profile_id}>
+                    {`${p.app_name} / ${p.feature_name} (${p.baseline_ref} → ${p.candidate_ref})`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="profile-single-label mono">
+              {activeProfile.profile_id}
+            </span>
+          )}
+        </div>
+        <div className="profile-selector-right">
+          <span className="timestamp-chip mono tabular">{activeProfile.created_at_utc}</span>
+        </div>
+      </div>
+
+      {/* Executive Verdict Hero Banner */}
+      <div className={`verdict-hero verdict-hero-${verdict.tone}`} data-testid="verdict-hero">
+        <div className="verdict-hero-top">
+          <div className="verdict-identity">
+            <div className="verdict-breadcrumb">
+              <span className="app-chip">{activeProfile.app_name}</span>
+              <span className="breadcrumb-sep" aria-hidden="true">/</span>
+              <h2 className="feature-heading">{activeProfile.feature_name}</h2>
+            </div>
+            <div className="verdict-meta-row">
+              <span className="git-diff-pill mono">
+                <span>{activeProfile.baseline_ref}</span>
+                <span className="git-arrow" aria-hidden="true">→</span>
+                <span>{activeProfile.candidate_ref}</span>
+              </span>
+              {activeProfile.fork_latency_ms != null && (
+                <Badge
+                  label={`CoW Fork ${activeProfile.fork_latency_ms}ms`}
+                  tone="info"
+                />
+              )}
+              {activeProfile.receipt_id && (
+                <span
+                  className={`dsse-pill ${activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'}`}
+                >
+                  <span className="dsse-dot" aria-hidden="true" />
+                  <span className="mono">
+                    {activeProfile.receipt_verified
+                      ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
+                      : `DSSE Receipt (${activeProfile.receipt_id})`}
+                  </span>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="verdict-badge-cluster">
+            <span className={`verdict-pill verdict-pill-${verdict.tone}`} data-testid="ship-verdict">
+              {verdict.label}
+            </span>
+          </div>
+        </div>
+
+        <p className="verdict-summary">{delta.summary}</p>
+
+        {/* 4 Headline Delta Metric Cards */}
+        <div className="headline-delta-grid">
+          {/* 1. P99 Latency */}
+          <div className="delta-card" data-testid="metric-p99">
+            <div className="delta-card-head">
+              <span className="delta-card-label">P99 Latency</span>
+              <span
+                className={`delta-chip tabular ${p99Regressed ? 'delta-err' : p99Improved ? 'delta-ok' : 'delta-warn'}`}
+              >
+                {delta.p99_delta_ms <= 0 ? '↓' : '↑'} {formatDeltaPct(delta.p99_delta_pct)}
+              </span>
+            </div>
+            <div className="delta-card-primary mono tabular">
+              {formatDurationMs(candW.p99_ms)}
+            </div>
+            <div className="delta-card-sub mono tabular">
+              Base {formatDurationMs(baseW.p99_ms)} ({formatDeltaMs(delta.p99_delta_ms)})
+            </div>
+            <div className="spark-pair" aria-hidden="true">
+              <div
+                className="spark-bar spark-base"
+                style={{
+                  width: `${Math.min(100, (baseW.p99_ms / Math.max(1, baseW.p99_ms, candW.p99_ms)) * 100).toFixed(1)}%`,
+                }}
+              />
+              <div
+                className={`spark-bar ${p99Regressed ? 'spark-err' : 'spark-cand'}`}
+                style={{
+                  width: `${Math.min(100, (candW.p99_ms / Math.max(1, baseW.p99_ms, candW.p99_ms)) * 100).toFixed(1)}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {/* 2. Throughput (RPS) */}
+          <div className="delta-card" data-testid="metric-rps">
+            <div className="delta-card-head">
+              <span className="delta-card-label">Throughput (RPS)</span>
+              <span
+                className={`delta-chip tabular ${rpsImproved ? 'delta-ok' : 'delta-err'}`}
+              >
+                {delta.rps_delta_pct >= 0 ? '↑' : '↓'} {formatDeltaPct(delta.rps_delta_pct)}
+              </span>
+            </div>
+            <div className="delta-card-primary mono tabular">
+              {formatRps(candW.throughput_rps)}
+            </div>
+            <div className="delta-card-sub mono tabular">
+              Base {formatRps(baseW.throughput_rps)} • {formatNumber(candW.total_requests)} reqs
+            </div>
+            <div className="spark-pair" aria-hidden="true">
+              <div
+                className="spark-bar spark-base"
+                style={{
+                  width: `${Math.min(100, (baseW.throughput_rps / Math.max(1, baseW.throughput_rps, candW.throughput_rps)) * 100).toFixed(1)}%`,
+                }}
+              />
+              <div
+                className={`spark-bar ${rpsImproved ? 'spark-cand' : 'spark-err'}`}
+                style={{
+                  width: `${Math.min(100, (candW.throughput_rps / Math.max(1, baseW.throughput_rps, candW.throughput_rps)) * 100).toFixed(1)}%`,
+                }}
+              />
+            </div>
+          </div>
+
+          {/* 3. Build Speed */}
+          <div className="delta-card" data-testid="metric-build">
+            <div className="delta-card-head">
+              <span className="delta-card-label">Build Speed</span>
+              {activeProfile.candidate_build ? (
+                <span
+                  className={`delta-chip tabular ${buildFaster ? 'delta-ok' : 'delta-warn'}`}
+                >
+                  {delta.build_duration_delta_ms <= 0 ? '↓' : '↑'}{' '}
+                  {formatDeltaPct(delta.build_duration_delta_pct)}
+                </span>
+              ) : (
+                <span className="delta-chip delta-neutral">Not run</span>
+              )}
+            </div>
+            <div className="delta-card-primary mono tabular">
+              {activeProfile.candidate_build
+                ? formatDurationMs(activeProfile.candidate_build.duration_ms)
+                : '—'}
+            </div>
+            <div className="delta-card-sub mono tabular">
+              {activeProfile.baseline_build
+                ? `Base ${formatDurationMs(activeProfile.baseline_build.duration_ms)} (${formatDeltaMs(delta.build_duration_delta_ms)})`
+                : 'No build command recorded'}
+            </div>
+            <div className="spark-pair" aria-hidden="true">
+              <div
+                className="spark-bar spark-base"
+                style={{
+                  width: activeProfile.baseline_build
+                    ? `${Math.min(100, (activeProfile.baseline_build.duration_ms / Math.max(1, activeProfile.baseline_build.duration_ms, activeProfile.candidate_build?.duration_ms ?? 1)) * 100).toFixed(1)}%`
+                    : '0%',
+                }}
+              />
+              <div
+                className={`spark-bar ${buildFaster ? 'spark-cand' : 'spark-warn'}`}
+                style={{
+                  width: activeProfile.candidate_build
+                    ? `${Math.min(100, (activeProfile.candidate_build.duration_ms / Math.max(1, activeProfile.baseline_build?.duration_ms ?? 1, activeProfile.candidate_build.duration_ms)) * 100).toFixed(1)}%`
+                    : '0%',
+                }}
+              />
+            </div>
+          </div>
+
+          {/* 4. Prod AWS Monthly Cost */}
+          <div className="delta-card" data-testid="metric-cost">
+            <div className="delta-card-head">
+              <span className="delta-card-label">Prod AWS Monthly Cost</span>
+              <span
+                className={`delta-chip tabular ${costLower ? 'delta-ok' : 'delta-warn'}`}
+              >
+                {delta.prod_monthly_cost_delta_usd <= 0 ? '↓' : '↑'}{' '}
+                {formatDeltaUsd(delta.prod_monthly_cost_delta_usd)}
+              </span>
+            </div>
+            <div className="delta-card-primary mono tabular">
+              {prodTier ? formatUsd(prodTier.monthly_total_usd) : '—'}
+            </div>
+            <div className="delta-card-sub mono tabular">
+              {prodTier
+                ? `${prodTier.compute_instance} ×${prodTier.replicas} + ${prodTier.database_instance}`
+                : 'No sizing tier'}
+            </div>
+            <div className="spark-pair" aria-hidden="true">
+              <div
+                className="spark-bar spark-base"
+                style={{
+                  width: prodTier
+                    ? `${Math.min(100, (prodTier.baseline_monthly_total_usd / Math.max(1, prodTier.baseline_monthly_total_usd, prodTier.monthly_total_usd)) * 100).toFixed(1)}%`
+                    : '0%',
+                }}
+              />
+              <div
+                className={`spark-bar ${costLower ? 'spark-cand' : 'spark-warn'}`}
+                style={{
+                  width: prodTier
+                    ? `${Math.min(100, (prodTier.monthly_total_usd / Math.max(1, prodTier.baseline_monthly_total_usd, prodTier.monthly_total_usd)) * 100).toFixed(1)}%`
+                    : '0%',
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Host Machine Power & Hardware Telemetry Card */}
+      <div className="panel-card hardware-card" data-testid="hardware-telemetry-card">
+        <div className="panel-card-header">
+          <div>
+            <h3 className="panel-card-title">Host Machine Power &amp; Hardware Calibration</h3>
+            <p className="panel-card-subtitle">
+              Benchmark normalization baseline for local-to-AWS capacity projection
+            </p>
+          </div>
+          <div className="meta-pills">
+            <Badge label={hardware.machine_tier} tone="info" />
+            <Badge label={`${hardware.os} / ${hardware.arch}`} tone="neutral" />
+            <Badge
+              label={`${hardware.compute_power_index.toFixed(2)}x vs AWS m7g.xlarge`}
+              tone="ok"
+            />
+          </div>
+        </div>
+
+        <div className="hardware-grid">
+          <div className="hw-stat-block">
+            <div className="hw-label">Processor &amp; Topology</div>
+            <div className="hw-primary">{hardware.cpu_model}</div>
+            <div className="hw-secondary mono tabular">
+              {`${hardware.physical_cores}P / ${hardware.logical_cores}L cores • Host: ${hardware.hostname}`}
+            </div>
+          </div>
+
+          <div className="hw-stat-block">
+            <div className="hw-bar-head">
+              <span className="hw-label">Memory Utilization</span>
+              <span className="hw-metric mono tabular">
+                {`${usedRamGib.toFixed(1)} / ${hardware.total_ram_gib.toFixed(1)} GiB`}
+              </span>
+            </div>
+            <div className="util-track" role="progressbar" aria-valuenow={Math.round(ramPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Host RAM utilization">
+              <div className="util-fill util-fill-cyan" style={{ width: `${ramPct.toFixed(1)}%` }} />
+            </div>
+            <div className="hw-secondary mono tabular">
+              {`${hardware.available_ram_gib.toFixed(1)} GiB available • Peak RSS delta ${delta.peak_rss_delta_mb >= 0 ? '+' : ''}${delta.peak_rss_delta_mb.toFixed(1)} MB`}
+            </div>
+          </div>
+
+          <div className="hw-stat-block">
+            <div className="hw-bar-head">
+              <span className="hw-label">NVMe / Disk Headroom</span>
+              <span className="hw-metric mono tabular">
+                {`${hardware.disk_free_gib.toFixed(1)} GiB free / ${hardware.disk_total_gib.toFixed(1)} GiB`}
+              </span>
+            </div>
+            <div className="util-track" role="progressbar" aria-valuenow={Math.round(diskPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Host disk usage">
+              <div className="util-fill util-fill-emerald" style={{ width: `${diskPct.toFixed(1)}%` }} />
+            </div>
+            <div className="hw-secondary mono tabular">
+              {`Load Avg: ${hardware.load_avg_1m.toFixed(2)} / ${hardware.load_avg_5m.toFixed(2)} / ${hardware.load_avg_15m.toFixed(2)} (1m / 5m / 15m)`}
+            </div>
+          </div>
+
+          <div className="hw-stat-block">
+            <div className="hw-label">Workload Footprint</div>
+            <div className="hw-primary mono tabular">
+              {`${candW.estimated_cpu_cores_used.toFixed(2)} cores • ${formatNumber(candW.sql_queries_total)} SQL`}
+            </div>
+            <div className="hw-secondary mono tabular">
+              {`SQL delta: ${delta.sql_queries_delta >= 0 ? '+' : ''}${delta.sql_queries_delta} • Error rate: ${(candW.error_rate * 100).toFixed(2)}%`}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 2-Column Visual Telemetry Grid */}
+      <div className="charts-two-col">
+        <LatencyComparisonChart
+          baseline={baseW}
+          candidate={candW}
+          baselineLabel={activeProfile.baseline_ref}
+          candidateLabel={activeProfile.candidate_ref}
+        />
+        <BuildProfileChart
+          baselineBuild={activeProfile.baseline_build}
+          candidateBuild={activeProfile.candidate_build}
+          baselinePeakRssMb={baseW.peak_rss_mb}
+          candidatePeakRssMb={candW.peak_rss_mb}
+        />
+      </div>
+
+      {/* CI Pipeline Waterfall Timeline */}
+      <CiWaterfallChart steps={activeProfile.ci_steps ?? []} />
+
+      {/* Interactive Endpoint Behavioral & Performance Diff Explorer */}
+      <div className="panel-card" data-testid="endpoint-diff-explorer">
+        <div className="panel-card-header">
+          <div>
+            <h3 className="panel-card-title">Endpoint Behavioral &amp; Performance Diff Explorer</h3>
+            <p className="panel-card-subtitle">
+              Per-route status transitions, latency percentiles, payload footprint, and JSON body deltas
+            </p>
+          </div>
+          <div className="meta-pills">
+            <Badge label={`+${delta.endpoints_added} added`} tone="info" />
+            <Badge label={`${delta.endpoints_changed} changed`} tone="warn" />
+            <Badge
+              label={`${delta.endpoints_regressed} regressed`}
+              tone={delta.endpoints_regressed > 0 ? 'err' : 'ok'}
+            />
+          </div>
+        </div>
+
+        <div className="explorer-toolbar">
+          <div className="filter-pills" role="group" aria-label="Filter endpoints by diff status">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'added', label: 'Added' },
+                { id: 'changed', label: 'Changed' },
+                { id: 'regressed', label: 'Regressed' },
+                { id: 'identical', label: 'Identical' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`filter-pill ${endpointFilter === f.id ? 'filter-pill-active' : ''}`}
+                aria-pressed={endpointFilter === f.id}
+                onClick={() => setEndpointFilter(f.id)}
+              >
+                <span>{f.label}</span>
+                <span className="pill-count mono tabular">{filterCounts[f.id]}</span>
+              </button>
+            ))}
+          </div>
+
+          <input
+            type="search"
+            className="explorer-search"
+            aria-label="Search endpoints"
+            placeholder="Search path, method, or diff..."
+            value={endpointQuery}
+            onChange={(e) => setEndpointQuery(e.target.value)}
+          />
+        </div>
+
+        <div className="table-wrap table-wrap-flush">
+          {visibleEndpoints.length === 0 ? (
+            <div className="empty">No endpoints match the current filter.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Endpoint</th>
+                  <th>Status (Base → Feat)</th>
+                  <th>p50 / p95 / p99</th>
+                  <th>RPS</th>
+                  <th>Payload</th>
+                  <th>Diff State</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleEndpoints.map((item) => {
+                  const { endpoint: ep, category, p99DeltaMs } = item;
+                  const baseStatus =
+                    ep.baseline_status ??
+                    (item.baselineEndpoint ? pickPrimaryStatus(item.baselineEndpoint) : null);
+                  const candStatus = ep.candidate_status ?? pickPrimaryStatus(ep);
+                  const isExpanded = Boolean(expandedEndpoints[item.key]);
+                  const hasDiff = Boolean(ep.json_diff_summary);
+
+                  return (
+                    <Fragment key={item.key}>
+                      <tr className={category === 'regressed' ? 'row-regressed' : ''}>
+                        <td>
+                          <div className="endpoint-cell">
+                            <span className={methodBadgeClass(ep.method)}>
+                              {ep.method.toUpperCase()}
+                            </span>
+                            <span className="mono endpoint-path">{ep.path}</span>
+                          </div>
+                        </td>
+                        <td className="mono tabular">
+                          {`${baseStatus ?? '—'} → ${candStatus ?? '—'}`}
+                        </td>
+                        <td className="mono tabular">
+                          <span>
+                            {`${ep.p50_ms.toFixed(1)} / ${ep.p95_ms.toFixed(1)} / `}
+                            <strong>{ep.p99_ms.toFixed(1)}ms</strong>
+                          </span>
+                          {p99DeltaMs !== null && (
+                            <span
+                              className={`inline-delta ${p99DeltaMs > 2 ? 'delta-err' : p99DeltaMs < -1 ? 'delta-ok' : 'delta-neutral'}`}
+                            >
+                              {` (${formatDeltaMs(p99DeltaMs)})`}
+                            </span>
+                          )}
+                        </td>
+                        <td className="mono tabular">{ep.rps.toFixed(1)}</td>
+                        <td className="mono tabular">{formatBytes(ep.avg_bytes)}</td>
+                        <td>
+                          <Badge
+                            label={category.toUpperCase()}
+                            tone={categoryBadgeTone(category)}
+                          />
+                        </td>
+                        <td>
+                          {hasDiff ? (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleEndpointExpand(item.key)}
+                            >
+                              {isExpanded ? 'Hide JSON Diff' : 'Inspect Diff'}
+                            </button>
+                          ) : (
+                            <span className="muted-dash">—</span>
+                          )}
+                        </td>
+                      </tr>
+                      {isExpanded && ep.json_diff_summary && (
+                        <tr className="diff-drawer-row">
+                          <td colSpan={7}>
+                            <div className="diff-drawer">
+                              <span className="diff-drawer-label">JSON Payload Delta</span>
+                              <code className="mono">{ep.json_diff_summary}</code>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {/* AWS Machine & Cost Recommendation Studio */}
+      <div className="panel-card aws-studio-card" data-testid="aws-cost-studio">
+        <div className="panel-card-header">
+          <div>
+            <h3 className="panel-card-title">AWS Machine &amp; Cost Recommendation Studio</h3>
+            <p className="panel-card-subtitle">
+              Hardware-normalized EC2 / Graviton, RDS Postgres, and CI runner sizing across 4 traffic tiers
+            </p>
+          </div>
+          {activeProfile.recommendations.length > 0 && (
+            <div className="tier-pills" role="tablist" aria-label="AWS Traffic Tiers">
+              {activeProfile.recommendations.map((tier) => {
+                const isSelected = selectedTier?.tier_name === tier.tier_name;
+                return (
+                  <button
+                    key={tier.tier_name}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    className={`tier-pill ${isSelected ? 'tier-pill-active' : ''}`}
+                    onClick={() => setSelectedTierName(tier.tier_name)}
+                  >
+                    <span>{tier.tier_name}</span>
+                    <span className="tier-pill-price mono tabular">
+                      {formatUsd(tier.monthly_total_usd)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {!selectedTier ? (
+          <div className="empty">No AWS traffic-tier recommendations available for this profile.</div>
+        ) : (
+          <>
+            {/* Selected Tier Deep-Dive Card */}
+            <div className="tier-deepdive" data-testid="selected-tier-deepdive">
+              <div className="tier-deepdive-main">
+                <div className="tier-deepdive-header">
+                  <div>
+                    <span className="eyebrow-tag">{selectedTier.tier_name}</span>
+                    <h4 className="tier-deepdive-title">
+                      {`${selectedTier.compute_instance} × ${selectedTier.replicas} + ${selectedTier.database_instance}`}
+                    </h4>
+                  </div>
+                  <div className="tier-delta-box">
+                    <div className="tier-price-big mono tabular">
+                      {formatUsd(selectedTier.monthly_total_usd)}
+                      <span className="tier-price-unit">/mo</span>
+                    </div>
+                    <div
+                      className={`tier-price-delta mono tabular ${selectedTier.monthly_delta_usd > 0.005 ? 'delta-warn' : 'delta-ok'}`}
+                    >
+                      {`${formatDeltaUsd(selectedTier.monthly_delta_usd)} vs baseline (${formatUsd(selectedTier.baseline_monthly_total_usd)})`}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="tier-specs-grid">
+                  <div className="tier-spec-cell">
+                    <span className="tier-spec-label">AWS Compute</span>
+                    <span className="tier-spec-value mono">{selectedTier.compute_instance}</span>
+                    <span className="tier-spec-meta mono tabular">
+                      {`${selectedTier.compute_vcpus} vCPU • ${selectedTier.compute_ram_gib.toFixed(0)} GiB × ${selectedTier.replicas} replicas`}
+                    </span>
+                  </div>
+
+                  <div className="tier-spec-cell">
+                    <span className="tier-spec-label">RDS PostgreSQL</span>
+                    <span className="tier-spec-value mono">{selectedTier.database_instance}</span>
+                    <span className="tier-spec-meta mono tabular">
+                      {`Target ${formatNumber(selectedTier.target_rpm)} RPM`}
+                    </span>
+                  </div>
+
+                  <div className="tier-spec-cell">
+                    <span className="tier-spec-label">CI Runner Class</span>
+                    <span className="tier-spec-value mono">{selectedTier.ci_runner_class}</span>
+                    <span className="tier-spec-meta mono tabular">
+                      {`Projected CI build: ${selectedTier.projected_ci_build_secs.toFixed(1)}s (hw-normalized)`}
+                    </span>
+                  </div>
+
+                  <div className="tier-spec-cell">
+                    <span className="tier-spec-label">Projected Cloud P99</span>
+                    <span className="tier-spec-value mono tabular">
+                      {formatDurationMs(selectedTier.projected_p99_ms)}
+                    </span>
+                    <span className="tier-spec-meta mono tabular">
+                      {`Capacity headroom: ${selectedTier.headroom_pct.toFixed(0)}%`}
+                    </span>
+                  </div>
+                </div>
+
+                <CostBreakdownBar tier={selectedTier} />
+
+                <div className="rationale-box">
+                  <span className="rationale-label">Engineering Sizing Rationale</span>
+                  <p className="rationale-text">{selectedTier.rationale}</p>
+                </div>
+              </div>
+
+              <div className="tier-deepdive-aside">
+                <HeadroomGauge headroomPct={selectedTier.headroom_pct} />
+                <div className="aside-stat">
+                  <span className="aside-stat-label">Target Load</span>
+                  <span className="aside-stat-val mono tabular">
+                    {formatNumber(selectedTier.target_rpm)} RPM
+                  </span>
+                </div>
+                <div className="aside-stat">
+                  <span className="aside-stat-label">Total vCPUs</span>
+                  <span className="aside-stat-val mono tabular">
+                    {selectedTier.compute_vcpus * selectedTier.replicas} vCPU
+                  </span>
+                </div>
+                <div className="aside-stat">
+                  <span className="aside-stat-label">Total RAM</span>
+                  <span className="aside-stat-val mono tabular">
+                    {(selectedTier.compute_ram_gib * selectedTier.replicas).toFixed(0)} GiB
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Full 4-Tier Comparison Matrix Table */}
+            <div className="table-wrap table-wrap-flush" style={{ marginTop: '1rem' }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Traffic Tier</th>
+                    <th>Target RPM</th>
+                    <th>Compute Fleet</th>
+                    <th>RDS Database</th>
+                    <th>CI Runner / Build</th>
+                    <th>Proj. P99</th>
+                    <th>Headroom</th>
+                    <th>Monthly Total</th>
+                    <th>Delta vs Base</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {activeProfile.recommendations.map((tier) => {
+                    const isSelected = selectedTier.tier_name === tier.tier_name;
+                    return (
+                      <tr
+                        key={tier.tier_name}
+                        className={`tier-matrix-row ${isSelected ? 'tier-matrix-row-selected' : ''}`}
+                        onClick={() => setSelectedTierName(tier.tier_name)}
+                      >
+                        <td className="strong">{tier.tier_name}</td>
+                        <td className="mono tabular">{formatNumber(tier.target_rpm)}</td>
+                        <td className="mono tabular">
+                          {`${tier.compute_instance} (${tier.compute_vcpus}v/${tier.compute_ram_gib.toFixed(0)}G ×${tier.replicas})`}
+                        </td>
+                        <td className="mono">{tier.database_instance}</td>
+                        <td className="mono tabular">
+                          {`${tier.ci_runner_class} (${tier.projected_ci_build_secs.toFixed(1)}s)`}
+                        </td>
+                        <td className="mono tabular">{formatDurationMs(tier.projected_p99_ms)}</td>
+                        <td className="mono tabular">{`${tier.headroom_pct.toFixed(0)}%`}</td>
+                        <td className="mono tabular strong">{formatUsd(tier.monthly_total_usd)}</td>
+                        <td
+                          className={`mono tabular ${tier.monthly_delta_usd > 0.005 ? 'delta-warn' : 'delta-ok'}`}
+                        >
+                          {formatDeltaUsd(tier.monthly_delta_usd)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}

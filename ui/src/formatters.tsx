@@ -1,4 +1,4 @@
-export type BadgeTone = 'info' | 'ok' | 'warn' | 'err';
+export type BadgeTone = 'info' | 'ok' | 'warn' | 'err' | 'neutral';
 
 export function formatBytes(bytes: number): string {
   const val = Number(bytes || 0);
@@ -6,6 +6,64 @@ export function formatBytes(bytes: number): string {
   if (val < 1024 * 1024) return `${(val / 1024).toFixed(1)} KiB`;
   if (val < 1024 * 1024 * 1024) return `${(val / (1024 * 1024)).toFixed(1)} MiB`;
   return `${(val / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+}
+
+export function formatDurationMs(ms: number): string {
+  const val = Number(ms || 0);
+  if (val >= 60_000) {
+    const mins = Math.floor(val / 60_000);
+    const secs = ((val % 60_000) / 1000).toFixed(1);
+    return `${mins}m ${secs}s`;
+  }
+  if (val >= 1000) {
+    return `${(val / 1000).toFixed(2)}s`;
+  }
+  if (val >= 100) {
+    return `${val.toFixed(0)}ms`;
+  }
+  return `${val.toFixed(1)}ms`;
+}
+
+export function formatDeltaMs(ms: number): string {
+  const sign = ms > 0 ? '+' : '';
+  if (Math.abs(ms) >= 1000) {
+    return `${sign}${(ms / 1000).toFixed(2)}s`;
+  }
+  return `${sign}${ms.toFixed(1)}ms`;
+}
+
+export function formatDeltaPct(pct: number): string {
+  const sign = pct > 0 ? '+' : '';
+  return `${sign}${pct.toFixed(1)}%`;
+}
+
+export function formatUsd(usd: number): string {
+  return `$${usd.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function formatDeltaUsd(usd: number): string {
+  const abs = Math.abs(usd);
+  const formatted = `$${abs.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+  if (usd > 0.005) return `+${formatted}/mo`;
+  if (usd < -0.005) return `-${formatted}/mo`;
+  return '$0.00/mo';
+}
+
+export function formatRps(rps: number): string {
+  if (rps >= 1000) {
+    return `${rps.toLocaleString('en-US', { maximumFractionDigits: 0 })} req/s`;
+  }
+  return `${rps.toFixed(1)} req/s`;
+}
+
+export function formatNumber(n: number): string {
+  return n.toLocaleString('en-US');
 }
 
 export function formatBackend(backend: string): string {
@@ -52,6 +110,17 @@ export function gateActionTone(action: string): BadgeTone {
   if (normalized === 'auto_merge_allowed') return 'ok';
   if (normalized.startsWith('blocked')) return 'err';
   return 'warn';
+}
+
+export function verdictDisplay(verdict: string): { label: string; tone: BadgeTone } {
+  const normalized = verdict.toLowerCase();
+  if (normalized === 'ship_ready') {
+    return { label: 'Ship Ready', tone: 'ok' };
+  }
+  if (normalized === 'blocked_regression') {
+    return { label: 'Blocked Regression', tone: 'err' };
+  }
+  return { label: 'Review Perf', tone: 'warn' };
 }
 
 export function Badge({ label, tone = 'info' }: { label: string; tone?: BadgeTone }) {

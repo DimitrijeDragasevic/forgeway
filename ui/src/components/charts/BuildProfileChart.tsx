@@ -1,0 +1,165 @@
+import { Badge, formatBytes, formatDeltaPct, formatDurationMs } from '../../formatters';
+import type { BuildTimingReport } from '../../types';
+
+interface BuildProfileChartProps {
+  baselineBuild?: BuildTimingReport | null;
+  candidateBuild?: BuildTimingReport | null;
+  baselinePeakRssMb: number;
+  candidatePeakRssMb: number;
+}
+
+interface ComparisonRow {
+  label: string;
+  baseVal: number;
+  candVal: number;
+  baseDisplay: string;
+  candDisplay: string;
+  lowerIsBetter: boolean;
+}
+
+export function BuildProfileChart({
+  baselineBuild,
+  candidateBuild,
+  baselinePeakRssMb,
+  candidatePeakRssMb,
+}: BuildProfileChartProps) {
+  const hasBuilds = Boolean(baselineBuild || candidateBuild);
+  const baseCpu = baselineBuild ? baselineBuild.cpu_user_ms + baselineBuild.cpu_sys_ms : 0;
+  const candCpu = candidateBuild ? candidateBuild.cpu_user_ms + candidateBuild.cpu_sys_ms : 0;
+
+  const rows: ComparisonRow[] = [];
+  if (baselineBuild || candidateBuild) {
+    rows.push({
+      label: 'Build Wall Time',
+      baseVal: baselineBuild?.duration_ms ?? 0,
+      candVal: candidateBuild?.duration_ms ?? 0,
+      baseDisplay: baselineBuild ? formatDurationMs(baselineBuild.duration_ms) : '—',
+      candDisplay: candidateBuild ? formatDurationMs(candidateBuild.duration_ms) : '—',
+      lowerIsBetter: true,
+    });
+    rows.push({
+      label: 'CPU Time (User + Sys)',
+      baseVal: baseCpu,
+      candVal: candCpu,
+      baseDisplay: baselineBuild ? formatDurationMs(baseCpu) : '—',
+      candDisplay: candidateBuild ? formatDurationMs(candCpu) : '—',
+      lowerIsBetter: true,
+    });
+    rows.push({
+      label: 'Build Peak RSS',
+      baseVal: baselineBuild?.peak_rss_mb ?? 0,
+      candVal: candidateBuild?.peak_rss_mb ?? 0,
+      baseDisplay: baselineBuild ? `${baselineBuild.peak_rss_mb.toFixed(1)} MB` : '—',
+      candDisplay: candidateBuild ? `${candidateBuild.peak_rss_mb.toFixed(1)} MB` : '—',
+      lowerIsBetter: true,
+    });
+    if (
+      (baselineBuild?.artifact_size_bytes ?? null) !== null ||
+      (candidateBuild?.artifact_size_bytes ?? null) !== null
+    ) {
+      rows.push({
+        label: 'Artifact Size',
+        baseVal: baselineBuild?.artifact_size_bytes ?? 0,
+        candVal: candidateBuild?.artifact_size_bytes ?? 0,
+        baseDisplay:
+          baselineBuild?.artifact_size_bytes != null
+            ? formatBytes(baselineBuild.artifact_size_bytes)
+            : '—',
+        candDisplay:
+          candidateBuild?.artifact_size_bytes != null
+            ? formatBytes(candidateBuild.artifact_size_bytes)
+            : '—',
+        lowerIsBetter: true,
+      });
+    }
+  }
+
+  rows.push({
+    label: 'Runtime Peak RSS',
+    baseVal: baselinePeakRssMb,
+    candVal: candidatePeakRssMb,
+    baseDisplay: `${baselinePeakRssMb.toFixed(1)} MB`,
+    candDisplay: `${candidatePeakRssMb.toFixed(1)} MB`,
+    lowerIsBetter: true,
+  });
+
+  return (
+    <div className="panel-card" data-testid="build-profile-chart">
+      <div className="panel-card-header">
+        <div>
+          <h3 className="panel-card-title">Build &amp; Memory Profile</h3>
+          <p className="panel-card-subtitle">
+            Compilation speed, CPU saturation, RSS footprint, and artifact size
+          </p>
+        </div>
+        {hasBuilds && candidateBuild && (
+          <Badge
+            label={candidateBuild.succeeded ? 'Build OK (exit 0)' : `Exit ${candidateBuild.exit_code}`}
+            tone={candidateBuild.succeeded ? 'ok' : 'err'}
+          />
+        )}
+      </div>
+
+      {!hasBuilds && (
+        <div className="inline-callout">
+          Build command timing was not captured for this profile. Showing runtime memory footprint.
+        </div>
+      )}
+
+      <div className="metric-bars-list">
+        {rows.map((row) => {
+          const maxVal = Math.max(1, row.baseVal, row.candVal);
+          const basePct = Math.max(2, (row.baseVal / maxVal) * 100);
+          const candPct = Math.max(2, (row.candVal / maxVal) * 100);
+          const deltaPct =
+            row.baseVal > 0.0001
+              ? ((row.candVal - row.baseVal) / row.baseVal) * 100
+              : 0;
+          const isWorse = row.lowerIsBetter ? deltaPct > 10 : deltaPct < -10;
+          const isImproved = row.lowerIsBetter ? deltaPct < -2 : deltaPct > 2;
+          const deltaTone = isWorse ? 'delta-err' : isImproved ? 'delta-ok' : 'delta-neutral';
+
+          return (
+            <div key={row.label} className="metric-bar-group">
+              <div className="metric-bar-head">
+                <span className="metric-bar-label">{row.label}</span>
+                <span className={`metric-bar-delta tabular ${deltaTone}`}>
+                  {row.baseVal > 0 ? formatDeltaPct(deltaPct) : '—'}
+                </span>
+              </div>
+              <div className="dual-bar-rows">
+                <div className="dual-bar-row">
+                  <span className="dual-bar-tag">Base</span>
+                  <div className="bar-track">
+                    <div
+                      className="bar-fill bar-fill-baseline"
+                      style={{ width: `${basePct.toFixed(1)}%` }}
+                    />
+                  </div>
+                  <span className="dual-bar-val mono tabular">{row.baseDisplay}</span>
+                </div>
+                <div className="dual-bar-row">
+                  <span className="dual-bar-tag">Feat</span>
+                  <div className="bar-track">
+                    <div
+                      className={`bar-fill ${isWorse ? 'bar-fill-err' : 'bar-fill-candidate'}`}
+                      style={{ width: `${candPct.toFixed(1)}%` }}
+                    />
+                  </div>
+                  <span className="dual-bar-val mono tabular strong">{row.candDisplay}</span>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {candidateBuild?.command && (
+        <div className="build-command-strip">
+          <span className="build-command-label">CMD</span>
+          <code className="mono">{candidateBuild.command}</code>
+        </div>
+      )}
+    </div>
+  );
+}

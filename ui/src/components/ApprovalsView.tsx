@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { Badge, gateActionTone } from '../formatters';
-import type { SignedChangeLogEntry } from '../types';
+import type { ProofRunSummary, SignedChangeLogEntry } from '../types';
 
 interface ApprovalsViewProps {
   changelog: SignedChangeLogEntry[];
+  recentRuns?: ProofRunSummary[];
   onSubmitApproval: (params: {
     repo: string;
     prNumber: number;
@@ -12,10 +13,14 @@ interface ApprovalsViewProps {
   }) => void;
 }
 
-export function ApprovalsView({ changelog, onSubmitApproval }: ApprovalsViewProps) {
-  const [repo, setRepo] = useState('acme/payments');
-  const [prNumber, setPrNumber] = useState('42');
-  const [commitSha, setCommitSha] = useState('c0ffee42');
+export function ApprovalsView({
+  changelog,
+  recentRuns = [],
+  onSubmitApproval,
+}: ApprovalsViewProps) {
+  const [repo, setRepo] = useState('');
+  const [prNumber, setPrNumber] = useState('');
+  const [commitSha, setCommitSha] = useState('');
 
   const triggerSubmit = (approved: boolean) => {
     const parsedPr = Number.parseInt(prNumber, 10);
@@ -27,20 +32,44 @@ export function ApprovalsView({ changelog, onSubmitApproval }: ApprovalsViewProp
     });
   };
 
+  const pendingCandidates = recentRuns.filter((r) => r.pr_number !== null).slice(0, 4);
+
   return (
     <section aria-label="Approvals and Change Log">
-      <div className="card" style={{ marginBottom: '1.25rem' }}>
+      <div className="panel-card" style={{ marginBottom: '1.25rem' }}>
         <div className="section-header">
           <h2 className="section-title">
             Record Distinct Human PR Approval / Rejection
           </h2>
         </div>
+
+        {pendingCandidates.length > 0 && (
+          <div className="quick-fill-bar">
+            <span className="quick-fill-label">Populate from recent proof run:</span>
+            {pendingCandidates.map((run) => (
+              <button
+                key={run.run_id}
+                type="button"
+                className="btn-ghost-sm mono"
+                onClick={() => {
+                  setRepo(run.repo);
+                  setPrNumber(String(run.pr_number ?? ''));
+                  setCommitSha(run.candidate_commit);
+                }}
+              >
+                {`${run.repo}#${run.pr_number}`}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="form-grid">
           <label className="field-label">
             Repository
             <input
               type="text"
               aria-label="Repository"
+              placeholder="org/repo"
               value={repo}
               onChange={(e) => setRepo(e.target.value)}
             />
@@ -50,6 +79,7 @@ export function ApprovalsView({ changelog, onSubmitApproval }: ApprovalsViewProp
             <input
               type="number"
               aria-label="PR Number"
+              placeholder="e.g. 42"
               value={prNumber}
               onChange={(e) => setPrNumber(e.target.value)}
             />
@@ -59,6 +89,7 @@ export function ApprovalsView({ changelog, onSubmitApproval }: ApprovalsViewProp
             <input
               type="text"
               aria-label="Commit SHA"
+              placeholder="commit sha"
               value={commitSha}
               onChange={(e) => setCommitSha(e.target.value)}
             />
@@ -114,7 +145,7 @@ export function ApprovalsView({ changelog, onSubmitApproval }: ApprovalsViewProp
                     <td className="mono">{entry.commit_sha.slice(0, 12)}</td>
                     <td>
                       <div>{entry.what_changed}</div>
-                      <div className="mono">{entry.why_changed}</div>
+                      <div className="mono muted-text">{entry.why_changed}</div>
                     </td>
                     <td>
                       <Badge

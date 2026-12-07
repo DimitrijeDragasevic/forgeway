@@ -28,6 +28,9 @@ export type JobKind = 'pr_proof' | 'merge_group_proof' | 'incident_repro';
 export type JobStatus = 'pending' | 'running' | 'succeeded' | 'failed';
 export type AlarmState = 'firing' | 'acknowledged' | 'resolved';
 
+export type SseConnectionState = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
+export type ConsoleTheme = 'dark' | 'light';
+
 export interface MaskingReport {
   files_scanned: number;
   fields_masked: number;
@@ -222,12 +225,156 @@ export interface SignedChangeLogEntry {
   signature_hex: string;
 }
 
+// ---------------------------------------------------------------------------
+// Hardware-Aware Performance Profiler, Machine Sizing & Cloud Cost Engine
+// ---------------------------------------------------------------------------
+
+export interface HostHardwareProfile {
+  hostname: string;
+  os: string;
+  arch: string;
+  cpu_model: string;
+  physical_cores: number;
+  logical_cores: number;
+  total_ram_gib: number;
+  available_ram_gib: number;
+  disk_total_gib: number;
+  disk_free_gib: number;
+  load_avg_1m: number;
+  load_avg_5m: number;
+  load_avg_15m: number;
+  compute_power_index: number;
+  machine_tier: string;
+}
+
+export interface BuildTimingReport {
+  label: string;
+  command: string;
+  duration_ms: number;
+  peak_rss_mb: number;
+  cpu_user_ms: number;
+  cpu_sys_ms: number;
+  exit_code: number;
+  succeeded: boolean;
+  artifact_size_bytes?: number | null;
+}
+
+export interface EndpointLatencyStats {
+  method: string;
+  path: string;
+  requests: number;
+  errors: number;
+  status_codes?: Record<string, number>;
+  min_ms: number;
+  p50_ms: number;
+  p90_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  max_ms: number;
+  rps: number;
+  avg_bytes: number;
+  baseline_status?: number | null;
+  candidate_status?: number | null;
+  body_changed?: boolean;
+  json_diff_summary?: string | null;
+}
+
+export interface WorkloadProfile {
+  label: string;
+  origin: string;
+  total_requests: number;
+  total_errors: number;
+  error_rate: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  max_ms: number;
+  throughput_rps: number;
+  peak_rss_mb: number;
+  estimated_cpu_cores_used: number;
+  sql_queries_total: number;
+  endpoints: EndpointLatencyStats[];
+}
+
+export interface CiStepReport {
+  name: string;
+  status: string;
+  duration_ms: number;
+  detail?: string | null;
+}
+
+export interface TrafficTierRecommendation {
+  tier_name: string;
+  target_rpm: number;
+  compute_instance: string;
+  compute_vcpus: number;
+  compute_ram_gib: number;
+  replicas: number;
+  database_instance: string;
+  ci_runner_class: string;
+  projected_ci_build_secs: number;
+  projected_p99_ms: number;
+  monthly_compute_usd: number;
+  monthly_database_usd: number;
+  monthly_ci_usd: number;
+  monthly_storage_egress_usd: number;
+  monthly_total_usd: number;
+  baseline_monthly_total_usd: number;
+  monthly_delta_usd: number;
+  headroom_pct: number;
+  rationale: string;
+}
+
+export interface FeatureComparisonDelta {
+  p50_delta_ms: number;
+  p95_delta_ms: number;
+  p99_delta_ms: number;
+  p99_delta_pct: number;
+  rps_delta_pct: number;
+  error_rate_delta: number;
+  build_duration_delta_ms: number;
+  build_duration_delta_pct: number;
+  peak_rss_delta_mb: number;
+  sql_queries_delta: number;
+  endpoints_added: number;
+  endpoints_changed: number;
+  endpoints_regressed: number;
+  prod_monthly_cost_delta_usd: number;
+  verdict: string;
+  summary: string;
+}
+
+export interface FeatureComparisonProfile {
+  profile_id: string;
+  created_at_utc: string;
+  app_name: string;
+  feature_name: string;
+  baseline_ref: string;
+  candidate_ref: string;
+  fork_latency_ms?: number | null;
+  hardware: HostHardwareProfile;
+  baseline_build?: BuildTimingReport | null;
+  candidate_build?: BuildTimingReport | null;
+  baseline_workload: WorkloadProfile;
+  candidate_workload: WorkloadProfile;
+  delta: FeatureComparisonDelta;
+  recommendations: TrafficTierRecommendation[];
+  ci_steps: CiStepReport[];
+  receipt_id?: string | null;
+  receipt_verified?: boolean;
+}
+
+export interface FeatureProfilesResponse {
+  profiles: FeatureComparisonProfile[];
+}
+
 export interface ConsoleExtendedSnapshot {
   snapshot: DashboardSnapshot;
   active_alarms: ActiveAlarm[];
   dashboards: PersesDashboardSpec[];
   changelog: SignedChangeLogEntry[];
   push_subscriptions_count: number;
+  feature_profiles?: FeatureComparisonProfile[];
 }
 
 export interface AckAlarmRequest {
@@ -283,6 +430,7 @@ export interface PushSubscribeResponse {
 }
 
 export type ConsoleTabId =
+  | 'profiles'
   | 'overview'
   | 'alarms'
   | 'forks'

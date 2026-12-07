@@ -369,19 +369,57 @@ describe('Makefast Air-Gapped React Console', () => {
   });
 
   it('fetches VAPID public key and registers Web Push subscription', async () => {
-    render(<App />);
+    const fakeKey = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
+    const mockSubscribe = vi.fn().mockResolvedValue({
+      endpoint: 'https://push.makefast.internal/subscriptions/sub-001',
+      getKey: (name: string) => (name === 'p256dh' || name === 'auth' ? fakeKey : null),
+    });
+    const origServiceWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
+    const origPushManager = Object.getOwnPropertyDescriptor(window, 'PushManager');
 
-    await waitFor(() => {
-      expect(screen.getByText('PUSH SUBS: 0')).toBeInTheDocument();
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        ready: Promise.resolve({
+          pushManager: { subscribe: mockSubscribe },
+        }),
+      },
+    });
+    Object.defineProperty(window, 'PushManager', {
+      configurable: true,
+      value: function MockPushManager() {},
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Enable Push Alerts' }));
+    try {
+      render(<App />);
 
-    await waitFor(() => {
-      expect(screen.getByText('PUSH SUBS: 1')).toBeInTheDocument();
-    });
+      await waitFor(() => {
+        expect(screen.getByText('PUSH SUBS: 0')).toBeInTheDocument();
+      });
 
-    expect(calls.some((c) => c.url === '/api/push/vapid-public-key')).toBe(true);
-    expect(calls.some((c) => c.url === '/api/push/subscribe')).toBe(true);
+      fireEvent.click(screen.getByRole('button', { name: 'Enable Push Alerts' }));
+
+      await waitFor(() => {
+        expect(screen.getByText('PUSH SUBS: 1')).toBeInTheDocument();
+      });
+
+      expect(calls.some((c) => c.url === '/api/push/vapid-public-key')).toBe(true);
+      const pushCall = calls.find((c) => c.url === '/api/push/subscribe');
+      expect(pushCall).toBeDefined();
+      expect((pushCall?.body as { endpoint: string }).endpoint).toBe(
+        'https://push.makefast.internal/subscriptions/sub-001'
+      );
+    } finally {
+      if (origServiceWorker) {
+        Object.defineProperty(navigator, 'serviceWorker', origServiceWorker);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+      }
+      if (origPushManager) {
+        Object.defineProperty(window, 'PushManager', origPushManager);
+      } else {
+        delete (window as unknown as Record<string, unknown>).PushManager;
+      }
+    }
   });
 });

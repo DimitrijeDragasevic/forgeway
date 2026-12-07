@@ -32,16 +32,15 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
               {runs.map((run) => {
                 const repoPr = run.pr_number ? `${run.repo}#${run.pr_number}` : run.repo;
                 const triStatus = run.decision.checks_passed ? 'PASS' : 'REGRESSION';
-                const p99Delta =
-                  run.tri_fork_p99_delta_ms !== undefined && run.tri_fork_p99_delta_ms !== null
-                    ? `${run.tri_fork_p99_delta_ms >= 0 ? '+' : ''}${run.tri_fork_p99_delta_ms.toFixed(1)}ms`
-                    : '0.0ms';
-                const pxDiff =
-                  run.browser_diff_pixels !== undefined && run.browser_diff_pixels !== null
-                    ? `${run.browser_diff_pixels} px`
-                    : run.decision.checks_passed
-                      ? '0 px (deterministic)'
-                      : 'flagged';
+                const hasP99 =
+                  run.tri_fork_p99_delta_ms !== undefined && run.tri_fork_p99_delta_ms !== null;
+                const p99Delta = hasP99
+                  ? `${run.tri_fork_p99_delta_ms! >= 0 ? '+' : ''}${run.tri_fork_p99_delta_ms!.toFixed(1)}ms`
+                  : '—';
+                const hasPxDiff =
+                  run.browser_diff_pixels !== undefined && run.browser_diff_pixels !== null;
+                const pxDiff = hasPxDiff ? `${run.browser_diff_pixels} px` : 'Not run';
+
                 return (
                   <tr key={run.run_id}>
                     <td className="mono">{run.run_id}</td>
@@ -53,10 +52,10 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                           label={triStatus}
                           tone={run.decision.checks_passed ? 'ok' : 'err'}
                         />
-                        <span className="mono">{p99Delta}</span>
+                        <span className="mono tabular">{p99Delta}</span>
                       </div>
                     </td>
-                    <td className="mono">{pxDiff}</td>
+                    <td className="mono tabular">{pxDiff}</td>
                     <td>
                       <Badge
                         label={run.decision.computed_risk.toUpperCase()}
@@ -70,8 +69,8 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                       />
                     </td>
                     <td>
-                      <div>{run.decision.reasons.join('; ') || '-'}</div>
-                      <div className="mono">{run.receipt_id ?? 'no-receipt'}</div>
+                      <div>{run.decision.reasons.join('; ') || '—'}</div>
+                      <div className="mono muted-text">{run.receipt_id ?? 'no-receipt'}</div>
                     </td>
                   </tr>
                 );

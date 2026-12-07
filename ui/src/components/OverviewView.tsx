@@ -1,40 +1,71 @@
-import { Badge, gateActionTone } from '../formatters';
+import { Badge, formatDeltaPct, formatDurationMs, gateActionTone, verdictDisplay } from '../formatters';
 import type { ConsoleExtendedSnapshot } from '../types';
 
 interface OverviewViewProps {
   data: ConsoleExtendedSnapshot;
+  onOpenFeatureLab?: (profileId: string) => void;
 }
 
-export function OverviewView({ data }: OverviewViewProps) {
+export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
   const { snapshot, active_alarms } = data;
   const firingCount = active_alarms.filter((a) => a.state === 'firing').length;
+  const latestProfile = data.feature_profiles?.[0] ?? null;
 
   return (
     <section aria-label="Fleet Overview">
+      {latestProfile && (
+        <div className="spotlight-banner">
+          <div className="spotlight-left">
+            <span className="eyebrow-tag">LATEST FEATURE LAB PROFILE</span>
+            <div className="spotlight-title">
+              <span>{`${latestProfile.app_name} / ${latestProfile.feature_name}`}</span>
+              <Badge
+                label={verdictDisplay(latestProfile.delta.verdict).label}
+                tone={verdictDisplay(latestProfile.delta.verdict).tone}
+              />
+            </div>
+            <div className="spotlight-metrics mono tabular">
+              {`p99 ${formatDurationMs(latestProfile.candidate_workload.p99_ms)} (${formatDeltaPct(latestProfile.delta.p99_delta_pct)}) • ${latestProfile.baseline_ref} → ${latestProfile.candidate_ref}`}
+            </div>
+          </div>
+          {onOpenFeatureLab && (
+            <button
+              type="button"
+              className="btn-accent"
+              onClick={() => onOpenFeatureLab(latestProfile.profile_id)}
+            >
+              Open Feature Lab
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="kpi-grid">
         <div className="card">
           <div className="kpi-label">Active Forks</div>
-          <div className="kpi-value">{snapshot.active_forks.length}</div>
+          <div className="kpi-value tabular">{snapshot.active_forks.length}</div>
         </div>
         <div className="card">
           <div className="kpi-label">Proof Runs</div>
-          <div className="kpi-value">{snapshot.recent_runs.length}</div>
+          <div className="kpi-value tabular">{snapshot.recent_runs.length}</div>
         </div>
         <div className="card">
           <div className="kpi-label">Firing Alarms</div>
-          <div className="kpi-value">{firingCount}</div>
+          <div className={`kpi-value tabular ${firingCount > 0 ? 'kpi-danger' : ''}`}>
+            {firingCount}
+          </div>
         </div>
         <div className="card">
           <div className="kpi-label">Incidents</div>
-          <div className="kpi-value">{snapshot.recent_incidents.length}</div>
+          <div className="kpi-value tabular">{snapshot.recent_incidents.length}</div>
         </div>
         <div className="card">
           <div className="kpi-label">Queued VPC Jobs</div>
-          <div className="kpi-value">{snapshot.queued_jobs.length}</div>
+          <div className="kpi-value tabular">{snapshot.queued_jobs.length}</div>
         </div>
         <div className="card">
           <div className="kpi-label">Signed Audit Receipts</div>
-          <div className="kpi-value">{snapshot.recent_receipts.length}</div>
+          <div className="kpi-value tabular">{snapshot.recent_receipts.length}</div>
         </div>
       </div>
 
@@ -56,7 +87,7 @@ export function OverviewView({ data }: OverviewViewProps) {
         </div>
         <div className="card">
           <div className="kv-key">Ed25519 Verifying Key</div>
-          <div className="kv-val">{snapshot.public_key_hex || '-'}</div>
+          <div className="kv-val">{snapshot.public_key_hex || '—'}</div>
         </div>
       </div>
 
@@ -97,8 +128,8 @@ export function OverviewView({ data }: OverviewViewProps) {
                     </td>
                     <td className="mono">{repoPr}</td>
                     <td className="mono">{job.commit_sha.slice(0, 12)}</td>
-                    <td className="mono">{job.worker_id ?? '-'}</td>
-                    <td className="mono">{job.attempts}</td>
+                    <td className="mono">{job.worker_id ?? '—'}</td>
+                    <td className="mono tabular">{job.attempts}</td>
                   </tr>
                 );
               })}
@@ -142,7 +173,7 @@ export function OverviewView({ data }: OverviewViewProps) {
                       tone={gateActionTone(rcpt.decision.action)}
                     />
                   </td>
-                  <td className="mono">{rcpt.created_at_utc}</td>
+                  <td className="mono tabular">{rcpt.created_at_utc}</td>
                 </tr>
               ))}
             </tbody>

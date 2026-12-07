@@ -14,7 +14,7 @@ function buildPromQlPreview(
   template: QueryTemplateKind,
   windowRange: string
 ): string {
-  const safeSvc = service.trim() || 'payments-api';
+  const safeSvc = service.trim() || 'service';
   switch (template) {
     case 'error_rate':
       return `sum(rate(http_requests_total{service="${safeSvc}",status=~"5.."}[${windowRange}])) / clamp_min(sum(rate(http_requests_total{service="${safeSvc}"}[${windowRange}])), 1e-9)`;
@@ -31,17 +31,27 @@ export function ObservabilityView({
   dashboards,
   defaultService,
 }: ObservabilityViewProps) {
-  const [service, setService] = useState(defaultService || 'payments-api');
+  const [serviceOverride, setServiceOverride] = useState<string | null>(null);
   const [template, setTemplate] = useState<QueryTemplateKind>('error_rate');
   const [windowRange, setWindowRange] = useState('5m');
 
-  const promqlPreview = buildPromQlPreview(service, template, windowRange);
+  const activeService = serviceOverride ?? defaultService;
+  const promqlPreview = buildPromQlPreview(activeService, template, windowRange);
 
   return (
     <section aria-label="Observability and Dashboards">
-      <div className="card" style={{ marginBottom: '1.25rem' }}>
+      <div className="panel-card" style={{ marginBottom: '1.25rem' }}>
         <div className="section-header">
           <h2 className="section-title">PromQL Query Builder Preview</h2>
+          {serviceOverride !== null && defaultService && serviceOverride !== defaultService && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => setServiceOverride(null)}
+            >
+              Reset to {defaultService}
+            </button>
+          )}
         </div>
         <div className="form-grid">
           <label className="field-label">
@@ -49,8 +59,9 @@ export function ObservabilityView({
             <input
               type="text"
               aria-label="PromQL Service"
-              value={service}
-              onChange={(e) => setService(e.target.value)}
+              placeholder="service-name"
+              value={activeService}
+              onChange={(e) => setServiceOverride(e.target.value)}
             />
           </label>
           <label className="field-label">

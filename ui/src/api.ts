@@ -7,8 +7,11 @@ import type {
   DashboardSnapshot,
   DestroyForkRequest,
   DestroyForkResponse,
+  FeatureComparisonProfile,
+  FeatureProfilesResponse,
   PushSubscribeResponse,
   PushSubscriptionRequest,
+  SseConnectionState,
   VapidPublicKeyResponse,
 } from './types';
 
@@ -64,9 +67,20 @@ export async function fetchExtendedSnapshot(token?: string): Promise<ConsoleExte
       dashboards: [],
       changelog: [],
       push_subscriptions_count: 0,
+      feature_profiles: [],
     };
   }
   return parseJsonOrError<ConsoleExtendedSnapshot>(res);
+}
+
+export async function fetchFeatureProfiles(token?: string): Promise<FeatureComparisonProfile[]> {
+  const res = await fetch('/api/v1/profiles', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: buildHeaders(token),
+  });
+  const payload = await parseJsonOrError<FeatureProfilesResponse>(res);
+  return Array.isArray(payload.profiles) ? payload.profiles : [];
 }
 
 export async function ackAlarm(
@@ -150,20 +164,51 @@ export function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function subscribeLiveEvents(onUpdate: () => void): () => void {
+export function subscribeLiveEvents(
+  onUpdate: () => void,
+  onStateChange?: (state: SseConnectionState) => void
+): () => void {
   if (typeof EventSource === 'undefined') {
+    onStateChange?.('unavailable');
     return () => {};
   }
   try {
+    onStateChange?.('connecting');
     const source = new EventSource('/api/v1/events');
-    const listener = () => onUpdate();
-    source.addEventListener('makefast', listener);
-    source.onmessage = listener;
+
+    const handleEvent = (ev: MessageEvent) => {
+      onStateChange?.('live');
+      if (typeof ev.data === 'string' && ev.data.length > 0) {
+        try {
+          const parsed = JSON.parse(ev.data) as { event_type?: string };
+          if (parsed && parsed.event_type === 'connected') {
+            return;
+          }
+        } catch {
+          // Non-JSON payload: still trigger snapshot sync.
+        }
+      }
+      onUpdate();
+    };
+
+    source.onopen = () => {
+      onStateChange?.('live');
+    };
+    source.onerror = () => {
+      onStateChange?.('reconnecting');
+    };
+    source.addEventListener('makefast', handleEvent);
+    source.onmessage = handleEvent;
+
     return () => {
-      source.removeEventListener('makefast', listener);
+      source.removeEventListener('makefast', handleEvent);
+      source.onopen = null;
+      source.onerror = null;
+      source.onmessage = null;
       source.close();
     };
   } catch {
+    onStateChange?.('unavailable');
     return () => {};
   }
 }
