@@ -2444,6 +2444,7 @@ dependencies = [
 name = "mf-fork"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "hex",
@@ -2452,6 +2453,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "mf-protocol",
  "proptest",
  "rcgen",
@@ -2551,6 +2553,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "mf-fork",
  "mf-protocol",
  "proptest",
  "rusqlite",

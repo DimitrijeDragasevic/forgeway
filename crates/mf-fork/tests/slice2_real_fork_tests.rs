@@ -222,6 +222,7 @@ async fn real_macos_or_linux_sealed_service_blocks_egress_and_answers_loopback()
         &SealedNetworkOptions {
             state_dir: Some(state_dir.path().to_path_buf()),
             allowed_loopback_ports: vec![port],
+            ..Default::default()
         },
     ) {
         Ok(h) => h,

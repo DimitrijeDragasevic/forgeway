@@ -90,9 +90,9 @@ async fn spawn_s5_mock_gateway_and_forge(
                                             "pr_title": "fix(pricing): guard zero quantity in compute_unit_price",
                                             "summary": "Prevents ZeroDivisionError when cart quantity is 0",
                                             "edits": [{
-                                                "relative_path": "src/pricing.py",
-                                                "updated_content": "def compute_unit_price(total_cents, qty):\n    if qty <= 0:\n        return 0\n    return total_cents // qty\n\nif __name__ == '__main__':\n    assert compute_unit_price(1000, 0) == 0\n    assert compute_unit_price(1000, 2) == 500\n",
-                                                "rationale": "Guard qty <= 0 before integer division"
+                                                "relative_path": "src/pricing.rs",
+                                                "updated_content": "pub const fn compute_unit_price(total_cents: u64, qty: u64) -> u64 {\n    if qty == 0 {\n        0\n    } else {\n        total_cents / qty\n    }\n}\n\nconst _: () = {\n    assert!(compute_unit_price(1000, 0) == 0);\n    assert!(compute_unit_price(1000, 2) == 500);\n};\n",
+                                                "rationale": "Guard qty == 0 before integer division"
                                             }]
                                         });
                                         (200u16, json!({
@@ -226,10 +226,10 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
     fs::create_dir_all(repo_root.join("src")).unwrap();
     let bin = env!("CARGO_BIN_EXE_makefast");
 
-    // 1. Seed source repo with buggy `src/pricing.py` + relational SQLite DB (`pricing.db`) + `ci.yml`
+    // 1. Seed source repo with buggy `src/pricing.rs` + relational SQLite DB (`pricing.db`) + `ci.yml`
     fs::write(
-        repo_root.join("src/pricing.py"),
-        "def compute_unit_price(total_cents, qty):\n    return total_cents // qty\n\nif __name__ == '__main__':\n    compute_unit_price(1000, 0)\n",
+        repo_root.join("src/pricing.rs"),
+        "pub const fn compute_unit_price(total_cents: u64, qty: u64) -> u64 {\n    total_cents / qty\n}\n\nconst _: () = {\n    let _ = compute_unit_price(1000, 0);\n};\n",
     )
     .unwrap();
     {
@@ -408,8 +408,14 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
         max_tokens: 1024,
         sandbox_backend: default_host_sandbox_backend(),
         verification_command: Some(vec![
-            "/usr/bin/python3".to_string(),
-            "src/pricing.py".to_string(),
+            "rustc".to_string(),
+            "--crate-type".to_string(),
+            "lib".to_string(),
+            "--emit".to_string(),
+            "metadata".to_string(),
+            "-o".to_string(),
+            "pricing.rmeta".to_string(),
+            "src/pricing.rs".to_string(),
         ]),
         verification_env: std::env::vars().collect(),
         verification_timeout: Duration::from_secs(15),
@@ -437,7 +443,7 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
     let wf_replay_ws = temp.path().join("wf-replay-checkout");
     for ws in [&wf_record_ws, &wf_replay_ws] {
         fs::create_dir_all(ws.join("src")).unwrap();
-        fs::copy(repo_root.join("src/pricing.py"), ws.join("src/pricing.py")).unwrap();
+        fs::copy(repo_root.join("src/pricing.rs"), ws.join("src/pricing.rs")).unwrap();
         fs::copy(repo_root.join("ci.yml"), ws.join("ci.yml")).unwrap();
     }
 

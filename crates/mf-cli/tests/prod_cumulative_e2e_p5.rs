@@ -11,7 +11,6 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -127,14 +126,12 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
             .unwrap()
             .success());
     }
-    std::fs::write(repo_root.join("src/discount.txt"), "DISCOUNT_PCT=150\n").unwrap();
-    let verify_sh = repo_root.join("verify.sh");
+    std::fs::write(repo_root.join("src/discount.rs"), "pub const DISCOUNT_PCT: u32 = 150;\n").unwrap();
     std::fs::write(
-        &verify_sh,
-        "#!/bin/sh\ngrep -q '^DISCOUNT_PCT=20$' src/discount.txt\n",
+        repo_root.join("verify.rs"),
+        "mod discount { include!(\"src/discount.rs\"); }\nconst _: () = assert!(discount::DISCOUNT_PCT == 20);\n",
     )
     .unwrap();
-    std::fs::set_permissions(&verify_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     // Initialize Makefast (`ask` mode so `HttpsGitHubForgeAdapter` opens a PR!)
     let init = Command::new(bin)
@@ -154,7 +151,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
     assert!(init.status.success());
 
     // Commit initial baseline to `main` & push to bare remote (ignoring `.makefast/`)
-    std::fs::write(repo_root.join(".gitignore"), ".makefast/\n").unwrap();
+    std::fs::write(repo_root.join(".gitignore"), ".makefast/\n*.rmeta\n").unwrap();
     assert!(Command::new("git")
         .current_dir(&repo_root)
         .args(["add", "."])
@@ -322,7 +319,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                                         "type": "function",
                                         "function": {
                                             "name": "read_file",
-                                            "arguments": "{\"path\":\"src/discount.txt\"}"
+                                            "arguments": "{\"path\":\"src/discount.rs\"}"
                                         }
                                     }]),
                                     1 => json!([
@@ -331,7 +328,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                                             "type": "function",
                                             "function": {
                                                 "name": "write_file",
-                                                "arguments": "{\"path\":\"src/discount.txt\",\"content\":\"DISCOUNT_PCT=50\\n\"}"
+                                                "arguments": "{\"path\":\"src/discount.rs\",\"content\":\"pub const DISCOUNT_PCT: u32 = 50;\\n\"}"
                                             }
                                         },
                                         {
@@ -339,7 +336,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                                             "type": "function",
                                             "function": {
                                                 "name": "run_sandbox_test",
-                                                "arguments": "{\"command\":[\"/bin/sh\",\"verify.sh\"]}"
+                                                "arguments": "{\"command\":[\"rustc\",\"--crate-type\",\"lib\",\"--emit\",\"metadata\",\"-o\",\"verify.rmeta\",\"verify.rs\"]}"
                                             }
                                         }
                                     ]),
@@ -349,7 +346,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                                             "type": "function",
                                             "function": {
                                                 "name": "write_file",
-                                                "arguments": "{\"path\":\"src/discount.txt\",\"content\":\"DISCOUNT_PCT=20\\n\"}"
+                                                "arguments": "{\"path\":\"src/discount.rs\",\"content\":\"pub const DISCOUNT_PCT: u32 = 20;\\n\"}"
                                             }
                                         },
                                         {
@@ -357,7 +354,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                                             "type": "function",
                                             "function": {
                                                 "name": "run_sandbox_test",
-                                                "arguments": "{\"command\":[\"/bin/sh\",\"verify.sh\"]}"
+                                                "arguments": "{\"command\":[\"rustc\",\"--crate-type\",\"lib\",\"--emit\",\"metadata\",\"-o\",\"verify.rmeta\",\"verify.rs\"]}"
                                             }
                                         }
                                     ]),

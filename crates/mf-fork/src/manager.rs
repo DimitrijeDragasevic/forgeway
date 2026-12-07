@@ -209,6 +209,7 @@ impl ForkManager {
             let seal_opts = SealedNetworkOptions {
                 state_dir: Some(self.state_dir.clone()),
                 allowed_loopback_ports,
+                extra_read_dirs: Vec::new(),
             };
 
             match create_and_verify_sealed_network_with_options(

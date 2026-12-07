@@ -25,6 +25,9 @@ pub struct SealedNetworkOptions {
     /// Explicit loopback ports allowed inside the macOS Seatbelt sandbox.
     /// Wildcard `localhost:*` is never permitted.
     pub allowed_loopback_ports: Vec<u16>,
+    /// Optional additional read-only directories (such as the application repository
+    /// root) that the sandboxed service may read without write permission.
+    pub extra_read_dirs: Vec<PathBuf>,
 }
 
 /// Proof handle returned once a fork's network boundary is created and verified.
@@ -126,6 +129,22 @@ pub fn render_macos_seatbelt_profile(
     canonical_tmp_dir: &Path,
     allowed_loopback_ports: &[u16],
 ) -> Result<String, ForkError> {
+    render_macos_seatbelt_profile_with_reads(
+        canonical_fork_dir,
+        canonical_tmp_dir,
+        &[],
+        allowed_loopback_ports,
+    )
+}
+
+/// Renders a deny-default macOS Seatbelt (SBPL) policy for a fork with optional
+/// additional read-only directories (e.g., application source repo root).
+pub fn render_macos_seatbelt_profile_with_reads(
+    canonical_fork_dir: &Path,
+    canonical_tmp_dir: &Path,
+    extra_read_dirs: &[PathBuf],
+    allowed_loopback_ports: &[u16],
+) -> Result<String, ForkError> {
     let fork_str = validate_sbpl_path(canonical_fork_dir, "fork_dir")?;
     let tmp_str = validate_sbpl_path(canonical_tmp_dir, "private_tmp_dir")?;
 
@@ -133,6 +152,7 @@ pub fn render_macos_seatbelt_profile(
         "(version 1)\n\
 (deny default)\n\
 (allow process-exec process-fork signal sysctl-read file-read-metadata file-map-executable process-info-pidinfo)\n\
+(allow mach-lookup (global-name \"com.apple.system.logger\") (global-name \"com.apple.SystemConfiguration.configd\"))\n\
 (allow file-read*\n\
     (literal \"/\")\n\
     (subpath \"/usr\")\n\
@@ -146,6 +166,11 @@ pub fn render_macos_seatbelt_profile(
     );
     profile.push_str(&format!("    (subpath \"{fork_str}\")\n"));
     profile.push_str(&format!("    (subpath \"{tmp_str}\")\n"));
+    for dir in extra_read_dirs {
+        let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        let dir_str = validate_sbpl_path(&canonical, "extra_read_dir")?;
+        profile.push_str(&format!("    (subpath \"{dir_str}\")\n"));
+    }
     profile.push_str(")\n");
 
     profile.push_str("(allow file-write*\n");
@@ -178,6 +203,39 @@ pub fn render_macos_seatbelt_profile(
     }
 
     Ok(profile)
+}
+
+/// Updates an existing host-owned macOS Seatbelt profile with exact allocated
+/// loopback ports and read-only source directories before launching the fork service.
+pub fn update_macos_seatbelt_profile(
+    profile_path: &Path,
+    fork_dir: &Path,
+    extra_read_dirs: &[PathBuf],
+    allowed_loopback_ports: &[u16],
+) -> Result<(), ForkError> {
+    let canonical_fork_dir =
+        fs::canonicalize(fork_dir).map_err(|e| ForkError::io_at(fork_dir, e))?;
+    let private_tmp_dir = profile_path
+        .parent()
+        .and_then(|parent| {
+            profile_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|stem| parent.join(format!("tmp-{stem}")))
+        })
+        .ok_or_else(|| ForkError::IsolationFailed {
+            reason: format!("invalid seatbelt profile path `{}`", profile_path.display()),
+        })?;
+    let canonical_tmp_dir =
+        fs::canonicalize(&private_tmp_dir).map_err(|e| ForkError::io_at(&private_tmp_dir, e))?;
+    let profile = render_macos_seatbelt_profile_with_reads(
+        &canonical_fork_dir,
+        &canonical_tmp_dir,
+        extra_read_dirs,
+        allowed_loopback_ports,
+    )?;
+    crate::storage::write_host_private_file(profile_path, profile.as_bytes())?;
+    Ok(())
 }
 
 fn validate_sbpl_path(path: &Path, label: &str) -> Result<String, ForkError> {
@@ -521,9 +579,10 @@ fn seal_macos_seatbelt(
     let canonical_tmp_dir =
         fs::canonicalize(&private_tmp_dir).map_err(|e| ForkError::io_at(&private_tmp_dir, e))?;
 
-    let profile = render_macos_seatbelt_profile(
+    let profile = render_macos_seatbelt_profile_with_reads(
         &canonical_fork_dir,
         &canonical_tmp_dir,
+        &options.extra_read_dirs,
         &options.allowed_loopback_ports,
     )?;
     crate::storage::write_host_private_file(&profile_path, profile.as_bytes())?;

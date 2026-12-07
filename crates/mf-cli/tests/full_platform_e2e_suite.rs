@@ -641,7 +641,7 @@ async fn e2e_1_init_plan_up_drift_multicloud() {
     // 4. `makefast autoscale` across all 3 clouds
     for (cloud, marker) in [
         ("aws", "kind: EC2NodeClass"),
-        ("gcp", "autoProvisioningDefaults"),
+        ("gcp", "nodePoolAutoCreation"),
         ("azure", "kind: AKSNodeClass"),
     ] {
         let auto_out = run_mf(

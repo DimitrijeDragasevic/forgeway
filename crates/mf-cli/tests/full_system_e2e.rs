@@ -143,6 +143,7 @@ async fn fetch_stub_tax_rate(egress_origin: &str) -> i64 {
         .method("POST")
         .uri("/v1/tax/quote")
         .header("host", addr_str)
+        .header("x-makefast-target-origin", "https://api.stripe.com")
         .body(Full::new(Bytes::from_static(br#"{"amount":1000}"#)))
         .unwrap();
     let Ok(resp) = sender.send_request(req).await else {

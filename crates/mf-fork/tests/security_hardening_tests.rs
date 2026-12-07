@@ -182,6 +182,7 @@ fn macos_seatbelt_live_blocks_reads_writes_signing_seed_and_unallowed_loopback_p
         &SealedNetworkOptions {
             state_dir: Some(state_dir.clone()),
             allowed_loopback_ports: vec![allowed_port],
+            ..Default::default()
         },
     )
     .expect("seal macos seatbelt");

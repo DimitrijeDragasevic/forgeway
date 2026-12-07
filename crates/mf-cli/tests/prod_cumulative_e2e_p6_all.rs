@@ -24,7 +24,6 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::io::Write;
 use std::net::SocketAddr;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -154,14 +153,12 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
             .unwrap()
             .success());
     }
-    std::fs::write(repo_root.join("src/rate_limit.txt"), "MAX_RPS=0\n").unwrap();
-    let verify_sh = repo_root.join("verify.sh");
+    std::fs::write(repo_root.join("src/rate_limit.rs"), "pub const MAX_RPS: u32 = 0;\n").unwrap();
     std::fs::write(
-        &verify_sh,
-        "#!/bin/sh\ngrep -q '^MAX_RPS=500$' src/rate_limit.txt\n",
+        repo_root.join("verify.rs"),
+        "mod rate_limit { include!(\"src/rate_limit.rs\"); }\nconst _: () = assert!(rate_limit::MAX_RPS == 500);\n",
     )
     .unwrap();
-    std::fs::set_permissions(&verify_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let init = Command::new(bin)
         .args([
@@ -179,7 +176,7 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
         .unwrap();
     assert!(init.status.success());
 
-    std::fs::write(repo_root.join(".gitignore"), ".makefast/\n").unwrap();
+    std::fs::write(repo_root.join(".gitignore"), ".makefast/\n*.rmeta\n").unwrap();
     assert!(Command::new("git")
         .current_dir(&repo_root)
         .args(["add", "."])
@@ -517,7 +514,7 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
                                             "type": "function",
                                             "function": {
                                                 "name": "write_file",
-                                                "arguments": "{\"path\":\"src/rate_limit.txt\",\"content\":\"MAX_RPS=500\\n\"}"
+                                                "arguments": "{\"path\":\"src/rate_limit.rs\",\"content\":\"pub const MAX_RPS: u32 = 500;\\n\"}"
                                             }
                                         },
                                         {
@@ -525,7 +522,7 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
                                             "type": "function",
                                             "function": {
                                                 "name": "run_sandbox_test",
-                                                "arguments": "{\"command\":[\"/bin/sh\",\"verify.sh\"]}"
+                                                "arguments": "{\"command\":[\"rustc\",\"--crate-type\",\"lib\",\"--emit\",\"metadata\",\"-o\",\"verify.rmeta\",\"verify.rs\"]}"
                                             }
                                         }
                                     ]),

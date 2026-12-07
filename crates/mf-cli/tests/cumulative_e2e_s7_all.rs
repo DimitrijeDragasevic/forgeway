@@ -299,7 +299,7 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
     // =========================================================================
     for (cloud_arg, expected_marker) in [
         ("aws", "kind: EC2NodeClass"),
-        ("gcp", "autoProvisioningDefaults"),
+        ("gcp", "nodePoolAutoCreation"),
         ("azure", "kind: AKSNodeClass"),
     ] {
         let auto_out = Command::new(bin)

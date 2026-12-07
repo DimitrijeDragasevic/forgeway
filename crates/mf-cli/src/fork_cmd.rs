@@ -875,6 +875,36 @@ async fn create_laptop_fork(
                 Some(p) => p,
                 None => allocate_free_loopback_port()?,
             };
+            if let Some(sb_path_str) = runtime.seatbelt_profile.as_deref() {
+                let mut allowed_ports = vec![svc_port];
+                if let Some(port) = active_db_port {
+                    allowed_ports.push(port);
+                }
+                for endpoint in [
+                    runtime.standin_endpoint.as_deref(),
+                    runtime.aws_emulator_endpoint.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let without_scheme = endpoint
+                        .strip_prefix("http://")
+                        .or_else(|| endpoint.strip_prefix("https://"))
+                        .unwrap_or(endpoint);
+                    let authority = without_scheme.split('/').next().unwrap_or("");
+                    if let Some((_, port_str)) = authority.rsplit_once(':') {
+                        if let Ok(port) = port_str.parse::<u16>() {
+                            allowed_ports.push(port);
+                        }
+                    }
+                }
+                mf_fork::update_macos_seatbelt_profile(
+                    Path::new(sb_path_str),
+                    &run_dir,
+                    &[repo_root.to_path_buf()],
+                    &allowed_ports,
+                )?;
+            }
             let mut svc_env = app_runtime.service_env.clone();
             if let Some(db_uri) = &active_db_uri {
                 svc_env.insert("DATABASE_URL".to_string(), db_uri.clone());
