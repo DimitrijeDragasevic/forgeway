@@ -685,6 +685,7 @@ fi
 if command -v bwrap >/dev/null 2>&1; then
   BWRAP_WT="$RUN_DIR/bwrap-wt"
   mkdir -p "$BWRAP_WT"
+  chmod 0777 "$BWRAP_WT"
   BWRAP_JSON="$RUN_DIR/bwrap.json"
   BWRAP_ERR="$RUN_DIR/bwrap.err"
   BWRAP_RC=0
