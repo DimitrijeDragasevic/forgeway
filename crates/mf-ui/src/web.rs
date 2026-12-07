@@ -4,24 +4,29 @@
 
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
-use hyper::body::Incoming;
+use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
-use mf_protocol::{DashboardSnapshot, ProtocolError};
+use mf_protocol::{
+    now_utc_rfc3339, DashboardSnapshot, FeatureComparisonProfile, ProtocolError,
+};
 use mf_telemetry::{ActiveAlarm, PersesDashboardSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::UiError;
@@ -35,12 +40,18 @@ pub struct ConsoleDistAssets;
 /// Maximum permitted HTTP POST request body size on interactive console endpoints (16 MiB).
 pub const MAX_UI_POST_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum concurrent HTTP connections served simultaneously by `mf-ui`.
+pub const MAX_UI_CONCURRENT_CONNECTIONS: usize = 256;
+
+/// Timeout applied while reading HTTP/1.1 request headers (slowloris defense).
+pub const UI_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Thread-safe callback supplying live [`DashboardSnapshot`] state to the Web Console and TUI.
 pub type SnapshotProvider = Arc<dyn Fn() -> Result<DashboardSnapshot, ProtocolError> + Send + Sync>;
 
 /// Extended console snapshot combining the fleet [`DashboardSnapshot`] with active SLO alarms,
-/// generated Perses observability dashboards, Ed25519-signed change-log records, and registered
-/// PWA Web Push subscription counts.
+/// generated Perses observability dashboards, Ed25519-signed change-log records, registered
+/// PWA Web Push subscription counts, and persisted A/B feature comparison profiles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConsoleExtendedSnapshot {
     pub snapshot: DashboardSnapshot,
@@ -52,7 +63,12 @@ pub struct ConsoleExtendedSnapshot {
     pub changelog: Vec<SignedChangeLogEntry>,
     #[serde(default)]
     pub push_subscriptions_count: usize,
+    #[serde(default)]
+    pub feature_profiles: Vec<FeatureComparisonProfile>,
 }
+
+/// Alias for [`ConsoleExtendedSnapshot`].
+pub type ExtendedConsoleSnapshot = ConsoleExtendedSnapshot;
 
 /// Request payload for `POST /api/actions/ack-alarm`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +185,7 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
 
 /// Strict Content-Security-Policy header enforced on the air-gapped Web Console.
 pub const CONTENT_SECURITY_POLICY: &str =
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Self-contained SVG application icon served at `/icon.svg` for browser tabs and PWA installation.
 pub const ICON_SVG: &str = r##"<svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Makefast">
@@ -1362,6 +1378,30 @@ impl Drop for UiServerHandle {
     }
 }
 
+enum UiBody {
+    Full(Full<Bytes>),
+    Sse(mpsc::Receiver<Bytes>),
+}
+
+impl Body for UiBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        match &mut *self {
+            UiBody::Full(inner) => Pin::new(inner).poll_frame(cx),
+            UiBody::Sse(rx) => match rx.poll_recv(cx) {
+                Poll::Ready(Some(chunk)) => Poll::Ready(Some(Ok(Frame::data(chunk)))),
+                Poll::Ready(None) => Poll::Ready(None),
+                Poll::Pending => Poll::Pending,
+            },
+        }
+    }
+}
+
 /// Starts the embedded air-gapped Web Console + PWA server bound to `bind_addr`.
 ///
 /// Serves:
@@ -1383,6 +1423,7 @@ pub async fn start_ui_server(
 
     let join_handle = tokio::spawn(async move {
         let mut conn_tasks = JoinSet::new();
+        let conn_semaphore = Arc::new(Semaphore::new(MAX_UI_CONCURRENT_CONNECTIONS));
 
         loop {
             tokio::select! {
@@ -1390,8 +1431,13 @@ pub async fn start_ui_server(
                     let _ = conn_shutdown_tx.send(true);
                     break;
                 }
+                Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                 accept_res = listener.accept() => {
                     let Ok((stream, _peer)) = accept_res else {
+                        continue;
+                    };
+                    let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                        drop(stream);
                         continue;
                     };
                     let _ = stream.set_nodelay(true);
@@ -1400,6 +1446,7 @@ pub async fn start_ui_server(
                     let mut watch_rx = conn_shutdown_rx.clone();
 
                     conn_tasks.spawn(async move {
+                        let _permit = permit;
                         let svc = service_fn(move |req: Request<Incoming>| {
                             let provider = Arc::clone(&provider);
                             async move {
@@ -1407,7 +1454,10 @@ pub async fn start_ui_server(
                             }
                         });
 
-                        let conn = http1::Builder::new().serve_connection(io, svc);
+                        let conn = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(UI_HEADER_READ_TIMEOUT)
+                            .serve_connection(io, svc);
                         tokio::pin!(conn);
 
                         loop {
@@ -1444,13 +1494,16 @@ pub async fn start_ui_server(
 ///
 /// Serves all static PWA shell assets plus:
 /// - `GET /api/snapshot` & `GET /api/extended-snapshot`
+/// - `GET /api/v1/events` (real Server-Sent Events stream)
+/// - `GET /api/v1/profiles` (persisted A/B feature comparison profiles)
 /// - `POST /api/actions/ack-alarm`
 /// - `POST /api/actions/approve-pr`
 /// - `POST /api/actions/destroy-fork`
 /// - `POST /api/push/subscribe`
 ///
-/// Enforces loopback `Origin` CSRF validation, optional constant-time `Authorization: Bearer`
-/// authentication, and a `16 MiB` body cap on all `POST /api/*` routes.
+/// Enforces exact-port loopback `Origin` CSRF validation, `Content-Type: application/json`
+/// on `POST /api/*`, optional constant-time `Authorization: Bearer` authentication,
+/// bounded concurrency (`256`), `15s` header read timeout, and a `16 MiB` body cap.
 pub async fn start_interactive_ui_server(
     bind_addr: SocketAddr,
     handler: Arc<dyn InteractiveConsoleHandler>,
@@ -1478,12 +1531,14 @@ pub async fn start_interactive_ui_server_with_vapid(
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+    let (event_tx, _) = broadcast::channel::<String>(128);
     let push_registry = PushSubscriptionRegistry::new();
     let expected_token: Option<Arc<str>> = required_bearer_token.map(Arc::from);
     let server_vapid_pub: Arc<str> = Arc::from(vapid_keys.public_key_base64url());
 
     let join_handle = tokio::spawn(async move {
         let mut conn_tasks = JoinSet::new();
+        let conn_semaphore = Arc::new(Semaphore::new(MAX_UI_CONCURRENT_CONNECTIONS));
 
         loop {
             tokio::select! {
@@ -1491,8 +1546,13 @@ pub async fn start_interactive_ui_server_with_vapid(
                     let _ = conn_shutdown_tx.send(true);
                     break;
                 }
+                Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                 accept_res = listener.accept() => {
                     let Ok((stream, _peer)) = accept_res else {
+                        continue;
+                    };
+                    let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                        drop(stream);
                         continue;
                     };
                     let _ = stream.set_nodelay(true);
@@ -1501,14 +1561,19 @@ pub async fn start_interactive_ui_server_with_vapid(
                     let push_registry = push_registry.clone();
                     let expected_token = expected_token.clone();
                     let server_vapid_pub = Arc::clone(&server_vapid_pub);
+                    let event_tx = event_tx.clone();
                     let mut watch_rx = conn_shutdown_rx.clone();
+                    let svc_shutdown_rx = conn_shutdown_rx.clone();
 
                     conn_tasks.spawn(async move {
+                        let _permit = permit;
                         let svc = service_fn(move |req: Request<Incoming>| {
                             let handler = Arc::clone(&handler);
                             let push_registry = push_registry.clone();
                             let expected_token = expected_token.clone();
                             let server_vapid_pub = Arc::clone(&server_vapid_pub);
+                            let event_tx = event_tx.clone();
+                            let shutdown_rx = svc_shutdown_rx.clone();
                             async move {
                                 Ok::<_, Infallible>(
                                     handle_interactive_ui_request(
@@ -1516,6 +1581,9 @@ pub async fn start_interactive_ui_server_with_vapid(
                                         push_registry,
                                         expected_token,
                                         server_vapid_pub,
+                                        local_addr,
+                                        event_tx,
+                                        shutdown_rx,
                                         req,
                                     )
                                     .await,
@@ -1523,7 +1591,10 @@ pub async fn start_interactive_ui_server_with_vapid(
                             }
                         });
 
-                        let conn = http1::Builder::new().serve_connection(io, svc);
+                        let conn = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(UI_HEADER_READ_TIMEOUT)
+                            .serve_connection(io, svc);
                         tokio::pin!(conn);
 
                         loop {
@@ -1604,22 +1675,27 @@ async fn handle_ui_request(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_interactive_ui_request(
     handler: Arc<dyn InteractiveConsoleHandler>,
     push_registry: PushSubscriptionRegistry,
     expected_token: Option<Arc<str>>,
     server_vapid_pub: Arc<str>,
+    bound_addr: SocketAddr,
+    event_tx: broadcast::Sender<String>,
+    shutdown_rx: watch::Receiver<bool>,
     req: Request<Incoming>,
-) -> Response<Full<Bytes>> {
+) -> Response<UiBody> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
+    let query = req.uri().query().map(str::to_owned);
 
     if method == Method::GET {
         if let Some(static_resp) = try_serve_static_asset(&path) {
-            return static_resp;
+            return full_to_ui_body(static_resp);
         }
         if path == "/healthz" {
-            return build_response(
+            return full_to_ui_body(build_response(
                 StatusCode::OK,
                 "application/json",
                 "no-store",
@@ -1631,15 +1707,15 @@ async fn handle_interactive_ui_request(
                     })
                     .to_string(),
                 ),
-            );
+            ));
         }
         if path == "/api/push/vapid-public-key" {
             let pub_key = handler
                 .vapid_public_key_base64url()
                 .unwrap_or_else(|| server_vapid_pub.to_string());
-            return serialize_json_response(&json!({
+            return full_to_ui_body(serialize_json_response(&json!({
                 "public_key": pub_key,
-            }));
+            })));
         }
     }
 
@@ -1649,13 +1725,13 @@ async fn handle_interactive_ui_request(
                 expected_token.as_deref(),
                 req.headers().get(header::AUTHORIZATION),
             ) {
-                return json_error_response(
+                return full_to_ui_body(json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
-                );
+                ));
             }
             let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
-            match res {
+            full_to_ui_body(match res {
                 Ok(Ok(ext)) => serialize_json_response(&ext.snapshot),
                 Ok(Err(err)) => {
                     json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
@@ -1664,21 +1740,21 @@ async fn handle_interactive_ui_request(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("snapshot task panicked: {join_err}"),
                 ),
-            }
+            })
         }
         (Method::GET, "/api/extended-snapshot") => {
             if !verify_bearer_header(
                 expected_token.as_deref(),
                 req.headers().get(header::AUTHORIZATION),
             ) {
-                return json_error_response(
+                return full_to_ui_body(json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
-                );
+                ));
             }
             let sub_count = push_registry.len();
             let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
-            match res {
+            full_to_ui_body(match res {
                 Ok(Ok(mut ext)) => {
                     ext.push_subscriptions_count = ext.push_subscriptions_count.max(sub_count);
                     serialize_json_response(&ext)
@@ -1690,7 +1766,43 @@ async fn handle_interactive_ui_request(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("extended snapshot task panicked: {join_err}"),
                 ),
+            })
+        }
+        (Method::GET, "/api/v1/profiles") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
             }
+            let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
+            full_to_ui_body(match res {
+                Ok(Ok(ext)) => serialize_json_response(&json!({
+                    "profiles": ext.feature_profiles,
+                })),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("profiles task panicked: {join_err}"),
+                ),
+            })
+        }
+        (Method::GET, "/api/v1/events") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            handle_ui_sse_events(event_tx, query.as_deref(), shutdown_rx)
         }
         (
             Method::POST,
@@ -1700,12 +1812,14 @@ async fn handle_interactive_ui_request(
             | "/api/push/subscribe",
         ) => {
             if let Some(origin_val) = req.headers().get(header::ORIGIN) {
-                let origin_ok = origin_val.to_str().is_ok_and(is_allowed_loopback_origin);
+                let origin_ok = origin_val
+                    .to_str()
+                    .is_ok_and(|o| is_allowed_loopback_origin(o, bound_addr));
                 if !origin_ok {
-                    return json_error_response(
+                    return full_to_ui_body(json_error_response(
                         StatusCode::FORBIDDEN,
                         "forbidden cross-origin console request",
-                    );
+                    ));
                 }
             }
 
@@ -1713,40 +1827,54 @@ async fn handle_interactive_ui_request(
                 expected_token.as_deref(),
                 req.headers().get(header::AUTHORIZATION),
             ) {
-                return json_error_response(
+                return full_to_ui_body(json_error_response(
                     StatusCode::UNAUTHORIZED,
                     "missing or invalid bearer token",
-                );
+                ));
+            }
+
+            if !is_json_content_type(req.headers().get(header::CONTENT_TYPE)) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "Content-Type must be application/json",
+                ));
             }
 
             let body_bytes = match read_limited_ui_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return full_to_ui_body(resp),
             };
 
-            match path.as_str() {
+            let resp = match path.as_str() {
                 "/api/actions/ack-alarm" => {
                     let parsed: AckAlarmRequest = match serde_json::from_slice(&body_bytes) {
                         Ok(v) => v,
                         Err(e) => {
-                            return json_error_response(
+                            return full_to_ui_body(json_error_response(
                                 StatusCode::BAD_REQUEST,
                                 format!("invalid ack-alarm JSON: {e}"),
-                            );
+                            ));
                         }
                     };
                     if parsed.alarm_id.trim().is_empty() || parsed.actor.trim().is_empty() {
-                        return json_error_response(
+                        return full_to_ui_body(json_error_response(
                             StatusCode::BAD_REQUEST,
                             "alarm_id and actor must not be empty",
-                        );
+                        ));
                     }
                     let res = tokio::task::spawn_blocking(move || handler.ack_alarm(parsed)).await;
                     match res {
-                        Ok(Ok(alarm)) => serialize_json_response(&json!({
-                            "acknowledged": true,
-                            "alarm": alarm,
-                        })),
+                        Ok(Ok(alarm)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "alarm.acknowledged",
+                                json!({ "alarm_id": alarm.alarm_id }),
+                            );
+                            serialize_json_response(&json!({
+                                "acknowledged": true,
+                                "alarm": alarm,
+                            }))
+                        }
                         Ok(Err(err)) => {
                             json_error_response(StatusCode::BAD_REQUEST, err.to_string())
                         }
@@ -1760,20 +1888,20 @@ async fn handle_interactive_ui_request(
                     let parsed: ApprovePrRequest = match serde_json::from_slice(&body_bytes) {
                         Ok(v) => v,
                         Err(e) => {
-                            return json_error_response(
+                            return full_to_ui_body(json_error_response(
                                 StatusCode::BAD_REQUEST,
                                 format!("invalid approve-pr JSON: {e}"),
-                            );
+                            ));
                         }
                     };
                     if parsed.repo.trim().is_empty()
                         || parsed.commit_sha.trim().is_empty()
                         || parsed.actor.trim().is_empty()
                     {
-                        return json_error_response(
+                        return full_to_ui_body(json_error_response(
                             StatusCode::BAD_REQUEST,
                             "repo, commit_sha, and actor must not be empty",
-                        );
+                        ));
                     }
                     let meta_repo = parsed.repo.clone();
                     let meta_pr = parsed.pr_number;
@@ -1782,15 +1910,22 @@ async fn handle_interactive_ui_request(
                     let meta_approved = parsed.approved;
                     let res = tokio::task::spawn_blocking(move || handler.approve_pr(parsed)).await;
                     match res {
-                        Ok(Ok(detail)) => serialize_json_response(&json!({
-                            "recorded": true,
-                            "repo": meta_repo,
-                            "pr_number": meta_pr,
-                            "commit_sha": meta_sha,
-                            "actor": meta_actor,
-                            "approved": meta_approved,
-                            "detail": detail,
-                        })),
+                        Ok(Ok(detail)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "pr.approval_recorded",
+                                json!({ "repo": meta_repo, "pr_number": meta_pr, "approved": meta_approved }),
+                            );
+                            serialize_json_response(&json!({
+                                "recorded": true,
+                                "repo": meta_repo,
+                                "pr_number": meta_pr,
+                                "commit_sha": meta_sha,
+                                "actor": meta_actor,
+                                "approved": meta_approved,
+                                "detail": detail,
+                            }))
+                        }
                         Ok(Err(err)) => {
                             json_error_response(StatusCode::BAD_REQUEST, err.to_string())
                         }
@@ -1804,26 +1939,33 @@ async fn handle_interactive_ui_request(
                     let parsed: DestroyForkRequest = match serde_json::from_slice(&body_bytes) {
                         Ok(v) => v,
                         Err(e) => {
-                            return json_error_response(
+                            return full_to_ui_body(json_error_response(
                                 StatusCode::BAD_REQUEST,
                                 format!("invalid destroy-fork JSON: {e}"),
-                            );
+                            ));
                         }
                     };
                     if parsed.fork_id.trim().is_empty() {
-                        return json_error_response(
+                        return full_to_ui_body(json_error_response(
                             StatusCode::BAD_REQUEST,
                             "fork_id must not be empty",
-                        );
+                        ));
                     }
                     let fork_id = parsed.fork_id.clone();
                     let res =
                         tokio::task::spawn_blocking(move || handler.destroy_fork(parsed)).await;
                     match res {
-                        Ok(Ok(removed)) => serialize_json_response(&json!({
-                            "fork_id": fork_id,
-                            "removed": removed,
-                        })),
+                        Ok(Ok(removed)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "fork.destroyed",
+                                json!({ "fork_id": fork_id, "removed": removed }),
+                            );
+                            serialize_json_response(&json!({
+                                "fork_id": fork_id,
+                                "removed": removed,
+                            }))
+                        }
                         Ok(Err(err)) => {
                             json_error_response(StatusCode::BAD_REQUEST, err.to_string())
                         }
@@ -1838,14 +1980,17 @@ async fn handle_interactive_ui_request(
                     {
                         Ok(v) => v,
                         Err(e) => {
-                            return json_error_response(
+                            return full_to_ui_body(json_error_response(
                                 StatusCode::BAD_REQUEST,
                                 format!("invalid push subscription JSON: {e}"),
-                            );
+                            ));
                         }
                     };
                     if let Err(err) = crate::web_push::validate_push_subscription_request(&parsed) {
-                        return json_error_response(StatusCode::BAD_REQUEST, err.to_string());
+                        return full_to_ui_body(json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            err.to_string(),
+                        ));
                     }
                     let parsed_for_registry = parsed.clone();
                     let res = tokio::task::spawn_blocking(move || {
@@ -1855,6 +2000,11 @@ async fn handle_interactive_ui_request(
                     match res {
                         Ok(Ok(())) => {
                             let count = push_registry.upsert(parsed_for_registry);
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "push.subscribed",
+                                json!({ "push_subscriptions_count": count }),
+                            );
                             serialize_json_response(&json!({
                                 "subscribed": true,
                                 "push_subscriptions_count": count,
@@ -1870,22 +2020,145 @@ async fn handle_interactive_ui_request(
                     }
                 }
                 _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
-            }
+            };
+            full_to_ui_body(resp)
         }
         (
             _,
-            "/healthz" | "/api/snapshot" | "/api/extended-snapshot" | "/api/push/vapid-public-key",
-        ) => method_not_allowed_response("GET"),
+            "/healthz"
+            | "/api/snapshot"
+            | "/api/extended-snapshot"
+            | "/api/push/vapid-public-key"
+            | "/api/v1/events"
+            | "/api/v1/profiles",
+        ) => full_to_ui_body(method_not_allowed_response("GET")),
         (
             _,
             "/api/actions/ack-alarm"
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe",
-        ) => method_not_allowed_response("POST"),
-        _ if is_known_static_asset_path(&path) => method_not_allowed_response("GET"),
-        _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
+        ) => full_to_ui_body(method_not_allowed_response("POST")),
+        _ if is_known_static_asset_path(&path) => {
+            full_to_ui_body(method_not_allowed_response("GET"))
+        }
+        _ => full_to_ui_body(json_error_response(StatusCode::NOT_FOUND, "not found")),
     }
+}
+
+fn full_to_ui_body(resp: Response<Full<Bytes>>) -> Response<UiBody> {
+    resp.map(UiBody::Full)
+}
+
+fn emit_ui_sse_event(tx: &broadcast::Sender<String>, event_type: &str, payload: Value) {
+    let data = json!({
+        "event_type": event_type,
+        "timestamp_utc": now_utc_rfc3339(),
+        "payload": payload,
+    });
+    let frame = format!("event: makefast\ndata: {data}\n\n");
+    let _ = tx.send(frame);
+}
+
+fn parse_query_bool(query: Option<&str>, key: &str) -> bool {
+    let Some(q) = query else {
+        return false;
+    };
+    for pair in q.split('&') {
+        let mut parts = pair.splitn(2, '=');
+        let k = parts.next().unwrap_or("");
+        let v = parts.next().unwrap_or("");
+        if k == key {
+            return matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+        }
+    }
+    false
+}
+
+fn handle_ui_sse_events(
+    event_tx: broadcast::Sender<String>,
+    query: Option<&str>,
+    mut shutdown_rx: watch::Receiver<bool>,
+) -> Response<UiBody> {
+    let connected_frame = format!(
+        "event: makefast\ndata: {}\n\n",
+        json!({
+            "event_type": "connected",
+            "timestamp_utc": now_utc_rfc3339(),
+            "service": "makefast-ui",
+        })
+    );
+
+    if parse_query_bool(query, "once") {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/event-stream")
+            .header(header::CACHE_CONTROL, "no-cache")
+            .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(UiBody::Full(Full::new(Bytes::from(connected_frame))))
+            .unwrap_or_else(|_| Response::new(UiBody::Full(Full::new(Bytes::new()))));
+    }
+
+    let mut bcast_rx = event_tx.subscribe();
+    let (tx, rx) = mpsc::channel::<Bytes>(64);
+
+    tokio::spawn(async move {
+        if tx.send(Bytes::from(connected_frame)).await.is_err() {
+            return;
+        }
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick so we wait a full 15s before sending the first refresh tick.
+        heartbeat.tick().await;
+
+        loop {
+            if *shutdown_rx.borrow() {
+                break;
+            }
+            tokio::select! {
+                _ = tx.closed() => break,
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    let tick_frame = format!(
+                        "event: makefast\ndata: {}\n\n",
+                        json!({
+                            "event_type": "snapshot.refresh",
+                            "timestamp_utc": now_utc_rfc3339(),
+                        })
+                    );
+                    if tx.send(Bytes::from(tick_frame)).await.is_err() {
+                        break;
+                    }
+                }
+                recv_res = bcast_rx.recv() => {
+                    match recv_res {
+                        Ok(frame) => {
+                            if tx.send(Bytes::from(frame)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CONNECTION, "keep-alive")
+        .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(UiBody::Sse(rx))
+        .unwrap_or_else(|_| Response::new(UiBody::Full(Full::new(Bytes::new()))))
 }
 
 fn normalize_embedded_asset_key(path: &str) -> Option<&str> {
@@ -1985,29 +2258,60 @@ fn try_serve_static_asset(path: &str) -> Option<Response<Full<Bytes>>> {
     }
 }
 
-fn is_allowed_loopback_origin(origin: &str) -> bool {
+fn is_allowed_loopback_origin(origin: &str, bound_addr: SocketAddr) -> bool {
     let trimmed = origin.trim().to_ascii_lowercase();
-    let Some(rest) = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-    else {
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else {
         return false;
     };
     let (host_port, trail) = rest.split_once('/').unwrap_or((rest, ""));
-    if !trail.is_empty() {
+    if !trail.is_empty() || host_port.contains('?') || host_port.contains('#') {
         return false;
     }
-    let valid_port = |p: &str| {
-        !p.is_empty()
-            && p.chars().all(|c| c.is_ascii_digit())
-            && p.parse::<u16>().is_ok_and(|port| port > 0)
+
+    let (host, port_opt): (&str, Option<&str>) = if let Some(after_bracket) = host_port.strip_prefix("[::1]") {
+        if after_bracket.is_empty() {
+            ("[::1]", None)
+        } else if let Some(p) = after_bracket.strip_prefix(':') {
+            ("[::1]", Some(p))
+        } else {
+            return false;
+        }
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (host_port, None)
     };
-    host_port == "localhost"
-        || host_port.strip_prefix("localhost:").is_some_and(valid_port)
-        || host_port == "127.0.0.1"
-        || host_port.strip_prefix("127.0.0.1:").is_some_and(valid_port)
-        || host_port == "[::1]"
-        || host_port.strip_prefix("[::1]:").is_some_and(valid_port)
+
+    if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return false;
+    }
+
+    let origin_port = match port_opt {
+        None => default_port,
+        Some(p) => {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            match p.parse::<u16>() {
+                Ok(port) if port > 0 => port,
+                _ => return false,
+            }
+        }
+    };
+
+    origin_port == bound_addr.port()
+}
+
+fn is_json_content_type(content_type: Option<&header::HeaderValue>) -> bool {
+    let Some(raw) = content_type.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
 }
 
 fn verify_bearer_header(

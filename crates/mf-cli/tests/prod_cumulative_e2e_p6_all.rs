@@ -719,6 +719,7 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
             "mailto:sre@acme.io",
             "--push-ca-cert",
             ca_pem_path.to_str().unwrap(),
+            "--push-allow-loopback",
         ])
         .output()
         .expect("alarm eval with VAPID push");

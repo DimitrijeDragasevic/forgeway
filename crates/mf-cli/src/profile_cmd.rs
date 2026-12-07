@@ -1,0 +1,558 @@
+//! `makefast profile` CLI subcommands (`hardware`, `compare`, `list`) for
+//! hardware-aware build/workload profiling, AWS traffic-tier sizing & cost
+//! recommendations, and Ed25519 DSSE-signed A/B feature comparison receipts.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{bail, Context, Result};
+use clap::{Args, Subcommand};
+use mf_cli::MakefastEngine;
+use mf_gate::{sign_receipt, verify_receipt};
+use mf_protocol::{
+    BuildTimingReport, CiStepReport, ExternalCheckSignal, GateAction, GateDecision,
+    HostHardwareProfile, ProofBundleInput, RiskLevel, WorkloadProfile,
+};
+use mf_replay::load_corpus;
+use mf_telemetry::{
+    annotate_ab_endpoint_diffs, build_feature_comparison_profile, detect_host_hardware_profile,
+    measure_command_profile, measure_http_workload, EndpointResponseSample, HttpBenchmarkTarget,
+};
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileCommands {
+    /// Detect and display live host CPU, RAM, disk, load average, and normalized compute power index.
+    Hardware,
+
+    /// Run a real baseline-vs-candidate A/B hardware-calibrated performance, build, and cloud cost profile.
+    Compare(Box<ProfileCompareArgs>),
+
+    /// List persisted A/B feature comparison profiles from `.makefast/telemetry.db`.
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileCompareArgs {
+    /// Application or service name (defaults to `project.name` in `makefast.toml`).
+    #[arg(long)]
+    pub app: Option<String>,
+
+    /// Feature or PR name being evaluated (e.g. `promo-checkout-v2`).
+    #[arg(long, default_value = "candidate")]
+    pub feature: String,
+
+    /// Baseline git ref / tag / commit label.
+    #[arg(long, default_value = "main")]
+    pub baseline_ref: String,
+
+    /// Candidate git ref / branch / commit label.
+    #[arg(long, default_value = "HEAD")]
+    pub candidate_ref: String,
+
+    /// Live HTTP base URL for the baseline service instance (e.g. `http://127.0.0.1:4101`).
+    #[arg(long)]
+    pub baseline_url: Option<String>,
+
+    /// Live HTTP base URL for the candidate service instance (e.g. `http://127.0.0.1:4102`).
+    #[arg(long)]
+    pub candidate_url: Option<String>,
+
+    /// HTTP endpoint specification `METHOD:PATH` (repeatable, e.g. `--endpoint GET:/health`).
+    #[arg(long = "endpoint")]
+    pub endpoints: Vec<String>,
+
+    /// Optional `ReplayCorpus` JSON file supplying HTTP endpoints to benchmark.
+    #[arg(long)]
+    pub corpus: Option<PathBuf>,
+
+    /// Number of benchmark rounds per endpoint.
+    #[arg(long, default_value_t = 5)]
+    pub rounds: usize,
+
+    /// Maximum concurrent in-flight HTTP benchmark requests.
+    #[arg(long, default_value_t = 4)]
+    pub concurrency: usize,
+
+    /// Shell command executed to measure baseline build speed & peak RSS.
+    #[arg(long)]
+    pub baseline_build_cmd: Option<String>,
+
+    /// Shell command executed to measure candidate build speed & peak RSS.
+    #[arg(long)]
+    pub candidate_build_cmd: Option<String>,
+
+    /// Explicit baseline build duration in milliseconds (when build ran externally).
+    #[arg(long)]
+    pub baseline_build_ms: Option<u64>,
+
+    /// Explicit candidate build duration in milliseconds (when build ran externally).
+    #[arg(long)]
+    pub candidate_build_ms: Option<u64>,
+
+    /// Explicit baseline service peak RSS in MB.
+    #[arg(long)]
+    pub baseline_rss_mb: Option<f64>,
+
+    /// Explicit candidate service peak RSS in MB.
+    #[arg(long)]
+    pub candidate_rss_mb: Option<f64>,
+
+    /// Measured Copy-on-Write fork creation latency in milliseconds.
+    #[arg(long)]
+    pub fork_ms: Option<u64>,
+
+    /// CI verification step report formatted as `NAME:STATUS:MS` (repeatable).
+    #[arg(long = "ci-step")]
+    pub ci_steps: Vec<String>,
+
+    /// Optional output file path for writing the serialized `FeatureComparisonProfile` JSON.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+}
+
+pub async fn run_profile_command(
+    engine: &MakefastEngine,
+    action: ProfileCommands,
+    json_mode: bool,
+) -> Result<ExitCode> {
+    match action {
+        ProfileCommands::Hardware => {
+            let hw = detect_host_hardware_profile();
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&hw)?);
+            } else {
+                print_hardware_table(&hw);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommands::List { limit } => {
+            let profiles = engine.telemetry_store().list_feature_profiles(limit)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&profiles)?);
+            } else if profiles.is_empty() {
+                println!("No feature comparison profiles recorded yet.");
+            } else {
+                println!(
+                    "{:<20} {:<18} {:<18} {:<18} {:>9} {:>11} {:<18}",
+                    "PROFILE ID",
+                    "APP",
+                    "FEATURE",
+                    "VERDICT",
+                    "P99 d%",
+                    "PROD $/MO",
+                    "RECEIPT"
+                );
+                for p in &profiles {
+                    println!(
+                        "{:<20} {:<18} {:<18} {:<18} {:>+8.1}% {:>+10.2} {:<18}",
+                        p.profile_id,
+                        truncate(&p.app_name, 17),
+                        truncate(&p.feature_name, 17),
+                        p.delta.verdict,
+                        p.delta.p99_delta_pct,
+                        p.delta.prod_monthly_cost_delta_usd,
+                        p.receipt_id.as_deref().unwrap_or("-"),
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommands::Compare(args) => run_compare(engine, *args, json_mode).await,
+    }
+}
+
+async fn run_compare(
+    engine: &MakefastEngine,
+    args: ProfileCompareArgs,
+    json_mode: bool,
+) -> Result<ExitCode> {
+    let hw = detect_host_hardware_profile();
+    let app_name = args
+        .app
+        .unwrap_or_else(|| engine.config().project.name.clone());
+
+    let baseline_build = resolve_build_report(
+        "baseline",
+        args.baseline_build_cmd.as_deref(),
+        args.baseline_build_ms,
+        args.baseline_rss_mb,
+        engine.root_dir(),
+    )?;
+    let candidate_build = resolve_build_report(
+        "candidate",
+        args.candidate_build_cmd.as_deref(),
+        args.candidate_build_ms,
+        args.candidate_rss_mb,
+        engine.root_dir(),
+    )?;
+
+    let mut targets = Vec::new();
+    for raw_ep in &args.endpoints {
+        targets.push(parse_endpoint_arg(raw_ep)?);
+    }
+    if let Some(ref corpus_path) = args.corpus {
+        let corpus = load_corpus(corpus_path)
+            .with_context(|| format!("failed to load replay corpus {}", corpus_path.display()))?;
+        for ex in &corpus.exchanges {
+            let method = ex
+                .inbound_request
+                .method
+                .clone()
+                .unwrap_or_else(|| "GET".to_string());
+            let path = ex
+                .inbound_request
+                .path
+                .clone()
+                .unwrap_or_else(|| "/".to_string());
+            let mut t = HttpBenchmarkTarget::new(method, path);
+            t.headers = ex.inbound_request.headers.clone();
+            if !ex.inbound_request.body_utf8.is_empty() {
+                t.body_utf8 = Some(ex.inbound_request.body_utf8.clone());
+            }
+            targets.push(t);
+        }
+    }
+    if targets.is_empty() && (args.baseline_url.is_some() || args.candidate_url.is_some()) {
+        targets.push(HttpBenchmarkTarget::get("/"));
+    }
+
+    let (mut baseline_wl, baseline_samples) = if let Some(ref url) = args.baseline_url {
+        let m = measure_http_workload("baseline", url, &targets, args.rounds, args.concurrency)
+            .await
+            .with_context(|| format!("failed benchmarking baseline URL `{url}`"))?;
+        (m.workload, m.samples)
+    } else {
+        (empty_workload("baseline", ""), BTreeMap::new())
+    };
+
+    let (mut candidate_wl, candidate_samples) = if let Some(ref url) = args.candidate_url {
+        let m = measure_http_workload("candidate", url, &targets, args.rounds, args.concurrency)
+            .await
+            .with_context(|| format!("failed benchmarking candidate URL `{url}`"))?;
+        (m.workload, m.samples)
+    } else {
+        (empty_workload("candidate", ""), BTreeMap::new())
+    };
+
+    apply_rss_override(
+        &mut baseline_wl,
+        args.baseline_rss_mb,
+        baseline_build.as_ref(),
+    );
+    apply_rss_override(
+        &mut candidate_wl,
+        args.candidate_rss_mb,
+        candidate_build.as_ref(),
+    );
+
+    annotate_ab_endpoint_diffs(
+        &mut baseline_wl,
+        &mut candidate_wl,
+        &baseline_samples,
+        &candidate_samples,
+    );
+
+    let mut ci_steps = Vec::new();
+    for raw_step in &args.ci_steps {
+        ci_steps.push(parse_ci_step_arg(raw_step)?);
+    }
+
+    // Assemble profile first to obtain computed verdict & delta, then sign Ed25519 DSSE receipt.
+    let mut profile = build_feature_comparison_profile(
+        app_name.clone(),
+        args.feature.clone(),
+        args.baseline_ref.clone(),
+        args.candidate_ref.clone(),
+        args.fork_ms,
+        hw,
+        baseline_build,
+        candidate_build,
+        baseline_wl,
+        candidate_wl,
+        ci_steps,
+        None,
+        false,
+    );
+
+    let (risk, checks_passed, action) = match profile.delta.verdict.as_str() {
+        "blocked_regression" => (RiskLevel::High, false, GateAction::BlockedFailedChecks),
+        "review_perf" => (RiskLevel::Medium, true, GateAction::AwaitHumanApproval),
+        _ => (RiskLevel::Low, true, GateAction::AutoMergeAllowed),
+    };
+
+    let proof_bundle = ProofBundleInput {
+        repo: app_name,
+        pr_number: None,
+        base_commit: args.baseline_ref,
+        candidate_commit: args.candidate_ref,
+        change_category: Some("feature-profile".to_string()),
+        environment: Some("profile".to_string()),
+        triggering_actor: "makefast-profiler".to_string(),
+        approving_actor: None,
+        tri_fork: None,
+        browser: None,
+        iac: None,
+        sql_lint: None,
+        external_signals: vec![ExternalCheckSignal {
+            source: "hardware-profiler".to_string(),
+            passed: checks_passed,
+            raised_risk: Some(risk),
+            summary: profile.delta.summary.clone(),
+        }],
+    };
+    let decision = GateDecision {
+        effective_mode: engine.config().approval.mode,
+        computed_risk: risk,
+        checks_passed,
+        distinct_approver_satisfied: true,
+        action,
+        reasons: vec![profile.delta.summary.clone()],
+    };
+
+    let receipt = sign_receipt(engine.signer(), &proof_bundle, decision)?;
+    let verified = verify_receipt(&receipt, &engine.public_key_hex())?;
+    engine.store().save_receipt(&receipt)?;
+    profile.receipt_id = Some(receipt.receipt_id.clone());
+    profile.receipt_verified = verified;
+
+    engine.telemetry_store().save_feature_profile(&profile)?;
+
+    if let Some(ref out_path) = args.out {
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(out_path, serde_json::to_string_pretty(&profile)?)?;
+    }
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&profile)?);
+    } else {
+        print_comparison_summary(&profile, &baseline_samples, &candidate_samples);
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_build_report(
+    label: &str,
+    cmd_str: Option<&str>,
+    explicit_ms: Option<u64>,
+    explicit_rss_mb: Option<f64>,
+    working_dir: &std::path::Path,
+) -> Result<Option<BuildTimingReport>> {
+    if let Some(cmd) = cmd_str {
+        let trimmed = cmd.trim();
+        if trimmed.is_empty() {
+            bail!("--{label}-build-cmd must not be empty");
+        }
+        #[cfg(unix)]
+        let argv = vec!["sh".to_string(), "-c".to_string(), trimmed.to_string()];
+        #[cfg(not(unix))]
+        let argv = vec!["cmd".to_string(), "/C".to_string(), trimmed.to_string()];
+
+        let mut report = measure_command_profile(label, &argv, working_dir, &BTreeMap::new())?;
+        if let Some(ms) = explicit_ms {
+            report.duration_ms = ms;
+        }
+        if let Some(rss) = explicit_rss_mb {
+            if rss.is_finite() && rss >= 0.0 && report.peak_rss_mb <= 0.0 {
+                report.peak_rss_mb = rss;
+            }
+        }
+        Ok(Some(report))
+    } else if let Some(ms) = explicit_ms {
+        Ok(Some(BuildTimingReport {
+            label: label.to_string(),
+            command: "(external)".to_string(),
+            duration_ms: ms,
+            peak_rss_mb: explicit_rss_mb
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0),
+            cpu_user_ms: 0,
+            cpu_sys_ms: 0,
+            exit_code: 0,
+            succeeded: true,
+            artifact_size_bytes: None,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn apply_rss_override(
+    wl: &mut WorkloadProfile,
+    explicit_rss: Option<f64>,
+    build: Option<&BuildTimingReport>,
+) {
+    if let Some(rss) = explicit_rss.filter(|v| v.is_finite() && *v >= 0.0) {
+        wl.peak_rss_mb = (rss * 100.0).round() / 100.0;
+    } else if wl.peak_rss_mb <= 0.0 {
+        if let Some(b) = build {
+            wl.peak_rss_mb = b.peak_rss_mb;
+        }
+    }
+}
+
+fn empty_workload(label: &str, origin: &str) -> WorkloadProfile {
+    WorkloadProfile {
+        label: label.to_string(),
+        origin: origin.to_string(),
+        total_requests: 0,
+        total_errors: 0,
+        error_rate: 0.0,
+        p50_ms: 0.0,
+        p95_ms: 0.0,
+        p99_ms: 0.0,
+        max_ms: 0.0,
+        throughput_rps: 0.0,
+        peak_rss_mb: 0.0,
+        estimated_cpu_cores_used: 0.0,
+        sql_queries_total: 0,
+        endpoints: Vec::new(),
+    }
+}
+
+pub fn parse_endpoint_arg(raw: &str) -> Result<HttpBenchmarkTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--endpoint must not be empty");
+    }
+    if let Some((method, path)) = trimmed.split_once(':') {
+        let m = method.trim();
+        let p = path.trim();
+        if m.is_empty() || p.is_empty() {
+            bail!("invalid --endpoint `{raw}`: expected METHOD:PATH (e.g. GET:/health)");
+        }
+        Ok(HttpBenchmarkTarget::new(m, p))
+    } else if trimmed.starts_with('/') {
+        Ok(HttpBenchmarkTarget::get(trimmed))
+    } else {
+        bail!("invalid --endpoint `{raw}`: expected METHOD:PATH (e.g. GET:/health) or /path")
+    }
+}
+
+pub fn parse_ci_step_arg(raw: &str) -> Result<CiStepReport> {
+    let parts: Vec<&str> = raw.splitn(4, ':').collect();
+    if parts.len() < 3 {
+        bail!("invalid --ci-step `{raw}`: expected NAME:STATUS:MS[:DETAIL]");
+    }
+    let name = parts[0].trim();
+    let status = parts[1].trim().to_ascii_lowercase();
+    let duration_ms: u64 = parts[2]
+        .trim()
+        .parse()
+        .with_context(|| format!("invalid duration_ms in --ci-step `{raw}`"))?;
+    if name.is_empty() {
+        bail!("--ci-step name must not be empty");
+    }
+    if !matches!(status.as_str(), "passed" | "failed" | "skipped") {
+        bail!("invalid --ci-step status `{status}` (expected passed, failed, or skipped)");
+    }
+    let detail = parts
+        .get(3)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    Ok(CiStepReport {
+        name: name.to_string(),
+        status,
+        duration_ms,
+        detail,
+    })
+}
+
+fn print_hardware_table(hw: &HostHardwareProfile) {
+    println!("Makefast Host Hardware Profile");
+    println!("  Hostname          : {}", hw.hostname);
+    println!("  OS / Arch         : {} / {}", hw.os, hw.arch);
+    println!("  CPU Model         : {}", hw.cpu_model);
+    println!(
+        "  Cores             : {} physical / {} logical",
+        hw.physical_cores, hw.logical_cores
+    );
+    println!(
+        "  RAM               : {:.2} GiB total ({:.2} GiB available)",
+        hw.total_ram_gib, hw.available_ram_gib
+    );
+    println!(
+        "  Disk              : {:.2} GiB total ({:.2} GiB free)",
+        hw.disk_total_gib, hw.disk_free_gib
+    );
+    println!(
+        "  Load Average      : {:.2} (1m), {:.2} (5m), {:.2} (15m)",
+        hw.load_avg_1m, hw.load_avg_5m, hw.load_avg_15m
+    );
+    println!(
+        "  Compute Index     : {:.3}x (vs AWS m7g.xlarge 4-vCPU baseline = 1.000x)",
+        hw.compute_power_index
+    );
+    println!("  Machine Tier      : {}", hw.machine_tier);
+}
+
+fn print_comparison_summary(
+    profile: &mf_protocol::FeatureComparisonProfile,
+    _base_samples: &BTreeMap<(String, String), EndpointResponseSample>,
+    _cand_samples: &BTreeMap<(String, String), EndpointResponseSample>,
+) {
+    println!(
+        "Feature Profile `{}` ({} — {} vs {})",
+        profile.profile_id, profile.app_name, profile.baseline_ref, profile.candidate_ref
+    );
+    println!(
+        "  Feature           : {} | Verdict: {}",
+        profile.feature_name, profile.delta.verdict
+    );
+    println!(
+        "  Host              : {} ({}c/{}t, {:.1} GiB, index {:.2}x, {})",
+        profile.hardware.cpu_model,
+        profile.hardware.physical_cores,
+        profile.hardware.logical_cores,
+        profile.hardware.total_ram_gib,
+        profile.hardware.compute_power_index,
+        profile.hardware.machine_tier,
+    );
+    println!(
+        "  Workload Delta    : p50 {:+.2}ms | p95 {:+.2}ms | p99 {:+.2}ms ({:+.1}%) | RPS {:+.1}% | RSS {:+.1}MB",
+        profile.delta.p50_delta_ms,
+        profile.delta.p95_delta_ms,
+        profile.delta.p99_delta_ms,
+        profile.delta.p99_delta_pct,
+        profile.delta.rps_delta_pct,
+        profile.delta.peak_rss_delta_mb,
+    );
+    println!(
+        "  DSSE Receipt      : {} (verified={})",
+        profile.receipt_id.as_deref().unwrap_or("-"),
+        profile.receipt_verified
+    );
+    println!();
+    println!(
+        "  {:<15} {:>9} {:<15} {:<15} {:>10} {:>10}",
+        "TIER", "RPM", "COMPUTE", "DATABASE", "TOTAL/MO", "DELTA/MO"
+    );
+    for rec in &profile.recommendations {
+        println!(
+            "  {:<15} {:>9} {:<15} {:<15} {:>9.2}$ {:>+9.2}$",
+            rec.tier_name,
+            rec.target_rpm,
+            format!("{}x {}", rec.replicas, rec.compute_instance),
+            rec.database_instance,
+            rec.monthly_total_usd,
+            rec.monthly_delta_usd,
+        );
+    }
+}
+
+fn truncate(s: &str, max_len: usize) -> String {
+    if s.chars().count() <= max_len {
+        s.to_string()
+    } else {
+        s.chars().take(max_len).collect()
+    }
+}

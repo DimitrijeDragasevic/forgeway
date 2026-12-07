@@ -817,6 +817,10 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .store
             .list_changelog_entries(50)
             .map_err(forge_err_to_protocol)?;
+        let feature_profiles = self
+            .telemetry_store
+            .list_feature_profiles(20)
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
         Ok(ConsoleExtendedSnapshot {
             snapshot,
             active_alarms,
@@ -826,6 +830,7 @@ impl InteractiveConsoleHandler for MakefastEngine {
                 .push_store
                 .len()
                 .unwrap_or_else(|_| self.push_registry.len()),
+            feature_profiles,
         })
     }
 

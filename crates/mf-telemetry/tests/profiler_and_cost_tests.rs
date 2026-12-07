@@ -1,0 +1,412 @@
+//! Unit, integration, SQLite persistence, and `proptest` property tests for
+//! Makefast's hardware-aware profiler, build benchmarker, HTTP workload benchmarker,
+//! and AWS traffic-tier sizing & cost recommendation engine.
+
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{Request, Response, StatusCode};
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use mf_protocol::{
+    BuildTimingReport, CiStepReport, EndpointLatencyStats, HostHardwareProfile, WorkloadProfile,
+};
+use mf_telemetry::{
+    annotate_ab_endpoint_diffs, build_feature_comparison_profile,
+    compute_feature_comparison_and_recommendations, compute_host_power_index,
+    compute_latency_percentiles, detect_host_hardware_profile, measure_command_profile,
+    measure_http_workload, HttpBenchmarkTarget, TelemetryStore,
+};
+use proptest::prelude::*;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+
+async fn spawn_mock_http_service(
+    candidate_mode: bool,
+) -> (SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break };
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let svc = service_fn(move |req: Request<Incoming>| async move {
+                            let path = req.uri().path().to_string();
+                            if candidate_mode && path == "/api/checkout" {
+                                tokio::time::sleep(Duration::from_millis(8)).await;
+                            }
+                            let (status, body) = match (candidate_mode, path.as_str()) {
+                                (false, "/health") => (StatusCode::OK, r#"{"ok":true,"v":1}"#),
+                                (true, "/health") => (StatusCode::OK, r#"{"ok":true,"v":1}"#),
+                                (false, "/api/checkout") => {
+                                    (StatusCode::OK, r#"{"total_cents":1000,"currency":"EUR"}"#)
+                                }
+                                (true, "/api/checkout") => (
+                                    StatusCode::OK,
+                                    r#"{"total_cents":900,"currency":"EUR","promo_discount":100}"#,
+                                ),
+                                (false, "/api/broken") => (StatusCode::OK, r#"{"status":"ok"}"#),
+                                (true, "/api/broken") => {
+                                    (StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"boom"}"#)
+                                }
+                                _ => (StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#),
+                            };
+                            Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(status)
+                                    .header("content-type", "application/json")
+                                    .body(Full::new(Bytes::from(body)))
+                                    .unwrap(),
+                            )
+                        });
+                        let _ = http1::Builder::new().serve_connection(io, svc).await;
+                    });
+                }
+            }
+        }
+    });
+
+    (addr, stop_tx, task)
+}
+
+#[tokio::test]
+async fn live_http_workload_ab_comparison_detects_diffs_regression_and_persists_in_sqlite() {
+    let (base_addr, base_stop, base_task) = spawn_mock_http_service(false).await;
+    let (cand_addr, cand_stop, cand_task) = spawn_mock_http_service(true).await;
+
+    let targets = vec![
+        HttpBenchmarkTarget::get("/health"),
+        HttpBenchmarkTarget::get("/api/checkout"),
+        HttpBenchmarkTarget::get("/api/broken"),
+    ];
+
+    let mut base_measured =
+        measure_http_workload("baseline", &format!("http://{base_addr}"), &targets, 4, 2)
+            .await
+            .expect("measure baseline");
+    let mut cand_measured =
+        measure_http_workload("candidate", &format!("http://{cand_addr}"), &targets, 4, 2)
+            .await
+            .expect("measure candidate");
+
+    assert_eq!(base_measured.workload.total_requests, 12);
+    assert_eq!(base_measured.workload.total_errors, 0);
+    assert_eq!(cand_measured.workload.total_requests, 12);
+    assert_eq!(cand_measured.workload.total_errors, 4);
+
+    for ep in base_measured
+        .workload
+        .endpoints
+        .iter()
+        .chain(cand_measured.workload.endpoints.iter())
+    {
+        assert!(ep.min_ms <= ep.p50_ms);
+        assert!(ep.p50_ms <= ep.p90_ms);
+        assert!(ep.p90_ms <= ep.p95_ms);
+        assert!(ep.p95_ms <= ep.p99_ms);
+        assert!(ep.p99_ms <= ep.max_ms);
+    }
+
+    annotate_ab_endpoint_diffs(
+        &mut base_measured.workload,
+        &mut cand_measured.workload,
+        &base_measured.samples,
+        &cand_measured.samples,
+    );
+
+    let checkout_ep = cand_measured
+        .workload
+        .endpoints
+        .iter()
+        .find(|e| e.path == "/api/checkout")
+        .expect("checkout endpoint");
+    assert!(checkout_ep.body_changed);
+    let diff = checkout_ep
+        .json_diff_summary
+        .as_deref()
+        .expect("json diff summary");
+    assert!(diff.contains("promo_discount"), "got diff: {diff}");
+    assert!(diff.contains("total_cents"), "got diff: {diff}");
+
+    let broken_ep = cand_measured
+        .workload
+        .endpoints
+        .iter()
+        .find(|e| e.path == "/api/broken")
+        .expect("broken endpoint");
+    assert_eq!(broken_ep.baseline_status, Some(200));
+    assert_eq!(broken_ep.candidate_status, Some(500));
+
+    let hw = detect_host_hardware_profile();
+    let dir = tempfile::tempdir().unwrap();
+    let base_build =
+        measure_command_profile("baseline", &["true".to_string()], dir.path(), &BTreeMap::new())
+            .unwrap();
+    let cand_build =
+        measure_command_profile("candidate", &["true".to_string()], dir.path(), &BTreeMap::new())
+            .unwrap();
+
+    let profile = build_feature_comparison_profile(
+        "checkout-app",
+        "promo-v2",
+        "main",
+        "feat/promo-v2",
+        Some(14),
+        hw,
+        Some(base_build),
+        Some(cand_build),
+        base_measured.workload,
+        cand_measured.workload,
+        vec![CiStepReport {
+            name: "unit-tests".to_string(),
+            status: "passed".to_string(),
+            duration_ms: 420,
+            detail: None,
+        }],
+        Some("rcpt-test-001".to_string()),
+        true,
+    );
+
+    assert_eq!(profile.delta.verdict, "blocked_regression");
+    assert!(profile.delta.endpoints_regressed >= 1);
+    assert_eq!(profile.recommendations.len(), 4);
+    assert_eq!(profile.recommendations[0].tier_name, "Dev / Preview");
+    assert_eq!(profile.recommendations[1].tier_name, "Staging");
+    assert_eq!(profile.recommendations[2].tier_name, "Production 1x");
+    assert_eq!(profile.recommendations[3].tier_name, "Peak 5x");
+
+    // Persist and reload from TelemetryStore SQLite WAL
+    let store = TelemetryStore::open_in_memory().expect("open telemetry store");
+    store.save_feature_profile(&profile).expect("save profile");
+    let listed = store.list_feature_profiles(10).expect("list profiles");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0], profile);
+
+    let fetched = store
+        .get_feature_profile(&profile.profile_id)
+        .expect("get profile")
+        .expect("profile exists");
+    assert_eq!(fetched, profile);
+
+    let _ = base_stop.send(());
+    let _ = cand_stop.send(());
+    let _ = base_task.await;
+    let _ = cand_task.await;
+}
+
+#[test]
+fn measure_command_profile_captures_nonzero_exit_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let rep = measure_command_profile(
+        "failing-cmd",
+        &["sh".to_string(), "-c".to_string(), "exit 7".to_string()],
+        dir.path(),
+        &BTreeMap::new(),
+    )
+    .expect("run failing command");
+    assert!(!rep.succeeded);
+    assert_eq!(rep.exit_code, 7);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 128,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn prop_percentiles_are_ordered_finite_and_non_negative(
+        values in prop::collection::vec(prop_oneof![
+            0.0f64..100_000.0f64,
+            Just(f64::NAN),
+            Just(f64::INFINITY),
+            Just(f64::NEG_INFINITY),
+            -100.0f64..0.0f64,
+        ], 0..200)
+    ) {
+        let (min, p50, p90, p95, p99, max) = compute_latency_percentiles(&values);
+        for v in [min, p50, p90, p95, p99, max] {
+            prop_assert!(v.is_finite(), "percentile must be finite, got {v}");
+            prop_assert!(v >= 0.0, "percentile must be non-negative, got {v}");
+        }
+        prop_assert!(min <= p50);
+        prop_assert!(p50 <= p90);
+        prop_assert!(p90 <= p95);
+        prop_assert!(p95 <= p99);
+        prop_assert!(p99 <= max);
+    }
+
+    #[test]
+    fn prop_recommendations_monotonic_and_zero_nan_or_inf_across_arbitrary_inputs(
+        phys_cores in 1u32..64u32,
+        extra_threads in 0u32..64u32,
+        ram_gib in 0.5f64..512.0f64,
+        base_build_ms in 100u64..1_200_000u64,
+        cand_build_ms in 100u64..1_200_000u64,
+        base_p50 in 0.0f64..5000.0f64,
+        base_p99 in 0.0f64..15000.0f64,
+        cand_p50 in 0.0f64..5000.0f64,
+        cand_p99 in 0.0f64..15000.0f64,
+        base_rps in 0.0f64..50000.0f64,
+        cand_rps in 0.0f64..50000.0f64,
+        base_rss_mb in 0.0f64..32768.0f64,
+        cand_rss_mb in 0.0f64..32768.0f64,
+        base_sql in 0u64..10000u64,
+        cand_sql in 0u64..10000u64,
+        base_err in 0.0f64..1.0f64,
+        cand_err in 0.0f64..1.0f64,
+    ) {
+        let logi_cores = phys_cores + extra_threads;
+        let power = compute_host_power_index("aarch64", "Apple M3 Pro", phys_cores, logi_cores, ram_gib);
+        prop_assert!(power.is_finite() && power > 0.0);
+
+        let hw = HostHardwareProfile {
+            hostname: "prop-host".to_string(),
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            cpu_model: "Apple M3 Pro".to_string(),
+            physical_cores: phys_cores,
+            logical_cores: logi_cores,
+            total_ram_gib: ram_gib,
+            available_ram_gib: ram_gib * 0.5,
+            disk_total_gib: 500.0,
+            disk_free_gib: 250.0,
+            load_avg_1m: 1.0,
+            load_avg_5m: 1.0,
+            load_avg_15m: 1.0,
+            compute_power_index: power,
+            machine_tier: "workstation".to_string(),
+        };
+
+        let base_build = BuildTimingReport {
+            label: "baseline".to_string(),
+            command: "cargo build".to_string(),
+            duration_ms: base_build_ms,
+            peak_rss_mb: base_rss_mb,
+            cpu_user_ms: base_build_ms / 2,
+            cpu_sys_ms: base_build_ms / 10,
+            exit_code: 0,
+            succeeded: true,
+            artifact_size_bytes: None,
+        };
+        let cand_build = BuildTimingReport {
+            label: "candidate".to_string(),
+            command: "cargo build".to_string(),
+            duration_ms: cand_build_ms,
+            peak_rss_mb: cand_rss_mb,
+            cpu_user_ms: cand_build_ms / 2,
+            cpu_sys_ms: cand_build_ms / 10,
+            exit_code: 0,
+            succeeded: true,
+            artifact_size_bytes: None,
+        };
+
+        let mk_wl = |label: &str, p50: f64, p99: f64, rps: f64, rss: f64, sql: u64, err: f64| {
+            let hi = p99.max(p50);
+            WorkloadProfile {
+                label: label.to_string(),
+                origin: "http://127.0.0.1:4000".to_string(),
+                total_requests: 100,
+                total_errors: (err * 100.0) as u64,
+                error_rate: err,
+                p50_ms: p50,
+                p95_ms: (p50 + hi) / 2.0,
+                p99_ms: hi,
+                max_ms: hi,
+                throughput_rps: rps,
+                peak_rss_mb: rss,
+                estimated_cpu_cores_used: 1.5,
+                sql_queries_total: sql,
+                endpoints: vec![EndpointLatencyStats {
+                    method: "GET".to_string(),
+                    path: "/".to_string(),
+                    requests: 100,
+                    errors: (err * 100.0) as u64,
+                    status_codes: BTreeMap::from([(200, 100)]),
+                    min_ms: p50 * 0.5,
+                    p50_ms: p50,
+                    p90_ms: (p50 + hi) * 0.5,
+                    p95_ms: (p50 + hi) * 0.5,
+                    p99_ms: hi,
+                    max_ms: hi,
+                    rps,
+                    avg_bytes: 2048,
+                    baseline_status: Some(200),
+                    candidate_status: Some(200),
+                    body_changed: false,
+                    json_diff_summary: None,
+                }],
+            }
+        };
+
+        let base_wl = mk_wl("baseline", base_p50, base_p99, base_rps, base_rss_mb, base_sql, base_err);
+        let cand_wl = mk_wl("candidate", cand_p50, cand_p99, cand_rps, cand_rss_mb, cand_sql, cand_err);
+
+        let (delta, recs) = compute_feature_comparison_and_recommendations(
+            &hw,
+            Some(&base_build),
+            Some(&cand_build),
+            &base_wl,
+            &cand_wl,
+            &[],
+            Some(12),
+        );
+
+        prop_assert_eq!(recs.len(), 4);
+        prop_assert!(delta.p50_delta_ms.is_finite());
+        prop_assert!(delta.p95_delta_ms.is_finite());
+        prop_assert!(delta.p99_delta_ms.is_finite());
+        prop_assert!(delta.p99_delta_pct.is_finite());
+        prop_assert!(delta.rps_delta_pct.is_finite());
+        prop_assert!(delta.error_rate_delta.is_finite());
+        prop_assert!(delta.build_duration_delta_pct.is_finite());
+        prop_assert!(delta.peak_rss_delta_mb.is_finite());
+        prop_assert!(delta.prod_monthly_cost_delta_usd.is_finite());
+        prop_assert!(matches!(
+            delta.verdict.as_str(),
+            "ship_ready" | "review_perf" | "blocked_regression"
+        ));
+
+        for rec in &recs {
+            prop_assert!(rec.compute_vcpus >= 1);
+            prop_assert!(rec.replicas >= 1);
+            prop_assert!(rec.compute_ram_gib.is_finite() && rec.compute_ram_gib > 0.0);
+            prop_assert!(rec.projected_ci_build_secs.is_finite() && rec.projected_ci_build_secs >= 0.0);
+            prop_assert!(rec.projected_p99_ms.is_finite() && rec.projected_p99_ms >= 0.0);
+            prop_assert!(rec.monthly_compute_usd.is_finite() && rec.monthly_compute_usd >= 0.0);
+            prop_assert!(rec.monthly_database_usd.is_finite() && rec.monthly_database_usd >= 0.0);
+            prop_assert!(rec.monthly_ci_usd.is_finite() && rec.monthly_ci_usd >= 0.0);
+            prop_assert!(rec.monthly_storage_egress_usd.is_finite() && rec.monthly_storage_egress_usd >= 0.0);
+            prop_assert!(rec.monthly_total_usd.is_finite() && rec.monthly_total_usd >= 0.0);
+            prop_assert!(rec.baseline_monthly_total_usd.is_finite() && rec.baseline_monthly_total_usd >= 0.0);
+            prop_assert!(rec.monthly_delta_usd.is_finite());
+            prop_assert!(rec.headroom_pct.is_finite() && rec.headroom_pct >= 0.0);
+        }
+
+        // Strict monotonicity across ascending traffic tiers
+        for pair in recs.windows(2) {
+            let prev = &pair[0];
+            let next = &pair[1];
+            prop_assert!(next.target_rpm > prev.target_rpm);
+            prop_assert!(next.compute_vcpus * next.replicas >= prev.compute_vcpus * prev.replicas);
+            prop_assert!(next.monthly_compute_usd >= prev.monthly_compute_usd);
+            prop_assert!(next.monthly_database_usd >= prev.monthly_database_usd);
+            prop_assert!(next.monthly_ci_usd >= prev.monthly_ci_usd);
+            prop_assert!(next.monthly_storage_egress_usd >= prev.monthly_storage_egress_usd);
+            prop_assert!(next.monthly_total_usd >= prev.monthly_total_usd);
+        }
+    }
+}

@@ -146,6 +146,7 @@ impl InteractiveConsoleHandler for MockInteractiveConsole {
             dashboards: guard.dashboards.clone(),
             changelog: guard.changelog.clone(),
             push_subscriptions_count: 0,
+            feature_profiles: Vec::new(),
         })
     }
 

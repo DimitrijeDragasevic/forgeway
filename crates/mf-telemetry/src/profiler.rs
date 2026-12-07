@@ -1,0 +1,1723 @@
+//! Hardware-Aware Performance Profiler, Build Speed Benchmarker, HTTP Workload
+//! Benchmarker, AWS Traffic-Tier Machine Sizing & Cloud Cost Recommendation Engine,
+//! and Feature A/B Comparison Delta Evaluator.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use mf_protocol::{
+    BuildTimingReport, CiStepReport, EndpointLatencyStats, FeatureComparisonDelta,
+    FeatureComparisonProfile, HostHardwareProfile, TrafficTierRecommendation, WorkloadProfile,
+    now_utc_rfc3339, sha256_hex,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+
+use crate::TelemetryError;
+
+/// Single HTTP endpoint request specification for [`measure_http_workload`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HttpBenchmarkTarget {
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub body_utf8: Option<String>,
+}
+
+impl HttpBenchmarkTarget {
+    /// Creates a `GET` benchmark target for `path`.
+    pub fn get(path: impl Into<String>) -> Self {
+        Self {
+            method: "GET".to_string(),
+            path: normalize_path(path.into()),
+            headers: BTreeMap::new(),
+            body_utf8: None,
+        }
+    }
+
+    /// Creates a benchmark target with an explicit HTTP `method` and `path`.
+    pub fn new(method: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            method: method.into().trim().to_ascii_uppercase(),
+            path: normalize_path(path.into()),
+            headers: BTreeMap::new(),
+            body_utf8: None,
+        }
+    }
+}
+
+/// Representative response sample captured for an endpoint during workload measurement,
+/// used to compute A/B status/body diffs between baseline and candidate builds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointResponseSample {
+    pub status: Option<u16>,
+    pub body_utf8: Option<String>,
+    pub body_sha256: Option<String>,
+    pub body_bytes: usize,
+}
+
+/// Complete output of [`measure_http_workload`], bundling the aggregated [`WorkloadProfile`]
+/// and per-endpoint representative response samples for A/B body diffing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeasuredWorkload {
+    pub workload: WorkloadProfile,
+    pub samples: BTreeMap<(String, String), EndpointResponseSample>,
+}
+
+fn normalize_path(raw: String) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    }
+}
+
+fn sanitize_nonneg(val: f64) -> f64 {
+    if val.is_finite() && val >= 0.0 {
+        val
+    } else {
+        0.0
+    }
+}
+
+fn sanitize_finite(val: f64) -> f64 {
+    if val.is_finite() { val } else { 0.0 }
+}
+
+fn round2(val: f64) -> f64 {
+    let v = sanitize_finite(val);
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn round3(val: f64) -> f64 {
+    let v = sanitize_finite(val);
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+fn safe_pct_delta(base: f64, cand: f64) -> f64 {
+    let b = sanitize_nonneg(base);
+    let c = sanitize_nonneg(cand);
+    if b <= 1e-9 {
+        if c <= 1e-9 { 0.0 } else { 100.0 }
+    } else {
+        round2(((c - b) / b) * 100.0)
+    }
+}
+
+/// Computes `(min, p50, p90, p95, p99, max)` nearest-rank latency percentiles from `samples`.
+///
+/// Guarantees `0.0 <= min <= p50 <= p90 <= p95 <= p99 <= max` and strictly finite outputs.
+pub fn compute_latency_percentiles(samples: &[f64]) -> (f64, f64, f64, f64, f64, f64) {
+    let mut clean: Vec<f64> = samples
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .map(|v| v.max(0.0))
+        .collect();
+    if clean.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    }
+    clean.sort_by(|a, b| a.total_cmp(b));
+    let min = clean[0];
+    let max = clean[clean.len() - 1];
+    let p50 = nearest_rank(&clean, 0.50);
+    let p90 = nearest_rank(&clean, 0.90);
+    let p95 = nearest_rank(&clean, 0.95);
+    let p99 = nearest_rank(&clean, 0.99);
+    (
+        round3(min),
+        round3(p50),
+        round3(p90),
+        round3(p95),
+        round3(p99),
+        round3(max),
+    )
+}
+
+fn nearest_rank(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let rank = (q.clamp(0.0, 1.0) * (sorted.len() as f64)).ceil() as usize;
+    let idx = rank.saturating_sub(1).min(sorted.len() - 1);
+    sorted[idx]
+}
+
+// ---------------------------------------------------------------------------
+// 1. Real Host Hardware Detection
+// ---------------------------------------------------------------------------
+
+/// Detects the live host hardware specifications (CPU model, core counts, RAM, disk,
+/// load averages, normalized compute power index vs 4-vCPU AWS `m7g.xlarge`, and tier).
+pub fn detect_host_hardware_profile() -> HostHardwareProfile {
+    let os = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+    let hostname = detect_hostname();
+
+    let fallback_logical = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(1)
+        .max(1);
+
+    let (cpu_model, physical_cores, logical_cores, total_ram_gib, available_ram_gib, load_avgs) =
+        detect_os_cpu_mem_load(fallback_logical);
+
+    let (disk_total_gib, disk_free_gib) = detect_disk_gib();
+    let machine_tier = detect_machine_tier(&os);
+
+    let compute_power_index = compute_host_power_index(
+        &arch,
+        &cpu_model,
+        physical_cores,
+        logical_cores,
+        total_ram_gib,
+    );
+
+    HostHardwareProfile {
+        hostname,
+        os,
+        arch,
+        cpu_model,
+        physical_cores: physical_cores.max(1),
+        logical_cores: logical_cores.max(physical_cores.max(1)),
+        total_ram_gib: round2(total_ram_gib.max(0.25)),
+        available_ram_gib: round2(available_ram_gib.clamp(0.0, total_ram_gib.max(0.25))),
+        disk_total_gib: round2(disk_total_gib.max(0.0)),
+        disk_free_gib: round2(disk_free_gib.clamp(0.0, disk_total_gib.max(0.0))),
+        load_avg_1m: round2(sanitize_nonneg(load_avgs.0)),
+        load_avg_5m: round2(sanitize_nonneg(load_avgs.1)),
+        load_avg_15m: round2(sanitize_nonneg(load_avgs.2)),
+        compute_power_index,
+        machine_tier,
+    }
+}
+
+/// Computes a strictly positive, finite compute capacity index normalized relative to
+/// a 4-vCPU AWS `m7g.xlarge` (`1.0`).
+pub fn compute_host_power_index(
+    arch: &str,
+    cpu_model: &str,
+    physical_cores: u32,
+    logical_cores: u32,
+    total_ram_gib: f64,
+) -> f64 {
+    let phys = physical_cores.max(1) as f64;
+    let logi = logical_cores.max(physical_cores.max(1)) as f64;
+    let smt_bonus = (logi - phys).max(0.0) * 0.25;
+    let effective_cores = phys + smt_bonus;
+
+    let model_lower = cpu_model.to_ascii_lowercase();
+    let arch_lower = arch.to_ascii_lowercase();
+    let ipc_factor = if model_lower.contains("apple m4") {
+        1.48
+    } else if model_lower.contains("apple m3") {
+        1.38
+    } else if model_lower.contains("apple m2") {
+        1.28
+    } else if model_lower.contains("apple m1") || model_lower.contains("apple") {
+        1.20
+    } else if arch_lower == "aarch64" || arch_lower == "arm64" {
+        1.00
+    } else {
+        0.95
+    };
+
+    let ram = sanitize_nonneg(total_ram_gib).max(1.0);
+    let ram_factor = (ram / 16.0).clamp(0.60, 1.50).powf(0.12);
+    // 4-vCPU AWS m7g.xlarge (aarch64, 16 GiB RAM, 4 cores, ipc=1.0, ram_factor=1.0) => 1.00.
+    let raw = (effective_cores / 4.0) * ipc_factor * ram_factor;
+    round3(sanitize_nonneg(raw).clamp(0.10, 64.0))
+}
+
+fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(program).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+fn detect_hostname() -> String {
+    if let Some(h) = run_cmd_stdout("hostname", &[]) {
+        return h;
+    }
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "localhost".to_string())
+}
+
+fn detect_os_cpu_mem_load(fallback_logical: u32) -> (String, u32, u32, f64, f64, (f64, f64, f64)) {
+    #[cfg(target_os = "macos")]
+    {
+        let cpu_model = run_cmd_stdout("sysctl", &["-n", "machdep.cpu.brand_string"])
+            .or_else(|| run_cmd_stdout("sysctl", &["-n", "hw.model"]))
+            .unwrap_or_else(|| format!("macOS {}", std::env::consts::ARCH));
+        let physical = run_cmd_stdout("sysctl", &["-n", "hw.physicalcpu"])
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(fallback_logical);
+        let logical = run_cmd_stdout("sysctl", &["-n", "hw.logicalcpu"])
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(fallback_logical);
+        let mem_bytes = run_cmd_stdout("sysctl", &["-n", "hw.memsize"])
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(8 * 1024 * 1024 * 1024);
+        let total_ram_gib = (mem_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+        let available_ram_gib =
+            detect_macos_available_ram_gib(total_ram_gib).unwrap_or(total_ram_gib * 0.5);
+        let load_avgs = run_cmd_stdout("sysctl", &["-n", "vm.loadavg"])
+            .map(|s| parse_loadavg_line(&s))
+            .unwrap_or((0.0, 0.0, 0.0));
+        (
+            cpu_model,
+            physical,
+            logical,
+            total_ram_gib,
+            available_ram_gib,
+            load_avgs,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        let (cpu_model, phys_parsed, logi_parsed) = parse_linux_cpuinfo(&cpuinfo, fallback_logical);
+        let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let (total_ram_gib, available_ram_gib) = parse_linux_meminfo(&meminfo);
+        let load_raw = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+        let load_avgs = parse_loadavg_line(&load_raw);
+        (
+            cpu_model,
+            phys_parsed,
+            logi_parsed,
+            total_ram_gib,
+            available_ram_gib,
+            load_avgs,
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        (
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            fallback_logical,
+            fallback_logical,
+            8.0,
+            4.0,
+            (0.0, 0.0, 0.0),
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_available_ram_gib(total_ram_gib: f64) -> Option<f64> {
+    let raw = run_cmd_stdout("vm_stat", &[])?;
+    let mut page_size: u64 = 4096;
+    let mut free_pages: u64 = 0;
+    let mut inactive_pages: u64 = 0;
+    let mut speculative_pages: u64 = 0;
+    let mut purgeable_pages: u64 = 0;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.split("page size of ").nth(1) {
+            if let Some(num) = rest.split_whitespace().next() {
+                if let Ok(ps) = num.parse::<u64>() {
+                    if ps > 0 {
+                        page_size = ps;
+                    }
+                }
+            }
+        }
+        let parse_val = |prefix: &str| -> Option<u64> {
+            trimmed
+                .strip_prefix(prefix)
+                .map(|r| r.trim().trim_end_matches('.'))
+                .and_then(|n| n.parse::<u64>().ok())
+        };
+        if let Some(v) = parse_val("Pages free:") {
+            free_pages = v;
+        } else if let Some(v) = parse_val("Pages inactive:") {
+            inactive_pages = v;
+        } else if let Some(v) = parse_val("Pages speculative:") {
+            speculative_pages = v;
+        } else if let Some(v) = parse_val("Pages purgeable:") {
+            purgeable_pages = v;
+        }
+    }
+
+    let avail_bytes = free_pages
+        .saturating_add(inactive_pages)
+        .saturating_add(speculative_pages)
+        .saturating_add(purgeable_pages)
+        .saturating_mul(page_size);
+    let avail_gib = (avail_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+    Some(avail_gib.clamp(0.0, total_ram_gib))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_cpuinfo(raw: &str, fallback_logical: u32) -> (String, u32, u32) {
+    let mut model = String::new();
+    let mut logical = 0u32;
+    let mut phys_core_pairs: std::collections::BTreeSet<(String, String)> =
+        std::collections::BTreeSet::new();
+    let mut cur_phys_id: Option<String> = None;
+    let mut cur_core_id: Option<String> = None;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if let (Some(p), Some(c)) = (cur_phys_id.take(), cur_core_id.take()) {
+                phys_core_pairs.insert((p, c));
+            }
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            match key.as_str() {
+                "processor" => logical = logical.saturating_add(1),
+                "model name" | "hardware" if model.is_empty() && !val.is_empty() => {
+                    model = val.to_string();
+                }
+                "physical id" => cur_phys_id = Some(val.to_string()),
+                "core id" => cur_core_id = Some(val.to_string()),
+                _ => {}
+            }
+        }
+    }
+    if let (Some(p), Some(c)) = (cur_phys_id.take(), cur_core_id.take()) {
+        phys_core_pairs.insert((p, c));
+    }
+
+    let logical_final = if logical > 0 {
+        logical
+    } else {
+        fallback_logical.max(1)
+    };
+    let physical_final = if !phys_core_pairs.is_empty() {
+        phys_core_pairs.len() as u32
+    } else {
+        logical_final
+    };
+    let model_final = if model.is_empty() {
+        format!("Linux {}", std::env::consts::ARCH)
+    } else {
+        model
+    };
+    (model_final, physical_final, logical_final)
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_meminfo(raw: &str) -> (f64, f64) {
+    let mut total_kib = 0u64;
+    let mut avail_kib = 0u64;
+    let mut free_kib = 0u64;
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else { continue };
+        let Some(val_str) = parts.next() else { continue };
+        let Ok(val) = val_str.parse::<u64>() else {
+            continue;
+        };
+        match key {
+            "MemTotal:" => total_kib = val,
+            "MemAvailable:" => avail_kib = val,
+            "MemFree:" => free_kib = val,
+            _ => {}
+        }
+    }
+    let total_gib = (total_kib as f64) / (1024.0 * 1024.0);
+    let avail_source = if avail_kib > 0 { avail_kib } else { free_kib };
+    let avail_gib = (avail_source as f64) / (1024.0 * 1024.0);
+    if total_gib <= 0.0 {
+        (8.0, 4.0)
+    } else {
+        (total_gib, avail_gib.clamp(0.0, total_gib))
+    }
+}
+
+fn parse_loadavg_line(raw: &str) -> (f64, f64, f64) {
+    let cleaned = raw.replace(['{', '}', ','], " ");
+    let mut nums = cleaned
+        .split_whitespace()
+        .filter_map(|tok| tok.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    let l1 = nums.next().unwrap_or(0.0);
+    let l5 = nums.next().unwrap_or(l1);
+    let l15 = nums.next().unwrap_or(l5);
+    (l1, l5, l15)
+}
+
+fn detect_disk_gib() -> (f64, f64) {
+    let Some(raw) = run_cmd_stdout("df", &["-k", "."]) else {
+        return (0.0, 0.0);
+    };
+    parse_df_k_output(&raw)
+}
+
+pub(crate) fn parse_df_k_output(raw: &str) -> (f64, f64) {
+    // Skip header line; join remaining lines in case filesystem name wraps.
+    let mut lines = raw.lines();
+    let _header = lines.next();
+    let rest: Vec<&str> = lines.collect();
+    let joined = rest.join(" ");
+    let tokens: Vec<&str> = joined.split_whitespace().collect();
+    // Standard `df -k` columns: Filesystem 1024-blocks Used Available Capacity ...
+    // Find first run of 3 consecutive numeric tokens: (total_kib, used_kib, avail_kib).
+    for window in tokens.windows(3) {
+        if let (Ok(total_kib), Ok(_used_kib), Ok(avail_kib)) = (
+            window[0].parse::<u64>(),
+            window[1].parse::<u64>(),
+            window[2].parse::<u64>(),
+        ) {
+            let total_gib = (total_kib as f64) / (1024.0 * 1024.0);
+            let avail_gib = (avail_kib as f64) / (1024.0 * 1024.0);
+            return (total_gib, avail_gib.min(total_gib));
+        }
+    }
+    (0.0, 0.0)
+}
+
+fn detect_machine_tier(os: &str) -> String {
+    for env_var in [
+        "GITHUB_ACTIONS",
+        "CI",
+        "GITLAB_CI",
+        "BUILDKITE",
+        "CIRCLECI",
+        "TF_BUILD",
+    ] {
+        if std::env::var(env_var)
+            .map(|v| !v.trim().is_empty() && v.trim() != "0" && v.trim() != "false")
+            .unwrap_or(false)
+        {
+            return "ci-runner".to_string();
+        }
+    }
+
+    if os == "linux" {
+        if Path::new("/sys/hypervisor/uuid").exists() {
+            return "cloud-node".to_string();
+        }
+        if let Ok(vendor) = std::fs::read_to_string("/sys/class/dmi/id/sys_vendor") {
+            let lower = vendor.to_ascii_lowercase();
+            if lower.contains("amazon")
+                || lower.contains("google")
+                || lower.contains("microsoft")
+                || lower.contains("digitalocean")
+                || lower.contains("qemu")
+                || lower.contains("xen")
+            {
+                return "cloud-node".to_string();
+            }
+        }
+    }
+
+    "workstation".to_string()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Real Command Build/Test Speed & RSS Profiler
+// ---------------------------------------------------------------------------
+
+/// Executes `command_argv` inside `working_dir` with optional `env` overrides, measuring
+/// real wall-clock duration, peak RSS (MB), user/sys CPU ms, and exit status using
+/// `/usr/bin/time -l` (macOS) or `/usr/bin/time -v` (Linux), with a clean fallback when
+/// `/usr/bin/time` is unavailable.
+pub fn measure_command_profile(
+    label: impl Into<String>,
+    command_argv: &[String],
+    working_dir: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<BuildTimingReport, TelemetryError> {
+    if command_argv.is_empty() || command_argv[0].trim().is_empty() {
+        return Err(TelemetryError::InvalidInput(
+            "command_argv must contain at least a program name".to_string(),
+        ));
+    }
+
+    let label_str = label.into();
+    let display_cmd = command_argv.join(" ");
+    let time_bin = Path::new("/usr/bin/time");
+    let use_time_wrapper = time_bin.is_file() && cfg!(any(target_os = "macos", target_os = "linux"));
+
+    let start = Instant::now();
+    let mut cmd = if use_time_wrapper {
+        let mut c = Command::new(time_bin);
+        #[cfg(target_os = "macos")]
+        c.arg("-l");
+        #[cfg(target_os = "linux")]
+        c.arg("-v");
+        c.args(command_argv);
+        c
+    } else {
+        let mut c = Command::new(&command_argv[0]);
+        c.args(&command_argv[1..]);
+        c
+    };
+
+    cmd.current_dir(working_dir);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+
+    let output = cmd.output()?;
+    let elapsed_ms = start.elapsed().as_millis() as u64;
+    let exit_code = output.status.code().unwrap_or(-1);
+    let succeeded = output.status.success();
+
+    let (peak_rss_mb, cpu_user_ms, cpu_sys_ms) = if use_time_wrapper {
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        #[cfg(target_os = "macos")]
+        {
+            parse_macos_time_l_stderr(&stderr_str)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            parse_linux_time_v_stderr(&stderr_str)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = stderr_str;
+            (0.0, 0, 0)
+        }
+    } else {
+        (0.0, 0, 0)
+    };
+
+    Ok(BuildTimingReport {
+        label: label_str,
+        command: display_cmd,
+        duration_ms: elapsed_ms,
+        peak_rss_mb: round2(sanitize_nonneg(peak_rss_mb)),
+        cpu_user_ms,
+        cpu_sys_ms,
+        exit_code,
+        succeeded,
+        artifact_size_bytes: None,
+    })
+}
+
+/// Parses macOS `/usr/bin/time -l` stderr into `(peak_rss_mb, cpu_user_ms, cpu_sys_ms)`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_macos_time_l_stderr(stderr: &str) -> (f64, u64, u64) {
+    let mut peak_rss_mb = 0.0f64;
+    let mut user_ms = 0u64;
+    let mut sys_ms = 0u64;
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("maximum resident set size") {
+            if let Some(first_tok) = trimmed.split_whitespace().next() {
+                if let Ok(bytes) = first_tok.parse::<u64>() {
+                    // macOS `rusage.ru_maxrss` is reported in bytes.
+                    peak_rss_mb = (bytes as f64) / (1024.0 * 1024.0);
+                }
+            }
+        } else if lower.contains(" real ") && lower.contains(" user ") && lower.contains(" sys") {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            for pair in parts.windows(2) {
+                if pair[1].eq_ignore_ascii_case("user") {
+                    if let Ok(secs) = pair[0].parse::<f64>() {
+                        if secs.is_finite() && secs >= 0.0 {
+                            user_ms = (secs * 1000.0).round() as u64;
+                        }
+                    }
+                } else if pair[1].eq_ignore_ascii_case("sys") {
+                    if let Ok(secs) = pair[0].parse::<f64>() {
+                        if secs.is_finite() && secs >= 0.0 {
+                            sys_ms = (secs * 1000.0).round() as u64;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (peak_rss_mb, user_ms, sys_ms)
+}
+
+/// Parses GNU/Linux `/usr/bin/time -v` stderr into `(peak_rss_mb, cpu_user_ms, cpu_sys_ms)`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_linux_time_v_stderr(stderr: &str) -> (f64, u64, u64) {
+    let mut peak_rss_mb = 0.0f64;
+    let mut user_ms = 0u64;
+    let mut sys_ms = 0u64;
+
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key.starts_with("maximum resident set size") {
+                if let Ok(kbytes) = val.parse::<u64>() {
+                    peak_rss_mb = (kbytes as f64) / 1024.0;
+                }
+            } else if key.starts_with("user time") {
+                if let Ok(secs) = val.parse::<f64>() {
+                    if secs.is_finite() && secs >= 0.0 {
+                        user_ms = (secs * 1000.0).round() as u64;
+                    }
+                }
+            } else if key.starts_with("system time") {
+                if let Ok(secs) = val.parse::<f64>() {
+                    if secs.is_finite() && secs >= 0.0 {
+                        sys_ms = (secs * 1000.0).round() as u64;
+                    }
+                }
+            }
+        }
+    }
+
+    (peak_rss_mb, user_ms, sys_ms)
+}
+
+// ---------------------------------------------------------------------------
+// 3. Concurrent HTTP Workload Benchmarker & A/B Response Differ
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct SingleRequestOutcome {
+    method: String,
+    path: String,
+    latency_ms: f64,
+    status: Option<u16>,
+    is_error: bool,
+    bytes: u64,
+    sample_body: Option<String>,
+}
+
+/// Benchmarks real HTTP endpoints concurrently against `base_url` over `rounds` passes with
+/// bounded `concurrency`, returning sorted latency percentiles, RPS, status counts, and
+/// sample responses for A/B diffing.
+pub async fn measure_http_workload(
+    label: impl Into<String>,
+    base_url: &str,
+    requests: &[HttpBenchmarkTarget],
+    rounds: usize,
+    concurrency: usize,
+) -> Result<MeasuredWorkload, TelemetryError> {
+    let base = base_url.trim().trim_end_matches('/').to_string();
+    if base.is_empty() || (!base.starts_with("http://") && !base.starts_with("https://")) {
+        return Err(TelemetryError::InvalidUri {
+            uri: base_url.to_string(),
+            reason: "base_url must start with http:// or https://".to_string(),
+        });
+    }
+    if requests.is_empty() {
+        return Err(TelemetryError::InvalidInput(
+            "requests must contain at least one HTTP endpoint".to_string(),
+        ));
+    }
+
+    let rounds = rounds.max(1);
+    let concurrency = concurrency.clamp(1, 256);
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| TelemetryError::Upstream {
+            target: base.clone(),
+            reason: format!("failed building reqwest client: {e}"),
+        })?;
+
+    let sem = Arc::new(Semaphore::new(concurrency));
+    let mut join_set: JoinSet<SingleRequestOutcome> = JoinSet::new();
+
+    let wall_start = Instant::now();
+
+    for round_idx in 0..rounds {
+        for target in requests {
+            let sem_clone = Arc::clone(&sem);
+            let client_clone = client.clone();
+            let method_str = target.method.trim().to_ascii_uppercase();
+            let path_str = normalize_path(target.path.clone());
+            let url = format!("{base}{path_str}");
+            let headers = target.headers.clone();
+            let body_opt = target.body_utf8.clone();
+            let capture_sample = round_idx == 0;
+
+            join_set.spawn(async move {
+                let _permit = match sem_clone.acquire_owned().await {
+                    Ok(p) => p,
+                    Err(_) => {
+                        return SingleRequestOutcome {
+                            method: method_str,
+                            path: path_str,
+                            latency_ms: 0.0,
+                            status: None,
+                            is_error: true,
+                            bytes: 0,
+                            sample_body: None,
+                        };
+                    }
+                };
+
+                let method = reqwest::Method::from_bytes(method_str.as_bytes())
+                    .unwrap_or(reqwest::Method::GET);
+                let mut req_builder = client_clone.request(method, &url);
+                for (k, v) in &headers {
+                    req_builder = req_builder.header(k.as_str(), v.as_str());
+                }
+                if let Some(body) = body_opt {
+                    req_builder = req_builder.body(body);
+                }
+
+                let t0 = Instant::now();
+                let resp_res = req_builder.send().await;
+                match resp_res {
+                    Ok(resp) => {
+                        let code = resp.status().as_u16();
+                        let bytes = resp.bytes().await.unwrap_or_default();
+                        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        let sample_body = if capture_sample {
+                            let capped = &bytes[..bytes.len().min(64 * 1024)];
+                            Some(String::from_utf8_lossy(capped).into_owned())
+                        } else {
+                            None
+                        };
+                        SingleRequestOutcome {
+                            method: method_str,
+                            path: path_str,
+                            latency_ms: elapsed_ms,
+                            status: Some(code),
+                            is_error: code >= 500,
+                            bytes: bytes.len() as u64,
+                            sample_body,
+                        }
+                    }
+                    Err(_) => {
+                        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        SingleRequestOutcome {
+                            method: method_str,
+                            path: path_str,
+                            latency_ms: elapsed_ms,
+                            status: None,
+                            is_error: true,
+                            bytes: 0,
+                            sample_body: None,
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    let mut per_endpoint_latencies: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+    let mut per_endpoint_codes: BTreeMap<(String, String), BTreeMap<u16, u64>> = BTreeMap::new();
+    let mut per_endpoint_errors: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut per_endpoint_bytes: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut samples: BTreeMap<(String, String), EndpointResponseSample> = BTreeMap::new();
+    let mut all_latencies: Vec<f64> = Vec::with_capacity(requests.len() * rounds);
+    let mut total_errors = 0u64;
+
+    while let Some(res) = join_set.join_next().await {
+        let Ok(outcome) = res else {
+            total_errors = total_errors.saturating_add(1);
+            continue;
+        };
+        let key = (outcome.method.clone(), outcome.path.clone());
+        all_latencies.push(outcome.latency_ms);
+        per_endpoint_latencies
+            .entry(key.clone())
+            .or_default()
+            .push(outcome.latency_ms);
+        if let Some(code) = outcome.status {
+            *per_endpoint_codes
+                .entry(key.clone())
+                .or_default()
+                .entry(code)
+                .or_insert(0) += 1;
+        }
+        if outcome.is_error {
+            total_errors = total_errors.saturating_add(1);
+            *per_endpoint_errors.entry(key.clone()).or_insert(0) += 1;
+        }
+        *per_endpoint_bytes.entry(key.clone()).or_insert(0) += outcome.bytes;
+
+        if outcome.sample_body.is_some() || !samples.contains_key(&key) {
+            let body_sha = outcome
+                .sample_body
+                .as_deref()
+                .map(|b| sha256_hex(b.as_bytes()));
+            samples.entry(key).or_insert(EndpointResponseSample {
+                status: outcome.status,
+                body_utf8: outcome.sample_body,
+                body_sha256: body_sha,
+                body_bytes: outcome.bytes as usize,
+            });
+        }
+    }
+
+    let wall_secs = wall_start.elapsed().as_secs_f64().max(0.001);
+    let total_requests = all_latencies.len() as u64;
+    let error_rate = if total_requests == 0 {
+        0.0
+    } else {
+        ((total_errors as f64) / (total_requests as f64)).clamp(0.0, 1.0)
+    };
+    let (_, p50_ms, _, p95_ms, p99_ms, max_ms) = compute_latency_percentiles(&all_latencies);
+    let throughput_rps = round2((total_requests as f64) / wall_secs);
+
+    let mut endpoints = Vec::with_capacity(per_endpoint_latencies.len());
+    for ((method, path), lats) in per_endpoint_latencies {
+        let key = (method.clone(), path.clone());
+        let req_count = lats.len() as u64;
+        let errs = *per_endpoint_errors.get(&key).unwrap_or(&0);
+        let codes = per_endpoint_codes.remove(&key).unwrap_or_default();
+        let total_b = *per_endpoint_bytes.get(&key).unwrap_or(&0);
+        let avg_bytes = total_b.checked_div(req_count).unwrap_or(0);
+        let (min_ms, ep_p50, ep_p90, ep_p95, ep_p99, ep_max) = compute_latency_percentiles(&lats);
+        let ep_rps = round2((req_count as f64) / wall_secs);
+        let sample_status = samples.get(&key).and_then(|s| s.status);
+        endpoints.push(EndpointLatencyStats {
+            method,
+            path,
+            requests: req_count,
+            errors: errs,
+            status_codes: codes,
+            min_ms,
+            p50_ms: ep_p50,
+            p90_ms: ep_p90,
+            p95_ms: ep_p95,
+            p99_ms: ep_p99,
+            max_ms: ep_max,
+            rps: ep_rps,
+            avg_bytes,
+            baseline_status: sample_status,
+            candidate_status: None,
+            body_changed: false,
+            json_diff_summary: None,
+        });
+    }
+
+    // Rough CPU core estimate from concurrency and busy ratio.
+    let avg_lat_s = (p50_ms / 1000.0).max(0.0001);
+    let est_cores = round3((throughput_rps * avg_lat_s).clamp(0.05, concurrency as f64));
+
+    let workload = WorkloadProfile {
+        label: label.into(),
+        origin: base,
+        total_requests,
+        total_errors,
+        error_rate: round3(error_rate),
+        p50_ms,
+        p95_ms,
+        p99_ms,
+        max_ms,
+        throughput_rps,
+        peak_rss_mb: 0.0,
+        estimated_cpu_cores_used: est_cores,
+        sql_queries_total: 0,
+        endpoints,
+    };
+
+    Ok(MeasuredWorkload { workload, samples })
+}
+
+/// Annotates `candidate.endpoints` (and matching `baseline.endpoints`) with A/B status
+/// comparisons, `body_changed`, and concise structural `json_diff_summary`.
+pub fn annotate_ab_endpoint_diffs(
+    baseline: &mut WorkloadProfile,
+    candidate: &mut WorkloadProfile,
+    baseline_samples: &BTreeMap<(String, String), EndpointResponseSample>,
+    candidate_samples: &BTreeMap<(String, String), EndpointResponseSample>,
+) {
+    let base_status_map: BTreeMap<(String, String), Option<u16>> = baseline
+        .endpoints
+        .iter()
+        .map(|ep| {
+            let k = (ep.method.clone(), ep.path.clone());
+            let st = baseline_samples
+                .get(&k)
+                .and_then(|s| s.status)
+                .or(ep.baseline_status)
+                .or_else(|| ep.status_codes.keys().next().copied());
+            (k, st)
+        })
+        .collect();
+
+    for ep in &mut candidate.endpoints {
+        let key = (ep.method.clone(), ep.path.clone());
+        let base_st = base_status_map.get(&key).copied().flatten();
+        let cand_st = candidate_samples
+            .get(&key)
+            .and_then(|s| s.status)
+            .or(ep.candidate_status)
+            .or_else(|| ep.status_codes.keys().next().copied());
+
+        ep.baseline_status = base_st;
+        ep.candidate_status = cand_st;
+
+        match (baseline_samples.get(&key), candidate_samples.get(&key)) {
+            (Some(b_samp), Some(c_samp)) => {
+                let changed = b_samp.body_sha256 != c_samp.body_sha256 || base_st != cand_st;
+                ep.body_changed = changed;
+                if changed {
+                    ep.json_diff_summary = Some(summarize_response_diff(b_samp, c_samp));
+                }
+            }
+            (None, Some(c_samp)) => {
+                ep.body_changed = true;
+                ep.json_diff_summary = Some(format!(
+                    "new candidate endpoint (status {}, {} B)",
+                    c_samp
+                        .status
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "err".to_string()),
+                    c_samp.body_bytes
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    for ep in &mut baseline.endpoints {
+        let key = (ep.method.clone(), ep.path.clone());
+        if let Some(c_samp) = candidate_samples.get(&key) {
+            ep.candidate_status = c_samp.status;
+        }
+    }
+}
+
+fn summarize_response_diff(
+    base: &EndpointResponseSample,
+    cand: &EndpointResponseSample,
+) -> String {
+    let mut notes = Vec::new();
+    if base.status != cand.status {
+        notes.push(format!(
+            "status {} -> {}",
+            base.status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "err".to_string()),
+            cand.status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "err".to_string())
+        ));
+    }
+
+    if let (Some(b_txt), Some(c_txt)) = (base.body_utf8.as_deref(), cand.body_utf8.as_deref()) {
+        if let (Ok(Value::Object(b_obj)), Ok(Value::Object(c_obj))) = (
+            serde_json::from_str::<Value>(b_txt),
+            serde_json::from_str::<Value>(c_txt),
+        ) {
+            let mut added = Vec::new();
+            let mut removed = Vec::new();
+            let mut changed = Vec::new();
+
+            for (k, cv) in &c_obj {
+                match b_obj.get(k) {
+                    None => added.push(k.as_str()),
+                    Some(bv) if bv != cv => changed.push(k.as_str()),
+                    _ => {}
+                }
+            }
+            for k in b_obj.keys() {
+                if !c_obj.contains_key(k) {
+                    removed.push(k.as_str());
+                }
+            }
+            if !added.is_empty() {
+                notes.push(format!("+keys[{}]", added.join(",")));
+            }
+            if !removed.is_empty() {
+                notes.push(format!("-keys[{}]", removed.join(",")));
+            }
+            if !changed.is_empty() {
+                notes.push(format!("~keys[{}]", changed.join(",")));
+            }
+        } else if base.body_sha256 != cand.body_sha256 {
+            notes.push(format!(
+                "body changed ({} B -> {} B)",
+                base.body_bytes, cand.body_bytes
+            ));
+        }
+    }
+
+    if notes.is_empty() {
+        "response payload differs".to_string()
+    } else {
+        notes.join("; ")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. AWS Traffic-Tier Machine Sizing, Cost Engine & A/B Comparison Delta
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+struct ComputeSku {
+    name: &'static str,
+    vcpus: u32,
+    ram_gib: f64,
+    monthly_usd: f64,
+    base_rps_cap: f64,
+}
+
+/// Realistic AWS `eu-central-1` Graviton on-demand monthly pricing (730 h/mo).
+const COMPUTE_SKUS: &[ComputeSku] = &[
+    ComputeSku { name: "t4g.small",   vcpus: 2,  ram_gib: 2.0,  monthly_usd: 14.00,  base_rps_cap: 180.0 },
+    ComputeSku { name: "c7g.medium",  vcpus: 1,  ram_gib: 2.0,  monthly_usd: 30.00,  base_rps_cap: 260.0 },
+    ComputeSku { name: "m7g.medium",  vcpus: 1,  ram_gib: 4.0,  monthly_usd: 34.00,  base_rps_cap: 240.0 },
+    ComputeSku { name: "c7g.large",   vcpus: 2,  ram_gib: 4.0,  monthly_usd: 60.00,  base_rps_cap: 540.0 },
+    ComputeSku { name: "m7g.large",   vcpus: 2,  ram_gib: 8.0,  monthly_usd: 68.00,  base_rps_cap: 500.0 },
+    ComputeSku { name: "c7g.xlarge",  vcpus: 4,  ram_gib: 8.0,  monthly_usd: 120.00, base_rps_cap: 1100.0 },
+    ComputeSku { name: "m7g.xlarge",  vcpus: 4,  ram_gib: 16.0, monthly_usd: 136.00, base_rps_cap: 1020.0 },
+    ComputeSku { name: "r7g.xlarge",  vcpus: 4,  ram_gib: 32.0, monthly_usd: 178.00, base_rps_cap: 960.0 },
+    ComputeSku { name: "c7g.2xlarge", vcpus: 8,  ram_gib: 16.0, monthly_usd: 240.00, base_rps_cap: 2200.0 },
+    ComputeSku { name: "m7g.2xlarge", vcpus: 8,  ram_gib: 32.0, monthly_usd: 272.00, base_rps_cap: 2050.0 },
+    ComputeSku { name: "r7g.2xlarge", vcpus: 8,  ram_gib: 64.0, monthly_usd: 356.00, base_rps_cap: 1950.0 },
+    ComputeSku { name: "m7g.4xlarge", vcpus: 16, ram_gib: 64.0, monthly_usd: 544.00, base_rps_cap: 4100.0 },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct DatabaseSku {
+    name: &'static str,
+    monthly_usd: f64,
+}
+
+/// Realistic AWS `eu-central-1` RDS PostgreSQL Graviton monthly pricing.
+const DATABASE_SKUS: &[DatabaseSku] = &[
+    DatabaseSku { name: "db.t4g.micro",   monthly_usd: 14.50 },
+    DatabaseSku { name: "db.t4g.small",   monthly_usd: 29.00 },
+    DatabaseSku { name: "db.t4g.medium",  monthly_usd: 58.00 },
+    DatabaseSku { name: "db.m7g.large",   monthly_usd: 142.00 },
+    DatabaseSku { name: "db.r7g.large",   monthly_usd: 205.00 },
+    DatabaseSku { name: "db.r7g.xlarge",  monthly_usd: 410.00 },
+    DatabaseSku { name: "db.r7g.2xlarge", monthly_usd: 820.00 },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct CiRunnerSku {
+    name: &'static str,
+    power_index: f64,
+    usd_per_min: f64,
+}
+
+const CI_RUNNER_SKUS: &[CiRunnerSku] = &[
+    CiRunnerSku { name: "arm64-2vcpu",  power_index: 0.50, usd_per_min: 0.004 },
+    CiRunnerSku { name: "arm64-4vcpu",  power_index: 1.00, usd_per_min: 0.008 },
+    CiRunnerSku { name: "arm64-8vcpu",  power_index: 1.90, usd_per_min: 0.016 },
+    CiRunnerSku { name: "arm64-16vcpu", power_index: 3.50, usd_per_min: 0.032 },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct TrafficTierSpec {
+    name: &'static str,
+    target_rpm: u64,
+    min_replicas: u32,
+    min_compute_idx: usize,
+    min_db_idx: usize,
+    min_ci_idx: usize,
+    monthly_ci_runs: f64,
+    base_storage_egress_usd: f64,
+}
+
+const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
+    TrafficTierSpec {
+        name: "Dev / Preview",
+        target_rpm: 300,
+        min_replicas: 1,
+        min_compute_idx: 0,
+        min_db_idx: 0,
+        min_ci_idx: 0,
+        monthly_ci_runs: 40.0,
+        base_storage_egress_usd: 4.50,
+    },
+    TrafficTierSpec {
+        name: "Staging",
+        target_rpm: 3_000,
+        min_replicas: 2,
+        min_compute_idx: 3, // c7g.large
+        min_db_idx: 2,      // db.t4g.medium
+        min_ci_idx: 1,      // arm64-4vcpu
+        monthly_ci_runs: 160.0,
+        base_storage_egress_usd: 18.00,
+    },
+    TrafficTierSpec {
+        name: "Production 1x",
+        target_rpm: 30_000,
+        min_replicas: 2,
+        min_compute_idx: 6, // m7g.xlarge
+        min_db_idx: 4,      // db.r7g.large
+        min_ci_idx: 2,      // arm64-8vcpu
+        monthly_ci_runs: 360.0,
+        base_storage_egress_usd: 65.00,
+    },
+    TrafficTierSpec {
+        name: "Peak 5x",
+        target_rpm: 150_000,
+        min_replicas: 4,
+        min_compute_idx: 9, // m7g.2xlarge
+        min_db_idx: 5,      // db.r7g.xlarge
+        min_ci_idx: 3,      // arm64-16vcpu
+        monthly_ci_runs: 500.0,
+        base_storage_egress_usd: 220.00,
+    },
+];
+
+#[derive(Debug, Clone)]
+struct SizedTier {
+    compute_idx: usize,
+    replicas: u32,
+    db_idx: usize,
+    ci_idx: usize,
+    projected_ci_build_secs: f64,
+    projected_p99_ms: f64,
+    monthly_compute_usd: f64,
+    monthly_database_usd: f64,
+    monthly_ci_usd: f64,
+    monthly_storage_egress_usd: f64,
+    monthly_total_usd: f64,
+    headroom_pct: f64,
+}
+
+fn size_all_tiers_for_workload(
+    hw: &HostHardwareProfile,
+    build: Option<&BuildTimingReport>,
+    wl: &WorkloadProfile,
+) -> Vec<SizedTier> {
+    let hw_power = sanitize_nonneg(hw.compute_power_index).clamp(0.10, 64.0);
+    let peak_rss_mb = sanitize_nonneg(wl.peak_rss_mb)
+        .max(build.map(|b| sanitize_nonneg(b.peak_rss_mb)).unwrap_or(0.0));
+    let required_ram_gib = ((peak_rss_mb * 2.2) / 1024.0 + 0.5).clamp(1.0, 64.0);
+
+    let measured_rps = sanitize_nonneg(wl.throughput_rps);
+    let measured_p99 = sanitize_nonneg(wl.p99_ms);
+    let measured_cores = sanitize_nonneg(wl.estimated_cpu_cores_used).clamp(0.10, 64.0);
+
+    // Effective per-vCPU RPS normalized to a 1-vCPU Graviton3 baseline.
+    let single_vcpu_rps = if measured_rps > 0.5 {
+        let norm_rps = measured_rps / (hw_power * (measured_cores / 4.0).clamp(0.25, 4.0));
+        norm_rps.clamp(15.0, 2000.0)
+    } else if measured_p99 > 0.5 {
+        (1000.0 / measured_p99).clamp(15.0, 1000.0)
+    } else {
+        250.0
+    };
+
+    let sql_per_req = if wl.total_requests > 0 {
+        (wl.sql_queries_total as f64) / (wl.total_requests as f64)
+    } else {
+        0.0
+    };
+    let db_bump = if sql_per_req >= 12.0 {
+        2usize
+    } else if sql_per_req >= 4.0 {
+        1usize
+    } else {
+        0usize
+    };
+
+    let avg_resp_bytes: f64 = if wl.endpoints.is_empty() {
+        4096.0
+    } else {
+        let sum: u64 = wl.endpoints.iter().map(|e| e.avg_bytes).sum();
+        ((sum as f64) / (wl.endpoints.len() as f64)).clamp(512.0, 10_000_000.0)
+    };
+
+    // Local build duration normalized to a 1.0-power AWS m7g.xlarge / arm64-4vcpu runner.
+    let local_build_secs = build
+        .map(|b| (b.duration_ms as f64) / 1000.0)
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(45.0);
+    let build_bump = if local_build_secs * hw_power > 240.0 {
+        1usize
+    } else {
+        0usize
+    };
+
+    let mut out: Vec<SizedTier> = Vec::with_capacity(TRAFFIC_TIERS.len());
+
+    for tier in TRAFFIC_TIERS {
+        let target_rps = (tier.target_rpm as f64) / 60.0;
+        let required_rps_with_headroom = target_rps * 1.45;
+
+        // Start from at least the tier's minimum SKU and the previous tier's SKU for monotonicity.
+        let prev_compute_idx = out.last().map(|p| p.compute_idx).unwrap_or(0);
+        let mut compute_idx = tier.min_compute_idx.max(prev_compute_idx);
+        while compute_idx + 1 < COMPUTE_SKUS.len()
+            && COMPUTE_SKUS[compute_idx].ram_gib < required_ram_gib
+        {
+            compute_idx += 1;
+        }
+
+        let sku = COMPUTE_SKUS[compute_idx];
+        let per_replica_rps = ((sku.vcpus as f64) * single_vcpu_rps)
+            .min(sku.base_rps_cap * 1.5)
+            .max(10.0);
+
+        let needed_replicas = (required_rps_with_headroom / per_replica_rps).ceil() as u32;
+        let prev_replicas = out.last().map(|p| p.replicas).unwrap_or(1);
+        let prev_total_vcpus = out
+            .last()
+            .map(|p| COMPUTE_SKUS[p.compute_idx].vcpus.saturating_mul(p.replicas))
+            .unwrap_or(0);
+
+        let mut replicas = needed_replicas
+            .max(tier.min_replicas)
+            .max(prev_replicas)
+            .min(64);
+        // Ensure total vCPU capacity is non-decreasing across tiers.
+        while sku.vcpus.saturating_mul(replicas) < prev_total_vcpus && replicas < 64 {
+            replicas += 1;
+        }
+
+        let total_cap_rps = per_replica_rps * (replicas as f64);
+        let headroom_pct = if total_cap_rps > 0.0 {
+            (((total_cap_rps - target_rps) / total_cap_rps) * 100.0).clamp(5.0, 99.0)
+        } else {
+            25.0
+        };
+
+        let prev_db_idx = out.last().map(|p| p.db_idx).unwrap_or(0);
+        let db_idx = (tier.min_db_idx + db_bump)
+            .max(prev_db_idx)
+            .min(DATABASE_SKUS.len() - 1);
+        let db_sku = DATABASE_SKUS[db_idx];
+
+        let prev_ci_idx = out.last().map(|p| p.ci_idx).unwrap_or(0);
+        let ci_idx = (tier.min_ci_idx + build_bump)
+            .max(prev_ci_idx)
+            .min(CI_RUNNER_SKUS.len() - 1);
+        let ci_sku = CI_RUNNER_SKUS[ci_idx];
+
+        let projected_ci_build_secs =
+            round2(((local_build_secs * hw_power) / ci_sku.power_index).clamp(1.0, 86_400.0));
+
+        // Project p99 latency under tier load using hardware normalization and queue utilization.
+        let utilization = (target_rps / total_cap_rps.max(1.0)).clamp(0.05, 0.92);
+        let hw_lat_ratio = (hw_power / (sku.vcpus as f64 / 4.0).max(0.25)).clamp(0.5, 2.5);
+        let queue_factor = 1.0 / (1.0 - utilization * 0.65);
+        let base_p99 = if measured_p99 > 0.0 {
+            measured_p99
+        } else {
+            12.0
+        };
+        let projected_p99_ms = round2((base_p99 * hw_lat_ratio * queue_factor).clamp(0.5, 60_000.0));
+
+        let mut monthly_compute_usd = round2(sku.monthly_usd * (replicas as f64));
+        let mut monthly_database_usd = round2(db_sku.monthly_usd);
+        let mut monthly_ci_usd =
+            round2((projected_ci_build_secs / 60.0) * tier.monthly_ci_runs * ci_sku.usd_per_min);
+
+        // Monthly egress estimate: target_rpm * 43200 min/mo * avg_resp_bytes -> GiB * $0.09/GiB.
+        let monthly_egress_gib =
+            ((tier.target_rpm as f64) * 43_200.0 * avg_resp_bytes) / (1024.0 * 1024.0 * 1024.0);
+        let mut monthly_storage_egress_usd =
+            round2(tier.base_storage_egress_usd + (monthly_egress_gib * 0.09).min(5_000.0));
+
+        // Strictly preserve monotonicity across ascending traffic tiers.
+        if let Some(prev) = out.last() {
+            monthly_compute_usd = monthly_compute_usd.max(prev.monthly_compute_usd);
+            monthly_database_usd = monthly_database_usd.max(prev.monthly_database_usd);
+            monthly_ci_usd = monthly_ci_usd.max(prev.monthly_ci_usd);
+            monthly_storage_egress_usd =
+                monthly_storage_egress_usd.max(prev.monthly_storage_egress_usd);
+        }
+
+        let monthly_total_usd = round2(
+            monthly_compute_usd
+                + monthly_database_usd
+                + monthly_ci_usd
+                + monthly_storage_egress_usd,
+        );
+
+        out.push(SizedTier {
+            compute_idx,
+            replicas,
+            db_idx,
+            ci_idx,
+            projected_ci_build_secs,
+            projected_p99_ms,
+            monthly_compute_usd,
+            monthly_database_usd,
+            monthly_ci_usd,
+            monthly_storage_egress_usd,
+            monthly_total_usd,
+            headroom_pct: round2(headroom_pct),
+        });
+    }
+
+    out
+}
+
+/// Computes the exact baseline-vs-candidate [`FeatureComparisonDelta`] and 4 hardware-normalized
+/// AWS `eu-central-1` [`TrafficTierRecommendation`] tiers (`Dev / Preview`, `Staging`,
+/// `Production 1x`, `Peak 5x`).
+///
+/// Guarantees:
+/// - All numeric fields are strictly finite (zero `NaN` or `Inf`).
+/// - Tier compute capacity (`compute_vcpus * replicas`) and `monthly_total_usd` are
+///   monotonically non-decreasing across ascending traffic tiers.
+pub fn compute_feature_comparison_and_recommendations(
+    hw: &HostHardwareProfile,
+    baseline_build: Option<&BuildTimingReport>,
+    candidate_build: Option<&BuildTimingReport>,
+    baseline_wl: &WorkloadProfile,
+    candidate_wl: &WorkloadProfile,
+    ci_steps: &[CiStepReport],
+    fork_latency_ms: Option<u64>,
+) -> (FeatureComparisonDelta, Vec<TrafficTierRecommendation>) {
+    let base_tiers = size_all_tiers_for_workload(hw, baseline_build, baseline_wl);
+    let cand_tiers = size_all_tiers_for_workload(hw, candidate_build, candidate_wl);
+
+    let mut recommendations = Vec::with_capacity(TRAFFIC_TIERS.len());
+    for (idx, spec) in TRAFFIC_TIERS.iter().enumerate() {
+        let c = &cand_tiers[idx];
+        let b = &base_tiers[idx];
+        let sku = COMPUTE_SKUS[c.compute_idx];
+        let db_sku = DATABASE_SKUS[c.db_idx];
+        let ci_sku = CI_RUNNER_SKUS[c.ci_idx];
+        let delta_usd = round2(c.monthly_total_usd - b.monthly_total_usd);
+
+        let rationale = format!(
+            "{}x {} ({} vCPU, {:.0} GiB) + {} sized for {} RPM from {:.2}x host index ({:.1} ms p99, {:.0} MB RSS).",
+            c.replicas,
+            sku.name,
+            sku.vcpus,
+            sku.ram_gib,
+            db_sku.name,
+            spec.target_rpm,
+            sanitize_nonneg(hw.compute_power_index).clamp(0.10, 64.0),
+            sanitize_nonneg(candidate_wl.p99_ms),
+            sanitize_nonneg(candidate_wl.peak_rss_mb),
+        );
+
+        recommendations.push(TrafficTierRecommendation {
+            tier_name: spec.name.to_string(),
+            target_rpm: spec.target_rpm,
+            compute_instance: sku.name.to_string(),
+            compute_vcpus: sku.vcpus,
+            compute_ram_gib: sku.ram_gib,
+            replicas: c.replicas,
+            database_instance: db_sku.name.to_string(),
+            ci_runner_class: ci_sku.name.to_string(),
+            projected_ci_build_secs: c.projected_ci_build_secs,
+            projected_p99_ms: c.projected_p99_ms,
+            monthly_compute_usd: c.monthly_compute_usd,
+            monthly_database_usd: c.monthly_database_usd,
+            monthly_ci_usd: c.monthly_ci_usd,
+            monthly_storage_egress_usd: c.monthly_storage_egress_usd,
+            monthly_total_usd: c.monthly_total_usd,
+            baseline_monthly_total_usd: b.monthly_total_usd,
+            monthly_delta_usd: delta_usd,
+            headroom_pct: c.headroom_pct,
+            rationale,
+        });
+    }
+
+    let base_p50 = sanitize_nonneg(baseline_wl.p50_ms);
+    let cand_p50 = sanitize_nonneg(candidate_wl.p50_ms);
+    let base_p95 = sanitize_nonneg(baseline_wl.p95_ms);
+    let cand_p95 = sanitize_nonneg(candidate_wl.p95_ms);
+    let base_p99 = sanitize_nonneg(baseline_wl.p99_ms);
+    let cand_p99 = sanitize_nonneg(candidate_wl.p99_ms);
+
+    let p50_delta_ms = round3(cand_p50 - base_p50);
+    let p95_delta_ms = round3(cand_p95 - base_p95);
+    let p99_delta_ms = round3(cand_p99 - base_p99);
+    let p99_delta_pct = safe_pct_delta(base_p99, cand_p99);
+    let rps_delta_pct = safe_pct_delta(baseline_wl.throughput_rps, candidate_wl.throughput_rps);
+
+    let base_err = sanitize_nonneg(baseline_wl.error_rate).clamp(0.0, 1.0);
+    let cand_err = sanitize_nonneg(candidate_wl.error_rate).clamp(0.0, 1.0);
+    let error_rate_delta = round3(cand_err - base_err);
+
+    let (build_duration_delta_ms, build_duration_delta_pct) =
+        match (baseline_build, candidate_build) {
+            (Some(bb), Some(cb)) => {
+                let b_ms = bb.duration_ms as i64;
+                let c_ms = cb.duration_ms as i64;
+                (
+                    c_ms.saturating_sub(b_ms),
+                    safe_pct_delta(bb.duration_ms as f64, cb.duration_ms as f64),
+                )
+            }
+            _ => (0, 0.0),
+        };
+
+    let base_rss = sanitize_nonneg(baseline_wl.peak_rss_mb).max(
+        baseline_build
+            .map(|b| sanitize_nonneg(b.peak_rss_mb))
+            .unwrap_or(0.0),
+    );
+    let cand_rss = sanitize_nonneg(candidate_wl.peak_rss_mb).max(
+        candidate_build
+            .map(|b| sanitize_nonneg(b.peak_rss_mb))
+            .unwrap_or(0.0),
+    );
+    let peak_rss_delta_mb = round2(cand_rss - base_rss);
+
+    let sql_queries_delta =
+        (candidate_wl.sql_queries_total as i64).saturating_sub(baseline_wl.sql_queries_total as i64);
+
+    let base_eps: BTreeMap<(&str, &str), &EndpointLatencyStats> = baseline_wl
+        .endpoints
+        .iter()
+        .map(|ep| ((ep.method.as_str(), ep.path.as_str()), ep))
+        .collect();
+
+    let mut endpoints_added = 0u32;
+    let mut endpoints_changed = 0u32;
+    let mut endpoints_regressed = 0u32;
+
+    for ep in &candidate_wl.endpoints {
+        match base_eps.get(&(ep.method.as_str(), ep.path.as_str())) {
+            None => {
+                endpoints_added = endpoints_added.saturating_add(1);
+                if ep.errors > 0 {
+                    endpoints_regressed = endpoints_regressed.saturating_add(1);
+                }
+            }
+            Some(base_ep) => {
+                if ep.body_changed || ep.baseline_status != ep.candidate_status {
+                    endpoints_changed = endpoints_changed.saturating_add(1);
+                }
+                let status_regressed = matches!(
+                    (ep.baseline_status, ep.candidate_status),
+                    (Some(b), Some(c)) if b < 500 && c >= 500
+                );
+                let error_regressed = ep.errors > base_ep.errors && ep.requests > 0
+                    && ((ep.errors as f64) / (ep.requests as f64)) > 0.02;
+                let lat_regressed =
+                    sanitize_nonneg(ep.p99_ms) > sanitize_nonneg(base_ep.p99_ms) * 1.50
+                        && (sanitize_nonneg(ep.p99_ms) - sanitize_nonneg(base_ep.p99_ms)) > 25.0;
+                if status_regressed || error_regressed || lat_regressed {
+                    endpoints_regressed = endpoints_regressed.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    let prod_monthly_cost_delta_usd = recommendations
+        .iter()
+        .find(|r| r.tier_name == "Production 1x")
+        .map(|r| r.monthly_delta_usd)
+        .unwrap_or(0.0);
+
+    let build_failed = candidate_build.is_some_and(|b| !b.succeeded);
+    let ci_failed = ci_steps
+        .iter()
+        .any(|s| s.status.eq_ignore_ascii_case("failed"));
+
+    let verdict = if build_failed
+        || ci_failed
+        || error_rate_delta > 0.02
+        || (p99_delta_pct > 50.0 && p99_delta_ms > 25.0)
+        || endpoints_regressed > 0
+    {
+        "blocked_regression".to_string()
+    } else if (p99_delta_pct > 15.0 && p99_delta_ms > 5.0)
+        || (build_duration_delta_pct > 25.0 && build_duration_delta_ms > 500)
+        || peak_rss_delta_mb > 64.0
+        || prod_monthly_cost_delta_usd > 50.0
+        || error_rate_delta > 0.001
+    {
+        "review_perf".to_string()
+    } else {
+        "ship_ready".to_string()
+    };
+
+    let fork_note = fork_latency_ms
+        .map(|ms| format!(", CoW fork {ms}ms"))
+        .unwrap_or_default();
+    let summary = format!(
+        "Verdict `{verdict}`: p99 {:+.2}ms ({:+.1}%), RPS {:+.1}%, err {:+.2}pp, RSS {:+.1}MB, Prod 1x cost {:+.2} USD/mo{fork_note}.",
+        p99_delta_ms,
+        p99_delta_pct,
+        rps_delta_pct,
+        error_rate_delta * 100.0,
+        peak_rss_delta_mb,
+        prod_monthly_cost_delta_usd,
+    );
+
+    let delta = FeatureComparisonDelta {
+        p50_delta_ms,
+        p95_delta_ms,
+        p99_delta_ms,
+        p99_delta_pct,
+        rps_delta_pct,
+        error_rate_delta,
+        build_duration_delta_ms,
+        build_duration_delta_pct,
+        peak_rss_delta_mb,
+        sql_queries_delta,
+        endpoints_added,
+        endpoints_changed,
+        endpoints_regressed,
+        prod_monthly_cost_delta_usd,
+        verdict,
+        summary,
+    };
+
+    (delta, recommendations)
+}
+
+/// Convenience builder assembling a full [`FeatureComparisonProfile`] with deterministic ID
+/// and UTC timestamp.
+#[allow(clippy::too_many_arguments)]
+pub fn build_feature_comparison_profile(
+    app_name: impl Into<String>,
+    feature_name: impl Into<String>,
+    baseline_ref: impl Into<String>,
+    candidate_ref: impl Into<String>,
+    fork_latency_ms: Option<u64>,
+    hardware: HostHardwareProfile,
+    baseline_build: Option<BuildTimingReport>,
+    candidate_build: Option<BuildTimingReport>,
+    baseline_workload: WorkloadProfile,
+    candidate_workload: WorkloadProfile,
+    ci_steps: Vec<CiStepReport>,
+    receipt_id: Option<String>,
+    receipt_verified: bool,
+) -> FeatureComparisonProfile {
+    let app_name = app_name.into();
+    let feature_name = feature_name.into();
+    let baseline_ref = baseline_ref.into();
+    let candidate_ref = candidate_ref.into();
+    let created_at_utc = now_utc_rfc3339();
+
+    let (delta, recommendations) = compute_feature_comparison_and_recommendations(
+        &hardware,
+        baseline_build.as_ref(),
+        candidate_build.as_ref(),
+        &baseline_workload,
+        &candidate_workload,
+        &ci_steps,
+        fork_latency_ms,
+    );
+
+    let id_seed = format!(
+        "{app_name}:{feature_name}:{baseline_ref}:{candidate_ref}:{created_at_utc}:{}",
+        candidate_workload.total_requests
+    );
+    let profile_id = format!("prof-{}", &sha256_hex(id_seed.as_bytes())[..14]);
+
+    FeatureComparisonProfile {
+        profile_id,
+        created_at_utc,
+        app_name,
+        feature_name,
+        baseline_ref,
+        candidate_ref,
+        fork_latency_ms,
+        hardware,
+        baseline_build,
+        candidate_build,
+        baseline_workload,
+        candidate_workload,
+        delta,
+        recommendations,
+        ci_steps,
+        receipt_id,
+        receipt_verified,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_hardware_detection_returns_real_sane_specs() {
+        let hw = detect_host_hardware_profile();
+        assert!(!hw.hostname.is_empty());
+        assert_eq!(hw.os, std::env::consts::OS);
+        assert_eq!(hw.arch, std::env::consts::ARCH);
+        assert!(!hw.cpu_model.is_empty());
+        assert!(hw.physical_cores >= 1);
+        assert!(hw.logical_cores >= hw.physical_cores);
+        assert!(hw.total_ram_gib > 0.0 && hw.total_ram_gib.is_finite());
+        assert!(hw.available_ram_gib >= 0.0 && hw.available_ram_gib <= hw.total_ram_gib + 0.01);
+        assert!(hw.compute_power_index > 0.0 && hw.compute_power_index.is_finite());
+        assert!(matches!(
+            hw.machine_tier.as_str(),
+            "workstation" | "ci-runner" | "cloud-node"
+        ));
+    }
+
+    #[test]
+    fn parses_macos_and_linux_time_outputs() {
+        let mac_stderr = "\
+        0.42 real         0.18 user         0.05 sys
+  134217728  maximum resident set size
+";
+        let (rss, user, sys) = parse_macos_time_l_stderr(mac_stderr);
+        assert!((rss - 128.0).abs() < 0.01);
+        assert_eq!(user, 180);
+        assert_eq!(sys, 50);
+
+        let linux_stderr = "\
+\tUser time (seconds): 1.25
+\tSystem time (seconds): 0.30
+\tMaximum resident set size (kbytes): 65536
+";
+        let (rss_l, user_l, sys_l) = parse_linux_time_v_stderr(linux_stderr);
+        assert!((rss_l - 64.0).abs() < 0.01);
+        assert_eq!(user_l, 1250);
+        assert_eq!(sys_l, 300);
+    }
+
+    #[test]
+    fn parses_linux_cpuinfo_meminfo_and_df_k() {
+        let cpuinfo = "\
+processor\t: 0
+model name\t: AMD EPYC 7R13 Processor
+physical id\t: 0
+core id\t\t: 0
+
+processor\t: 1
+model name\t: AMD EPYC 7R13 Processor
+physical id\t: 0
+core id\t\t: 0
+
+processor\t: 2
+model name\t: AMD EPYC 7R13 Processor
+physical id\t: 0
+core id\t\t: 1
+";
+        let (model, phys, logi) = parse_linux_cpuinfo(cpuinfo, 1);
+        assert_eq!(model, "AMD EPYC 7R13 Processor");
+        assert_eq!(phys, 2);
+        assert_eq!(logi, 3);
+
+        let meminfo = "MemTotal:       16777216 kB\nMemFree:         2097152 kB\nMemAvailable:    8388608 kB\n";
+        let (tot, avail) = parse_linux_meminfo(meminfo);
+        assert!((tot - 16.0).abs() < 0.01);
+        assert!((avail - 8.0).abs() < 0.01);
+
+        let df = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3s1 104857600 52428800 52428800 50% /\n";
+        let (dt, dfree) = parse_df_k_output(df);
+        assert!((dt - 100.0).abs() < 0.01);
+        assert!((dfree - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn measure_command_profile_runs_real_child_process() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let argv = vec!["echo".to_string(), "makefast-profiler-ok".to_string()];
+        let report =
+            measure_command_profile("echo-test", &argv, dir.path(), &BTreeMap::new()).unwrap();
+        assert!(report.succeeded);
+        assert_eq!(report.exit_code, 0);
+        assert_eq!(report.label, "echo-test");
+        assert!(report.peak_rss_mb.is_finite() && report.peak_rss_mb >= 0.0);
+    }
+}

@@ -714,13 +714,14 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
     )
     .await
     .unwrap();
+    let ui_origin = format!("http://{}", ui_handle.local_addr());
     let (ack_st, _) = http_call(
         ui_handle.local_addr(),
         "POST",
         "/api/actions/ack-alarm",
         &[
             ("Authorization", "Bearer s7-ui-token"),
-            ("Origin", "http://127.0.0.1:8789"),
+            ("Origin", &ui_origin),
             ("Content-Type", "application/json"),
         ],
         &serde_json::to_vec(&json!({
@@ -738,7 +739,7 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
         "/api/actions/approve-pr",
         &[
             ("Authorization", "Bearer s7-ui-token"),
-            ("Origin", "http://127.0.0.1:8789"),
+            ("Origin", &ui_origin),
             ("Content-Type", "application/json"),
         ],
         &serde_json::to_vec(&json!({

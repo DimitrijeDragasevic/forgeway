@@ -1236,6 +1236,183 @@ pub struct WorkerExecutionOutcome {
 }
 
 // ---------------------------------------------------------------------------
+// 8b. Hardware-Aware Performance Profiler, Machine Sizing & Cloud Cost Engine
+// ---------------------------------------------------------------------------
+
+/// Hardware profile of the host machine where local/CI benchmarks executed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostHardwareProfile {
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    pub cpu_model: String,
+    pub physical_cores: u32,
+    pub logical_cores: u32,
+    pub total_ram_gib: f64,
+    pub available_ram_gib: f64,
+    pub disk_total_gib: f64,
+    pub disk_free_gib: f64,
+    pub load_avg_1m: f64,
+    pub load_avg_5m: f64,
+    pub load_avg_15m: f64,
+    /// Compute capacity index normalized relative to a 4-vCPU AWS `m7g.xlarge` baseline (`1.0`).
+    pub compute_power_index: f64,
+    /// Classification of the host environment: `"workstation" | "ci-runner" | "cloud-node"`.
+    pub machine_tier: String,
+}
+
+/// Measured timing, CPU, and peak RSS report for a real build or test command execution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BuildTimingReport {
+    pub label: String,
+    pub command: String,
+    pub duration_ms: u64,
+    pub peak_rss_mb: f64,
+    pub cpu_user_ms: u64,
+    pub cpu_sys_ms: u64,
+    pub exit_code: i32,
+    pub succeeded: bool,
+    #[serde(default)]
+    pub artifact_size_bytes: Option<u64>,
+}
+
+/// Per-endpoint HTTP latency percentiles, error rate, throughput, and A/B diff metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndpointLatencyStats {
+    pub method: String,
+    pub path: String,
+    pub requests: u64,
+    pub errors: u64,
+    #[serde(default)]
+    pub status_codes: BTreeMap<u16, u64>,
+    pub min_ms: f64,
+    pub p50_ms: f64,
+    pub p90_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    pub rps: f64,
+    pub avg_bytes: u64,
+    #[serde(default)]
+    pub baseline_status: Option<u16>,
+    #[serde(default)]
+    pub candidate_status: Option<u16>,
+    #[serde(default)]
+    pub body_changed: bool,
+    #[serde(default)]
+    pub json_diff_summary: Option<String>,
+}
+
+/// Aggregated HTTP workload benchmark profile for a baseline or candidate build.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkloadProfile {
+    pub label: String,
+    pub origin: String,
+    pub total_requests: u64,
+    pub total_errors: u64,
+    pub error_rate: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub max_ms: f64,
+    pub throughput_rps: f64,
+    pub peak_rss_mb: f64,
+    pub estimated_cpu_cores_used: f64,
+    pub sql_queries_total: u64,
+    #[serde(default)]
+    pub endpoints: Vec<EndpointLatencyStats>,
+}
+
+/// Execution result of a CI verification step attached to a feature comparison profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiStepReport {
+    pub name: String,
+    /// `"passed" | "failed" | "skipped"`
+    pub status: String,
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+/// Hardware-normalized cloud compute, RDS database, CI runner, and monthly cost sizing
+/// recommendation for a specific traffic tier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrafficTierRecommendation {
+    /// `"Dev / Preview" | "Staging" | "Production 1x" | "Peak 5x"`
+    pub tier_name: String,
+    pub target_rpm: u64,
+    pub compute_instance: String,
+    pub compute_vcpus: u32,
+    pub compute_ram_gib: f64,
+    pub replicas: u32,
+    pub database_instance: String,
+    pub ci_runner_class: String,
+    pub projected_ci_build_secs: f64,
+    pub projected_p99_ms: f64,
+    pub monthly_compute_usd: f64,
+    pub monthly_database_usd: f64,
+    pub monthly_ci_usd: f64,
+    pub monthly_storage_egress_usd: f64,
+    pub monthly_total_usd: f64,
+    pub baseline_monthly_total_usd: f64,
+    pub monthly_delta_usd: f64,
+    pub headroom_pct: f64,
+    pub rationale: String,
+}
+
+/// Baseline-vs-candidate performance, build, memory, SQL, endpoint, and monthly cost delta.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureComparisonDelta {
+    pub p50_delta_ms: f64,
+    pub p95_delta_ms: f64,
+    pub p99_delta_ms: f64,
+    pub p99_delta_pct: f64,
+    pub rps_delta_pct: f64,
+    pub error_rate_delta: f64,
+    pub build_duration_delta_ms: i64,
+    pub build_duration_delta_pct: f64,
+    pub peak_rss_delta_mb: f64,
+    pub sql_queries_delta: i64,
+    pub endpoints_added: u32,
+    pub endpoints_changed: u32,
+    pub endpoints_regressed: u32,
+    pub prod_monthly_cost_delta_usd: f64,
+    /// `"ship_ready" | "review_perf" | "blocked_regression"`
+    pub verdict: String,
+    pub summary: String,
+}
+
+/// Complete persisted A/B feature performance comparison, hardware calibration,
+/// AWS traffic-tier sizing recommendations, CI step timings, and DSSE receipt link.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureComparisonProfile {
+    pub profile_id: String,
+    pub created_at_utc: String,
+    pub app_name: String,
+    pub feature_name: String,
+    pub baseline_ref: String,
+    pub candidate_ref: String,
+    #[serde(default)]
+    pub fork_latency_ms: Option<u64>,
+    pub hardware: HostHardwareProfile,
+    #[serde(default)]
+    pub baseline_build: Option<BuildTimingReport>,
+    #[serde(default)]
+    pub candidate_build: Option<BuildTimingReport>,
+    pub baseline_workload: WorkloadProfile,
+    pub candidate_workload: WorkloadProfile,
+    pub delta: FeatureComparisonDelta,
+    #[serde(default)]
+    pub recommendations: Vec<TrafficTierRecommendation>,
+    #[serde(default)]
+    pub ci_steps: Vec<CiStepReport>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+    #[serde(default)]
+    pub receipt_verified: bool,
+}
+
+// ---------------------------------------------------------------------------
 // 9. Deterministic Hashing & Time Helpers
 // ---------------------------------------------------------------------------
 

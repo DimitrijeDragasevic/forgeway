@@ -557,6 +557,9 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     assert_eq!(ext_snap.active_alarms[0].state, AlarmState::Firing);
     assert!(!ext_snap.dashboards.is_empty());
 
+    let ui_origin_ip = format!("http://{}", ui_handle.local_addr());
+    let ui_origin_localhost = format!("http://localhost:{}", ui_handle.local_addr().port());
+
     // Acknowledge firing alarm from the interactive console
     let ack_body = serde_json::to_vec(&json!({
         "alarm_id": firing_alarm_id,
@@ -569,7 +572,7 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
         "/api/actions/ack-alarm",
         &[
             ("Authorization", "Bearer console-s6-token"),
-            ("Origin", "http://127.0.0.1:8789"),
+            ("Origin", &ui_origin_ip),
             ("Content-Type", "application/json"),
         ],
         &ack_body,
@@ -592,7 +595,7 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
         "/api/push/subscribe",
         &[
             ("Authorization", "Bearer console-s6-token"),
-            ("Origin", "http://localhost:8789"),
+            ("Origin", &ui_origin_localhost),
             ("Content-Type", "application/json"),
         ],
         &push_body,
@@ -615,7 +618,7 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
         "/api/actions/approve-pr",
         &[
             ("Authorization", "Bearer console-s6-token"),
-            ("Origin", "http://127.0.0.1:8789"),
+            ("Origin", &ui_origin_ip),
             ("Content-Type", "application/json"),
         ],
         &approve_body,
@@ -631,7 +634,7 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
         "/api/actions/destroy-fork",
         &[
             ("Authorization", "Bearer console-s6-token"),
-            ("Origin", "http://127.0.0.1:8789"),
+            ("Origin", &ui_origin_ip),
             ("Content-Type", "application/json"),
         ],
         &destroy_body,

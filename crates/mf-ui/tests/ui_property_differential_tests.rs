@@ -509,6 +509,7 @@ fn arb_extended_snapshot() -> impl Strategy<Value = ConsoleExtendedSnapshot> {
                     dashboards,
                     changelog,
                     push_subscriptions_count: push_count,
+                    feature_profiles: Vec::new(),
                 }
             },
         )
@@ -782,6 +783,7 @@ fn prop_web_console_security_headers_and_bearer_auth_invariants() {
         dashboards: Vec::new(),
         changelog: Vec::new(),
         push_subscriptions_count: 0,
+        feature_profiles: Vec::new(),
     };
 
     let handler = Arc::new(LiveTestConsoleHandler::new(base_extended));
@@ -1114,6 +1116,7 @@ async fn differential_live_ui_server_snapshots_match_direct_handler_exactly() {
         dashboards: obs.dashboards,
         changelog: vec![changelog_entry],
         push_subscriptions_count: 0,
+        feature_profiles: Vec::new(),
     };
 
     let token = "diff-console-token";

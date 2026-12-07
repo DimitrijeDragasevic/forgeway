@@ -24,6 +24,7 @@ use mf_protocol::{
     now_utc_rfc3339, sha256_hex, ApprovalMode, ControlEvent, ControlJob, DashboardSnapshot,
     ForkHandle, ProofRunSummary, SignedAuditReceipt,
 };
+use mf_telemetry::TelemetryStore;
 use mf_ui::{
     ConsoleDistAssets, ConsoleExtendedSnapshot, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
     MANIFEST_JSON, SERVICE_WORKER_JS,
@@ -153,6 +154,7 @@ pub struct ControlPlaneServer {
     pg_store: Option<Arc<PostgresControlStore>>,
     pg_audit_signer: Option<ReceiptSigner>,
     audit_target: Option<(Arc<ActionAuditStore>, ReceiptSigner)>,
+    telemetry_store: Option<Arc<TelemetryStore>>,
     event_seq: AtomicU64,
     recent_events: Mutex<VecDeque<ControlEvent>>,
     event_tx: broadcast::Sender<ControlEvent>,
@@ -202,6 +204,7 @@ impl ControlPlaneServer {
             pg_store: None,
             pg_audit_signer: None,
             audit_target: None,
+            telemetry_store: None,
             event_seq: AtomicU64::new(1),
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
@@ -275,6 +278,13 @@ impl ControlPlaneServer {
     /// mutations (`webhook.github`, `job.claim`, `job.complete`) are automatically signed and persisted.
     pub fn with_audit_store(mut self, store: Arc<ActionAuditStore>, signer: ReceiptSigner) -> Self {
         self.audit_target = Some((store, signer));
+        self
+    }
+
+    /// Attaches a [`TelemetryStore`] so `/api/extended-snapshot` and `/api/v1/profiles` expose
+    /// persisted A/B feature comparison profiles.
+    pub fn with_telemetry_store(mut self, store: Arc<TelemetryStore>) -> Self {
+        self.telemetry_store = Some(store);
         self
     }
 
@@ -734,6 +744,13 @@ async fn handle_http_request(
                 return *resp;
             }
             handle_get_extended_snapshot(server, query.as_deref()).await
+        }
+
+        (Method::GET, "/api/v1/profiles") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_profiles(server, query.as_deref()).await
         }
 
         (Method::GET, "/api/v1/events") => {
@@ -1928,14 +1945,62 @@ async fn handle_get_extended_snapshot(
         .and_then(Result::ok)
         .unwrap_or_default();
 
+    let feature_profiles = if let Some(tel_store) = server.telemetry_store.as_ref() {
+        let tel = Arc::clone(tel_store);
+        tokio::task::spawn_blocking(move || tel.list_feature_profiles(20))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     let extended = ConsoleExtendedSnapshot {
         snapshot,
         active_alarms: Vec::new(),
         dashboards: Vec::new(),
         changelog,
         push_subscriptions_count: 0,
+        feature_profiles,
     };
     let body = serde_json::to_vec(&extended)
+        .map(Bytes::from)
+        .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(ControlBody::Full(Full::new(body.clone())))
+        .unwrap_or_else(|_| Response::new(ControlBody::Full(Full::new(body))))
+}
+
+async fn handle_get_profiles(
+    server: Arc<ControlPlaneServer>,
+    query: Option<&str>,
+) -> Response<ControlBody> {
+    let limit = parse_query_usize(query, "limit")
+        .unwrap_or(20)
+        .min(MAX_LIST_LIMIT);
+    let profiles = if let Some(tel_store) = server.telemetry_store.as_ref() {
+        let tel = Arc::clone(tel_store);
+        match tokio::task::spawn_blocking(move || tel.list_feature_profiles(limit)).await {
+            Ok(Ok(p)) => p,
+            Ok(Err(err)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+            Err(join_err) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("profiles task panicked: {join_err}"),
+                );
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let body = serde_json::to_vec(&json!({ "profiles": profiles }))
         .map(Bytes::from)
         .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
     Response::builder()

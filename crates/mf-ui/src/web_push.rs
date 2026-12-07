@@ -3,6 +3,8 @@
 //! SQLite WAL `PushSubscriptionStore`, and `reqwest`/`rustls` `WebPushClient`.
 
 use std::fs;
+use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -46,6 +48,15 @@ pub const DEFAULT_PUSH_TTL_SECS: u32 = 86_400;
 /// Default VAPID JWT validity horizon (`12` hours in seconds, well within RFC 8292's 24h limit).
 pub const DEFAULT_VAPID_EXP_WINDOW_SECS: u64 = 12 * 3600;
 
+/// Maximum persisted Web Push subscriptions allowed in [`PushSubscriptionStore`].
+pub const MAX_PUSH_STORE_ROWS: usize = 1_024;
+
+/// Maximum permitted byte length for a Web Push subscription endpoint URL.
+pub const MAX_PUSH_ENDPOINT_BYTES: usize = 2_048;
+
+/// Maximum error response body bytes read from non-2xx Web Push responses (`4 KiB`).
+pub const MAX_PUSH_ERROR_BODY_BYTES: usize = 4 * 1024;
+
 fn decode_base64url_flexible(input: &str) -> Result<Vec<u8>, UiError> {
     let trimmed = input.trim();
     URL_SAFE_NO_PAD
@@ -69,6 +80,74 @@ fn is_forbidden_metadata_host(host: &str) -> bool {
         lower.as_str(),
         "169.254.169.254" | "fd00:ec2::254" | "metadata.google.internal" | "100.100.100.200"
     ) || lower.starts_with("169.254.")
+}
+
+/// Returns `true` when `ip` is a private, link-local, metadata, CGNAT, ULA, IPv4-mapped
+/// private, reserved, or (unless `allow_loopback`) loopback address.
+pub fn is_forbidden_push_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_forbidden_push_ipv4(v4, allow_loopback),
+        IpAddr::V6(v6) => is_forbidden_push_ipv6(v6, allow_loopback),
+    }
+}
+
+fn is_forbidden_push_ipv4(v4: Ipv4Addr, allow_loopback: bool) -> bool {
+    let octets = v4.octets();
+    if v4.is_loopback() {
+        return !allow_loopback;
+    }
+    if v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || v4.is_documentation()
+    {
+        return true;
+    }
+    // 0.0.0.0/8 ("this host on this network")
+    if octets[0] == 0 {
+        return true;
+    }
+    // CGNAT / Shared Address Space 100.64.0.0/10 (includes 100.100.100.200 metadata)
+    if octets[0] == 100 && (octets[1] & 0b1100_0000) == 64 {
+        return true;
+    }
+    // Benchmarking 198.18.0.0/15
+    if octets[0] == 198 && (octets[1] == 18 || octets[1] == 19) {
+        return true;
+    }
+    // Reserved / Future use 240.0.0.0/4
+    if octets[0] >= 240 {
+        return true;
+    }
+    false
+}
+
+fn is_forbidden_push_ipv6(v6: Ipv6Addr, allow_loopback: bool) -> bool {
+    if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+        return is_forbidden_push_ipv4(mapped_v4, allow_loopback);
+    }
+    if v6.is_loopback() {
+        return !allow_loopback;
+    }
+    if v6.is_unspecified() || v6.is_multicast() {
+        return true;
+    }
+    let seg0 = v6.segments()[0];
+    // Unique Local Addresses fc00::/7 (includes fd00:ec2::254)
+    if (seg0 & 0xfe00) == 0xfc00 {
+        return true;
+    }
+    // Link-local fe80::/10
+    if (seg0 & 0xffc0) == 0xfe80 {
+        return true;
+    }
+    // Documentation 2001:db8::/32
+    if seg0 == 0x2001 && v6.segments()[1] == 0x0db8 {
+        return true;
+    }
+    false
 }
 
 /// Extracts the `https://host[:port]` origin from a Web Push subscription endpoint URL
@@ -114,6 +193,12 @@ pub(crate) fn validate_push_subscription_request(
         return Err(UiError::WebPush(
             "subscription endpoint must not be empty".to_string(),
         ));
+    }
+    if ep.len() > MAX_PUSH_ENDPOINT_BYTES {
+        return Err(UiError::WebPush(format!(
+            "subscription endpoint length ({} bytes) exceeds {MAX_PUSH_ENDPOINT_BYTES}-byte limit",
+            ep.len()
+        )));
     }
     if !is_local_push_marker(ep) {
         let _ = extract_push_origin(ep)?;
@@ -198,26 +283,62 @@ impl VapidKeyPair {
         URL_SAFE_NO_PAD.encode(self.to_private_key_bytes())
     }
 
-    /// Loads an existing VAPID key pair from `path` or generates and atomically persists a new one.
+    /// Loads an existing VAPID key pair from `path` or generates and atomically persists a new one
+    /// with `0o600` permissions on Unix.
     pub fn load_or_generate(path: impl AsRef<Path>) -> Result<Self, UiError> {
         let path_ref = path.as_ref();
-        if path_ref.is_file() {
-            let raw = fs::read_to_string(path_ref)?;
-            return Self::from_private_key_base64url(raw.trim());
+        match fs::symlink_metadata(path_ref) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(UiError::WebPush(format!(
+                        "refusing to follow symlink for VAPID private key at {}",
+                        path_ref.display()
+                    )));
+                }
+                if meta.is_file() {
+                    let raw = fs::read_to_string(path_ref)?;
+                    return Self::from_private_key_base64url(raw.trim());
+                }
+                return Err(UiError::WebPush(format!(
+                    "VAPID key path {} exists and is not a regular file",
+                    path_ref.display()
+                )));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(UiError::Io(e)),
         }
+
         if let Some(parent) = path_ref.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
             }
         }
         let generated = Self::generate();
-        fs::write(path_ref, generated.private_key_base64url())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path_ref, fs::Permissions::from_mode(0o600));
+        let encoded = generated.private_key_base64url();
+
+        let open_res = {
+            let mut opts = fs::OpenOptions::new();
+            opts.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(path_ref)
+        };
+
+        match open_res {
+            Ok(mut file) => {
+                file.write_all(encoded.as_bytes())?;
+                file.sync_all()?;
+                Ok(generated)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let raw = fs::read_to_string(path_ref)?;
+                Self::from_private_key_base64url(raw.trim())
+            }
+            Err(e) => Err(UiError::Io(e)),
         }
-        Ok(generated)
     }
 
     /// Returns the `p256::ecdsa::VerifyingKey` for this VAPID key pair.
@@ -751,12 +872,14 @@ impl PushSubscriptionStore {
         Ok(generated)
     }
 
-    /// Validates endpoint, `p256dh`, & `auth` and inserts or updates `sub`, returning total stored count.
+    /// Validates endpoint, `p256dh`, & `auth` and inserts or updates `sub`, capping the table
+    /// at [`MAX_PUSH_STORE_ROWS`] (evicting oldest entries on overflow) and returning total stored count.
     pub fn upsert(&self, sub: &PushSubscriptionRequest) -> Result<usize, UiError> {
         validate_push_subscription_request(sub)?;
         let now = now_utc_rfc3339();
-        let guard = self.lock_conn();
-        guard.execute(
+        let mut guard = self.lock_conn();
+        let tx = guard.transaction()?;
+        tx.execute(
             "INSERT INTO push_subscriptions (endpoint, p256dh, auth, created_at_utc, updated_at_utc)
              VALUES (?1, ?2, ?3, ?4, ?4)
              ON CONFLICT(endpoint) DO UPDATE SET
@@ -766,8 +889,23 @@ impl PushSubscriptionStore {
             params![sub.endpoint.trim(), sub.p256dh.trim(), sub.auth.trim(), now],
         )?;
         let count: i64 =
-            guard.query_row("SELECT COUNT(*) FROM push_subscriptions", [], |r| r.get(0))?;
-        Ok(count as usize)
+            tx.query_row("SELECT COUNT(*) FROM push_subscriptions", [], |r| r.get(0))?;
+        if count as usize > MAX_PUSH_STORE_ROWS {
+            let excess = (count as usize) - MAX_PUSH_STORE_ROWS;
+            tx.execute(
+                "DELETE FROM push_subscriptions
+                 WHERE endpoint IN (
+                     SELECT endpoint FROM push_subscriptions
+                     ORDER BY updated_at_utc ASC, created_at_utc ASC, endpoint ASC
+                     LIMIT ?1
+                 )",
+                params![excess as i64],
+            )?;
+        }
+        let final_count: i64 =
+            tx.query_row("SELECT COUNT(*) FROM push_subscriptions", [], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(final_count as usize)
     }
 
     /// Removes a subscription endpoint (e.g., when a push server returns `404` or `410 Gone`).
@@ -831,14 +969,16 @@ pub struct PushBroadcastReport {
     pub failed_endpoints: Vec<(String, String)>,
 }
 
-/// Asynchronous RFC 8291 + RFC 8292 Web Push delivery client backed by `reqwest` + `rustls`.
+/// Asynchronous RFC 8291 + RFC 8292 Web Push delivery client backed by `reqwest` + `rustls`
+/// with connect-time DNS SSRF IP filtering and bounded error-body reads.
 #[derive(Clone)]
 pub struct WebPushClient {
     vapid: VapidKeyPair,
     subject: String,
     ttl_secs: u32,
     root_cert_pems: Vec<Vec<u8>>,
-    http: reqwest::Client,
+    allow_loopback_for_tests: bool,
+    allow_insecure_http_for_tests: bool,
 }
 
 impl std::fmt::Debug for WebPushClient {
@@ -846,6 +986,11 @@ impl std::fmt::Debug for WebPushClient {
         f.debug_struct("WebPushClient")
             .field("subject", &self.subject)
             .field("ttl_secs", &self.ttl_secs)
+            .field("allow_loopback_for_tests", &self.allow_loopback_for_tests)
+            .field(
+                "allow_insecure_http_for_tests",
+                &self.allow_insecure_http_for_tests,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -854,20 +999,22 @@ impl WebPushClient {
     /// Constructs a [`WebPushClient`] using `rustls` TLS.
     pub fn new(vapid: VapidKeyPair, subject: impl Into<String>) -> Result<Self, UiError> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = Self::build_reqwest_client(&[])?;
+        // Validate base client construction up front.
+        let _ = Self::build_reqwest_client(&[], None)?;
         Ok(Self {
             vapid,
             subject: subject.into(),
             ttl_secs: DEFAULT_PUSH_TTL_SECS,
             root_cert_pems: Vec::new(),
-            http,
+            allow_loopback_for_tests: false,
+            allow_insecure_http_for_tests: false,
         })
     }
 
     /// Adds a custom PEM-encoded root CA certificate (e.g. private enterprise CA or test TLS 1.3 CA).
     pub fn with_root_certificate_pem(mut self, cert_pem: &[u8]) -> Result<Self, UiError> {
         self.root_cert_pems.push(cert_pem.to_vec());
-        self.http = Self::build_reqwest_client(&self.root_cert_pems)?;
+        let _ = Self::build_reqwest_client(&self.root_cert_pems, None)?;
         Ok(self)
     }
 
@@ -877,14 +1024,31 @@ impl WebPushClient {
         self
     }
 
+    /// Opt-in flag allowing loopback Web Push endpoints (`127.0.0.1` / `::1`) in local integration tests.
+    /// Private RFC 1918, link-local, metadata, CGNAT, and ULA addresses remain strictly blocked.
+    pub fn with_allow_loopback_for_tests(mut self, allow: bool) -> Self {
+        self.allow_loopback_for_tests = allow;
+        self
+    }
+
+    /// Opt-in flag allowing cleartext `http://` Web Push endpoints in local integration tests.
+    pub fn with_allow_insecure_http_for_tests(mut self, allow: bool) -> Self {
+        self.allow_insecure_http_for_tests = allow;
+        self
+    }
+
     /// Returns a reference to the client's [`VapidKeyPair`].
     pub fn vapid(&self) -> &VapidKeyPair {
         &self.vapid
     }
 
-    fn build_reqwest_client(root_pems: &[Vec<u8>]) -> Result<reqwest::Client, UiError> {
+    fn build_reqwest_client(
+        root_pems: &[Vec<u8>],
+        pinned_resolution: Option<(&str, &[SocketAddr])>,
+    ) -> Result<reqwest::Client, UiError> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .use_rustls_tls()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(15));
@@ -896,25 +1060,87 @@ impl WebPushClient {
             })?;
             builder = builder.add_root_certificate(cert);
         }
+        if let Some((host, addrs)) = pinned_resolution {
+            builder = builder.resolve_to_addrs(host, addrs);
+        }
         builder
             .build()
             .map_err(|e| UiError::WebPush(format!("failed to build reqwest WebPushClient: {e}")))
     }
 
+    async fn resolve_and_validate_endpoint(
+        &self,
+        endpoint: &str,
+    ) -> Result<(String, Vec<SocketAddr>), UiError> {
+        let _origin =
+            extract_push_origin_with_policy(endpoint, self.allow_insecure_http_for_tests)?;
+        let uri: http::Uri = endpoint
+            .trim()
+            .parse()
+            .map_err(|e| UiError::WebPush(format!("invalid push endpoint URI `{endpoint}`: {e}")))?;
+        let scheme = uri.scheme_str().unwrap_or("https");
+        let authority = uri.authority().ok_or_else(|| {
+            UiError::WebPush(format!("push endpoint `{endpoint}` missing host authority"))
+        })?;
+        let host = authority
+            .host()
+            .trim_matches(|c| c == '[' || c == ']')
+            .to_string();
+        let port = authority
+            .port_u16()
+            .unwrap_or(if scheme == "http" { 80 } else { 443 });
+
+        let resolved: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+            vec![SocketAddr::new(ip, port)]
+        } else {
+            tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|e| {
+                    UiError::Http(format!("DNS resolution failed for push host `{host}`: {e}"))
+                })?
+                .collect()
+        };
+
+        if resolved.is_empty() {
+            return Err(UiError::WebPush(format!(
+                "push endpoint host `{host}` resolved to zero IP addresses"
+            )));
+        }
+
+        for addr in &resolved {
+            if is_forbidden_push_ip(addr.ip(), self.allow_loopback_for_tests) {
+                return Err(UiError::WebPush(format!(
+                    "SSRF protection blocked push endpoint `{endpoint}` resolving to forbidden IP {}",
+                    addr.ip()
+                )));
+            }
+        }
+
+        Ok((host, resolved))
+    }
+
     /// Encrypts `payload` with RFC 8291 `aes128gcm`, signs an RFC 8292 `ES256` VAPID JWT,
-    /// and delivers the push message to `sub.endpoint`.
+    /// validates connect-time DNS IPs against SSRF blocklists, and delivers the push message
+    /// to `sub.endpoint`.
     pub async fn send_to_subscription(
         &self,
         sub: &PushSubscriptionRequest,
         payload: &[u8],
     ) -> Result<PushDeliveryStatus, UiError> {
+        let (host, verified_addrs) = self.resolve_and_validate_endpoint(&sub.endpoint).await?;
         let body = encrypt_web_push_rfc8291(&sub.p256dh, &sub.auth, payload)?;
-        let auth_hdr = self
+        let origin =
+            extract_push_origin_with_policy(&sub.endpoint, self.allow_insecure_http_for_tests)?;
+        let now_secs = Utc::now().timestamp().max(0) as u64;
+        let jwt = self
             .vapid
-            .authorization_header(&sub.endpoint, &self.subject)?;
+            .mint_jwt(&origin, &self.subject, now_secs + DEFAULT_VAPID_EXP_WINDOW_SECS)?;
+        let auth_hdr = format!("vapid t={jwt}, k={}", self.vapid.public_key_base64url());
 
-        let resp = self
-            .http
+        let pinned_client =
+            Self::build_reqwest_client(&self.root_cert_pems, Some((&host, &verified_addrs)))?;
+
+        let mut resp = pinned_client
             .post(&sub.endpoint)
             .header("Content-Encoding", "aes128gcm")
             .header("Content-Type", "application/octet-stream")
@@ -940,7 +1166,19 @@ impl WebPushClient {
                 status: status.as_u16(),
             })
         } else {
-            let err_body = resp.text().await.unwrap_or_default();
+            let mut buf = Vec::new();
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                let remaining = MAX_PUSH_ERROR_BODY_BYTES.saturating_sub(buf.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() >= MAX_PUSH_ERROR_BODY_BYTES {
+                    break;
+                }
+            }
+            let err_body = String::from_utf8_lossy(&buf);
             Err(UiError::Http(format!(
                 "web push endpoint `{}` returned HTTP {}: {}",
                 sub.endpoint,

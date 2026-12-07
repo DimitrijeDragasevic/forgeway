@@ -2349,6 +2349,7 @@ dependencies = [
  "mf-forge-mcp",
  "mf-gate",
  "mf-protocol",
+ "mf-telemetry",
  "mf-ui",
  "mf-worker",
  "mime_guess",

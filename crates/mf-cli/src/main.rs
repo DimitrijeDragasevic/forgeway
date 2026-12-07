@@ -1,4 +1,5 @@
 mod fork_cmd;
+mod profile_cmd;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fork_cmd::ForkCommands;
+use profile_cmd::{run_profile_command, ProfileCommands};
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
@@ -79,7 +81,7 @@ use mf_telemetry::{
     AwsEmulatorServer, ClickHouseClient, ClickHouseConfig, TelemetryGatewayServer,
 };
 use mf_ui::{
-    render_snapshot_with_alarms_headless, run_tui_interactive,
+    render_snapshot_with_alarms_headless, run_tui_interactive_with_alarms,
     start_interactive_ui_server_with_vapid, InteractiveConsoleHandler, TuiTab, WebPushClient,
 };
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
@@ -586,6 +588,12 @@ enum Commands {
     Audit {
         #[command(subcommand)]
         action: Box<AuditCommands>,
+    },
+
+    /// Hardware-aware build/HTTP workload profiler, AWS machine sizing & cloud cost comparison.
+    Profile {
+        #[command(subcommand)]
+        action: ProfileCommands,
     },
 
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
@@ -1105,6 +1113,9 @@ enum AlarmCommands {
         push_subject: String,
         #[arg(long)]
         push_ca_cert: Option<PathBuf>,
+        /// Allow loopback Web Push endpoints (`127.0.0.1` / `::1`) for local integration tests.
+        #[arg(long, hide = true, env = "MAKEFAST_ALLOW_LOOPBACK_PUSH")]
+        push_allow_loopback: bool,
     },
     /// Acknowledge a firing alarm by actor handle.
     Ack {
@@ -2208,7 +2219,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 engine.config().project.name.clone(),
                 engine.config().approval.mode,
             )
-            .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone());
+            .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone())
+            .with_telemetry_store(Arc::clone(engine.telemetry_store()));
             if let Some(pg_url) =
                 database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
             {
@@ -3406,8 +3418,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 print!("{rendered}");
             } else {
                 let provider_engine = Arc::clone(&engine);
-                run_tui_interactive(
+                let alarm_engine = Arc::clone(&engine);
+                run_tui_interactive_with_alarms(
                     Arc::new(move || provider_engine.dashboard_snapshot()),
+                    Some(Arc::new(move || {
+                        alarm_engine
+                            .alarm_store()
+                            .list_active_alarms()
+                            .map_err(|e| mf_protocol::ProtocolError::Operation(e.to_string()))
+                    })),
                     Duration::from_millis(500),
                 )?;
             }
@@ -3784,6 +3803,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     p99_ms,
                     push_subject,
                     push_ca_cert,
+                    push_allow_loopback,
                 } => {
                     let discovered = engine.telemetry_store().discovered_services()?;
                     let obs =
@@ -3793,7 +3813,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules)?;
                     if !active.is_empty() && !engine.push_store().is_empty()? {
                         let mut push_client =
-                            WebPushClient::new(engine.vapid_keys().clone(), push_subject)?;
+                            WebPushClient::new(engine.vapid_keys().clone(), push_subject)?
+                                .with_allow_loopback_for_tests(push_allow_loopback);
                         if let Some(ca_path) = push_ca_cert {
                             push_client =
                                 push_client.with_root_certificate_pem(&fs::read(ca_path)?)?;
@@ -4011,6 +4032,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     })
                 }
             }
+        }
+
+        Commands::Profile { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            run_profile_command(&engine, action, cli.json).await
         }
 
         Commands::Status => {

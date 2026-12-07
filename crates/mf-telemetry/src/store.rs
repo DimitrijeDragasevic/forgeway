@@ -8,8 +8,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use mf_protocol::now_utc_rfc3339;
-use rusqlite::{params, Connection};
+use mf_protocol::{now_utc_rfc3339, FeatureComparisonProfile};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -197,7 +197,20 @@ impl TelemetryStore {
              );
 
              CREATE INDEX IF NOT EXISTS idx_otel_logs_service_time
-                 ON otel_logs(service_name, recorded_epoch_ms DESC);",
+                 ON otel_logs(service_name, recorded_epoch_ms DESC);
+
+             CREATE TABLE IF NOT EXISTS feature_profiles (
+                 profile_id        TEXT PRIMARY KEY,
+                 app_name          TEXT NOT NULL,
+                 feature_name      TEXT NOT NULL,
+                 verdict           TEXT NOT NULL,
+                 profile_json      TEXT NOT NULL,
+                 created_at_utc    TEXT NOT NULL,
+                 recorded_epoch_ms INTEGER NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_feature_profiles_time
+                 ON feature_profiles(recorded_epoch_ms DESC);",
         )?;
 
         Ok(Self {
@@ -841,6 +854,96 @@ impl TelemetryStore {
             ));
         }
         Ok(out)
+    }
+
+    /// Persists (or updates) a [`FeatureComparisonProfile`] in the `feature_profiles` SQLite table.
+    pub fn save_feature_profile(
+        &self,
+        profile: &FeatureComparisonProfile,
+    ) -> Result<(), TelemetryError> {
+        let profile_id = profile.profile_id.trim();
+        if profile_id.is_empty() {
+            return Err(TelemetryError::InvalidInput(
+                "feature profile_id must not be empty".to_string(),
+            ));
+        }
+        let created_at = normalized_timestamp_or_now(&profile.created_at_utc);
+        let epoch_ms = parse_epoch_ms_lossy(&created_at);
+        let profile_json = serde_json::to_string(profile)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO feature_profiles (
+                 profile_id,
+                 app_name,
+                 feature_name,
+                 verdict,
+                 profile_json,
+                 created_at_utc,
+                 recorded_epoch_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(profile_id) DO UPDATE SET
+                 app_name          = excluded.app_name,
+                 feature_name      = excluded.feature_name,
+                 verdict           = excluded.verdict,
+                 profile_json      = excluded.profile_json,
+                 created_at_utc    = excluded.created_at_utc,
+                 recorded_epoch_ms = excluded.recorded_epoch_ms",
+            params![
+                profile_id,
+                profile.app_name.trim(),
+                profile.feature_name.trim(),
+                profile.delta.verdict.trim(),
+                profile_json,
+                created_at,
+                epoch_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Lists up to `limit` most recently recorded [`FeatureComparisonProfile`] entries (newest first).
+    pub fn list_feature_profiles(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<FeatureComparisonProfile>, TelemetryError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT profile_json
+             FROM feature_profiles
+             ORDER BY recorded_epoch_ms DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![sql_limit], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            let parsed: FeatureComparisonProfile = serde_json::from_str(&raw)?;
+            out.push(parsed);
+        }
+        Ok(out)
+    }
+
+    /// Retrieves a single persisted [`FeatureComparisonProfile`] by `profile_id`.
+    pub fn get_feature_profile(
+        &self,
+        profile_id: &str,
+    ) -> Result<Option<FeatureComparisonProfile>, TelemetryError> {
+        let conn = self.lock_conn()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT profile_json FROM feature_profiles WHERE profile_id = ?1",
+                params![profile_id.trim()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(json_str) => Ok(Some(serde_json::from_str(&json_str)?)),
+            None => Ok(None),
+        }
     }
 }
 

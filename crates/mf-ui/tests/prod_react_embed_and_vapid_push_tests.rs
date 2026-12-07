@@ -65,6 +65,7 @@ impl InteractiveConsoleHandler for MinimalConsoleHandler {
             dashboards: Vec::new(),
             changelog: Vec::new(),
             push_subscriptions_count: 0,
+            feature_profiles: Vec::new(),
         })
     }
 
@@ -474,6 +475,7 @@ async fn real_tls13_web_push_endpoint_verifies_vapid_es256_decrypts_rfc8291_alar
     // 3. Broadcast real ActiveAlarm over TLS 1.3 with VAPID ES256 + RFC 8291 aes128gcm
     let push_client = WebPushClient::new(vapid.clone(), "mailto:sre-oncall@makefast.internal")
         .expect("build WebPushClient")
+        .with_allow_loopback_for_tests(true)
         .with_root_certificate_pem(ca_pem.as_bytes())
         .expect("trust test Root CA");
 

@@ -1,6 +1,7 @@
 //! `ratatui` Terminal UI dashboard (`makefast tui` and `makefast tui --once`).
 
 use std::io;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -8,7 +9,9 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use mf_protocol::{DashboardSnapshot, GateAction, IncidentReproStatus, JobStatus, RiskLevel};
+use mf_protocol::{
+    DashboardSnapshot, GateAction, IncidentReproStatus, JobStatus, ProtocolError, RiskLevel,
+};
 use mf_telemetry::{ActiveAlarm, AlarmState};
 use ratatui::backend::{CrosstermBackend, TestBackend};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -19,6 +22,9 @@ use ratatui::{Frame, Terminal};
 
 use crate::error::UiError;
 pub use crate::web::SnapshotProvider;
+
+/// Thread-safe callback supplying live active alarms to interactive `makefast tui`.
+pub type AlarmProvider = Arc<dyn Fn() -> Result<Vec<ActiveAlarm>, ProtocolError> + Send + Sync>;
 
 /// Keybinding hint bar rendered in the Terminal UI footer.
 pub const KEYBINDING_HINTS: &str =
@@ -213,6 +219,18 @@ pub fn draw_dashboard_with_alarms(
     alarms: &[ActiveAlarm],
     app: &TuiApp,
 ) {
+    draw_dashboard_with_alarms_and_status(frame, snapshot, alarms, app, None);
+}
+
+/// Renders the Makefast Terminal UI dashboard with firing alarm banner and optional footer
+/// status/error indicator (e.g., transient snapshot refresh failures).
+pub fn draw_dashboard_with_alarms_and_status(
+    frame: &mut Frame<'_>,
+    snapshot: &DashboardSnapshot,
+    alarms: &[ActiveAlarm],
+    app: &TuiApp,
+    status_notice: Option<&str>,
+) {
     let firing_alarms: Vec<&ActiveAlarm> = alarms
         .iter()
         .filter(|a| a.state == AlarmState::Firing)
@@ -253,7 +271,7 @@ pub fn draw_dashboard_with_alarms(
         TuiTab::Receipts => draw_receipts_tab(frame, content_area, snapshot, app.selected),
     }
 
-    draw_footer(frame, footer_area);
+    draw_footer(frame, footer_area, status_notice);
 }
 
 fn draw_alarm_banner(frame: &mut Frame<'_>, area: Rect, firing: &[&ActiveAlarm]) {
@@ -844,12 +862,23 @@ fn render_table(
     frame.render_stateful_widget(table, area, &mut state);
 }
 
-fn draw_footer(frame: &mut Frame<'_>, area: Rect) {
-    let footer = Paragraph::new(Line::from(Span::styled(
-        KEYBINDING_HINTS,
-        Style::default().fg(Color::Gray),
-    )));
-    frame.render_widget(footer, area);
+fn draw_footer(frame: &mut Frame<'_>, area: Rect, status_notice: Option<&str>) {
+    let line = match status_notice {
+        Some(msg) if !msg.trim().is_empty() => Line::from(vec![
+            Span::styled(
+                format!("[{msg}] "),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(KEYBINDING_HINTS, Style::default().fg(Color::Gray)),
+        ]),
+        _ => Line::from(Span::styled(
+            KEYBINDING_HINTS,
+            Style::default().fg(Color::Gray),
+        )),
+    };
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 /// Renders [`draw_dashboard`] onto a headless [`TestBackend`] of `(width, height)` cells
@@ -918,7 +947,23 @@ impl Drop for TerminalCleanupGuard {
 ///
 /// Restores terminal state cleanly via an RAII `Drop` guard even when `provider` or terminal I/O errors.
 pub fn run_tui_interactive(provider: SnapshotProvider, tick_rate: Duration) -> Result<(), UiError> {
+    run_tui_interactive_with_alarms(provider, None, tick_rate)
+}
+
+/// Runs the live interactive Terminal UI with live firing alarm banners and non-fatal refresh error
+/// reporting in the footer.
+pub fn run_tui_interactive_with_alarms(
+    provider: SnapshotProvider,
+    alarm_provider: Option<AlarmProvider>,
+    tick_rate: Duration,
+) -> Result<(), UiError> {
     let mut snapshot = provider()?;
+    let mut alarms: Vec<ActiveAlarm> = match &alarm_provider {
+        Some(ap) => ap().unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let mut refresh_error: Option<String> = None;
+
     let tick_rate = if tick_rate.is_zero() {
         Duration::from_millis(250)
     } else {
@@ -939,7 +984,15 @@ pub fn run_tui_interactive(provider: SnapshotProvider, tick_rate: Duration) -> R
     let mut last_tick = Instant::now();
 
     loop {
-        terminal.draw(|frame| draw_dashboard(frame, &snapshot, &app))?;
+        terminal.draw(|frame| {
+            draw_dashboard_with_alarms_and_status(
+                frame,
+                &snapshot,
+                &alarms,
+                &app,
+                refresh_error.as_deref(),
+            )
+        })?;
 
         let timeout = tick_rate.saturating_sub(last_tick.elapsed());
         if event::poll(timeout)? {
@@ -950,7 +1003,26 @@ pub fn run_tui_interactive(provider: SnapshotProvider, tick_rate: Duration) -> R
                     {
                         app.should_quit = true;
                     } else if matches!(key.code, KeyCode::Char('r' | 'R')) {
-                        snapshot = provider()?;
+                        match provider() {
+                            Ok(fresh) => {
+                                snapshot = fresh;
+                                refresh_error = None;
+                            }
+                            Err(err) => {
+                                refresh_error = Some(format!("Refresh failed: {err}"));
+                            }
+                        }
+                        if let Some(ref ap) = alarm_provider {
+                            match ap() {
+                                Ok(fresh_alarms) => alarms = fresh_alarms,
+                                Err(err) => {
+                                    if refresh_error.is_none() {
+                                        refresh_error =
+                                            Some(format!("Alarm refresh failed: {err}"));
+                                    }
+                                }
+                            }
+                        }
                         let len = app.current_list_len(&snapshot);
                         app.handle_key_code(key.code, len);
                         last_tick = Instant::now();
@@ -967,13 +1039,29 @@ pub fn run_tui_interactive(provider: SnapshotProvider, tick_rate: Duration) -> R
         }
 
         if last_tick.elapsed() >= tick_rate {
-            if let Ok(fresh) = provider() {
-                snapshot = fresh;
-                let len = app.current_list_len(&snapshot);
-                if len == 0 {
-                    app.selected = 0;
-                } else if app.selected >= len {
-                    app.selected = len - 1;
+            match provider() {
+                Ok(fresh) => {
+                    snapshot = fresh;
+                    refresh_error = None;
+                    let len = app.current_list_len(&snapshot);
+                    if len == 0 {
+                        app.selected = 0;
+                    } else if app.selected >= len {
+                        app.selected = len - 1;
+                    }
+                }
+                Err(err) => {
+                    refresh_error = Some(format!("Refresh failed: {err}"));
+                }
+            }
+            if let Some(ref ap) = alarm_provider {
+                match ap() {
+                    Ok(fresh_alarms) => alarms = fresh_alarms,
+                    Err(err) => {
+                        if refresh_error.is_none() {
+                            refresh_error = Some(format!("Alarm refresh failed: {err}"));
+                        }
+                    }
                 }
             }
             last_tick = Instant::now();
