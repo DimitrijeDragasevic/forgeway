@@ -1,11 +1,12 @@
-//! `makefast profile` CLI subcommands (`hardware`, `compare`, `list`) for
-//! hardware-aware build/workload profiling, AWS traffic-tier sizing & cost
-//! recommendations, and Ed25519 DSSE-signed A/B feature comparison receipts.
+//! `makefast profile` CLI subcommands (`hardware`, `compare`, `list`, `sandbox-run`) for
+//! hardware-aware build/workload profiling, target-machine sandbox emulation,
+//! AWS vs. Vercel traffic-tier sizing & cost recommendations, and Ed25519 DSSE-signed
+//! A/B feature comparison receipts.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
@@ -17,8 +18,10 @@ use mf_protocol::{
 };
 use mf_replay::load_corpus;
 use mf_telemetry::{
-    annotate_ab_endpoint_diffs, build_feature_comparison_profile, detect_host_hardware_profile,
-    measure_command_profile, measure_http_workload, EndpointResponseSample, HttpBenchmarkTarget,
+    annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
+    build_feature_comparison_profile, detect_host_hardware_profile, measure_command_profile,
+    measure_http_workload, parse_emulated_target_preset, EndpointResponseSample,
+    HttpBenchmarkTarget,
 };
 
 #[derive(Debug, Subcommand)]
@@ -34,6 +37,28 @@ pub enum ProfileCommands {
         #[arg(long, default_value_t = 20)]
         limit: usize,
     },
+
+    /// Execute or benchmark a command inside a resource-constrained cheap-AWS / Vercel target sandbox.
+    SandboxRun(SandboxRunArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SandboxRunArgs {
+    /// Target resource preset (`aws-fargate-nano`, `vercel-fn-512`, `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
+    #[arg(long, default_value = "aws-fargate-nano")]
+    pub target: String,
+
+    /// Optional Lima VM name for enforcing Linux cgroup v2 CPUQuota + MemoryMax from macOS.
+    #[arg(long)]
+    pub lima_vm: Option<String>,
+
+    /// Emit the resolved constrained execution plan without executing the command.
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Command and arguments to execute inside the constrained target sandbox (pass after `--`).
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, num_args = 1..)]
+    pub command: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -110,6 +135,14 @@ pub struct ProfileCompareArgs {
     #[arg(long = "ci-step")]
     pub ci_steps: Vec<String>,
 
+    /// Target AWS/Vercel resource envelope emulated during benchmarking (`aws-fargate-nano`, `vercel-fn-512`, `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
+    #[arg(long)]
+    pub emulate_target: Option<String>,
+
+    /// Enforcement mechanism used for target emulation (`linux-cgroup-v2`, `lima-vm-cgroup-v2`, `process-heap-and-thread-cap`, `host-unconstrained`).
+    #[arg(long)]
+    pub emulation_mode: Option<String>,
+
     /// Optional output file path for writing the serialized `FeatureComparisonProfile` JSON.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -163,7 +196,75 @@ pub async fn run_profile_command(
             Ok(ExitCode::SUCCESS)
         }
         ProfileCommands::Compare(args) => run_compare(engine, *args, json_mode).await,
+        ProfileCommands::SandboxRun(args) => run_sandbox(engine, args, json_mode),
     }
+}
+
+fn run_sandbox(
+    engine: &MakefastEngine,
+    args: SandboxRunArgs,
+    json_mode: bool,
+) -> Result<ExitCode> {
+    let plan = build_constrained_command(&args.target, &args.command, args.lima_vm.as_deref())?;
+
+    if args.dry_run {
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+        } else {
+            println!(
+                "Target Sandbox Plan: {} ({:.2} vCPU / {} MiB, mode={})",
+                plan.preset_name, plan.target_vcpus, plan.target_ram_mb, plan.enforcement_mode
+            );
+            println!("  Command : {} {}", plan.program, plan.args.join(" "));
+            for (k, v) in &plan.env {
+                println!("  Env     : {k}={v}");
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let mut full_argv = Vec::with_capacity(1 + plan.args.len());
+    full_argv.push(plan.program.clone());
+    full_argv.extend(plan.args.iter().cloned());
+
+    if json_mode {
+        let timing =
+            measure_command_profile("sandbox-run", &full_argv, engine.root_dir(), &plan.env)?;
+        let emulated_target = build_emulated_target_spec(
+            &args.target,
+            Some(&plan.enforcement_mode),
+            timing.peak_rss_mb,
+        )?;
+        let payload = serde_json::json!({
+            "plan": plan,
+            "emulated_target": emulated_target,
+            "timing": timing,
+        });
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(if timing.succeeded {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(timing.exit_code.clamp(1, 255) as u8)
+        });
+    }
+
+    eprintln!(
+        "[makefast sandbox-run] target={} ({:.2} vCPU / {} MiB) mode={}",
+        plan.preset_name, plan.target_vcpus, plan.target_ram_mb, plan.enforcement_mode
+    );
+    let mut cmd = Command::new(&plan.program);
+    cmd.args(&plan.args).current_dir(engine.root_dir());
+    for (k, v) in &plan.env {
+        cmd.env(k, v);
+    }
+    let status = cmd
+        .status()
+        .with_context(|| format!("failed spawning sandbox command `{}`", plan.program))?;
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(status.code().unwrap_or(1).clamp(1, 255) as u8)
+    })
 }
 
 async fn run_compare(
@@ -171,6 +272,10 @@ async fn run_compare(
     args: ProfileCompareArgs,
     json_mode: bool,
 ) -> Result<ExitCode> {
+    if let Some(ref target_spec) = args.emulate_target {
+        parse_emulated_target_preset(target_spec)?;
+    }
+
     let hw = detect_host_hardware_profile();
     let app_name = args
         .app
@@ -239,16 +344,8 @@ async fn run_compare(
         (empty_workload("candidate", ""), BTreeMap::new())
     };
 
-    apply_rss_override(
-        &mut baseline_wl,
-        args.baseline_rss_mb,
-        baseline_build.as_ref(),
-    );
-    apply_rss_override(
-        &mut candidate_wl,
-        args.candidate_rss_mb,
-        candidate_build.as_ref(),
-    );
+    apply_rss_override(&mut baseline_wl, args.baseline_rss_mb);
+    apply_rss_override(&mut candidate_wl, args.candidate_rss_mb);
 
     annotate_ab_endpoint_diffs(
         &mut baseline_wl,
@@ -278,6 +375,15 @@ async fn run_compare(
         None,
         false,
     );
+
+    if let Some(ref target_spec) = args.emulate_target {
+        let emulated = build_emulated_target_spec(
+            target_spec,
+            args.emulation_mode.as_deref(),
+            profile.candidate_workload.peak_rss_mb,
+        )?;
+        profile.emulated_target = Some(emulated);
+    }
 
     let (risk, checks_passed, action) = match profile.delta.verdict.as_str() {
         "blocked_regression" => (RiskLevel::High, false, GateAction::BlockedFailedChecks),
@@ -386,17 +492,9 @@ fn resolve_build_report(
     }
 }
 
-fn apply_rss_override(
-    wl: &mut WorkloadProfile,
-    explicit_rss: Option<f64>,
-    build: Option<&BuildTimingReport>,
-) {
+fn apply_rss_override(wl: &mut WorkloadProfile, explicit_rss: Option<f64>) {
     if let Some(rss) = explicit_rss.filter(|v| v.is_finite() && *v >= 0.0) {
         wl.peak_rss_mb = (rss * 100.0).round() / 100.0;
-    } else if wl.peak_rss_mb <= 0.0 {
-        if let Some(b) = build {
-            wl.peak_rss_mb = b.peak_rss_mb;
-        }
     }
 }
 
@@ -517,6 +615,17 @@ fn print_comparison_summary(
         profile.hardware.compute_power_index,
         profile.hardware.machine_tier,
     );
+    if let Some(ref em) = profile.emulated_target {
+        println!(
+            "  Emulated Target   : {} ({:.2} vCPU / {} MiB, mode={}, mem {:.1}%, {})",
+            em.preset_name,
+            em.target_vcpus,
+            em.target_ram_mb,
+            em.enforcement_mode,
+            em.memory_utilization_pct,
+            if em.oom_safe { "OOM Safe" } else { "Near OOM" },
+        );
+    }
     println!(
         "  Workload Delta    : p50 {:+.2}ms | p95 {:+.2}ms | p99 {:+.2}ms ({:+.1}%) | RPS {:+.1}% | RSS {:+.1}MB",
         profile.delta.p50_delta_ms,
@@ -533,18 +642,20 @@ fn print_comparison_summary(
     );
     println!();
     println!(
-        "  {:<15} {:>9} {:<15} {:<15} {:>10} {:>10}",
-        "TIER", "RPM", "COMPUTE", "DATABASE", "TOTAL/MO", "DELTA/MO"
+        "  {:<15} {:>8} {:<17} {:<14} {:>9} {:>10} {:>18}",
+        "TIER", "RPM", "COMPUTE", "DATABASE", "AWS/MO", "VERCEL/MO", "SAVE VS VERCEL"
     );
     for rec in &profile.recommendations {
         println!(
-            "  {:<15} {:>9} {:<15} {:<15} {:>9.2}$ {:>+9.2}$",
+            "  {:<15} {:>8} {:<17} {:<14} {:>8.2}$ {:>9.2}$ {:>9.2}$ ({:.0}%)",
             rec.tier_name,
             rec.target_rpm,
             format!("{}x {}", rec.replicas, rec.compute_instance),
             rec.database_instance,
             rec.monthly_total_usd,
-            rec.monthly_delta_usd,
+            rec.vercel_equivalent_monthly_usd,
+            rec.aws_savings_vs_vercel_usd,
+            rec.aws_savings_vs_vercel_pct,
         );
     }
 }

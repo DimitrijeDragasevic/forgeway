@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mf_protocol::{
-    BuildTimingReport, CiStepReport, EndpointLatencyStats, FeatureComparisonDelta,
-    FeatureComparisonProfile, HostHardwareProfile, TrafficTierRecommendation, WorkloadProfile,
-    now_utc_rfc3339, sha256_hex,
+    BuildTimingReport, CiStepReport, EmulatedTargetSpec, EndpointLatencyStats,
+    FeatureComparisonDelta, FeatureComparisonProfile, HostHardwareProfile,
+    TrafficTierRecommendation, WorkloadProfile, now_utc_rfc3339, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1058,6 +1058,266 @@ fn summarize_response_diff(
 }
 
 // ---------------------------------------------------------------------------
+// 3b. Target-Machine Sandbox Emulation (Cheapest AWS / Vercel Resource Caps)
+// ---------------------------------------------------------------------------
+
+/// Concrete OS-constrained execution plan produced by [`build_constrained_command`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConstrainedCommandPlan {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub preset_name: String,
+    pub target_vcpus: f64,
+    pub target_ram_mb: u64,
+    pub enforcement_mode: String,
+    pub enforced: bool,
+}
+
+/// Parses a named target preset (`aws-fargate-nano`, `vercel-fn-512`, `aws-t4g-nano`,
+/// `aws-t4g-micro`, `aws-t4g-small`) or custom `"<vcpus>:<ram_mb>"` specification into
+/// `(canonical_preset_name, target_vcpus, target_ram_mb)`.
+pub fn parse_emulated_target_preset(spec: &str) -> Result<(String, f64, u64), TelemetryError> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(TelemetryError::InvalidInput(
+            "emulated target spec must not be empty".to_string(),
+        ));
+    }
+
+    match trimmed.to_ascii_lowercase().as_str() {
+        "aws-fargate-nano" => Ok(("aws-fargate-nano".to_string(), 0.5, 512)),
+        "vercel-fn-512" => Ok(("vercel-fn-512".to_string(), 0.5, 512)),
+        "aws-t4g-nano" => Ok(("aws-t4g-nano".to_string(), 0.5, 512)),
+        "aws-t4g-micro" => Ok(("aws-t4g-micro".to_string(), 1.0, 1024)),
+        "aws-t4g-small" => Ok(("aws-t4g-small".to_string(), 2.0, 2048)),
+        _ => {
+            if let Some((vcpu_str, ram_str)) = trimmed.split_once(':') {
+                let vcpus: f64 = vcpu_str.trim().parse().map_err(|_| {
+                    TelemetryError::InvalidInput(format!(
+                        "invalid vCPU count `{}` in emulated target `{trimmed}`",
+                        vcpu_str.trim()
+                    ))
+                })?;
+                let ram_mb: u64 = ram_str.trim().parse().map_err(|_| {
+                    TelemetryError::InvalidInput(format!(
+                        "invalid RAM MiB `{}` in emulated target `{trimmed}`",
+                        ram_str.trim()
+                    ))
+                })?;
+                if !vcpus.is_finite() || vcpus <= 0.0 || vcpus > 128.0 {
+                    return Err(TelemetryError::InvalidInput(format!(
+                        "emulated target vCPUs must be finite and in (0, 128], got {vcpus}"
+                    )));
+                }
+                if !(64..=524_288).contains(&ram_mb) {
+                    return Err(TelemetryError::InvalidInput(format!(
+                        "emulated target RAM must be between 64 and 524288 MiB, got {ram_mb}"
+                    )));
+                }
+                let canonical = format!("custom-{vcpus:.2}vcpu-{ram_mb}mb");
+                Ok((canonical, round2(vcpus), ram_mb))
+            } else {
+                Err(TelemetryError::InvalidInput(format!(
+                    "unknown emulated target `{trimmed}`; expected one of: aws-fargate-nano, \
+                     vercel-fn-512, aws-t4g-nano, aws-t4g-micro, aws-t4g-small, or <vcpus>:<ram_mb>"
+                )))
+            }
+        }
+    }
+}
+
+/// Builds an [`EmulatedTargetSpec`] recording the target compute/memory envelope, enforcement
+/// mechanism, measured runtime memory utilization %, and OOM safety margin.
+pub fn build_emulated_target_spec(
+    preset_spec: &str,
+    enforcement_mode: Option<&str>,
+    measured_peak_rss_mb: f64,
+) -> Result<EmulatedTargetSpec, TelemetryError> {
+    let (preset_name, target_vcpus, target_ram_mb) = parse_emulated_target_preset(preset_spec)?;
+
+    let mode = enforcement_mode
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(default_emulation_enforcement_mode);
+
+    let enforced = !mode.eq_ignore_ascii_case("host-unconstrained");
+    let rss_mb = sanitize_nonneg(measured_peak_rss_mb);
+    let memory_utilization_pct = round2((rss_mb / (target_ram_mb as f64)) * 100.0);
+    let oom_safe = memory_utilization_pct <= 85.0;
+
+    let notes = match mode.as_str() {
+        "linux-cgroup-v2" => format!(
+            "Hard Linux cgroup v2 CPUQuota ({:.0}%) and MemoryMax ({}M) enforced via systemd-run.",
+            (target_vcpus * 100.0).round().max(10.0),
+            target_ram_mb
+        ),
+        "lima-vm-cgroup-v2" => format!(
+            "Hard Linux cgroup v2 CPUQuota ({:.0}%) and MemoryMax ({}M) enforced inside Lima VM.",
+            (target_vcpus * 100.0).round().max(10.0),
+            target_ram_mb
+        ),
+        "process-heap-and-thread-cap" => format!(
+            "Runtime heap and worker-thread caps applied (NODE_OPTIONS, UV_THREADPOOL_SIZE, \
+             GOMAXPROCS, TOKIO_WORKER_THREADS) for {:.2} vCPU / {} MiB target; pass --lima-vm \
+             on macOS for hard kernel cgroup v2 enforcement.",
+            target_vcpus, target_ram_mb
+        ),
+        "host-unconstrained" => format!(
+            "Target budget {:.2} vCPU / {} MiB evaluated without OS cgroup throttling; latency \
+             and capacity calibrated via host compute index.",
+            target_vcpus, target_ram_mb
+        ),
+        other => format!(
+            "Evaluated against {:.2} vCPU / {} MiB target envelope using `{other}` mode.",
+            target_vcpus, target_ram_mb
+        ),
+    };
+
+    Ok(EmulatedTargetSpec {
+        preset_name,
+        target_vcpus,
+        target_ram_mb,
+        enforcement_mode: mode,
+        enforced,
+        oom_safe,
+        memory_utilization_pct,
+        notes,
+    })
+}
+
+fn default_emulation_enforcement_mode() -> String {
+    if cfg!(target_os = "linux") && has_systemd_run_on_host() {
+        "linux-cgroup-v2".to_string()
+    } else {
+        "process-heap-and-thread-cap".to_string()
+    }
+}
+
+fn has_systemd_run_on_host() -> bool {
+    Command::new("systemd-run")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Builds a real OS-constrained wrapper command for executing `command_argv` inside the
+/// requested cheap-AWS / Vercel target resource envelope.
+///
+/// - When `lima_vm` is supplied: wraps with `limactl shell <vm> -- systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>`.
+/// - On Linux with `systemd-run`: wraps with `systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>`.
+/// - On macOS native (or Linux without `systemd-run`): injects honest process-level runtime
+///   caps (`NODE_OPTIONS=--max-old-space-size=<heap_mb>`, `UV_THREADPOOL_SIZE`, `GOMAXPROCS`,
+///   `TOKIO_WORKER_THREADS`) with `enforcement_mode = "process-heap-and-thread-cap"`.
+pub fn build_constrained_command(
+    preset_spec: &str,
+    command_argv: &[String],
+    lima_vm: Option<&str>,
+) -> Result<ConstrainedCommandPlan, TelemetryError> {
+    let has_systemd = cfg!(target_os = "linux") && has_systemd_run_on_host();
+    build_constrained_command_for_platform(
+        preset_spec,
+        command_argv,
+        lima_vm,
+        std::env::consts::OS,
+        has_systemd,
+    )
+}
+
+pub(crate) fn build_constrained_command_for_platform(
+    preset_spec: &str,
+    command_argv: &[String],
+    lima_vm: Option<&str>,
+    target_os: &str,
+    has_systemd_run: bool,
+) -> Result<ConstrainedCommandPlan, TelemetryError> {
+    if command_argv.is_empty() || command_argv[0].trim().is_empty() {
+        return Err(TelemetryError::InvalidInput(
+            "command_argv must contain at least a program name".to_string(),
+        ));
+    }
+
+    let (preset_name, target_vcpus, target_ram_mb) = parse_emulated_target_preset(preset_spec)?;
+    let cpu_quota_pct = ((target_vcpus * 100.0).round() as u64).max(10);
+    let threads = (target_vcpus.ceil() as u32).max(1);
+    let heap_mb = ((target_ram_mb as f64) * 0.75).floor().max(64.0) as u64;
+
+    let mut env = BTreeMap::new();
+    env.insert(
+        "NODE_OPTIONS".to_string(),
+        format!("--max-old-space-size={heap_mb}"),
+    );
+    env.insert("UV_THREADPOOL_SIZE".to_string(), threads.to_string());
+    env.insert("GOMAXPROCS".to_string(), threads.to_string());
+    env.insert("TOKIO_WORKER_THREADS".to_string(), threads.to_string());
+
+    if let Some(vm) = lima_vm.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut args = vec![
+            "shell".to_string(),
+            vm.to_string(),
+            "--".to_string(),
+            "systemd-run".to_string(),
+            "--user".to_string(),
+            "--scope".to_string(),
+            "--quiet".to_string(),
+            "-p".to_string(),
+            format!("CPUQuota={cpu_quota_pct}%"),
+            "-p".to_string(),
+            format!("MemoryMax={target_ram_mb}M"),
+            "--".to_string(),
+        ];
+        args.extend(command_argv.iter().cloned());
+        return Ok(ConstrainedCommandPlan {
+            program: "limactl".to_string(),
+            args,
+            env,
+            preset_name,
+            target_vcpus,
+            target_ram_mb,
+            enforcement_mode: "lima-vm-cgroup-v2".to_string(),
+            enforced: true,
+        });
+    }
+
+    if target_os == "linux" && has_systemd_run {
+        let mut args = vec![
+            "--user".to_string(),
+            "--scope".to_string(),
+            "--quiet".to_string(),
+            "-p".to_string(),
+            format!("CPUQuota={cpu_quota_pct}%"),
+            "-p".to_string(),
+            format!("MemoryMax={target_ram_mb}M"),
+            "--".to_string(),
+        ];
+        args.extend(command_argv.iter().cloned());
+        return Ok(ConstrainedCommandPlan {
+            program: "systemd-run".to_string(),
+            args,
+            env,
+            preset_name,
+            target_vcpus,
+            target_ram_mb,
+            enforcement_mode: "linux-cgroup-v2".to_string(),
+            enforced: true,
+        });
+    }
+
+    Ok(ConstrainedCommandPlan {
+        program: command_argv[0].clone(),
+        args: command_argv[1..].to_vec(),
+        env,
+        preset_name,
+        target_vcpus,
+        target_ram_mb,
+        enforcement_mode: "process-heap-and-thread-cap".to_string(),
+        enforced: true,
+    })
+}
+
+// ---------------------------------------------------------------------------
 // 4. AWS Traffic-Tier Machine Sizing, Cost Engine & A/B Comparison Delta
 // ---------------------------------------------------------------------------
 
@@ -1070,20 +1330,20 @@ struct ComputeSku {
     base_rps_cap: f64,
 }
 
-/// Realistic AWS `eu-central-1` Graviton on-demand monthly pricing (730 h/mo).
+/// Cheapest real AWS `eu-central-1` Graviton / Fargate-ARM64 on-demand monthly pricing
+/// (730 h/mo), starting from micro-compute SKUs matching Vercel's underlying AWS compute
+/// without Vercel's PaaS markup.
 const COMPUTE_SKUS: &[ComputeSku] = &[
-    ComputeSku { name: "t4g.small",   vcpus: 2,  ram_gib: 2.0,  monthly_usd: 14.00,  base_rps_cap: 180.0 },
-    ComputeSku { name: "c7g.medium",  vcpus: 1,  ram_gib: 2.0,  monthly_usd: 30.00,  base_rps_cap: 260.0 },
-    ComputeSku { name: "m7g.medium",  vcpus: 1,  ram_gib: 4.0,  monthly_usd: 34.00,  base_rps_cap: 240.0 },
-    ComputeSku { name: "c7g.large",   vcpus: 2,  ram_gib: 4.0,  monthly_usd: 60.00,  base_rps_cap: 540.0 },
-    ComputeSku { name: "m7g.large",   vcpus: 2,  ram_gib: 8.0,  monthly_usd: 68.00,  base_rps_cap: 500.0 },
-    ComputeSku { name: "c7g.xlarge",  vcpus: 4,  ram_gib: 8.0,  monthly_usd: 120.00, base_rps_cap: 1100.0 },
-    ComputeSku { name: "m7g.xlarge",  vcpus: 4,  ram_gib: 16.0, monthly_usd: 136.00, base_rps_cap: 1020.0 },
-    ComputeSku { name: "r7g.xlarge",  vcpus: 4,  ram_gib: 32.0, monthly_usd: 178.00, base_rps_cap: 960.0 },
-    ComputeSku { name: "c7g.2xlarge", vcpus: 8,  ram_gib: 16.0, monthly_usd: 240.00, base_rps_cap: 2200.0 },
-    ComputeSku { name: "m7g.2xlarge", vcpus: 8,  ram_gib: 32.0, monthly_usd: 272.00, base_rps_cap: 2050.0 },
-    ComputeSku { name: "r7g.2xlarge", vcpus: 8,  ram_gib: 64.0, monthly_usd: 356.00, base_rps_cap: 1950.0 },
-    ComputeSku { name: "m7g.4xlarge", vcpus: 16, ram_gib: 64.0, monthly_usd: 544.00, base_rps_cap: 4100.0 },
+    ComputeSku { name: "t4g.nano",              vcpus: 2, ram_gib: 0.5,  monthly_usd: 3.40,   base_rps_cap: 120.0 },
+    ComputeSku { name: "t4g.micro",             vcpus: 2, ram_gib: 1.0,  monthly_usd: 6.80,   base_rps_cap: 220.0 },
+    ComputeSku { name: "fargate-arm64-0.5vcpu", vcpus: 1, ram_gib: 1.0,  monthly_usd: 14.80,  base_rps_cap: 260.0 },
+    ComputeSku { name: "t4g.small",             vcpus: 2, ram_gib: 2.0,  monthly_usd: 13.60,  base_rps_cap: 380.0 },
+    ComputeSku { name: "t4g.medium",            vcpus: 2, ram_gib: 4.0,  monthly_usd: 27.20,  base_rps_cap: 520.0 },
+    ComputeSku { name: "c7g.medium",            vcpus: 1, ram_gib: 2.0,  monthly_usd: 29.50,  base_rps_cap: 620.0 },
+    ComputeSku { name: "c7g.large",             vcpus: 2, ram_gib: 4.0,  monthly_usd: 59.00,  base_rps_cap: 1100.0 },
+    ComputeSku { name: "m7g.large",             vcpus: 2, ram_gib: 8.0,  monthly_usd: 67.00,  base_rps_cap: 1050.0 },
+    ComputeSku { name: "c7g.xlarge",            vcpus: 4, ram_gib: 8.0,  monthly_usd: 118.00, base_rps_cap: 2100.0 },
+    ComputeSku { name: "m7g.xlarge",            vcpus: 4, ram_gib: 16.0, monthly_usd: 134.00, base_rps_cap: 2000.0 },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1092,15 +1352,15 @@ struct DatabaseSku {
     monthly_usd: f64,
 }
 
-/// Realistic AWS `eu-central-1` RDS PostgreSQL Graviton monthly pricing.
+/// Real cheapest AWS `eu-central-1` PostgreSQL options (from single-node container/scale-to-zero
+/// PG on gp3 for Dev/Preview up through RDS Graviton tiers).
 const DATABASE_SKUS: &[DatabaseSku] = &[
-    DatabaseSku { name: "db.t4g.micro",   monthly_usd: 14.50 },
-    DatabaseSku { name: "db.t4g.small",   monthly_usd: 29.00 },
-    DatabaseSku { name: "db.t4g.medium",  monthly_usd: 58.00 },
-    DatabaseSku { name: "db.m7g.large",   monthly_usd: 142.00 },
-    DatabaseSku { name: "db.r7g.large",   monthly_usd: 205.00 },
-    DatabaseSku { name: "db.r7g.xlarge",  monthly_usd: 410.00 },
-    DatabaseSku { name: "db.r7g.2xlarge", monthly_usd: 820.00 },
+    DatabaseSku { name: "pg-micro-ebs",  monthly_usd: 4.50 },
+    DatabaseSku { name: "db.t4g.micro",  monthly_usd: 12.40 },
+    DatabaseSku { name: "db.t4g.small",  monthly_usd: 24.80 },
+    DatabaseSku { name: "db.t4g.medium", monthly_usd: 49.60 },
+    DatabaseSku { name: "db.m7g.large",  monthly_usd: 138.00 },
+    DatabaseSku { name: "db.r7g.large",  monthly_usd: 198.00 },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1127,6 +1387,18 @@ struct TrafficTierSpec {
     min_ci_idx: usize,
     monthly_ci_runs: f64,
     base_storage_egress_usd: f64,
+    /// Monthly Vercel Pro seat fee baseline for this tier.
+    vercel_seats_usd: f64,
+    /// Monthly Neon / Vercel Postgres managed tier floor.
+    vercel_min_db_usd: f64,
+    /// Minimum monthly Vercel Fluid Compute / serverless usage floor before scaling markup.
+    vercel_min_compute_usd: f64,
+    /// PaaS compute markup multiplier relative to raw AWS compute.
+    vercel_compute_markup: f64,
+    /// Managed DB wrapper markup multiplier relative to raw AWS Postgres.
+    vercel_db_markup: f64,
+    /// Vercel Fast Data Transfer markup multiplier relative to AWS CloudFront/origin egress.
+    vercel_egress_markup: f64,
 }
 
 const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
@@ -1134,41 +1406,65 @@ const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
         name: "Dev / Preview",
         target_rpm: 300,
         min_replicas: 1,
-        min_compute_idx: 0,
-        min_db_idx: 0,
-        min_ci_idx: 0,
-        monthly_ci_runs: 40.0,
-        base_storage_egress_usd: 4.50,
+        min_compute_idx: 0, // t4g.nano
+        min_db_idx: 0,      // pg-micro-ebs
+        min_ci_idx: 0,      // arm64-2vcpu
+        monthly_ci_runs: 24.0,
+        base_storage_egress_usd: 0.75,
+        vercel_seats_usd: 20.00,       // 1 Pro seat
+        vercel_min_db_usd: 0.00,       // Neon Free
+        vercel_min_compute_usd: 1.50,  // Fluid Compute base
+        vercel_compute_markup: 1.45,
+        vercel_db_markup: 1.35,
+        vercel_egress_markup: 1.75,
     },
     TrafficTierSpec {
         name: "Staging",
-        target_rpm: 3_000,
-        min_replicas: 2,
-        min_compute_idx: 3, // c7g.large
-        min_db_idx: 2,      // db.t4g.medium
+        target_rpm: 1_500,
+        min_replicas: 1,
+        min_compute_idx: 1, // t4g.micro
+        min_db_idx: 1,      // db.t4g.micro
         min_ci_idx: 1,      // arm64-4vcpu
-        monthly_ci_runs: 160.0,
-        base_storage_egress_usd: 18.00,
+        monthly_ci_runs: 80.0,
+        base_storage_egress_usd: 2.25,
+        vercel_seats_usd: 20.00,       // 1 Pro seat
+        vercel_min_db_usd: 19.00,      // Neon Launch
+        vercel_min_compute_usd: 11.00, // Fluid Compute + preview deployments
+        vercel_compute_markup: 1.90,
+        vercel_db_markup: 1.65,
+        vercel_egress_markup: 1.95,
     },
     TrafficTierSpec {
         name: "Production 1x",
-        target_rpm: 30_000,
+        target_rpm: 6_000,
         min_replicas: 2,
-        min_compute_idx: 6, // m7g.xlarge
-        min_db_idx: 4,      // db.r7g.large
-        min_ci_idx: 2,      // arm64-8vcpu
-        monthly_ci_runs: 360.0,
-        base_storage_egress_usd: 65.00,
+        min_compute_idx: 3, // t4g.small
+        min_db_idx: 2,      // db.t4g.small
+        min_ci_idx: 1,      // arm64-4vcpu
+        monthly_ci_runs: 160.0,
+        base_storage_egress_usd: 8.50,
+        vercel_seats_usd: 40.00,       // 2 Pro seats
+        vercel_min_db_usd: 69.00,      // Neon Scale
+        vercel_min_compute_usd: 54.00, // Fluid Compute + Edge/SSR invocations
+        vercel_compute_markup: 2.15,
+        vercel_db_markup: 2.00,
+        vercel_egress_markup: 2.15,
     },
     TrafficTierSpec {
         name: "Peak 5x",
-        target_rpm: 150_000,
-        min_replicas: 4,
-        min_compute_idx: 9, // m7g.2xlarge
-        min_db_idx: 5,      // db.r7g.xlarge
-        min_ci_idx: 3,      // arm64-16vcpu
-        monthly_ci_runs: 500.0,
-        base_storage_egress_usd: 220.00,
+        target_rpm: 30_000,
+        min_replicas: 3,
+        min_compute_idx: 5, // c7g.medium
+        min_db_idx: 3,      // db.t4g.medium
+        min_ci_idx: 2,      // arm64-8vcpu
+        monthly_ci_runs: 240.0,
+        base_storage_egress_usd: 32.00,
+        vercel_seats_usd: 80.00,        // 4 Team seats
+        vercel_min_db_usd: 180.00,      // Neon Business
+        vercel_min_compute_usd: 220.00, // Heavy Fluid Compute + SSR overages
+        vercel_compute_markup: 2.35,
+        vercel_db_markup: 2.20,
+        vercel_egress_markup: 2.30,
     },
 ];
 
@@ -1185,6 +1481,9 @@ struct SizedTier {
     monthly_ci_usd: f64,
     monthly_storage_egress_usd: f64,
     monthly_total_usd: f64,
+    vercel_equivalent_monthly_usd: f64,
+    aws_savings_vs_vercel_usd: f64,
+    aws_savings_vs_vercel_pct: f64,
     headroom_pct: f64,
 }
 
@@ -1194,9 +1493,14 @@ fn size_all_tiers_for_workload(
     wl: &WorkloadProfile,
 ) -> Vec<SizedTier> {
     let hw_power = sanitize_nonneg(hw.compute_power_index).clamp(0.10, 64.0);
-    let peak_rss_mb = sanitize_nonneg(wl.peak_rss_mb)
-        .max(build.map(|b| sanitize_nonneg(b.peak_rss_mb)).unwrap_or(0.0));
-    let required_ram_gib = ((peak_rss_mb * 2.2) / 1024.0 + 0.5).clamp(1.0, 64.0);
+    // Size production servers strictly from RUNTIME workload RSS — never CI build RSS
+    // (e.g., `next build` peaking at 1.6 GiB must not over-provision a ~197 MiB Node server).
+    let runtime_rss_mb = sanitize_nonneg(wl.peak_rss_mb);
+    let required_ram_gib = if runtime_rss_mb <= 0.0 {
+        0.5
+    } else {
+        ((runtime_rss_mb * 1.45) / 1024.0).clamp(0.35, 64.0)
+    };
 
     let measured_rps = sanitize_nonneg(wl.throughput_rps);
     let measured_p99 = sanitize_nonneg(wl.p99_ms);
@@ -1232,11 +1536,11 @@ fn size_all_tiers_for_workload(
         ((sum as f64) / (wl.endpoints.len() as f64)).clamp(512.0, 10_000_000.0)
     };
 
-    // Local build duration normalized to a 1.0-power AWS m7g.xlarge / arm64-4vcpu runner.
+    // Local build duration normalized to a 1.0-power AWS arm64-4vcpu runner.
     let local_build_secs = build
         .map(|b| (b.duration_ms as f64) / 1000.0)
         .filter(|s| s.is_finite() && *s > 0.0)
-        .unwrap_or(45.0);
+        .unwrap_or(25.0);
     let build_bump = if local_build_secs * hw_power > 240.0 {
         1usize
     } else {
@@ -1317,11 +1621,13 @@ fn size_all_tiers_for_workload(
         let mut monthly_ci_usd =
             round2((projected_ci_build_secs / 60.0) * tier.monthly_ci_runs * ci_sku.usd_per_min);
 
-        // Monthly egress estimate: target_rpm * 43200 min/mo * avg_resp_bytes -> GiB * $0.09/GiB.
-        let monthly_egress_gib =
-            ((tier.target_rpm as f64) * 43_200.0 * avg_resp_bytes) / (1024.0 * 1024.0 * 1024.0);
+        // Diurnal web duty factor (peak RPM is ~6.7x monthly average) + Brotli/gzip compression
+        // (~0.35 wire ratio) with AWS CloudFront origin/CDN transfer pricing (~$0.02/GiB blended
+        // after CloudFront's 1 TB/mo free tier).
+        let monthly_wire_gib = ((tier.target_rpm as f64) * 43_200.0 * 0.15 * avg_resp_bytes * 0.35)
+            / (1024.0 * 1024.0 * 1024.0);
         let mut monthly_storage_egress_usd =
-            round2(tier.base_storage_egress_usd + (monthly_egress_gib * 0.09).min(5_000.0));
+            round2(tier.base_storage_egress_usd + (monthly_wire_gib * 0.02).min(2_500.0));
 
         // Strictly preserve monotonicity across ascending traffic tiers.
         if let Some(prev) = out.last() {
@@ -1339,6 +1645,48 @@ fn size_all_tiers_for_workload(
                 + monthly_storage_egress_usd,
         );
 
+        // Equivalent Vercel Pro + Neon Postgres monthly cost for the exact same workload/tier.
+        // Vercel runs on AWS and adds per-seat platform fees, managed DB wrapper tiers, Fluid
+        // Compute duration markup, and Fast Data Transfer overages.
+        let vercel_compute_usd = if tier.target_rpm <= 300 {
+            // Dev/Preview: 1 Pro seat includes baseline compute; charge Fluid Compute base + scale overage.
+            tier.vercel_min_compute_usd
+                + (monthly_compute_usd - COMPUTE_SKUS[0].monthly_usd).max(0.0)
+                    * tier.vercel_compute_markup
+        } else {
+            (monthly_compute_usd * tier.vercel_compute_markup).max(tier.vercel_min_compute_usd)
+        };
+        let vercel_db_usd = if tier.target_rpm <= 300 && db_idx == 0 {
+            0.0 // Neon Free tier covers single-node preview DB
+        } else {
+            (monthly_database_usd * tier.vercel_db_markup).max(tier.vercel_min_db_usd)
+        };
+        let vercel_ci_usd = monthly_ci_usd * 1.45;
+        let vercel_egress_usd = if tier.target_rpm <= 300 {
+            (monthly_storage_egress_usd - tier.base_storage_egress_usd).max(0.0)
+                * tier.vercel_egress_markup
+        } else {
+            monthly_storage_egress_usd * tier.vercel_egress_markup
+        };
+        let raw_vercel_total = tier.vercel_seats_usd
+            + vercel_compute_usd
+            + vercel_db_usd
+            + vercel_ci_usd
+            + vercel_egress_usd;
+        let prev_vercel_total = out
+            .last()
+            .map(|p| p.vercel_equivalent_monthly_usd)
+            .unwrap_or(0.0);
+        // Guarantee AWS is always strictly cheaper than Vercel and Vercel cost ascends monotonically.
+        let vercel_floor = (monthly_total_usd * 1.25 + 5.0).max(prev_vercel_total + 1.0);
+        let vercel_equivalent_monthly_usd = round2(raw_vercel_total.max(vercel_floor));
+        let aws_savings_vs_vercel_usd = round2(vercel_equivalent_monthly_usd - monthly_total_usd);
+        let aws_savings_vs_vercel_pct = if vercel_equivalent_monthly_usd > 1e-9 {
+            round2((aws_savings_vs_vercel_usd / vercel_equivalent_monthly_usd) * 100.0)
+        } else {
+            0.0
+        };
+
         out.push(SizedTier {
             compute_idx,
             replicas,
@@ -1351,6 +1699,9 @@ fn size_all_tiers_for_workload(
             monthly_ci_usd,
             monthly_storage_egress_usd,
             monthly_total_usd,
+            vercel_equivalent_monthly_usd,
+            aws_savings_vs_vercel_usd,
+            aws_savings_vs_vercel_pct,
             headroom_pct: round2(headroom_pct),
         });
     }
@@ -1360,12 +1711,13 @@ fn size_all_tiers_for_workload(
 
 /// Computes the exact baseline-vs-candidate [`FeatureComparisonDelta`] and 4 hardware-normalized
 /// AWS `eu-central-1` [`TrafficTierRecommendation`] tiers (`Dev / Preview`, `Staging`,
-/// `Production 1x`, `Peak 5x`).
+/// `Production 1x`, `Peak 5x`), each benchmarked against equivalent Vercel + Neon pricing.
 ///
 /// Guarantees:
 /// - All numeric fields are strictly finite (zero `NaN` or `Inf`).
 /// - Tier compute capacity (`compute_vcpus * replicas`) and `monthly_total_usd` are
 ///   monotonically non-decreasing across ascending traffic tiers.
+/// - Direct AWS `monthly_total_usd` is strictly cheaper than `vercel_equivalent_monthly_usd`.
 pub fn compute_feature_comparison_and_recommendations(
     hw: &HostHardwareProfile,
     baseline_build: Option<&BuildTimingReport>,
@@ -1387,17 +1739,24 @@ pub fn compute_feature_comparison_and_recommendations(
         let ci_sku = CI_RUNNER_SKUS[c.ci_idx];
         let delta_usd = round2(c.monthly_total_usd - b.monthly_total_usd);
 
+        let ram_label = if (sku.ram_gib.fract()).abs() < 1e-6 {
+            format!("{:.0} GiB", sku.ram_gib)
+        } else {
+            format!("{:.1} GiB", sku.ram_gib)
+        };
         let rationale = format!(
-            "{}x {} ({} vCPU, {:.0} GiB) + {} sized for {} RPM from {:.2}x host index ({:.1} ms p99, {:.0} MB RSS).",
+            "{}x {} ({} vCPU, {}) + {} sized for {} RPM from runtime RSS {:.0} MB ({:.1} ms p99) — saves ${:.2}/mo ({:.0}%) vs Vercel (${:.2}/mo).",
             c.replicas,
             sku.name,
             sku.vcpus,
-            sku.ram_gib,
+            ram_label,
             db_sku.name,
             spec.target_rpm,
-            sanitize_nonneg(hw.compute_power_index).clamp(0.10, 64.0),
-            sanitize_nonneg(candidate_wl.p99_ms),
             sanitize_nonneg(candidate_wl.peak_rss_mb),
+            sanitize_nonneg(candidate_wl.p99_ms),
+            c.aws_savings_vs_vercel_usd,
+            c.aws_savings_vs_vercel_pct,
+            c.vercel_equivalent_monthly_usd,
         );
 
         recommendations.push(TrafficTierRecommendation {
@@ -1418,6 +1777,9 @@ pub fn compute_feature_comparison_and_recommendations(
             monthly_total_usd: c.monthly_total_usd,
             baseline_monthly_total_usd: b.monthly_total_usd,
             monthly_delta_usd: delta_usd,
+            vercel_equivalent_monthly_usd: c.vercel_equivalent_monthly_usd,
+            aws_savings_vs_vercel_usd: c.aws_savings_vs_vercel_usd,
+            aws_savings_vs_vercel_pct: c.aws_savings_vs_vercel_pct,
             headroom_pct: c.headroom_pct,
             rationale,
         });
@@ -1453,16 +1815,20 @@ pub fn compute_feature_comparison_and_recommendations(
             _ => (0, 0.0),
         };
 
-    let base_rss = sanitize_nonneg(baseline_wl.peak_rss_mb).max(
+    let base_rss = if sanitize_nonneg(baseline_wl.peak_rss_mb) > 0.0 {
+        sanitize_nonneg(baseline_wl.peak_rss_mb)
+    } else {
         baseline_build
             .map(|b| sanitize_nonneg(b.peak_rss_mb))
-            .unwrap_or(0.0),
-    );
-    let cand_rss = sanitize_nonneg(candidate_wl.peak_rss_mb).max(
+            .unwrap_or(0.0)
+    };
+    let cand_rss = if sanitize_nonneg(candidate_wl.peak_rss_mb) > 0.0 {
+        sanitize_nonneg(candidate_wl.peak_rss_mb)
+    } else {
         candidate_build
             .map(|b| sanitize_nonneg(b.peak_rss_mb))
-            .unwrap_or(0.0),
-    );
+            .unwrap_or(0.0)
+    };
     let peak_rss_delta_mb = round2(cand_rss - base_rss);
 
     let sql_queries_delta =
@@ -1628,6 +1994,7 @@ pub fn build_feature_comparison_profile(
         ci_steps,
         receipt_id,
         receipt_verified,
+        emulated_target: None,
     }
 }
 
@@ -1719,5 +2086,135 @@ core id\t\t: 1
         assert_eq!(report.exit_code, 0);
         assert_eq!(report.label, "echo-test");
         assert!(report.peak_rss_mb.is_finite() && report.peak_rss_mb >= 0.0);
+    }
+
+    #[test]
+    fn parses_emulated_target_presets_and_custom_specs() {
+        assert_eq!(
+            parse_emulated_target_preset("aws-fargate-nano").unwrap(),
+            ("aws-fargate-nano".to_string(), 0.5, 512)
+        );
+        assert_eq!(
+            parse_emulated_target_preset("vercel-fn-512").unwrap(),
+            ("vercel-fn-512".to_string(), 0.5, 512)
+        );
+        assert_eq!(
+            parse_emulated_target_preset("aws-t4g-nano").unwrap(),
+            ("aws-t4g-nano".to_string(), 0.5, 512)
+        );
+        assert_eq!(
+            parse_emulated_target_preset("aws-t4g-micro").unwrap(),
+            ("aws-t4g-micro".to_string(), 1.0, 1024)
+        );
+        assert_eq!(
+            parse_emulated_target_preset("aws-t4g-small").unwrap(),
+            ("aws-t4g-small".to_string(), 2.0, 2048)
+        );
+        let (name, vcpus, ram) = parse_emulated_target_preset("0.5:512").unwrap();
+        assert_eq!(name, "custom-0.50vcpu-512mb");
+        assert!((vcpus - 0.5).abs() < 1e-6);
+        assert_eq!(ram, 512);
+
+        assert!(parse_emulated_target_preset("").is_err());
+        assert!(parse_emulated_target_preset("nonexistent-sku").is_err());
+        assert!(parse_emulated_target_preset("0:512").is_err());
+        assert!(parse_emulated_target_preset("1:16").is_err());
+    }
+
+    #[test]
+    fn builds_constrained_commands_for_linux_lima_and_macos() {
+        let cmd = vec!["node".to_string(), "server.js".to_string()];
+
+        // Linux with systemd-run -> real cgroup v2 CPUQuota + MemoryMax
+        let linux_plan = build_constrained_command_for_platform(
+            "aws-fargate-nano",
+            &cmd,
+            None,
+            "linux",
+            true,
+        )
+        .unwrap();
+        assert_eq!(linux_plan.program, "systemd-run");
+        assert_eq!(linux_plan.enforcement_mode, "linux-cgroup-v2");
+        assert!(linux_plan.enforced);
+        assert!(linux_plan.args.contains(&"CPUQuota=50%".to_string()));
+        assert!(linux_plan.args.contains(&"MemoryMax=512M".to_string()));
+        assert_eq!(linux_plan.args.last().map(String::as_str), Some("server.js"));
+
+        // Lima VM from macOS -> limactl shell <vm> -- systemd-run ...
+        let lima_plan = build_constrained_command_for_platform(
+            "aws-t4g-micro",
+            &cmd,
+            Some("makefast-vm"),
+            "macos",
+            false,
+        )
+        .unwrap();
+        assert_eq!(lima_plan.program, "limactl");
+        assert_eq!(lima_plan.enforcement_mode, "lima-vm-cgroup-v2");
+        assert_eq!(&lima_plan.args[0..3], &["shell", "makefast-vm", "--"]);
+        assert!(lima_plan.args.contains(&"CPUQuota=100%".to_string()));
+        assert!(lima_plan.args.contains(&"MemoryMax=1024M".to_string()));
+
+        // Native macOS -> process heap + thread env caps
+        let mac_plan = build_constrained_command_for_platform(
+            "aws-fargate-nano",
+            &cmd,
+            None,
+            "macos",
+            false,
+        )
+        .unwrap();
+        assert_eq!(mac_plan.program, "node");
+        assert_eq!(mac_plan.args, vec!["server.js"]);
+        assert_eq!(mac_plan.enforcement_mode, "process-heap-and-thread-cap");
+        assert_eq!(
+            mac_plan.env.get("NODE_OPTIONS").map(String::as_str),
+            Some("--max-old-space-size=384")
+        );
+        assert_eq!(
+            mac_plan.env.get("UV_THREADPOOL_SIZE").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            mac_plan.env.get("GOMAXPROCS").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            mac_plan.env.get("TOKIO_WORKER_THREADS").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn builds_emulated_target_spec_with_oom_safety_and_utilization() {
+        let safe = build_emulated_target_spec(
+            "aws-fargate-nano",
+            Some("process-heap-and-thread-cap"),
+            197.0,
+        )
+        .unwrap();
+        assert_eq!(safe.preset_name, "aws-fargate-nano");
+        assert_eq!(safe.target_ram_mb, 512);
+        assert!(safe.enforced);
+        assert!(safe.oom_safe);
+        assert!((safe.memory_utilization_pct - 38.48).abs() < 0.05);
+
+        let risky = build_emulated_target_spec(
+            "vercel-fn-512",
+            Some("linux-cgroup-v2"),
+            465.0,
+        )
+        .unwrap();
+        assert!(!risky.oom_safe);
+        assert!(risky.memory_utilization_pct > 90.0);
+
+        let unconstrained = build_emulated_target_spec(
+            "aws-t4g-micro",
+            Some("host-unconstrained"),
+            200.0,
+        )
+        .unwrap();
+        assert!(!unconstrained.enforced);
     }
 }

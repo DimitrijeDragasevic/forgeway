@@ -1334,6 +1334,21 @@ pub struct CiStepReport {
     pub detail: Option<String>,
 }
 
+/// Target machine resource envelope emulated while benchmarking a workload,
+/// ensuring performance and OOM safety are measured against the cheapest viable
+/// AWS/Vercel compute profile rather than an unthrottled developer workstation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmulatedTargetSpec {
+    pub preset_name: String,
+    pub target_vcpus: f64,
+    pub target_ram_mb: u64,
+    pub enforcement_mode: String,
+    pub enforced: bool,
+    pub oom_safe: bool,
+    pub memory_utilization_pct: f64,
+    pub notes: String,
+}
+
 /// Hardware-normalized cloud compute, RDS database, CI runner, and monthly cost sizing
 /// recommendation for a specific traffic tier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1356,6 +1371,12 @@ pub struct TrafficTierRecommendation {
     pub monthly_total_usd: f64,
     pub baseline_monthly_total_usd: f64,
     pub monthly_delta_usd: f64,
+    #[serde(default)]
+    pub vercel_equivalent_monthly_usd: f64,
+    #[serde(default)]
+    pub aws_savings_vs_vercel_usd: f64,
+    #[serde(default)]
+    pub aws_savings_vs_vercel_pct: f64,
     pub headroom_pct: f64,
     pub rationale: String,
 }
@@ -1410,6 +1431,8 @@ pub struct FeatureComparisonProfile {
     pub receipt_id: Option<String>,
     #[serde(default)]
     pub receipt_verified: bool,
+    #[serde(default)]
+    pub emulated_target: Option<EmulatedTargetSpec>,
 }
 
 // ---------------------------------------------------------------------------

@@ -220,6 +220,144 @@ fn measure_command_profile_captures_nonzero_exit_code() {
     assert_eq!(rep.exit_code, 7);
 }
 
+#[test]
+fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
+    // Realistic Next.js app: `next build` peaks at 1,640 MiB, while the runtime Node server
+    // consumes only 197 MiB RSS and sustains 487 RPS on an Apple M4 Max workstation.
+    let hw = HostHardwareProfile {
+        hostname: "m4-max.local".to_string(),
+        os: "macos".to_string(),
+        arch: "aarch64".to_string(),
+        cpu_model: "Apple M4 Max".to_string(),
+        physical_cores: 16,
+        logical_cores: 16,
+        total_ram_gib: 64.0,
+        available_ram_gib: 40.0,
+        disk_total_gib: 1000.0,
+        disk_free_gib: 500.0,
+        load_avg_1m: 1.2,
+        load_avg_5m: 1.1,
+        load_avg_15m: 1.0,
+        compute_power_index: compute_host_power_index("aarch64", "Apple M4 Max", 16, 16, 64.0),
+        machine_tier: "workstation".to_string(),
+    };
+
+    let build = BuildTimingReport {
+        label: "candidate".to_string(),
+        command: "npm run build".to_string(),
+        duration_ms: 18_500,
+        peak_rss_mb: 1_640.0, // Huge CI build RSS must NOT inflate production server sizing!
+        cpu_user_ms: 35_000,
+        cpu_sys_ms: 3_200,
+        exit_code: 0,
+        succeeded: true,
+        artifact_size_bytes: None,
+    };
+
+    let wl = WorkloadProfile {
+        label: "candidate".to_string(),
+        origin: "http://127.0.0.1:3000".to_string(),
+        total_requests: 2000,
+        total_errors: 0,
+        error_rate: 0.0,
+        p50_ms: 4.2,
+        p95_ms: 9.8,
+        p99_ms: 14.6,
+        max_ms: 24.0,
+        throughput_rps: 487.0,
+        peak_rss_mb: 197.0,
+        estimated_cpu_cores_used: 1.0,
+        sql_queries_total: 2000,
+        endpoints: vec![EndpointLatencyStats {
+            method: "GET".to_string(),
+            path: "/".to_string(),
+            requests: 2000,
+            errors: 0,
+            status_codes: BTreeMap::from([(200, 2000)]),
+            min_ms: 1.8,
+            p50_ms: 4.2,
+            p90_ms: 8.1,
+            p95_ms: 9.8,
+            p99_ms: 14.6,
+            max_ms: 24.0,
+            rps: 487.0,
+            avg_bytes: 4096,
+            baseline_status: Some(200),
+            candidate_status: Some(200),
+            body_changed: false,
+            json_diff_summary: None,
+        }],
+    };
+
+    let (_delta, recs) = compute_feature_comparison_and_recommendations(
+        &hw,
+        Some(&build),
+        Some(&build),
+        &wl,
+        &wl,
+        &[],
+        Some(10),
+    );
+
+    assert_eq!(recs.len(), 4);
+    let dev = &recs[0];
+    let staging = &recs[1];
+    let prod = &recs[2];
+    let peak = &recs[3];
+
+    assert_eq!(dev.compute_instance, "t4g.nano");
+    assert_eq!(dev.database_instance, "pg-micro-ebs");
+    assert!(
+        (8.0..=14.5).contains(&dev.monthly_total_usd),
+        "Dev / Preview should be ~$9-$14/mo, got ${:.2}",
+        dev.monthly_total_usd
+    );
+
+    assert_eq!(staging.compute_instance, "t4g.micro");
+    assert_eq!(staging.database_instance, "db.t4g.micro");
+    assert!(
+        (20.0..=29.0).contains(&staging.monthly_total_usd),
+        "Staging should be ~$22-$28/mo, got ${:.2}",
+        staging.monthly_total_usd
+    );
+
+    assert_eq!(prod.compute_instance, "t4g.small");
+    assert_eq!(prod.database_instance, "db.t4g.small");
+    assert!(
+        (58.0..=76.0).contains(&prod.monthly_total_usd),
+        "Production 1x should be ~$60-$75/mo, got ${:.2}",
+        prod.monthly_total_usd
+    );
+    assert!(
+        prod.aws_savings_vs_vercel_pct >= 60.0,
+        "Production 1x should save >=60% vs Vercel, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
+        prod.aws_savings_vs_vercel_pct,
+        prod.monthly_total_usd,
+        prod.vercel_equivalent_monthly_usd
+    );
+
+    assert_eq!(peak.compute_instance, "c7g.medium");
+    assert_eq!(peak.database_instance, "db.t4g.medium");
+    assert!(
+        (165.0..=215.0).contains(&peak.monthly_total_usd),
+        "Peak 5x should be ~$165-$210/mo, got ${:.2}",
+        peak.monthly_total_usd
+    );
+    assert!(
+        peak.aws_savings_vs_vercel_pct >= 65.0,
+        "Peak 5x should save >=65% vs Vercel, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
+        peak.aws_savings_vs_vercel_pct,
+        peak.monthly_total_usd,
+        peak.vercel_equivalent_monthly_usd
+    );
+
+    for rec in &recs {
+        assert!(rec.monthly_total_usd < rec.vercel_equivalent_monthly_usd);
+        assert!(rec.aws_savings_vs_vercel_usd > 0.0);
+        assert!(rec.aws_savings_vs_vercel_pct > 0.0);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 128,
@@ -393,6 +531,9 @@ proptest! {
             prop_assert!(rec.monthly_total_usd.is_finite() && rec.monthly_total_usd >= 0.0);
             prop_assert!(rec.baseline_monthly_total_usd.is_finite() && rec.baseline_monthly_total_usd >= 0.0);
             prop_assert!(rec.monthly_delta_usd.is_finite());
+            prop_assert!(rec.vercel_equivalent_monthly_usd.is_finite() && rec.vercel_equivalent_monthly_usd > rec.monthly_total_usd);
+            prop_assert!(rec.aws_savings_vs_vercel_usd.is_finite() && rec.aws_savings_vs_vercel_usd > 0.0);
+            prop_assert!(rec.aws_savings_vs_vercel_pct.is_finite() && rec.aws_savings_vs_vercel_pct > 0.0 && rec.aws_savings_vs_vercel_pct < 100.0);
             prop_assert!(rec.headroom_pct.is_finite() && rec.headroom_pct >= 0.0);
         }
 
@@ -407,6 +548,7 @@ proptest! {
             prop_assert!(next.monthly_ci_usd >= prev.monthly_ci_usd);
             prop_assert!(next.monthly_storage_egress_usd >= prev.monthly_storage_egress_usd);
             prop_assert!(next.monthly_total_usd >= prev.monthly_total_usd);
+            prop_assert!(next.vercel_equivalent_monthly_usd > prev.vercel_equivalent_monthly_usd);
         }
     }
 }

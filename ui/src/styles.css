@@ -1074,6 +1074,26 @@ tr:last-child td {
   color: var(--text-primary);
 }
 
+.delta-card-unit {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 0.1rem;
+}
+
+.vercel-savings-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.45rem;
+  padding: 0.18rem 0.52rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--accent-emerald);
+  background: var(--ok-bg);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
 .delta-card-sub {
   margin-top: 0.2rem;
   font-size: 0.76rem;
@@ -1178,6 +1198,67 @@ tr:last-child td {
 
 .util-fill-emerald {
   background: linear-gradient(90deg, var(--accent-emerald), #34d399);
+}
+
+.util-fill-rose {
+  background: linear-gradient(90deg, var(--accent-rose), #fb7185);
+}
+
+/* Target Sandbox Emulation Banner inside Hardware Calibration Card */
+.emulated-target-banner {
+  margin-top: 1rem;
+  padding: 0.9rem 1.05rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-default);
+}
+
+.emulated-target-safe {
+  border-left: 3px solid var(--accent-emerald);
+}
+
+.emulated-target-risk {
+  border-left: 3px solid var(--accent-rose);
+  background: rgba(244, 63, 94, 0.06);
+}
+
+.emulated-target-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.emulated-target-identity {
+  flex: 1;
+  min-width: 240px;
+}
+
+.emulated-target-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.55rem;
+  margin-top: 0.25rem;
+}
+
+.emulated-target-spec {
+  font-size: 0.82rem;
+  color: var(--accent-cyan);
+  font-weight: 600;
+}
+
+.emulated-target-desc {
+  margin: 0.3rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.emulated-target-meter {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* 2-Column Charts Grid */
@@ -1710,6 +1791,105 @@ tr:last-child td {
 
 .tier-spec-meta {
   font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+/* AWS vs. Vercel Comparison Strip */
+.aws-vs-vercel-strip {
+  padding: 0.78rem 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  border: 1px solid rgba(16, 185, 129, 0.3);
+  margin-bottom: 0.85rem;
+}
+
+.aws-vs-vercel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  margin-bottom: 0.55rem;
+}
+
+.aws-vs-vercel-figures {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.2rem;
+  font-size: 0.88rem;
+}
+
+.aws-direct-price {
+  color: var(--accent-emerald);
+  font-weight: 700;
+}
+
+.aws-vs-sep {
+  color: var(--text-muted);
+  font-size: 0.76rem;
+}
+
+.vercel-equiv-price {
+  color: var(--text-secondary);
+  text-decoration: line-through;
+  text-decoration-color: var(--text-muted);
+}
+
+.vercel-savings-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.22rem 0.62rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--accent-emerald);
+  background: var(--ok-bg);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+
+.vercel-compare-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+}
+
+.vercel-bar-row {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr) 74px;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.vercel-bar-label {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.vercel-bar-val {
+  text-align: right;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.vercel-fill-aws {
+  background: linear-gradient(90deg, var(--accent-emerald), #34d399);
+}
+
+.vercel-fill-paas {
+  background: linear-gradient(90deg, #64748b, #94a3b8);
+}
+
+.vercel-cell-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.vercel-cell-sub {
+  font-size: 0.7rem;
   color: var(--text-muted);
 }
 

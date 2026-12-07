@@ -129,6 +129,31 @@ function pickDefaultTier(recs: TrafficTierRecommendation[]): string {
   return prod?.tier_name ?? recs[0]?.tier_name ?? '';
 }
 
+function formatRamGib(gib: number): string {
+  return Math.abs(gib - Math.round(gib)) < 0.01 ? `${Math.round(gib)}` : gib.toFixed(1);
+}
+
+function resolveVercelComparison(tier: TrafficTierRecommendation | null | undefined): {
+  vercelUsd: number;
+  savingsUsd: number;
+  savingsPct: number;
+} | null {
+  if (!tier) return null;
+  const vercelUsd = Number(tier.vercel_equivalent_monthly_usd ?? 0);
+  if (!Number.isFinite(vercelUsd) || vercelUsd <= 0) return null;
+  const savingsUsd =
+    tier.aws_savings_vs_vercel_usd != null && Number.isFinite(tier.aws_savings_vs_vercel_usd)
+      ? tier.aws_savings_vs_vercel_usd
+      : Math.max(0, vercelUsd - tier.monthly_total_usd);
+  const savingsPct =
+    tier.aws_savings_vs_vercel_pct != null && Number.isFinite(tier.aws_savings_vs_vercel_pct)
+      ? tier.aws_savings_vs_vercel_pct
+      : vercelUsd > 0
+        ? (savingsUsd / vercelUsd) * 100
+        : 0;
+  return { vercelUsd, savingsUsd, savingsPct };
+}
+
 export function FeatureProfileView({
   profiles,
   selectedProfileId,
@@ -259,6 +284,9 @@ export function FeatureProfileView({
   const rpsImproved = delta.rps_delta_pct >= 0;
   const buildFaster = delta.build_duration_delta_ms <= 0;
   const costLower = delta.prod_monthly_cost_delta_usd <= 0.005;
+  const prodVercel = resolveVercelComparison(prodTier);
+  const selectedVercel = resolveVercelComparison(selectedTier);
+  const emulatedTarget = activeProfile.emulated_target ?? null;
 
   const toggleEndpointExpand = (key: string) => {
     setExpandedEndpoints((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -466,12 +494,18 @@ export function FeatureProfileView({
             </div>
             <div className="delta-card-primary mono tabular">
               {prodTier ? formatUsd(prodTier.monthly_total_usd) : '—'}
+              {prodTier && <span className="delta-card-unit">/mo</span>}
             </div>
             <div className="delta-card-sub mono tabular">
               {prodTier
                 ? `${prodTier.compute_instance} ×${prodTier.replicas} + ${prodTier.database_instance}`
                 : 'No sizing tier'}
             </div>
+            {prodVercel && prodVercel.savingsUsd > 0 && (
+              <div className="vercel-savings-badge mono tabular" data-testid="vercel-savings-badge">
+                {`Save ${prodVercel.savingsPct.toFixed(0)}% vs Vercel (${formatUsd(prodVercel.vercelUsd)}/mo)`}
+              </div>
+            )}
             <div className="spark-pair" aria-hidden="true">
               <div
                 className="spark-bar spark-base"
@@ -562,6 +596,57 @@ export function FeatureProfileView({
             </div>
           </div>
         </div>
+
+        {emulatedTarget && (
+          <div
+            className={`emulated-target-banner ${emulatedTarget.oom_safe ? 'emulated-target-safe' : 'emulated-target-risk'}`}
+            data-testid="emulated-target-banner"
+          >
+            <div className="emulated-target-head">
+              <div className="emulated-target-identity">
+                <span className="eyebrow-tag">TARGET SANDBOX EMULATION</span>
+                <div className="emulated-target-title-row">
+                  <strong className="mono">{emulatedTarget.preset_name}</strong>
+                  <span className="emulated-target-spec mono tabular">
+                    {`${emulatedTarget.target_vcpus} vCPU / ${formatNumber(emulatedTarget.target_ram_mb)} MiB`}
+                  </span>
+                </div>
+                <p className="emulated-target-desc">
+                  Benchmarked under the cheapest AWS / Vercel target envelope — not an unthrottled host workstation.{' '}
+                  {emulatedTarget.notes}
+                </p>
+              </div>
+              <div className="meta-pills">
+                <Badge label={emulatedTarget.enforcement_mode} tone="info" />
+                <Badge
+                  label={emulatedTarget.oom_safe ? 'OOM Safe' : 'Near OOM'}
+                  tone={emulatedTarget.oom_safe ? 'ok' : 'err'}
+                />
+              </div>
+            </div>
+            <div className="emulated-target-meter">
+              <div className="hw-bar-head">
+                <span className="hw-label">Target Sandbox Memory Utilization</span>
+                <span className="hw-metric mono tabular">
+                  {`${emulatedTarget.memory_utilization_pct.toFixed(1)}% of ${formatNumber(emulatedTarget.target_ram_mb)} MiB`}
+                </span>
+              </div>
+              <div
+                className="util-track"
+                role="progressbar"
+                aria-valuenow={Math.round(Math.min(100, emulatedTarget.memory_utilization_pct))}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Emulated target memory utilization"
+              >
+                <div
+                  className={`util-fill ${emulatedTarget.oom_safe ? 'util-fill-emerald' : 'util-fill-rose'}`}
+                  style={{ width: `${Math.min(100, emulatedTarget.memory_utilization_pct).toFixed(1)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2-Column Visual Telemetry Grid */}
@@ -737,7 +822,7 @@ export function FeatureProfileView({
           <div>
             <h3 className="panel-card-title">AWS Machine &amp; Cost Recommendation Studio</h3>
             <p className="panel-card-subtitle">
-              Hardware-normalized EC2 / Graviton, RDS Postgres, and CI runner sizing across 4 traffic tiers
+              Right-sized cheapest-viable AWS Graviton / Fargate compute &amp; Postgres vs. Vercel Pro + Neon across 4 traffic tiers
             </p>
           </div>
           {activeProfile.recommendations.length > 0 && (
@@ -796,7 +881,7 @@ export function FeatureProfileView({
                     <span className="tier-spec-label">AWS Compute</span>
                     <span className="tier-spec-value mono">{selectedTier.compute_instance}</span>
                     <span className="tier-spec-meta mono tabular">
-                      {`${selectedTier.compute_vcpus} vCPU • ${selectedTier.compute_ram_gib.toFixed(0)} GiB × ${selectedTier.replicas} replicas`}
+                      {`${selectedTier.compute_vcpus} vCPU • ${formatRamGib(selectedTier.compute_ram_gib)} GiB × ${selectedTier.replicas} replicas`}
                     </span>
                   </div>
 
@@ -827,6 +912,53 @@ export function FeatureProfileView({
                   </div>
                 </div>
 
+                {selectedVercel && (
+                  <div className="aws-vs-vercel-strip" data-testid="aws-vs-vercel-strip">
+                    <div className="aws-vs-vercel-head">
+                      <div>
+                        <span className="eyebrow-tag">AWS DIRECT VS. VERCEL + NEON</span>
+                        <div className="aws-vs-vercel-figures mono tabular">
+                          <span className="aws-direct-price">
+                            AWS {formatUsd(selectedTier.monthly_total_usd)}/mo
+                          </span>
+                          <span className="aws-vs-sep" aria-hidden="true">vs.</span>
+                          <span className="vercel-equiv-price">
+                            Vercel {formatUsd(selectedVercel.vercelUsd)}/mo
+                          </span>
+                        </div>
+                      </div>
+                      <span className="vercel-savings-pill mono tabular">
+                        {`Save ${formatUsd(selectedVercel.savingsUsd)}/mo (${selectedVercel.savingsPct.toFixed(0)}% cheaper)`}
+                      </span>
+                    </div>
+                    <div className="vercel-compare-bars" aria-hidden="true">
+                      <div className="vercel-bar-row">
+                        <span className="vercel-bar-label mono">AWS</span>
+                        <div className="bar-track">
+                          <div
+                            className="bar-fill vercel-fill-aws"
+                            style={{
+                              width: `${Math.min(100, (selectedTier.monthly_total_usd / Math.max(1, selectedVercel.vercelUsd)) * 100).toFixed(1)}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="vercel-bar-val mono tabular">
+                          {formatUsd(selectedTier.monthly_total_usd)}
+                        </span>
+                      </div>
+                      <div className="vercel-bar-row">
+                        <span className="vercel-bar-label mono">Vercel</span>
+                        <div className="bar-track">
+                          <div className="bar-fill vercel-fill-paas" style={{ width: '100%' }} />
+                        </div>
+                        <span className="vercel-bar-val mono tabular">
+                          {formatUsd(selectedVercel.vercelUsd)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <CostBreakdownBar tier={selectedTier} />
 
                 <div className="rationale-box">
@@ -852,7 +984,7 @@ export function FeatureProfileView({
                 <div className="aside-stat">
                   <span className="aside-stat-label">Total RAM</span>
                   <span className="aside-stat-val mono tabular">
-                    {(selectedTier.compute_ram_gib * selectedTier.replicas).toFixed(0)} GiB
+                    {formatRamGib(selectedTier.compute_ram_gib * selectedTier.replicas)} GiB
                   </span>
                 </div>
               </div>
@@ -871,12 +1003,14 @@ export function FeatureProfileView({
                     <th>Proj. P99</th>
                     <th>Headroom</th>
                     <th>Monthly Total</th>
+                    <th>vs. Vercel</th>
                     <th>Delta vs Base</th>
                   </tr>
                 </thead>
                 <tbody>
                   {activeProfile.recommendations.map((tier) => {
                     const isSelected = selectedTier.tier_name === tier.tier_name;
+                    const rowVercel = resolveVercelComparison(tier);
                     return (
                       <tr
                         key={tier.tier_name}
@@ -886,7 +1020,7 @@ export function FeatureProfileView({
                         <td className="strong">{tier.tier_name}</td>
                         <td className="mono tabular">{formatNumber(tier.target_rpm)}</td>
                         <td className="mono tabular">
-                          {`${tier.compute_instance} (${tier.compute_vcpus}v/${tier.compute_ram_gib.toFixed(0)}G ×${tier.replicas})`}
+                          {`${tier.compute_instance} (${tier.compute_vcpus}v/${formatRamGib(tier.compute_ram_gib)}G ×${tier.replicas})`}
                         </td>
                         <td className="mono">{tier.database_instance}</td>
                         <td className="mono tabular">
@@ -895,6 +1029,20 @@ export function FeatureProfileView({
                         <td className="mono tabular">{formatDurationMs(tier.projected_p99_ms)}</td>
                         <td className="mono tabular">{`${tier.headroom_pct.toFixed(0)}%`}</td>
                         <td className="mono tabular strong">{formatUsd(tier.monthly_total_usd)}</td>
+                        <td className="mono tabular vercel-matrix-cell">
+                          {rowVercel ? (
+                            <div className="vercel-cell-stack">
+                              <span className="delta-ok strong">
+                                {`Save ${formatUsd(rowVercel.savingsUsd)} (${rowVercel.savingsPct.toFixed(0)}%)`}
+                              </span>
+                              <span className="vercel-cell-sub">
+                                {`Vercel ${formatUsd(rowVercel.vercelUsd)}`}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="muted-dash">—</span>
+                          )}
+                        </td>
                         <td
                           className={`mono tabular ${tier.monthly_delta_usd > 0.005 ? 'delta-warn' : 'delta-ok'}`}
                         >

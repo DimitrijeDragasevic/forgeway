@@ -303,6 +303,17 @@ export interface CiStepReport {
   detail?: string | null;
 }
 
+export interface EmulatedTargetSpec {
+  preset_name: string;
+  target_vcpus: number;
+  target_ram_mb: number;
+  enforcement_mode: string;
+  enforced: boolean;
+  oom_safe: boolean;
+  memory_utilization_pct: number;
+  notes: string;
+}
+
 export interface TrafficTierRecommendation {
   tier_name: string;
   target_rpm: number;
@@ -321,6 +332,9 @@ export interface TrafficTierRecommendation {
   monthly_total_usd: number;
   baseline_monthly_total_usd: number;
   monthly_delta_usd: number;
+  vercel_equivalent_monthly_usd?: number;
+  aws_savings_vs_vercel_usd?: number;
+  aws_savings_vs_vercel_pct?: number;
   headroom_pct: number;
   rationale: string;
 }
@@ -362,6 +376,7 @@ export interface FeatureComparisonProfile {
   ci_steps: CiStepReport[];
   receipt_id?: string | null;
   receipt_verified?: boolean;
+  emulated_target?: EmulatedTargetSpec | null;
 }
 
 export interface FeatureProfilesResponse {

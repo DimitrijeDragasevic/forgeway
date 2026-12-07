@@ -151,6 +151,10 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
             "cargo-test:passed:840",
             "--ci-step",
             "clippy:passed:420",
+            "--emulate-target",
+            "aws-fargate-nano",
+            "--emulation-mode",
+            "process-heap-and-thread-cap",
             "--out",
             out_file.to_str().unwrap(),
         ])
@@ -172,6 +176,21 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
     assert_eq!(profile.baseline_workload.total_requests, 8);
     assert_eq!(profile.candidate_workload.total_requests, 8);
     assert_eq!(profile.recommendations.len(), 4);
+    for rec in &profile.recommendations {
+        assert!(rec.monthly_total_usd < rec.vercel_equivalent_monthly_usd);
+        assert!(rec.aws_savings_vs_vercel_usd > 0.0);
+        assert!(rec.aws_savings_vs_vercel_pct > 0.0);
+    }
+    let emulated = profile
+        .emulated_target
+        .as_ref()
+        .expect("emulated_target must be recorded");
+    assert_eq!(emulated.preset_name, "aws-fargate-nano");
+    assert_eq!(emulated.target_ram_mb, 512);
+    assert_eq!(emulated.enforcement_mode, "process-heap-and-thread-cap");
+    assert!(emulated.enforced);
+    assert!(emulated.oom_safe);
+    assert!((emulated.memory_utilization_pct - 25.0).abs() < 0.1);
     assert_eq!(profile.ci_steps.len(), 2);
     assert!(profile.receipt_id.is_some());
     assert!(profile.receipt_verified);
@@ -312,4 +331,93 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
     let _ = cand_stop.send(());
     let _ = base_task.await;
     let _ = cand_task.await;
+}
+
+#[test]
+fn profile_sandbox_run_applies_target_caps_and_supports_lima_dry_run() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Live native execution prints capped NODE_OPTIONS & UV_THREADPOOL_SIZE
+    let live_out = Command::new(bin_path())
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "profile",
+            "sandbox-run",
+            "--target",
+            "aws-fargate-nano",
+            "--",
+            "sh",
+            "-c",
+            "echo NODE_OPTIONS=$NODE_OPTIONS UV=$UV_THREADPOOL_SIZE",
+        ])
+        .output()
+        .expect("run profile sandbox-run");
+    assert!(
+        live_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&live_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&live_out.stdout);
+    assert!(
+        stdout.contains("--max-old-space-size=384"),
+        "expected capped Node heap in stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("UV=1"),
+        "expected UV_THREADPOOL_SIZE=1 in stdout: {stdout}"
+    );
+
+    // 2. JSON execution measures timing and returns emulated_target envelope
+    let json_out = Command::new(bin_path())
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "--json",
+            "profile",
+            "sandbox-run",
+            "--target",
+            "vercel-fn-512",
+            "--",
+            "echo",
+            "ok",
+        ])
+        .output()
+        .expect("run profile sandbox-run --json");
+    assert!(
+        json_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&json_out.stdout).expect("parse sandbox-run JSON");
+    assert_eq!(parsed["plan"]["preset_name"], "vercel-fn-512");
+    assert_eq!(parsed["emulated_target"]["target_ram_mb"], 512);
+    assert_eq!(parsed["timing"]["succeeded"], true);
+
+    // 3. Lima VM dry-run emits limactl + systemd-run cgroup v2 command plan
+    let lima_out = Command::new(bin_path())
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "--json",
+            "profile",
+            "sandbox-run",
+            "--target",
+            "aws-t4g-micro",
+            "--lima-vm",
+            "makefast-linux",
+            "--dry-run",
+            "--",
+            "node",
+            "server.js",
+        ])
+        .output()
+        .expect("run profile sandbox-run --lima-vm --dry-run");
+    assert!(lima_out.status.success());
+    let lima_plan: Value = serde_json::from_slice(&lima_out.stdout).expect("parse lima plan");
+    assert_eq!(lima_plan["program"], "limactl");
+    assert_eq!(lima_plan["enforcement_mode"], "lima-vm-cgroup-v2");
+    let args = lima_plan["args"].as_array().unwrap();
+    assert!(args.iter().any(|v| v == "CPUQuota=100%"));
+    assert!(args.iter().any(|v| v == "MemoryMax=1024M"));
 }

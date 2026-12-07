@@ -250,88 +250,100 @@ function makeSampleProfile(
     recommendations: [
       {
         tier_name: 'Dev / Preview',
-        target_rpm: 600,
-        compute_instance: 't4g.small',
+        target_rpm: 300,
+        compute_instance: 't4g.nano',
         compute_vcpus: 2,
-        compute_ram_gib: 2,
+        compute_ram_gib: 0.5,
         replicas: 1,
-        database_instance: 'db.t4g.micro',
-        ci_runner_class: 'github-ubuntu-4vcpu',
+        database_instance: 'pg-micro-ebs',
+        ci_runner_class: 'arm64-2vcpu',
         projected_ci_build_secs: 54.9,
         projected_p99_ms: 31.2,
-        monthly_compute_usd: 12.26,
-        monthly_database_usd: 14.6,
-        monthly_ci_usd: 8.5,
-        monthly_storage_egress_usd: 4.2,
-        monthly_total_usd: 39.56,
-        baseline_monthly_total_usd: 39.56,
+        monthly_compute_usd: 3.4,
+        monthly_database_usd: 4.5,
+        monthly_ci_usd: 0.32,
+        monthly_storage_egress_usd: 0.85,
+        monthly_total_usd: 9.07,
+        baseline_monthly_total_usd: 9.07,
         monthly_delta_usd: 0.0,
-        headroom_pct: 78,
-        rationale: 'Single Graviton burstable node easily handles preview traffic.',
+        vercel_equivalent_monthly_usd: 22.14,
+        aws_savings_vs_vercel_usd: 13.07,
+        aws_savings_vs_vercel_pct: 59.03,
+        headroom_pct: 95,
+        rationale: 'Single Graviton t4g.nano + pg-micro-ebs saves 59% vs Vercel Pro.',
       },
       {
         tier_name: 'Staging',
-        target_rpm: 6000,
-        compute_instance: 'c7g.large',
+        target_rpm: 1500,
+        compute_instance: 't4g.micro',
         compute_vcpus: 2,
-        compute_ram_gib: 4,
-        replicas: 2,
-        database_instance: 'db.t4g.medium',
-        ci_runner_class: 'aws-codebuild-8vcpu',
+        compute_ram_gib: 1,
+        replicas: 1,
+        database_instance: 'db.t4g.micro',
+        ci_runner_class: 'arm64-4vcpu',
         projected_ci_build_secs: 32.1,
         projected_p99_ms: 29.8,
-        monthly_compute_usd: 105.85,
-        monthly_database_usd: 58.4,
-        monthly_ci_usd: 22.0,
-        monthly_storage_egress_usd: 14.0,
-        monthly_total_usd: 200.25,
-        baseline_monthly_total_usd: 224.25,
-        monthly_delta_usd: -24.0,
-        headroom_pct: 64,
-        rationale: 'Two c7g.large nodes provide failover parity for pre-release soak tests.',
+        monthly_compute_usd: 6.8,
+        monthly_database_usd: 12.4,
+        monthly_ci_usd: 0.95,
+        monthly_storage_egress_usd: 2.55,
+        monthly_total_usd: 22.7,
+        baseline_monthly_total_usd: 26.2,
+        monthly_delta_usd: -3.5,
+        vercel_equivalent_monthly_usd: 58.27,
+        aws_savings_vs_vercel_usd: 35.57,
+        aws_savings_vs_vercel_pct: 61.04,
+        headroom_pct: 88,
+        rationale: 'Right-sized t4g.micro + db.t4g.micro handles pre-release soak tests at 61% lower cost than Vercel + Neon Launch.',
       },
       {
         tier_name: 'Production 1x',
-        target_rpm: 30000,
-        compute_instance: 'c7g.xlarge',
-        compute_vcpus: 4,
-        compute_ram_gib: 8,
-        replicas: 3,
-        database_instance: 'db.r7g.large',
-        ci_runner_class: 'aws-codebuild-16vcpu',
+        target_rpm: 6000,
+        compute_instance: 't4g.small',
+        compute_vcpus: 2,
+        compute_ram_gib: 2,
+        replicas: 2,
+        database_instance: 'db.t4g.small',
+        ci_runner_class: 'arm64-4vcpu',
         projected_ci_build_secs: 21.4,
         projected_p99_ms: 28.9,
-        monthly_compute_usd: 317.55,
-        monthly_database_usd: 186.2,
-        monthly_ci_usd: 48.0,
-        monthly_storage_egress_usd: 42.5,
-        monthly_total_usd: 594.25,
-        baseline_monthly_total_usd: 690.65,
-        monthly_delta_usd: -96.4,
-        headroom_pct: 52,
+        monthly_compute_usd: 27.2,
+        monthly_database_usd: 24.8,
+        monthly_ci_usd: 2.1,
+        monthly_storage_egress_usd: 10.25,
+        monthly_total_usd: 64.35,
+        baseline_monthly_total_usd: 77.95,
+        monthly_delta_usd: -13.6,
+        vercel_equivalent_monthly_usd: 192.56,
+        aws_savings_vs_vercel_usd: 128.21,
+        aws_savings_vs_vercel_pct: 66.58,
+        headroom_pct: 74,
         rationale:
-          'Ledger cache cuts Postgres read pressure by 46%, downsizing from 4x to 3x c7g.xlarge.',
+          '2x t4g.small + db.t4g.small sized from 232 MB runtime RSS — saves $128.21/mo (67%) vs Vercel Pro + Neon Scale.',
       },
       {
         tier_name: 'Peak 5x',
-        target_rpm: 150000,
-        compute_instance: 'c7g.2xlarge',
-        compute_vcpus: 8,
-        compute_ram_gib: 16,
-        replicas: 6,
-        database_instance: 'db.r7g.2xlarge',
-        ci_runner_class: 'aws-codebuild-16vcpu',
-        projected_ci_build_secs: 21.4,
+        target_rpm: 30000,
+        compute_instance: 'c7g.medium',
+        compute_vcpus: 1,
+        compute_ram_gib: 2,
+        replicas: 4,
+        database_instance: 'db.t4g.medium',
+        ci_runner_class: 'arm64-8vcpu',
+        projected_ci_build_secs: 14.2,
         projected_p99_ms: 36.4,
-        monthly_compute_usd: 1270.2,
-        monthly_database_usd: 744.8,
-        monthly_ci_usd: 64.0,
-        monthly_storage_egress_usd: 165.0,
-        monthly_total_usd: 2244.0,
-        baseline_monthly_total_usd: 2680.0,
-        monthly_delta_usd: -436.0,
-        headroom_pct: 38,
-        rationale: 'Horizontal Graviton fleet sustains 150k RPM flash sales under 40ms p99.',
+        monthly_compute_usd: 118.0,
+        monthly_database_usd: 49.6,
+        monthly_ci_usd: 3.4,
+        monthly_storage_egress_usd: 36.5,
+        monthly_total_usd: 207.5,
+        baseline_monthly_total_usd: 237.0,
+        monthly_delta_usd: -29.5,
+        vercel_equivalent_monthly_usd: 626.69,
+        aws_savings_vs_vercel_usd: 419.19,
+        aws_savings_vs_vercel_pct: 66.89,
+        headroom_pct: 58,
+        rationale: 'Dedicated Graviton c7g.medium fleet sustains 30k RPM bursts at 67% lower cost than Vercel Team + Neon Business.',
       },
     ],
     ci_steps: [
@@ -362,6 +374,16 @@ function makeSampleProfile(
     ],
     receipt_id: 'rcpt-prof-001',
     receipt_verified: true,
+    emulated_target: {
+      preset_name: 'aws-fargate-nano',
+      target_vcpus: 0.5,
+      target_ram_mb: 512,
+      enforcement_mode: 'process-heap-and-thread-cap',
+      enforced: true,
+      oom_safe: true,
+      memory_utilization_pct: 45.3,
+      notes: 'Runtime heap and worker-thread caps applied for 0.50 vCPU / 512 MiB target.',
+    },
     ...overrides,
   };
 }
@@ -397,15 +419,27 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     expect(screen.getByTestId('metric-p99')).toHaveTextContent('29.1ms');
     expect(screen.getByTestId('metric-rps')).toHaveTextContent('1,185 req/s');
     expect(screen.getByTestId('metric-build')).toHaveTextContent('16.90s');
-    expect(screen.getByTestId('metric-cost')).toHaveTextContent('$594.25');
+    const metricCost = screen.getByTestId('metric-cost');
+    expect(metricCost).toHaveTextContent('$64.35');
+    expect(metricCost).toHaveTextContent('t4g.small ×2 + db.t4g.small');
+    expect(screen.getByTestId('vercel-savings-badge')).toHaveTextContent(
+      'Save 67% vs Vercel ($192.56/mo)'
+    );
 
-    // Host Hardware Telemetry Card
+    // Host Hardware Telemetry Card + Target Sandbox Emulation Banner
     const hwCard = screen.getByTestId('hardware-telemetry-card');
     expect(hwCard).toHaveTextContent('Apple M3 Max');
     expect(hwCard).toHaveTextContent('16P / 16L cores');
     expect(hwCard).toHaveTextContent('3.25x vs AWS m7g.xlarge');
     expect(hwCard).toHaveTextContent('21.5 / 64.0 GiB');
     expect(hwCard).toHaveTextContent('620.0 / 1000.0 GiB');
+
+    const sandboxBanner = screen.getByTestId('emulated-target-banner');
+    expect(sandboxBanner).toHaveTextContent('aws-fargate-nano');
+    expect(sandboxBanner).toHaveTextContent('0.5 vCPU / 512 MiB');
+    expect(sandboxBanner).toHaveTextContent('process-heap-and-thread-cap');
+    expect(sandboxBanner).toHaveTextContent('45.3% of 512 MiB');
+    expect(sandboxBanner).toHaveTextContent('OOM Safe');
 
     // Precision SVG Charts & CI Waterfall
     const latencyChart = screen.getByTestId('latency-comparison-chart');
@@ -440,20 +474,27 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     expect(explorer).toHaveTextContent('/api/v1/health');
     expect(explorer).not.toHaveTextContent('/api/v1/checkout');
 
-    // Interactive 4-Tier AWS Machine & Cost Studio
+    // Interactive 4-Tier AWS Machine & Cost Studio + AWS vs. Vercel comparison
     const studio = screen.getByTestId('aws-cost-studio');
     const deepdive = screen.getByTestId('selected-tier-deepdive');
-    expect(deepdive).toHaveTextContent('c7g.xlarge');
-    expect(deepdive).toHaveTextContent('db.r7g.large');
+    expect(deepdive).toHaveTextContent('t4g.small');
+    expect(deepdive).toHaveTextContent('db.t4g.small');
     expect(deepdive).toHaveTextContent('21.4s');
-    expect(screen.getByTestId('cost-breakdown-bar')).toHaveTextContent('$594.25 / mo');
+    expect(screen.getByTestId('cost-breakdown-bar')).toHaveTextContent('$64.35 / mo');
+    const vercelStrip = screen.getByTestId('aws-vs-vercel-strip');
+    expect(vercelStrip).toHaveTextContent('AWS $64.35/mo');
+    expect(vercelStrip).toHaveTextContent('Vercel $192.56/mo');
+    expect(vercelStrip).toHaveTextContent('Save $128.21/mo (67% cheaper)');
+    expect(studio).toHaveTextContent('vs. Vercel');
+    expect(studio).toHaveTextContent('Save $13.07 (59%)');
 
     // Switch to Peak 5x tier
     fireEvent.click(within(studio).getByRole('tab', { name: /Peak 5x/i }));
-    expect(deepdive).toHaveTextContent('c7g.2xlarge');
-    expect(deepdive).toHaveTextContent('db.r7g.2xlarge');
-    expect(deepdive).toHaveTextContent('$2,244.00');
-    expect(deepdive).toHaveTextContent('150,000 RPM');
+    expect(deepdive).toHaveTextContent('c7g.medium');
+    expect(deepdive).toHaveTextContent('db.t4g.medium');
+    expect(deepdive).toHaveTextContent('$207.50');
+    expect(deepdive).toHaveTextContent('30,000 RPM');
+    expect(screen.getByTestId('aws-vs-vercel-strip')).toHaveTextContent('Save $419.19/mo (67% cheaper)');
 
     // Switch between multiple feature profiles
     fireEvent.change(screen.getByLabelText('Select feature profile'), {
@@ -461,6 +502,28 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     });
     expect(screen.getByText('Feature Y: BM25 SIMD')).toBeInTheDocument();
     expect(screen.getByTestId('ship-verdict')).toHaveTextContent('Review Perf');
+  });
+
+  it('renders Near OOM badge when emulated target memory utilization exceeds safety threshold', () => {
+    const tightProfile = makeSampleProfile({
+      emulated_target: {
+        preset_name: 'vercel-fn-512',
+        target_vcpus: 0.5,
+        target_ram_mb: 512,
+        enforcement_mode: 'lima-vm-cgroup-v2',
+        enforced: true,
+        oom_safe: false,
+        memory_utilization_pct: 91.8,
+        notes: 'Hard Linux cgroup v2 CPUQuota (50%) and MemoryMax (512M) enforced inside Lima VM.',
+      },
+    });
+    render(<FeatureProfileView profiles={[tightProfile]} />);
+
+    const banner = screen.getByTestId('emulated-target-banner');
+    expect(banner).toHaveTextContent('vercel-fn-512');
+    expect(banner).toHaveTextContent('lima-vm-cgroup-v2');
+    expect(banner).toHaveTextContent('91.8% of 512 MiB');
+    expect(banner).toHaveTextContent('Near OOM');
   });
 
   it('renders honest em-dash and Not run in ProofRunsView when telemetry metrics are omitted', () => {

@@ -590,7 +590,7 @@ enum Commands {
         action: Box<AuditCommands>,
     },
 
-    /// Hardware-aware build/HTTP workload profiler, AWS machine sizing & cloud cost comparison.
+    /// Hardware-aware build/HTTP workload profiler, target-sandbox emulation, and AWS vs. Vercel cost comparison.
     Profile {
         #[command(subcommand)]
         action: ProfileCommands,
