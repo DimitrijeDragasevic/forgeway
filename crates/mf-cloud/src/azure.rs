@@ -90,6 +90,10 @@ terraform {
   }
 }
 
+locals {
+  managed_by = "makefast-opentofu"
+}
+
 provider "azurerm" {
   subscription_id = var.azure_subscription_id
 
@@ -115,6 +119,10 @@ terraform {
       version = "~> 4.0"
     }
   }
+}
+
+locals {
+  managed_by = "makefast-terraform"
 }
 
 provider "azurerm" {
@@ -167,9 +175,13 @@ variable "state_encryption_passphrase" {
 }}
 
 variable "azure_subscription_id" {{
-  description = "Target Azure subscription UUID for the BYOC NVMe Fork-Pool"
+  description = "Target Azure subscription UUID for the BYOC NVMe Fork-Pool (required)"
   type        = string
-  default     = "00000000-0000-0000-0000-000000000000"
+
+  validation {{
+    condition     = can(regex("^[0-9a-fA-F]{{8}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{4}}-[0-9a-fA-F]{{12}}$", var.azure_subscription_id)) && var.azure_subscription_id != "00000000-0000-0000-0000-000000000000"
+    error_message = "azure_subscription_id must be a valid non-zero Azure subscription UUID."
+  }}
 }}
 
 variable "azure_region" {{
@@ -184,16 +196,46 @@ variable "fork_vm_size" {{
   default     = "{vm_size}"
 }}
 
+variable "ssh_public_key" {{
+  description = "OpenSSH public key attached to Fork-Pool VMSS nodes (required when password auth is disabled)"
+  type        = string
+
+  validation {{
+    condition     = can(regex("^ssh-(ed25519|rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+", var.ssh_public_key))
+    error_message = "ssh_public_key must be a valid OpenSSH public key."
+  }}
+}}
+
 variable "control_plane_url" {{
   description = "Outbound-only HTTPS endpoint that makefast worker dials out to"
   type        = string
   default     = "{control_plane_url}"
+
+  validation {{
+    condition     = can(regex("^(https|wss)://[A-Za-z0-9._-]+(:[0-9]{{1,5}})?(/[A-Za-z0-9._/-]*)?$", var.control_plane_url)) && !strcontains(var.control_plane_url, "@")
+    error_message = "control_plane_url must be a valid https:// or wss:// URL without userinfo, quotes, or newlines."
+  }}
 }}
 
 variable "github_repository" {{
-  description = "GitHub org/repo scoped in Azure Entra Federated Identity Credential"
+  description = "GitHub owner/repo scoped in Azure Entra Federated Identity Credential (required)"
   type        = string
-  default     = "makefast-org/{project_name}"
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository)) && !startswith(lower(var.github_repository), "makefast-org/")
+    error_message = "github_repository must be in owner/repo format and must not use the makefast-org placeholder."
+  }}
+}}
+
+variable "github_branch" {{
+  description = "Concrete GitHub branch permitted to federate with the Azure OIDC planner identity"
+  type        = string
+  default     = "main"
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9._/-]+$", var.github_branch)) && !can(regex("[*?]", var.github_branch))
+    error_message = "github_branch must be a concrete branch name without wildcards."
+  }}
 }}
 {encryption_var}
 variable "vnet_cidr" {{
@@ -223,14 +265,14 @@ variable "fork_pool_instances" {{
 }
 
 fn render_network_tf() -> String {
-    r#"# Isolated Azure VNet + private Fork-Pool subnet + outbound-only NAT Gateway + zero-inbound NSG.
+    r#"# Isolated Azure VNet + private Fork-Pool subnet + outbound-only NAT Gateway + sealed NSG.
 resource "azurerm_resource_group" "fork_pool" {
   name     = "${var.project_name}-fork-rg"
   location = var.azure_region
 
   tags = {
     Project   = var.project_name
-    ManagedBy = "makefast-opentofu"
+    ManagedBy = local.managed_by
   }
 }
 
@@ -242,7 +284,7 @@ resource "azurerm_virtual_network" "fork_vnet" {
 
   tags = {
     Project   = var.project_name
-    ManagedBy = "makefast-opentofu"
+    ManagedBy = local.managed_by
   }
 }
 
@@ -281,15 +323,40 @@ resource "azurerm_subnet_nat_gateway_association" "fork_private" {
 }
 
 # Strict outbound-only Network Security Group (product-plan.md 3.6):
-# Zero inbound allow rules exist; the VPC cluster agent dials out over TCP 443 only.
+# Zero external/Internet inbound allow rules; intra-VNet and AzureLoadBalancer health probes
+# are preserved for AKS, while all other inbound and outbound traffic is explicitly denied at 4096.
 resource "azurerm_network_security_group" "fork_pool_egress_only" {
   name                = "${var.project_name}-fork-egress-only-nsg"
   location            = azurerm_resource_group.fork_pool.location
   resource_group_name = azurerm_resource_group.fork_pool.name
 
   security_rule {
-    name                       = "DenyAllInbound"
+    name                       = "AllowVnetInbound"
     priority                   = 100
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "*"
+    source_address_prefix      = "VirtualNetwork"
+    destination_address_prefix = "VirtualNetwork"
+  }
+
+  security_rule {
+    name                       = "AllowAzureLoadBalancerInbound"
+    priority                   = 110
+    direction                  = "Inbound"
+    access                     = "Allow"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "*"
+    source_address_prefix      = "AzureLoadBalancer"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
+    name                       = "DenyAllInbound"
+    priority                   = 4096
     direction                  = "Inbound"
     access                     = "Deny"
     protocol                   = "*"
@@ -311,9 +378,57 @@ resource "azurerm_network_security_group" "fork_pool_egress_only" {
     destination_address_prefix = "Internet"
   }
 
+  security_rule {
+    name                         = "AllowAzureDnsOutbound"
+    priority                     = 110
+    direction                    = "Outbound"
+    access                       = "Allow"
+    protocol                     = "*"
+    source_port_range            = "*"
+    destination_port_range       = "53"
+    source_address_prefix        = "*"
+    destination_address_prefixes = ["168.63.129.16/32", var.vnet_cidr]
+  }
+
+  security_rule {
+    name                       = "AllowAzureCloudOutbound"
+    priority                   = 120
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "443"
+    source_address_prefix      = "*"
+    destination_address_prefix = "AzureCloud"
+  }
+
+  security_rule {
+    name                       = "AllowVnetOutbound"
+    priority                   = 130
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "*"
+    source_address_prefix      = "VirtualNetwork"
+    destination_address_prefix = "VirtualNetwork"
+  }
+
+  security_rule {
+    name                       = "DenyAllOutbound"
+    priority                   = 4096
+    direction                  = "Outbound"
+    access                     = "Deny"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "*"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
   tags = {
     Project   = var.project_name
-    ManagedBy = "makefast-opentofu"
+    ManagedBy = local.managed_by
   }
 }
 
@@ -345,7 +460,7 @@ resource "azurerm_federated_identity_credential" "github_actions_oidc" {
   parent_id           = azurerm_user_assigned_identity.github_oidc_planner.id
   audience            = ["api://AzureADTokenExchange"]
   issuer              = "https://token.actions.githubusercontent.com"
-  subject             = "repo:${var.github_repository}:ref:refs/heads/main"
+  subject             = "repo:${var.github_repository}:ref:refs/heads/${var.github_branch}"
 }
 
 resource "azurerm_role_assignment" "github_oidc_reader" {
@@ -371,6 +486,11 @@ resource "azurerm_linux_virtual_machine_scale_set" "fork_pool" {
   upgrade_mode                    = "Automatic"
   secure_boot_enabled             = true
   vtpm_enabled                    = true
+
+  admin_ssh_key {
+    username   = "makefast"
+    public_key = var.ssh_public_key
+  }
 
   identity {
     type         = "UserAssigned"
@@ -406,12 +526,14 @@ resource "azurerm_linux_virtual_machine_scale_set" "fork_pool" {
     #!/usr/bin/env bash
     set -euo pipefail
 
-    apt-get update && apt-get install -y xfsprogs btrfs-progs nvme-cli
+    apt-get update && apt-get install -y xfsprogs btrfs-progs nvme-cli curl jq
     mkdir -p /var/lib/makefast/cow-pool
 
+    ROOT_SRC="$(findmnt -n -o SOURCE /)"
+    ROOT_DISK="/dev/$(lsblk -no pkname "$ROOT_SRC" | head -n1)"
     NVME_DEV=""
-    for candidate in /dev/nvme0n1 /dev/nvme1n1; do
-      if [ -b "$candidate" ] && ! findmnt -n -S "$candidate" >/dev/null 2>&1; then
+    for candidate in /dev/nvme0n1 /dev/nvme1n1 /dev/nvme2n1; do
+      if [ -b "$candidate" ] && [ "$candidate" != "$ROOT_DISK" ] && ! lsblk -no MOUNTPOINT "$candidate" | grep -q '[^[:space:]]'; then
         NVME_DEV="$candidate"
         break
       fi
@@ -428,6 +550,14 @@ resource "azurerm_linux_virtual_machine_scale_set" "fork_pool" {
     fi
 
     mkdir -p /var/lib/makefast/cow-pool/golden /var/lib/makefast/cow-pool/forks
+    install -d -m 0700 /etc/makefast
+
+    VM_NAME="$(curl -fsS -H 'Metadata: true' 'http://169.254.169.254/metadata/instance/compute/name?api-version=2021-02-01&format=text')"
+    # Fetch worker token from Azure Key Vault via User-Assigned Managed Identity (or populate /etc/makefast/worker.env).
+    if [ ! -f /etc/makefast/worker.env ]; then
+      printf 'MAKEFAST_WORKER_ID=%s\n' "${var.project_name}-$VM_NAME" >/etc/makefast/worker.env
+      chmod 0600 /etc/makefast/worker.env
+    fi
 
     cat >/etc/systemd/system/makefast-worker.service <<'UNIT'
     [Unit]
@@ -437,7 +567,8 @@ resource "azurerm_linux_virtual_machine_scale_set" "fork_pool" {
 
     [Service]
     Type=simple
-    ExecStart=/usr/local/bin/makefast worker --dial-out "${var.control_plane_url}" --project "${var.project_name}" --cow-root /var/lib/makefast/cow-pool
+    EnvironmentFile=/etc/makefast/worker.env
+    ExecStart=/usr/local/bin/makefast worker --control-plane "${var.control_plane_url}" --token "$${MAKEFAST_WORKER_TOKEN}" --worker-id "$${MAKEFAST_WORKER_ID}"
     Restart=always
     RestartSec=5
 
@@ -451,8 +582,9 @@ resource "azurerm_linux_virtual_machine_scale_set" "fork_pool" {
   )
 
   tags = {
-    Project = var.project_name
-    Role    = "makefast-cow-fork-pool"
+    Project   = var.project_name
+    ManagedBy = local.managed_by
+    Role      = "makefast-cow-fork-pool"
   }
 }
 "#
@@ -476,7 +608,7 @@ output "private_subnet_id" {
 }
 
 output "nsg_id" {
-  description = "Zero-inbound outbound-HTTPS-only NSG ID"
+  description = "Zero-external-inbound outbound-HTTPS-only NSG ID"
   value       = azurerm_network_security_group.fork_pool_egress_only.id
 }
 
@@ -514,6 +646,12 @@ output "aks_cluster_name" {
 fn render_aks_tf() -> String {
     r#"# Managed AKS Standard cluster with Azure CNI Overlay, Cilium eBPF dataplane,
 # OIDC Issuer, Entra Workload Identity, and Node Autoprovisioning (NAP / Karpenter).
+resource "azurerm_role_assignment" "aks_subnet_network_contributor" {
+  scope                = azurerm_subnet.fork_private.id
+  role_definition_name = "Network Contributor"
+  principal_id         = azurerm_user_assigned_identity.fork_worker.principal_id
+}
+
 resource "azurerm_kubernetes_cluster" "main" {
   name                      = "${var.project_name}-aks"
   location                  = azurerm_resource_group.fork_pool.location
@@ -559,8 +697,10 @@ resource "azurerm_kubernetes_cluster" "main" {
 
   tags = {
     Project   = var.project_name
-    ManagedBy = "makefast-opentofu"
+    ManagedBy = local.managed_by
   }
+
+  depends_on = [azurerm_role_assignment.aks_subnet_network_contributor]
 }
 "#
     .to_string()

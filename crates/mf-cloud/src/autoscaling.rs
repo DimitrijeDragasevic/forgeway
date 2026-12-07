@@ -2,7 +2,7 @@
 //!
 //! Translates a single declarative [`NodeAutoscalingSpec`] into validated,
 //! cloud-native autoscaling manifests across AWS (Karpenter `NodePool` + `EC2NodeClass`),
-//! GCP (GKE Node Auto-Provisioning `autoProvisioningDefaults` + `ComputeClass`),
+//! GCP (GKE `cloud.google.com/v1` `ComputeClass`),
 //! and Azure (AKS Karpenter / NAP `AKSNodeClass` + `NodePool`).
 
 use mf_protocol::{sha256_hex, CloudProvider, GeneratedFile};
@@ -182,10 +182,10 @@ spec:
   role: "{pool_name}-karpenter-node"
 {store_policy_line}  subnetSelectorTerms:
     - tags:
-        Name: "*private*"
+        karpenter.sh/discovery: "{pool_name}-eks"
   securityGroupSelectorTerms:
     - tags:
-        Name: "*egress-only*"
+        karpenter.sh/discovery: "{pool_name}-eks"
   metadataOptions:
     httpEndpoint: enabled
     httpPutResponseHopLimit: 1
@@ -203,33 +203,45 @@ spec:
 }
 
 fn render_gcp_nap_manifest(spec: &NodeAutoscalingSpec, archs: &[String]) -> String {
-    let arch_list = format_yaml_string_list(archs);
-    let machine_family = if spec.local_nvme_required { "c3" } else { "n2" };
+    let min_cores = spec.min_vcpus.max(1);
+    let mut families: Vec<&'static str> = Vec::new();
+    for arch in archs {
+        let family = match (arch.as_str(), spec.local_nvme_required) {
+            ("arm64", true) => "c4a",
+            ("arm64", false) => "t2a",
+            (_, true) => "c3",
+            (_, false) => "n2",
+        };
+        if !families.contains(&family) {
+            families.push(family);
+        }
+    }
+    if families.is_empty() {
+        families.push(if spec.local_nvme_required { "c3" } else { "n2" });
+    }
+
     let lssd_block = if spec.local_nvme_required {
         "      storage:\n        localSSDCount: 1\n"
     } else {
         ""
     };
-    let priorities = if spec.spot_allowed {
-        format!(
-            "    - machineFamily: {machine_family}\n      spot: true\n      minCores: {min_cores}\n{lssd_block}    - machineFamily: {machine_family}\n      spot: false\n      minCores: {min_cores}\n{lssd_block}",
-            machine_family = machine_family,
-            min_cores = spec.min_vcpus.max(1),
-            lssd_block = lssd_block,
-        )
-    } else {
-        format!(
-            "    - machineFamily: {machine_family}\n      spot: false\n      minCores: {min_cores}\n{lssd_block}",
-            machine_family = machine_family,
-            min_cores = spec.min_vcpus.max(1),
-            lssd_block = lssd_block,
-        )
-    };
-    let max_mem_gb = (spec.max_vcpus as u64) * 4;
-    let min_mem_gb = (spec.min_vcpus as u64) * 4;
+
+    let mut priorities = String::new();
+    if spec.spot_allowed {
+        for family in &families {
+            priorities.push_str(&format!(
+                "    - machineFamily: {family}\n      spot: true\n      minCores: {min_cores}\n{lssd_block}"
+            ));
+        }
+    }
+    for family in &families {
+        priorities.push_str(&format!(
+            "    - machineFamily: {family}\n      spot: false\n      minCores: {min_cores}\n{lssd_block}"
+        ));
+    }
 
     format!(
-        r#"# Cross-cloud Makefast Node Autoscaling Adapter — GKE Node Auto-Provisioning + ComputeClass
+        r#"# Cross-cloud Makefast Node Autoscaling Adapter — GKE Custom ComputeClass (cloud.google.com/v1)
 apiVersion: cloud.google.com/v1
 kind: ComputeClass
 metadata:
@@ -238,37 +250,14 @@ metadata:
     app.kubernetes.io/managed-by: makefast
     makefast.io/cloud-provider: gcp
 spec:
-  autoProvisioningDefaults:
-    oauthScopes:
-      - "https://www.googleapis.com/auth/cloud-platform"
-    imageType: COS_CONTAINERD
-    shieldedInstanceConfig:
-      enableSecureBoot: true
-      enableIntegrityMonitoring: true
-    management:
-      autoUpgrade: true
-      autoRepair: true
-    consolidateIdleAfterSeconds: {consolidate_secs}
-  resourceLimits:
-    - resourceType: cpu
-      minimum: {min_vcpus}
-      maximum: {max_vcpus}
-    - resourceType: memory
-      minimum: {min_mem_gb}
-      maximum: {max_mem_gb}
-  architectures: {arch_list}
   priorities:
 {priorities}  nodePoolAutoCreation:
     enabled: true
+  activeMigration:
+    optimizeRulePriority: true
   whenUnsatisfiable: ScaleUpAnyway
 "#,
         pool_name = spec.pool_name,
-        consolidate_secs = spec.consolidate_idle_after_secs,
-        min_vcpus = spec.min_vcpus,
-        max_vcpus = spec.max_vcpus,
-        min_mem_gb = min_mem_gb,
-        max_mem_gb = max_mem_gb,
-        arch_list = arch_list,
         priorities = priorities,
     )
 }

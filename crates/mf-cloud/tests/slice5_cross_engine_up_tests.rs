@@ -200,10 +200,27 @@ fn base_stack_bundle_is_emitted_only_when_k8s_and_flux_are_both_enabled() {
         assert!(base_stack.contains("kind: HelmRepository"));
         assert!(base_stack.contains("kind: OCIRepository"));
         assert!(base_stack.contains("kind: HelmRelease"));
+        assert!(base_stack.contains("kind: ClickHouseInstallation"));
+
+        // Cilium MUST only be emitted on AWS EKS (never on GKE Dataplane V2 or AKS Cilium)
+        if provider == CloudProvider::Aws {
+            assert!(base_stack.contains("name: cilium"));
+        } else {
+            assert!(
+                !base_stack.contains("name: cilium"),
+                "{provider:?} base-stack.yaml must NOT install Cilium on top of managed CNI"
+            );
+        }
+
+        // Verify Altinity ClickHouse Operator replaces broken Bitnami chart and telemetry is wired
+        assert!(!base_stack.contains("bitnamicharts/clickhouse"));
+        assert!(base_stack.contains("https://helm.altinity.com"));
+        assert!(base_stack.contains("chart: altinity-clickhouse-operator"));
+        assert!(base_stack.contains("makefast-telemetry-gateway"));
+        assert!(base_stack.contains("ClickHouseDatasource"));
 
         // Verify every required base platform stack component is declared with pinned version/tag
         for component in [
-            "cilium",
             "envoy-gateway",
             "cert-manager",
             "opentelemetry-collector",
@@ -224,20 +241,50 @@ fn base_stack_bundle_is_emitted_only_when_k8s_and_flux_are_both_enabled() {
     }
 }
 
-#[test]
-fn optional_real_tofu_or_terraform_binary_fmt_and_syntax_check() {
-    let checks: [(&str, IacEngineKind); 2] = [
-        ("MAKEFAST_TEST_TOFU", IacEngineKind::OpenTofu),
-        ("MAKEFAST_TEST_TERRAFORM", IacEngineKind::Terraform),
-    ];
+fn discover_cached_engine(engine: IacEngineKind) -> Option<std::path::PathBuf> {
+    let (env_var, bin_name) = match engine {
+        IacEngineKind::OpenTofu => ("MAKEFAST_TEST_TOFU", "tofu"),
+        IacEngineKind::Terraform => ("MAKEFAST_TEST_TERRAFORM", "terraform"),
+    };
+    if let Ok(p) = std::env::var(env_var) {
+        let pb = std::path::PathBuf::from(p.trim());
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/private/tmp") {
+        let mut roots: Vec<_> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("makefast-engines-"))
+            })
+            .collect();
+        roots.sort();
+        for root in roots {
+            if let Ok(subs) = std::fs::read_dir(&root) {
+                let mut subdirs: Vec<_> = subs.flatten().map(|e| e.path()).collect();
+                subdirs.sort();
+                for sub in subdirs {
+                    let cand = sub.join(bin_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 
-    for (env_var, engine) in checks {
-        let Ok(bin) = std::env::var(env_var) else {
+#[test]
+fn real_tofu_and_terraform_fmt_check_across_all_clouds() {
+    for engine in [IacEngineKind::OpenTofu, IacEngineKind::Terraform] {
+        let Some(bin) = discover_cached_engine(engine) else {
             continue;
         };
-        if bin.trim().is_empty() {
-            continue;
-        }
 
         for provider in [CloudProvider::Aws, CloudProvider::Gcp, CloudProvider::Azure] {
             let opts = cloud_opts(provider, true, true);
@@ -259,13 +306,126 @@ fn optional_real_tofu_or_terraform_binary_fmt_and_syntax_check() {
                 .arg("-diff")
                 .current_dir(&module_dir)
                 .output()
-                .unwrap_or_else(|e| panic!("failed to run `{bin} fmt -check`: {e}"));
+                .unwrap_or_else(|e| panic!("failed to run `{} fmt -check`: {e}", bin.display()));
             assert!(
                 fmt_out.status.success(),
-                "`{bin} fmt -check` failed for {provider:?} ({engine:?}):\nstdout:\n{}\nstderr:\n{}",
+                "`{} fmt -check` failed for {provider:?} ({engine:?}):\nstdout:\n{}\nstderr:\n{}",
+                bin.display(),
                 String::from_utf8_lossy(&fmt_out.stdout),
                 String::from_utf8_lossy(&fmt_out.stderr),
             );
+        }
+    }
+}
+
+#[test]
+fn real_tofu_and_terraform_validate_across_aws_gcp_and_azure() {
+    let cache_dir = std::env::temp_dir().join("makefast-tf-plugin-cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+
+    for engine in [IacEngineKind::OpenTofu, IacEngineKind::Terraform] {
+        let Some(bin) = discover_cached_engine(engine) else {
+            continue;
+        };
+
+        for provider in [CloudProvider::Aws, CloudProvider::Gcp, CloudProvider::Azure] {
+            let opts = cloud_opts(provider, true, true);
+            let plan = generate_cloud_plan_for_engine(&opts, engine)
+                .expect("plan generation should succeed");
+            let dir = tempdir().expect("tempdir");
+            write_cloud_plan(&plan, dir.path(), false).expect("write plan");
+
+            let module_subdir = match provider {
+                CloudProvider::Aws => "infra/aws",
+                CloudProvider::Gcp => "infra/gcp",
+                CloudProvider::Azure => "infra/azure",
+            };
+            let module_dir = dir.path().join(module_subdir);
+
+            let mut init_cmd = Command::new(&bin);
+            init_cmd
+                .args(["init", "-backend=false", "-input=false", "-no-color"])
+                .current_dir(&module_dir)
+                .env("TF_PLUGIN_CACHE_DIR", &cache_dir)
+                .env("CHECKPOINT_DISABLE", "1")
+                .env("TF_IN_AUTOMATION", "1");
+            if engine == IacEngineKind::OpenTofu {
+                init_cmd.env(
+                    "TF_VAR_state_encryption_passphrase",
+                    "test-passphrase-at-least-16-chars",
+                );
+            }
+            let init_out = init_cmd
+                .output()
+                .unwrap_or_else(|e| panic!("failed to run `{} init`: {e}", bin.display()));
+            if !init_out.status.success() {
+                let stderr = String::from_utf8_lossy(&init_out.stderr);
+                // If offline / registry unreachable in CI, skip gracefully rather than false-failing;
+                // otherwise fail loudly on any real HCL / provider constraint error.
+                if stderr.contains("no such host")
+                    || stderr.contains("connection refused")
+                    || stderr.contains("dial tcp")
+                {
+                    eprintln!(
+                        "skipping online validate for {provider:?} ({engine:?}): registry unreachable"
+                    );
+                    continue;
+                }
+                panic!(
+                    "`{} init -backend=false` failed for {provider:?} ({engine:?}):\nstdout:\n{}\nstderr:\n{}",
+                    bin.display(),
+                    String::from_utf8_lossy(&init_out.stdout),
+                    stderr,
+                );
+            }
+
+            let mut val_cmd = Command::new(&bin);
+            val_cmd
+                .args(["validate", "-json", "-no-color"])
+                .current_dir(&module_dir)
+                .env("CHECKPOINT_DISABLE", "1")
+                .env("TF_IN_AUTOMATION", "1");
+            if engine == IacEngineKind::OpenTofu {
+                val_cmd.env(
+                    "TF_VAR_state_encryption_passphrase",
+                    "test-passphrase-at-least-16-chars",
+                );
+            }
+            let val_out = val_cmd
+                .output()
+                .unwrap_or_else(|e| panic!("failed to run `{} validate`: {e}", bin.display()));
+            let stdout = String::from_utf8_lossy(&val_out.stdout);
+            let stderr = String::from_utf8_lossy(&val_out.stderr);
+            assert!(
+                val_out.status.success(),
+                "`{} validate` failed for {provider:?} ({engine:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                bin.display(),
+            );
+            let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|e| {
+                panic!("failed to parse validate -json for {provider:?} ({engine:?}): {e}\n{stdout}")
+            });
+            assert_eq!(
+                parsed["valid"].as_bool(),
+                Some(true),
+                "`{} validate -json` not valid for {provider:?} ({engine:?}): {stdout}",
+                bin.display()
+            );
+            assert_eq!(
+                parsed["error_count"].as_u64(),
+                Some(0),
+                "`{} validate -json` reported errors for {provider:?} ({engine:?}): {stdout}",
+                bin.display()
+            );
+            eprintln!(
+                "validated {provider:?} ({engine:?}) with {}: valid={}, errors={}, warnings={}",
+                bin.display(),
+                parsed["valid"],
+                parsed["error_count"],
+                parsed["warning_count"]
+            );
+            if parsed["warning_count"].as_u64().unwrap_or(0) > 0 {
+                eprintln!("warnings: {}", parsed["diagnostics"]);
+            }
         }
     }
 }
