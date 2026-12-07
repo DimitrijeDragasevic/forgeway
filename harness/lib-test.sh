@@ -878,6 +878,88 @@ assert_ok "F10 E2E: record reports leftovers: FAIL with lingering process" \
 assert_ok "F10 E2E: run.sh session cleanup killed the leaked new-pgid child" [ "$f10_e2e_killed" -eq 1 ]
 
 # ---------------------------------------------------------------------------
+# 7. Test validate_iac_module and iac_has_no_makefast_org_default helpers.
+# ---------------------------------------------------------------------------
+IAC_TEST_DIR="$W/iac-helper-test"
+mkdir -p "$IAC_TEST_DIR/good-mod" "$IAC_TEST_DIR/bad-fmt" "$IAC_TEST_DIR/bad-val" "$IAC_TEST_DIR/cache"
+
+cat > "$IAC_TEST_DIR/mock-engine" <<'EOF'
+#!/usr/bin/env bash
+cmd="${1:-}"
+case "$cmd" in
+  fmt)
+    if grep -q "BAD_FMT" main.tf 2>/dev/null; then
+      echo "main.tf"
+      exit 3
+    fi
+    exit 0
+    ;;
+  init)
+    exit 0
+    ;;
+  validate)
+    if grep -q "BAD_VAL" main.tf 2>/dev/null; then
+      echo '{"valid":false,"error_count":1,"diagnostics":[{"summary":"syntax error"}]}'
+      exit 1
+    fi
+    echo '{"valid":true,"error_count":0,"warning_count":0}'
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+EOF
+chmod +x "$IAC_TEST_DIR/mock-engine"
+
+printf 'resource "terraform_data" "ok" {}\n' > "$IAC_TEST_DIR/good-mod/main.tf"
+printf 'BAD_FMT\n' > "$IAC_TEST_DIR/bad-fmt/main.tf"
+printf 'BAD_VAL\n' > "$IAC_TEST_DIR/bad-val/main.tf"
+
+validate_iac_module opentofu "$IAC_TEST_DIR/mock-engine" "$IAC_TEST_DIR/good-mod" "$IAC_TEST_DIR/cache" V_GOOD
+assert_ok "validate_iac_module passes on formatted valid module" [ "$V_GOOD_RC" -eq 0 ]
+
+validate_iac_module opentofu "$IAC_TEST_DIR/mock-engine" "$IAC_TEST_DIR/bad-fmt" "$IAC_TEST_DIR/cache" V_BFMT
+assert_ok "validate_iac_module fails on fmt -check failure" [ "$V_BFMT_RC" -ne 0 ]
+assert_ok "validate_iac_module reports fmt failure detail" grep -q "fmt -check failed" <<<"$V_BFMT_DETAIL"
+
+validate_iac_module terraform "$IAC_TEST_DIR/mock-engine" "$IAC_TEST_DIR/bad-val" "$IAC_TEST_DIR/cache" V_BVAL
+assert_ok "validate_iac_module fails on validate failure" [ "$V_BVAL_RC" -ne 0 ]
+assert_ok "validate_iac_module reports validate failure detail" grep -q "validate failed" <<<"$V_BVAL_DETAIL"
+
+cat > "$IAC_TEST_DIR/vars-good.tf" <<'EOF'
+variable "github_repository" {
+  type = string
+  validation {
+    condition     = !startswith(lower(var.github_repository), "makefast-org/")
+    error_message = "must not use makefast-org placeholder"
+  }
+}
+EOF
+cat > "$IAC_TEST_DIR/vars-bad-default.tf" <<'EOF'
+variable "github_repository" {
+  type    = string
+  default = "makefast-org/demo"
+  validation {
+    condition     = !startswith(lower(var.github_repository), "makefast-org/")
+    error_message = "must not use makefast-org placeholder"
+  }
+}
+EOF
+cat > "$IAC_TEST_DIR/vars-no-guard.tf" <<'EOF'
+variable "github_repository" {
+  type = string
+}
+EOF
+
+assert_ok "iac_has_no_makefast_org_default accepts required var with guard" \
+  iac_has_no_makefast_org_default "$IAC_TEST_DIR/vars-good.tf"
+assert_ok "iac_has_no_makefast_org_default rejects hardcoded makefast-org/ default" \
+  bash -c 'source "$1"; ! iac_has_no_makefast_org_default "$2"' _ "$LIB_SH" "$IAC_TEST_DIR/vars-bad-default.tf"
+assert_ok "iac_has_no_makefast_org_default rejects missing makefast-org/ guard" \
+  bash -c 'source "$1"; ! iac_has_no_makefast_org_default "$2"' _ "$LIB_SH" "$IAC_TEST_DIR/vars-no-guard.tf"
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 if [ "$FAIL_COUNT" -ne 0 ]; then

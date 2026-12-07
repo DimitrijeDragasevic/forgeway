@@ -181,6 +181,129 @@ run_cmd() {
   return 0
 }
 
+# Run real `fmt -check`, `init -backend=false`, and `validate -json` against a generated
+# OpenTofu or Terraform root module directory. Sets <prefix>_RC (0 on pass, 1 on fail)
+# and <prefix>_DETAIL (diagnostic summary) without aborting under `set -euo pipefail`.
+validate_iac_module() {
+  local engine="${1:-}"
+  local bin="${2:-}"
+  local module_dir="${3:-}"
+  local plugin_cache="${4:-}"
+  local prefix="${5:-}"
+
+  if [[ ! "$prefix" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+    printf 'harness/lib.sh: validate_iac_module invalid prefix: %s\n' "$prefix" >&2
+    return 1
+  fi
+  if [ -z "$bin" ] || [ ! -x "$bin" ]; then
+    printf -v "${prefix}_RC" '%s' "1"
+    printf -v "${prefix}_DETAIL" '%s' "${engine} binary missing or not executable: ${bin}"
+    return 0
+  fi
+  if [ -z "$module_dir" ] || [ ! -d "$module_dir" ]; then
+    printf -v "${prefix}_RC" '%s' "1"
+    printf -v "${prefix}_DETAIL" '%s' "module directory missing: ${module_dir}"
+    return 0
+  fi
+
+  mkdir -p "$plugin_cache"
+
+  local env_args=(
+    CHECKPOINT_DISABLE=1
+    TF_IN_AUTOMATION=1
+    TF_PLUGIN_CACHE_DIR="$plugin_cache"
+  )
+  if [ "$engine" = "opentofu" ]; then
+    env_args+=(TF_VAR_state_encryption_passphrase="harness-passphrase-at-least-16-chars")
+  fi
+
+  local _vim_out="" _vim_err="" _vim_rc=0
+  local _tmp_base="${TMPDIR:-/tmp}"
+  local _out_f _err_f
+  _out_f="$(mktemp "${_tmp_base%/}/harness-iac-out.XXXXXX")"
+  _err_f="$(mktemp "${_tmp_base%/}/harness-iac-err.XXXXXX")"
+
+  # 1. Canonical HCL formatting check
+  (cd "$module_dir" && env "${env_args[@]}" "$bin" fmt -check -diff) >"$_out_f" 2>"$_err_f" || _vim_rc=$?
+  if [ "$_vim_rc" -ne 0 ]; then
+    _vim_out="$(cat "$_out_f" "$_err_f")"
+    rm -f "$_out_f" "$_err_f"
+    printf -v "${prefix}_RC" '%s' "1"
+    printf -v "${prefix}_DETAIL" '%s' "${engine} fmt -check failed (rc=${_vim_rc}): ${_vim_out:0:220}"
+    return 0
+  fi
+
+  # 2. Provider initialization without remote backend
+  _vim_rc=0
+  (cd "$module_dir" && env "${env_args[@]}" "$bin" init -backend=false -input=false -no-color) >"$_out_f" 2>"$_err_f" || _vim_rc=$?
+  if [ "$_vim_rc" -ne 0 ]; then
+    _vim_err="$(cat "$_err_f" "$_out_f")"
+    rm -f "$_out_f" "$_err_f"
+    printf -v "${prefix}_RC" '%s' "1"
+    printf -v "${prefix}_DETAIL" '%s' "${engine} init -backend=false failed (rc=${_vim_rc}): ${_vim_err:0:220}"
+    return 0
+  fi
+
+  # 3. Full schema & expression validation
+  _vim_rc=0
+  (cd "$module_dir" && env "${env_args[@]}" "$bin" validate -json -no-color) >"$_out_f" 2>"$_err_f" || _vim_rc=$?
+  _vim_out="$(cat "$_out_f")"
+  _vim_err="$(cat "$_err_f")"
+  rm -f "$_out_f" "$_err_f"
+  if [ "$_vim_rc" -ne 0 ]; then
+    printf -v "${prefix}_RC" '%s' "1"
+    printf -v "${prefix}_DETAIL" '%s' "${engine} validate failed (rc=${_vim_rc}): ${_vim_err:0:120} ${_vim_out:0:120}"
+    return 0
+  fi
+
+  if command -v jq >/dev/null 2>&1; then
+    if ! jq -e '.valid == true and .error_count == 0' <<<"$_vim_out" >/dev/null 2>&1; then
+      printf -v "${prefix}_RC" '%s' "1"
+      printf -v "${prefix}_DETAIL" '%s' "${engine} validate JSON reported invalid: ${_vim_out:0:220}"
+      return 0
+    fi
+  elif ! grep -q '"valid":[[:space:]]*true' <<<"$_vim_out"; then
+    printf -v "${prefix}_RC" '%s' "1"
+    printf -v "${prefix}_DETAIL" '%s' "${engine} validate output missing valid=true: ${_vim_out:0:220}"
+    return 0
+  fi
+
+  printf -v "${prefix}_RC" '%s' "0"
+  printf -v "${prefix}_DETAIL" '%s' "${engine} fmt+init+validate passed"
+  return 0
+}
+
+# Verify a generated `variables.tf` does NOT hardcode a `default = "makefast-org/..."`
+# OIDC trust repository, keeps `github_repository` required (no default), and enforces
+# a validation guard rejecting `makefast-org/`.
+iac_has_no_makefast_org_default() {
+  local vars_file="${1:-}"
+  [ -f "$vars_file" ] || return 1
+  if grep -Eq '^[[:space:]]*default[[:space:]]*=.*makefast-org/' "$vars_file"; then
+    return 1
+  fi
+  awk '
+    /^variable[[:space:]]+"github_repository"[[:space:]]*\{/ {
+      in_var = 1
+      found_var = 1
+      depth = 1
+      next
+    }
+    in_var {
+      if ($0 ~ /^[[:space:]]*default[[:space:]]*=/) has_default = 1
+      if ($0 ~ /makefast-org\// && $0 ~ /startswith|validation|condition|error_message/) has_guard = 1
+      tmp = $0
+      n_open = gsub(/\{/, "{", tmp)
+      n_close = gsub(/\}/, "}", tmp)
+      depth += n_open - n_close
+      if (depth <= 0) in_var = 0
+    }
+    END {
+      exit (found_var && !has_default && has_guard) ? 0 : 1
+    }
+  ' "$vars_file"
+}
+
 check_no_leftovers() {
   local work_dir="${1:-}"
   local tmpdir="${2:-}"
