@@ -403,9 +403,7 @@ fn flagd_semver_rejects_compound_operators_and_ignores_build_metadata() {
             let eval = FlagEvaluator::from_json_str(&cfg.to_string()).expect("parse");
             let err = eval
                 .evaluate_flag("sv", &json!({ "v": "1.2.3" }))
-                .expect_err(&format!(
-                    "expected rejection for op={op}, rhs={injected:?}"
-                ));
+                .expect_err(&format!("expected rejection for op={op}, rhs={injected:?}"));
             assert!(
                 matches!(err, RolloutError::InvalidInput(_)),
                 "op={op}, rhs={injected:?}: got {err:?}"
@@ -464,9 +462,11 @@ async fn flagd_ofrep_server_enforces_bearer_auth_and_header_read_timeout() {
     let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
 
     // Empty bearer token must be rejected at startup.
-    assert!(start_flagd_ofrep_server_with_auth(bind, evaluator.clone(), Some("   ".to_string()))
-        .await
-        .is_err());
+    assert!(
+        start_flagd_ofrep_server_with_auth(bind, evaluator.clone(), Some("   ".to_string()))
+            .await
+            .is_err()
+    );
 
     // Start authenticated server with short header timeout for Slowloris test.
     let server = start_flagd_ofrep_server_with_config(
@@ -723,7 +723,10 @@ fn healthy_window() -> CanaryTelemetryWindow {
 #[test]
 fn canary_slo_rejects_nan_thresholds_and_fails_closed_on_non_positive_baseline() {
     let base = healthy_window();
-    assert_eq!(evaluate_canary_slo(&base).decision, CanaryDecisionKind::Promote);
+    assert_eq!(
+        evaluate_canary_slo(&base).decision,
+        CanaryDecisionKind::Promote
+    );
 
     // NaN / Inf / negative thresholds must NEVER promote (fail closed -> Rollback)
     for bad_window in [

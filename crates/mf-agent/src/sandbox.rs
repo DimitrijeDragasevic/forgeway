@@ -378,12 +378,9 @@ fn is_safe_sbpl_path(path: &str) -> bool {
 
 fn collect_sensitive_home_dirs(raw_env: &BTreeMap<String, String>) -> Vec<String> {
     let mut homes = Vec::new();
-    for candidate in [
-        std::env::var("HOME").ok(),
-        raw_env.get("HOME").cloned(),
-    ]
-    .into_iter()
-    .flatten()
+    for candidate in [std::env::var("HOME").ok(), raw_env.get("HOME").cloned()]
+        .into_iter()
+        .flatten()
     {
         let trimmed = candidate.trim().trim_end_matches('/');
         if !is_safe_sbpl_path(trimmed) || trimmed == "/" {

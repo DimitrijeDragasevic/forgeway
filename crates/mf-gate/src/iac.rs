@@ -331,9 +331,12 @@ fn classify_actions(actions: &[String]) -> ClassifiedAction {
             let has_create = other.iter().any(|a| a == "create");
             let has_delete = other.iter().any(|a| a == "delete");
             let has_update = other.iter().any(|a| a == "update");
-            let has_unknown_or_forget = other
-                .iter()
-                .any(|a| !matches!(a.as_str(), "create" | "update" | "delete" | "no-op" | "read"));
+            let has_unknown_or_forget = other.iter().any(|a| {
+                !matches!(
+                    a.as_str(),
+                    "create" | "update" | "delete" | "no-op" | "read"
+                )
+            });
             if has_create && has_delete {
                 ClassifiedAction::Replace
             } else if has_delete {

@@ -13,8 +13,8 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use mf_forge_mcp::{
     compute_slack_signature, plan_marked_comment_upsert_for_author, post_slack_webhook,
-    render_pr_proof_comment, GitHubRestAdapter, GitLabRestAdapter, McpServer,
-    SlackReplayGuard, StateStore, MAX_JSONRPC_BATCH_LEN, MAX_STDIO_LINE_BYTES,
+    render_pr_proof_comment, GitHubRestAdapter, GitLabRestAdapter, McpServer, SlackReplayGuard,
+    StateStore, MAX_JSONRPC_BATCH_LEN, MAX_STDIO_LINE_BYTES,
 };
 use mf_gate::{
     evaluate_gate, sign_changelog_entry, sign_receipt, ChangeLogRecordInput, ReceiptSigner,
@@ -61,10 +61,8 @@ impl MakefastOperations for DummyHandler {
 async fn sec_c9_mcp_oauth_fails_closed_without_validator_and_caps_batch_size() {
     // 1. OAuth resource metadata configured WITHOUT bearer_token or bearer_validator MUST fail closed!
     let srv_oauth_only = Arc::new(
-        McpServer::new(Arc::new(DummyHandler)).with_oauth_resource_metadata(
-            "https://idp.example.com",
-            "https://mcp.example.com/mcp",
-        ),
+        McpServer::new(Arc::new(DummyHandler))
+            .with_oauth_resource_metadata("https://idp.example.com", "https://mcp.example.com/mcp"),
     );
     let handle = srv_oauth_only
         .start_http_server("127.0.0.1:0".parse().unwrap())
@@ -249,10 +247,9 @@ async fn new_09_and_m2_forge_client_https_merge_safety_token_expiry_and_author_g
     assert!(GitLabRestAdapter::new("http://gitlab.com/api/v4", "tok").is_err());
 
     // 2. Expired GitHub App installation token rejected before hitting network
-    let expired_gh =
-        GitHubRestAdapter::new("https://api.github.com", "ghs_expired", "mf-test/1.0")
-            .unwrap()
-            .with_token_expires_at(chrono::Utc::now() - chrono::Duration::seconds(60));
+    let expired_gh = GitHubRestAdapter::new("https://api.github.com", "ghs_expired", "mf-test/1.0")
+        .unwrap()
+        .with_token_expires_at(chrono::Utc::now() - chrono::Duration::seconds(60));
     assert!(expired_gh.is_token_expired());
     let exp_err = expired_gh
         .get_pull_request("acme/app", 1)
@@ -358,7 +355,10 @@ async fn new_09_and_m2_forge_client_https_merge_safety_token_expiry_and_author_g
         .merge_pull_request_if_allowed("acme/app", 9, "merge", &dec)
         .await
         .expect_err("500 on merge PUT must fail without retrying");
-    assert!(err.to_string().contains("500"), "expected 500 error, got {err}");
+    assert!(
+        err.to_string().contains("500"),
+        "expected 500 error, got {err}"
+    );
     assert_eq!(
         merge_attempts.load(Ordering::SeqCst),
         1,
@@ -395,5 +395,8 @@ async fn h9_slack_replay_guard_and_webhook_url_redaction() {
     let msg = err.to_string();
     assert!(!msg.contains("T000SECRET"), "secret leaked in error: {msg}");
     assert!(!msg.contains("B000SECRET"), "secret leaked in error: {msg}");
-    assert!(!msg.contains("XYZ999TOKEN"), "secret leaked in error: {msg}");
+    assert!(
+        !msg.contains("XYZ999TOKEN"),
+        "secret leaked in error: {msg}"
+    );
 }

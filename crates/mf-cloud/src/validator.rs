@@ -163,7 +163,9 @@ pub fn validate_control_plane_url_with_options(
     if is_http && !is_loopback_authority(authority) {
         return Err(CloudError::InvalidInput {
             field: "control_plane_url",
-            reason: "plaintext http:// is only allowed for loopback hosts (localhost, 127.0.0.1, [::1])".to_string(),
+            reason:
+                "plaintext http:// is only allowed for loopback hosts (localhost, 127.0.0.1, [::1])"
+                    .to_string(),
         });
     }
 

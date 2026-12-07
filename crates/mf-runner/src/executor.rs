@@ -20,9 +20,7 @@ use crate::expr::{
     evaluate_if_condition, expression_mentions_status_fn, interpolate_string, EvalContext,
 };
 use crate::runtime::{IsolationRuntimeKind, IsolationRuntimeSpec};
-use crate::slsa::{
-    compute_directory_manifest_sha256, sign_slsa_provenance, SlsaProvenanceInput,
-};
+use crate::slsa::{compute_directory_manifest_sha256, sign_slsa_provenance, SlsaProvenanceInput};
 use crate::workflow::WorkflowSpec;
 use crate::RunnerError;
 
@@ -581,11 +579,7 @@ pub fn build_linux_bwrap_args(
         args.push(ro_dir.to_string());
         args.push(ro_dir.to_string());
     }
-    args.extend([
-        "--bind".to_string(),
-        ws_str.to_string(),
-        ws_str.to_string(),
-    ]);
+    args.extend(["--bind".to_string(), ws_str.to_string(), ws_str.to_string()]);
     if let Some(cdir) = canonical_cache_dir {
         let cstr = cdir.to_str().ok_or_else(|| {
             RunnerError::InvalidRuntimeSpec("cache_dir path must be valid UTF-8".to_string())
@@ -656,9 +650,7 @@ async fn run_scrubbed_shell_step(
                         rt.kind
                     )));
                 }
-                let priv_tmp = tempfile::Builder::new()
-                    .prefix("mf-step-tmp-")
-                    .tempdir()?;
+                let priv_tmp = tempfile::Builder::new().prefix("mf-step-tmp-").tempdir()?;
                 let canon_tmp = fs::canonicalize(priv_tmp.path())?;
                 let home_path = scrubbed_host_env.get("HOME").map(PathBuf::from);
                 let profile = build_macos_seatbelt_profile(
@@ -705,9 +697,7 @@ async fn run_scrubbed_shell_step(
                             "network_sealed macOS execution requires `/usr/bin/sandbox-exec`; refusing unsandboxed fallback".to_string(),
                         ));
                     }
-                    let priv_tmp = tempfile::Builder::new()
-                        .prefix("mf-step-tmp-")
-                        .tempdir()?;
+                    let priv_tmp = tempfile::Builder::new().prefix("mf-step-tmp-").tempdir()?;
                     let canon_tmp = fs::canonicalize(priv_tmp.path())?;
                     let home_path = scrubbed_host_env.get("HOME").map(PathBuf::from);
                     let profile = build_macos_seatbelt_profile(
@@ -1560,9 +1550,6 @@ jobs:
 
     #[tokio::test]
     async fn actions_cache_ignores_workflow_controlled_cache_url_and_dir_and_rejects_redirects() {
-        use std::convert::Infallible;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
         use bytes::Bytes;
         use http::{Request, Response, StatusCode};
         use http_body_util::Full;
@@ -1570,6 +1557,9 @@ jobs:
         use hyper::server::conn::http1;
         use hyper::service::service_fn;
         use hyper_util::rt::TokioIo;
+        use std::convert::Infallible;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use tokio::net::TcpListener;
 
         let evil_hits = Arc::new(AtomicUsize::new(0));

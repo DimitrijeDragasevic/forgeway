@@ -486,7 +486,7 @@ provider "registry.opentofu.org/hashicorp/aws" {{
                             ),
                             (Method::POST, "/app/installations/44/access_tokens") => (
                                 StatusCode::CREATED,
-                                json!({ "token": "ghs_p4_tok", "expires_at": "2026-12-01T00:00:00Z" }),
+                                json!({ "token": "ghs_p4_tok", "expires_at": "2099-01-01T00:00:00Z" }),
                             ),
                             (Method::GET, p) if p.contains("/comments") => {
                                 (StatusCode::OK, json!([]))

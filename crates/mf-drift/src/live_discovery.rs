@@ -994,8 +994,7 @@ impl GcpLiveDiscoveryClient {
                     self.compute_base_url, self.project_id
                 ),
             };
-            let body =
-                bearer_get_json(&self.http, &url, &self.bearer_token, "GCP Compute").await?;
+            let body = bearer_get_json(&self.http, &url, &self.bearer_token, "GCP Compute").await?;
             let root: Value = serde_json::from_str(&body)
                 .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
             let items = root
@@ -1437,11 +1436,12 @@ fn validate_gcp_project_id(project_id: &str) -> Result<(), DriftError> {
 }
 
 fn validate_discovery_endpoint(raw_url: &str) -> Result<(), DriftError> {
-    let url = reqwest::Url::parse(raw_url)
-        .map_err(|e| DriftError::LiveDiscovery(format!("invalid discovery endpoint `{raw_url}`: {e}")))?;
-    let host = url
-        .host_str()
-        .ok_or_else(|| DriftError::LiveDiscovery(format!("discovery endpoint `{raw_url}` missing host")))?;
+    let url = reqwest::Url::parse(raw_url).map_err(|e| {
+        DriftError::LiveDiscovery(format!("invalid discovery endpoint `{raw_url}`: {e}"))
+    })?;
+    let host = url.host_str().ok_or_else(|| {
+        DriftError::LiveDiscovery(format!("discovery endpoint `{raw_url}` missing host"))
+    })?;
     let host_norm = host
         .trim_matches(|c| c == '[' || c == ']')
         .trim_end_matches('.')

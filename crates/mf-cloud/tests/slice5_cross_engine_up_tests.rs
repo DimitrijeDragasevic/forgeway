@@ -402,7 +402,9 @@ fn real_tofu_and_terraform_validate_across_aws_gcp_and_azure() {
                 bin.display(),
             );
             let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|e| {
-                panic!("failed to parse validate -json for {provider:?} ({engine:?}): {e}\n{stdout}")
+                panic!(
+                    "failed to parse validate -json for {provider:?} ({engine:?}): {e}\n{stdout}"
+                )
             });
             assert_eq!(
                 parsed["valid"].as_bool(),

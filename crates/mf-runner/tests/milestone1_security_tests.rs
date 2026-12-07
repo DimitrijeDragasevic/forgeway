@@ -138,7 +138,11 @@ async fn macos_seatbelt_blocks_signing_seed_shared_tmp_and_workflow_loopback_por
     let ws = tmp.path().join("ws");
     let snaps = tmp.path().join("snaps");
     fs::create_dir_all(ws.join(".makefast")).unwrap();
-    fs::write(ws.join(".makefast/signing.seed"), b"SUPER_SECRET_SIGNING_SEED").unwrap();
+    fs::write(
+        ws.join(".makefast/signing.seed"),
+        b"SUPER_SECRET_SIGNING_SEED",
+    )
+    .unwrap();
 
     // Start an untrusted local TCP listener that the workflow attempts to punch a Seatbelt hole to
     // by setting `HTTP_PROXY` in workflow `env:`.
@@ -238,9 +242,8 @@ async fn host_cow_unsealed_works_when_explicitly_requested() {
     let ws = tmp.path().join("ws");
     let snaps = tmp.path().join("snaps");
     let digest = PinnedImageDigest::from_manifest_bytes(b"host-cow-unsealed");
-    let runtime =
-        IsolationRuntimeSpec::new(IsolationRuntimeKind::HostCow, digest, 2, 1024, false)
-            .expect("unsealed HostCow spec");
+    let runtime = IsolationRuntimeSpec::new(IsolationRuntimeKind::HostCow, digest, 2, 1024, false)
+        .expect("unsealed HostCow spec");
 
     let (report, _) = record_workflow_job_run(
         &WorkflowRecordRequest {
@@ -269,7 +272,10 @@ jobs:
     .expect("execute unsealed HostCow");
 
     assert!(report.passed);
-    assert_eq!(fs::read_to_string(ws.join("out.txt")).unwrap().trim(), "unsealed-ok");
+    assert_eq!(
+        fs::read_to_string(ws.join("out.txt")).unwrap().trim(),
+        "unsealed-ok"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +518,10 @@ async fn reapi_blocks_unauthenticated_mutations_on_forwarded_or_non_loopback_bin
         .unwrap();
     let port = any_handle.local_addr().port();
     let any_put = client
-        .put(format!("http://127.0.0.1:{port}/v2/ci/cas/{hash}/{}", blob.len()))
+        .put(format!(
+            "http://127.0.0.1:{port}/v2/ci/cas/{hash}/{}",
+            blob.len()
+        ))
         .body(blob.to_vec())
         .send()
         .await
@@ -833,15 +842,10 @@ jobs:
     let rep_snaps_ok = tmp.path().join("rep-snaps-ok");
     fs::create_dir_all(&rep_ws_ok).unwrap();
     fs::write(rep_ws_ok.join("input.txt"), b"initial-source-v1").unwrap();
-    let ok_ver = replay_recorded_workflow_job(
-        &bundle,
-        &rep_ws_ok,
-        &rep_snaps_ok,
-        None,
-        Some(&signer),
-    )
-    .await
-    .expect("replay with right signer");
+    let ok_ver =
+        replay_recorded_workflow_job(&bundle, &rep_ws_ok, &rep_snaps_ok, None, Some(&signer))
+            .await
+            .expect("replay with right signer");
     assert!(ok_ver.slsa_subject_digest_matched);
     assert!(ok_ver.deterministic_match);
 }

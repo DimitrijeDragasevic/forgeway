@@ -153,7 +153,11 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
             .unwrap()
             .success());
     }
-    std::fs::write(repo_root.join("src/rate_limit.rs"), "pub const MAX_RPS: u32 = 0;\n").unwrap();
+    std::fs::write(
+        repo_root.join("src/rate_limit.rs"),
+        "pub const MAX_RPS: u32 = 0;\n",
+    )
+    .unwrap();
     std::fs::write(
         repo_root.join("verify.rs"),
         "mod rate_limit { include!(\"src/rate_limit.rs\"); }\nconst _: () = assert!(rate_limit::MAX_RPS == 500);\n",
@@ -584,7 +588,7 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
                             ),
                             (Method::POST, "/app/installations/66/access_tokens") => (
                                 StatusCode::CREATED,
-                                json!({ "token": "ghs_p6_all_tok", "expires_at": "2026-12-01T00:00:00Z" }),
+                                json!({ "token": "ghs_p6_all_tok", "expires_at": "2099-01-01T00:00:00Z" }),
                             ),
                             (Method::GET, p) if p.contains("/comments") => {
                                 (StatusCode::OK, json!([]))
@@ -991,6 +995,8 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
 
     let diff_file = temp.path().join("pr806.diff");
     std::fs::write(&diff_file, agent_out.git_diff.unwrap_or_default()).unwrap();
+    let safe_sql_path = temp.path().join("p6_safe.sql");
+    std::fs::write(&safe_sql_path, "SET lock_timeout = '2s';\nSELECT 1;\n").unwrap();
     let prove_cli = Command::new(bin)
         .args([
             "--root",
@@ -1008,6 +1014,8 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
             &cand_sha,
             "--actor",
             "makefast-agent",
+            "--migrations",
+            safe_sql_path.to_str().unwrap(),
             "--diff-patch",
             diff_file.to_str().unwrap(),
             "--ai-council-endpoint",

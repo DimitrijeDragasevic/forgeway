@@ -2507,6 +2507,7 @@ dependencies = [
 name = "mf-incident"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "hex",
@@ -2520,6 +2521,7 @@ dependencies = [
  "mf-protocol",
  "mf-replay",
  "proptest",
+ "rand 0.8.8",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2698,6 +2700,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "mf-control",
  "mf-forge-mcp",
  "mf-fork",

@@ -126,7 +126,11 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
             .unwrap()
             .success());
     }
-    std::fs::write(repo_root.join("src/discount.rs"), "pub const DISCOUNT_PCT: u32 = 150;\n").unwrap();
+    std::fs::write(
+        repo_root.join("src/discount.rs"),
+        "pub const DISCOUNT_PCT: u32 = 150;\n",
+    )
+    .unwrap();
     std::fs::write(
         repo_root.join("verify.rs"),
         "mod discount { include!(\"src/discount.rs\"); }\nconst _: () = assert!(discount::DISCOUNT_PCT == 20);\n",
@@ -468,7 +472,7 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
                             }
                             (Method::POST, "/app/installations/55/access_tokens") => (
                                 StatusCode::CREATED,
-                                json!({ "token": "ghs_p5_live_tok", "expires_at": "2026-12-01T00:00:00Z" }),
+                                json!({ "token": "ghs_p5_live_tok", "expires_at": "2099-01-01T00:00:00Z" }),
                             ),
                             (Method::GET, p) if p.contains("/comments") => {
                                 (StatusCode::OK, json!([]))
@@ -736,6 +740,8 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
         .unwrap();
     let diff_path = temp.path().join("pr805.patch");
     std::fs::write(&diff_path, agent_out.git_diff.unwrap_or_default()).unwrap();
+    let safe_sql_path = temp.path().join("p5_safe.sql");
+    std::fs::write(&safe_sql_path, "SET lock_timeout = '2s';\nSELECT 1;\n").unwrap();
 
     let prove_cli = Command::new(bin)
         .args([
@@ -756,6 +762,8 @@ async fn prod_cumulative_p5_multiturn_agent_git_live_council_bedrock_and_p1_p4()
             "makefast-agent",
             "--approver",
             "@staff-reviewer",
+            "--migrations",
+            safe_sql_path.to_str().unwrap(),
             "--diff-patch",
             diff_path.to_str().unwrap(),
             "--ai-council-endpoint",

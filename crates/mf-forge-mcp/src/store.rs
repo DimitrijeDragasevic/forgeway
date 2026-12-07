@@ -247,8 +247,8 @@ impl StateStore {
         Ok(())
     }
 
-/// Default upper bound for [`StateStore::list_forks`] to prevent unbounded reads.
-pub const DEFAULT_LIST_FORKS_LIMIT: usize = 1_000;
+    /// Default upper bound for [`StateStore::list_forks`] to prevent unbounded reads.
+    pub const DEFAULT_LIST_FORKS_LIMIT: usize = 1_000;
 
     /// Lists up to [`DEFAULT_LIST_FORKS_LIMIT`] active fork handles ordered by creation timestamp and `fork_id`.
     pub fn list_forks(&self) -> Result<Vec<ForkHandle>, ForgeMcpError> {

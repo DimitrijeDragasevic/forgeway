@@ -449,9 +449,7 @@ fn validate_incident_replay_origin(raw: &str, label: &str) -> Result<(), Inciden
     if !is_loopback {
         return Err(IncidentError::Io(io::Error::new(
             ErrorKind::InvalidInput,
-            format!(
-                "{label} `{raw}` refuses non-loopback host `{host}` to prevent SSRF"
-            ),
+            format!("{label} `{raw}` refuses non-loopback host `{host}` to prevent SSRF"),
         )));
     }
     Ok(())
@@ -488,12 +486,9 @@ fn render_pr_body_markdown(
             continue;
         }
         let after_status = fix_responses.get(idx).and_then(|m| m.status).unwrap_or(200);
-        let method = sanitize_markdown_code(
-            exchange.inbound_request.method.as_deref().unwrap_or("GET"),
-        );
-        let path = sanitize_markdown_code(
-            exchange.inbound_request.path.as_deref().unwrap_or("/"),
-        );
+        let method =
+            sanitize_markdown_code(exchange.inbound_request.method.as_deref().unwrap_or("GET"));
+        let path = sanitize_markdown_code(exchange.inbound_request.path.as_deref().unwrap_or("/"));
         let safe_ex_id = sanitize_markdown_code(&exchange.exchange_id);
         fixed_lines.push_str(&format!(
             "- `{}` (`{} {}`): HTTP `{}` -> `{}`\n",

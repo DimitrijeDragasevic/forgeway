@@ -120,13 +120,7 @@ fn validate_evaluator_cycles(evaluators: &BTreeMap<String, Value>) -> Result<(),
 
     for name in evaluators.keys() {
         if !visited.contains(name.as_str()) {
-            dfs_check_cycle(
-                name.as_str(),
-                &deps,
-                &mut visiting,
-                &mut visited,
-                &mut path,
-            )?;
+            dfs_check_cycle(name.as_str(), &deps, &mut visiting, &mut visited, &mut path)?;
         }
     }
     Ok(())
@@ -327,7 +321,14 @@ fn evaluate_definition(
     let enriched_ctx = enrich_flagd_context(flag_key, raw_context);
     let rule = def.targeting.as_ref().expect("checked non-empty targeting");
     let mut budget = EvalBudget::new();
-    let eval_out = eval_json_logic(rule, &enriched_ctx, flag_key, shared_evaluators, 0, &mut budget)?;
+    let eval_out = eval_json_logic(
+        rule,
+        &enriched_ctx,
+        flag_key,
+        shared_evaluators,
+        0,
+        &mut budget,
+    )?;
 
     match eval_out {
         Value::Null => Ok(resolve_default(FlagEvalReason::Default)),
@@ -577,12 +578,9 @@ fn eval_operator(
         "<" | "<=" | ">" | ">=" => {
             let args = as_arg_slice(raw_arg);
             if args.len() == 3 && matches!(op, "<" | "<=") {
-                let a =
-                    eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
-                let b =
-                    eval_json_logic(&args[1], ctx, flag_key, shared_evaluators, depth, budget)?;
-                let c =
-                    eval_json_logic(&args[2], ctx, flag_key, shared_evaluators, depth, budget)?;
+                let a = eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
+                let b = eval_json_logic(&args[1], ctx, flag_key, shared_evaluators, depth, budget)?;
+                let c = eval_json_logic(&args[2], ctx, flag_key, shared_evaluators, depth, budget)?;
                 let ok = compare_json_ord(&a, &b, op) && compare_json_ord(&b, &c, op);
                 return Ok(Value::Bool(ok));
             }
@@ -933,8 +931,7 @@ fn eval_fractional(
         // Per flagd spec: default bucketing key is concat(flagKey, targetingKey).
         (format!("{flag_key}{tk}"), &args[..])
     } else {
-        let evaluated =
-            eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
+        let evaluated = eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
         let Some(prop_str) = value_to_scalar_string(&evaluated).filter(|s| !s.is_empty()) else {
             return Ok(Value::Null);
         };
@@ -1491,7 +1488,8 @@ async fn handle_ofrep_request(
         return ofrep_json_response(StatusCode::OK, &json!({ "status": "ok" }));
     }
 
-    if path.starts_with("/ofrep/") && !verify_ofrep_bearer_auth(req.headers(), expected_token_hash) {
+    if path.starts_with("/ofrep/") && !verify_ofrep_bearer_auth(req.headers(), expected_token_hash)
+    {
         let bytes = serde_json::to_vec(&json!({
             "errorCode": "GENERAL",
             "errorDetails": "unauthorized"
@@ -1513,11 +1511,11 @@ async fn handle_ofrep_request(
                 &json!({ "errorCode": "GENERAL", "errorDetails": "method not allowed" }),
             );
         }
-        let context = match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await
-        {
-            Ok(ctx) => ctx,
-            Err(resp) => return resp,
-        };
+        let context =
+            match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await {
+                Ok(ctx) => ctx,
+                Err(resp) => return resp,
+            };
         return match evaluator.eval_bulk(&context) {
             Ok(flags) => {
                 ofrep_json_response(StatusCode::OK, &OfrepBulkEvaluationResponse { flags })
@@ -1543,11 +1541,11 @@ async fn handle_ofrep_request(
             );
         }
         let flag_key = percent_decode_path_segment(raw_key);
-        let context = match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await
-        {
-            Ok(ctx) => ctx,
-            Err(resp) => return resp,
-        };
+        let context =
+            match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await {
+                Ok(ctx) => ctx,
+                Err(resp) => return resp,
+            };
         return match evaluator.eval_single(&flag_key, &context) {
             Ok(res) => ofrep_json_response(StatusCode::OK, &res),
             Err(RolloutError::NotFound(msg)) => ofrep_json_response(

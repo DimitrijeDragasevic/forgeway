@@ -610,7 +610,9 @@ impl OciRegistryClient {
                 .send()
                 .await
                 .map_err(|e| {
-                    DriftError::OciRegistry(format!("OCI cross-origin blob PUT `{put_url}` failed: {e}"))
+                    DriftError::OciRegistry(format!(
+                        "OCI cross-origin blob PUT `{put_url}` failed: {e}"
+                    ))
                 })?
         };
 
@@ -898,9 +900,9 @@ pub(crate) async fn validate_oci_target_url(
         )));
     }
 
-    let raw_host = url.host_str().ok_or_else(|| {
-        DriftError::OciRegistry(format!("OCI URL `{raw_url}` is missing a host"))
-    })?;
+    let raw_host = url
+        .host_str()
+        .ok_or_else(|| DriftError::OciRegistry(format!("OCI URL `{raw_url}` is missing a host")))?;
     let host_norm = raw_host
         .trim_matches(|c| c == '[' || c == ']')
         .trim_end_matches('.')
@@ -944,9 +946,7 @@ pub(crate) async fn validate_oci_target_url(
     let resolved = tokio::net::lookup_host((host_norm.as_str(), port))
         .await
         .map_err(|e| {
-            DriftError::OciRegistry(format!(
-                "DNS lookup failed for OCI host `{host_norm}`: {e}"
-            ))
+            DriftError::OciRegistry(format!("DNS lookup failed for OCI host `{host_norm}`: {e}"))
         })?;
 
     let mut saw_any = false;
@@ -992,10 +992,7 @@ pub fn validate_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> Result<(), DriftErr
                 }
                 return Ok(());
             }
-            if a == 10
-                || (a == 172 && (16..=31).contains(&b))
-                || (a == 192 && b == 168)
-            {
+            if a == 10 || (a == 172 && (16..=31).contains(&b)) || (a == 192 && b == 168) {
                 return Err(DriftError::OciRegistry(format!(
                     "blocked RFC 1918 private IPv4 address `{v4}`"
                 )));
@@ -1435,10 +1432,7 @@ fn parse_ustar_archive_in_memory(
         let name_part = std::str::from_utf8(&header[..name_end])
             .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar entry name: {e}")))?;
 
-        let prefix_end = header[345..500]
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(155);
+        let prefix_end = header[345..500].iter().position(|&b| b == 0).unwrap_or(155);
         let prefix_part = std::str::from_utf8(&header[345..345 + prefix_end])
             .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar entry prefix: {e}")))?;
 
@@ -1474,7 +1468,9 @@ fn parse_ustar_archive_in_memory(
 
         total_extracted_bytes = total_extracted_bytes
             .checked_add(file_size)
-            .ok_or_else(|| DriftError::OciLayout("tar total extracted size overflow".to_string()))?;
+            .ok_or_else(|| {
+                DriftError::OciLayout("tar total extracted size overflow".to_string())
+            })?;
         if total_extracted_bytes > MAX_AIRGAPPED_EXTRACTED_BYTES {
             return Err(DriftError::OciLayout(format!(
                 "OCI tar bundle extracted size exceeds {MAX_AIRGAPPED_EXTRACTED_BYTES} byte cap"
@@ -1530,7 +1526,9 @@ fn verify_ustar_header_checksum(header: &[u8]) -> Result<(), DriftError> {
         ));
     }
     let expected = u32::from_str_radix(raw_cksum, 8).map_err(|e| {
-        DriftError::OciLayout(format!("invalid octal tar header checksum `{raw_cksum}`: {e}"))
+        DriftError::OciLayout(format!(
+            "invalid octal tar header checksum `{raw_cksum}`: {e}"
+        ))
     })?;
 
     let computed: u32 = header

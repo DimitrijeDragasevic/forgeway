@@ -285,7 +285,8 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
     assert!(fork_pool.contains("mf-${var.project_name}-wrk"));
     assert!(fork_pool.contains("mf-${var.project_name}-plan"));
     assert!(fork_pool.contains("mf-${var.project_name}-gh-pool"));
-    assert!(fork_pool.contains(r#"resource "google_project_iam_member" "github_oidc_planner_compute_viewer""#));
+    assert!(fork_pool
+        .contains(r#"resource "google_project_iam_member" "github_oidc_planner_compute_viewer""#));
     assert!(fork_pool.contains(r#"resource "google_iam_workload_identity_pool" "github_actions""#));
     assert!(fork_pool.contains(
         r#"resource "google_iam_workload_identity_pool_provider" "github_actions_oidc""#
@@ -508,26 +509,28 @@ fn input_validation_blocks_hcl_and_shell_injection_vectors() {
     }
 
     // Explicit loopback opt-in accepts localhost/127.0.0.1/[::1] http:// and still rejects remote http://
-    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
-        "http://127.0.0.1:8080",
-        true
-    )
-    .is_ok());
-    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
-        "http://localhost:9000/api",
-        true
-    )
-    .is_ok());
-    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
-        "http://[::1]:8080",
-        true
-    )
-    .is_ok());
-    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
-        "http://example.com:8080",
-        true
-    )
-    .is_err());
+    assert!(
+        mf_cloud::validator::validate_control_plane_url_with_options("http://127.0.0.1:8080", true)
+            .is_ok()
+    );
+    assert!(
+        mf_cloud::validator::validate_control_plane_url_with_options(
+            "http://localhost:9000/api",
+            true
+        )
+        .is_ok()
+    );
+    assert!(
+        mf_cloud::validator::validate_control_plane_url_with_options("http://[::1]:8080", true)
+            .is_ok()
+    );
+    assert!(
+        mf_cloud::validator::validate_control_plane_url_with_options(
+            "http://example.com:8080",
+            true
+        )
+        .is_err()
+    );
 }
 
 #[test]

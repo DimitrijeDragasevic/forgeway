@@ -474,7 +474,10 @@ fn parse_prometheus_timestamp(token: &str, line_num: usize) -> Result<String, Te
     )))
 }
 
-fn validate_scrape_host_and_ip(host: &str, raw_url: &str) -> Result<Option<IpAddr>, TelemetryError> {
+fn validate_scrape_host_and_ip(
+    host: &str,
+    raw_url: &str,
+) -> Result<Option<IpAddr>, TelemetryError> {
     let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty() {
         return Err(TelemetryError::InvalidUri {

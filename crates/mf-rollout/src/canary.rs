@@ -119,8 +119,8 @@ pub fn evaluate_canary_slo(window: &CanaryTelemetryWindow) -> CanarySloEvaluatio
     } else {
         None
     };
-    let p99_breached =
-        p99_invalid || p99_ratio.is_some_and(|ratio| (ratio - window.max_p99_ratio) > FLOAT_EPSILON);
+    let p99_breached = p99_invalid
+        || p99_ratio.is_some_and(|ratio| (ratio - window.max_p99_ratio) > FLOAT_EPSILON);
 
     if error_breached || p99_breached {
         let mut breaches = Vec::new();

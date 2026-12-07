@@ -235,7 +235,11 @@ impl ClickHouseClient {
         self.post_sql_to_url(self.insert_url(), payload).await
     }
 
-    async fn post_sql_to_url(&self, url: String, payload: String) -> Result<String, TelemetryError> {
+    async fn post_sql_to_url(
+        &self,
+        url: String,
+        payload: String,
+    ) -> Result<String, TelemetryError> {
         let mut req = self
             .http
             .post(&url)
@@ -566,9 +570,7 @@ pub fn validate_clickhouse_endpoint(raw: &str) -> Result<String, TelemetryError>
         ));
     }
     let host = parsed.host_str().ok_or_else(|| {
-        TelemetryError::InvalidInput(format!(
-            "ClickHouse endpoint `{trimmed}` is missing a host"
-        ))
+        TelemetryError::InvalidInput(format!("ClickHouse endpoint `{trimmed}` is missing a host"))
     })?;
     let host_unbracketed = host
         .strip_prefix('[')

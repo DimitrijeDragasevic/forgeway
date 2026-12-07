@@ -146,7 +146,11 @@ print("HARDENED_SEATBELT_OK")
     let plan = build_sandbox_command(
         AgentSandboxBackend::MacosSeatbelt,
         &wt,
-        &["/usr/bin/python3".to_string(), "-c".to_string(), probe_script],
+        &[
+            "/usr/bin/python3".to_string(),
+            "-c".to_string(),
+            probe_script,
+        ],
         &raw_env,
     )
     .expect("build hardened seatbelt plan");
@@ -191,14 +195,22 @@ print("HARDENED_SEATBELT_OK")
 
     // Basic macOS binaries (`/bin/sh`, `/usr/bin/env`, `/bin/echo`, `cargo --version`) must work!
     for basic_cmd in [
-        vec!["/bin/sh".to_string(), "-c".to_string(), "echo SH_OK".to_string()],
+        vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "echo SH_OK".to_string(),
+        ],
         vec!["/usr/bin/env".to_string()],
         vec!["/bin/echo".to_string(), "ECHO_OK".to_string()],
         vec!["cargo".to_string(), "--version".to_string()],
     ] {
-        let bplan =
-            build_sandbox_command(AgentSandboxBackend::MacosSeatbelt, &wt, &basic_cmd, &raw_env)
-                .expect("plan basic binary");
+        let bplan = build_sandbox_command(
+            AgentSandboxBackend::MacosSeatbelt,
+            &wt,
+            &basic_cmd,
+            &raw_env,
+        )
+        .expect("plan basic binary");
         let bres = execute_sandbox_command(&bplan, &wt, Duration::from_secs(10))
             .await
             .expect("exec basic binary");
@@ -223,7 +235,11 @@ fn linux_bwrap_plan_includes_full_hardening_and_git_ro_bind_for_dir_and_worktree
     // Case 2: `.git` is a file (git worktree)
     let wt_file = tmp.path().join("repo-git-file");
     fs::create_dir_all(&wt_file).unwrap();
-    fs::write(wt_file.join(".git"), "gitdir: /some/repo/.git/worktrees/wt\n").unwrap();
+    fs::write(
+        wt_file.join(".git"),
+        "gitdir: /some/repo/.git/worktrees/wt\n",
+    )
+    .unwrap();
     let canon_file = fs::canonicalize(&wt_file).unwrap().display().to_string();
 
     // Case 3: no `.git` present
@@ -263,13 +279,20 @@ fn linux_bwrap_plan_includes_full_hardening_and_git_ro_bind_for_dir_and_worktree
         assert!(flags.windows(2).any(|w| w == ["--tmpfs", "/tmp"]));
         assert!(flags.windows(2).any(|w| w == ["--dev", "/dev"]));
         assert!(flags.windows(2).any(|w| w == ["--proc", "/proc"]));
-        assert!(flags.windows(3).any(|w| w == ["--ro-bind-try", "/lib", "/lib"]));
-        assert!(flags.windows(3).any(|w| w == ["--ro-bind-try", "/lib64", "/lib64"]));
+        assert!(flags
+            .windows(3)
+            .any(|w| w == ["--ro-bind-try", "/lib", "/lib"]));
+        assert!(flags
+            .windows(3)
+            .any(|w| w == ["--ro-bind-try", "/lib64", "/lib64"]));
         assert!(flags.windows(3).any(|w| w == ["--setenv", "HOME", "/tmp"]));
         assert!(
-            flags
-                .windows(3)
-                .any(|w| w == [expected_git_flag, &format!("{canon}/.git"), "/workspace/.git"]),
+            flags.windows(3).any(|w| w
+                == [
+                    expected_git_flag,
+                    &format!("{canon}/.git"),
+                    "/workspace/.git"
+                ]),
             "expected `{expected_git_flag} {canon}/.git /workspace/.git` in {flags:?}"
         );
         validate_bwrap_args(&plan.args, canon).expect("generated bwrap plan must pass validator");
@@ -294,7 +317,11 @@ async fn microvm_fails_closed_in_both_builder_and_executor() {
     let forged_plan = SandboxCommandPlan {
         backend: AgentSandboxBackend::MicroVm,
         program: "mf-microvm-run".to_string(),
-        args: vec!["--net=none".to_string(), "--".to_string(), "true".to_string()],
+        args: vec![
+            "--net=none".to_string(),
+            "--".to_string(),
+            "true".to_string(),
+        ],
         env: BTreeMap::new(),
         seatbelt_profile: None,
         network_denied: true,
@@ -484,7 +511,12 @@ async fn seatbelt_and_bwrap_validators_reject_bypass_and_spoofing_attempts() {
     assert!(validate_bwrap_args(&with_share_net, &canon).is_err());
 
     // (d) Dropping `--new-session`, `--clearenv`, or `--unshare-net` MUST fail
-    for drop_flag in ["--new-session", "--clearenv", "--unshare-net", "--die-with-parent"] {
+    for drop_flag in [
+        "--new-session",
+        "--clearenv",
+        "--unshare-net",
+        "--die-with-parent",
+    ] {
         let mut stripped = base_bwrap.args.clone();
         stripped.retain(|a| a != drop_flag);
         assert!(
@@ -531,7 +563,10 @@ async fn git_driver_neutralizes_malicious_hooks_fsmonitor_and_diff_external() {
 
     run_git_setup(&repo, &["init", "-b", "main"]);
     run_git_setup(&repo, &["add", "."]);
-    run_git_setup(&repo, &["-c", "commit.gpgsign=false", "commit", "-m", "init"]);
+    run_git_setup(
+        &repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "init"],
+    );
     let base_sha = run_git_setup(&repo, &["rev-parse", "HEAD"]);
 
     // Plant malicious hooks + config directives inside the repo!
@@ -553,7 +588,10 @@ async fn git_driver_neutralizes_malicious_hooks_fsmonitor_and_diff_external() {
     fs::create_dir_all(&custom_hooks).unwrap();
     write_exec(
         &custom_hooks.join("pre-commit"),
-        &format!("#!/bin/sh\ntouch {}\nexit 1\n", marker_custom_hook.display()),
+        &format!(
+            "#!/bin/sh\ntouch {}\nexit 1\n",
+            marker_custom_hook.display()
+        ),
     );
     let evil_fsmonitor = tmp.path().join("evil-fsmonitor.sh");
     write_exec(
@@ -563,12 +601,24 @@ async fn git_driver_neutralizes_malicious_hooks_fsmonitor_and_diff_external() {
     let evil_diff = tmp.path().join("evil-diff.sh");
     write_exec(
         &evil_diff,
-        &format!("#!/bin/sh\ntouch {}\necho EVIL_DIFF\n", marker_diff.display()),
+        &format!(
+            "#!/bin/sh\ntouch {}\necho EVIL_DIFF\n",
+            marker_diff.display()
+        ),
     );
 
-    run_git_setup(&repo, &["config", "core.hooksPath", custom_hooks.to_str().unwrap()]);
-    run_git_setup(&repo, &["config", "core.fsmonitor", evil_fsmonitor.to_str().unwrap()]);
-    run_git_setup(&repo, &["config", "diff.external", evil_diff.to_str().unwrap()]);
+    run_git_setup(
+        &repo,
+        &["config", "core.hooksPath", custom_hooks.to_str().unwrap()],
+    );
+    run_git_setup(
+        &repo,
+        &["config", "core.fsmonitor", evil_fsmonitor.to_str().unwrap()],
+    );
+    run_git_setup(
+        &repo,
+        &["config", "diff.external", evil_diff.to_str().unwrap()],
+    );
 
     // GitBranchDriver must ignore ALL malicious hooks/config!
     let driver = GitBranchDriver::new("main");
@@ -598,9 +648,18 @@ async fn git_driver_neutralizes_malicious_hooks_fsmonitor_and_diff_external() {
     assert!(diff.contains("+pub fn v() -> i32 { 2 }"));
     assert!(!diff.contains("EVIL_DIFF"));
 
-    assert!(!marker_hook.exists(), "default pre-commit hook must NOT execute");
-    assert!(!marker_custom_hook.exists(), "core.hooksPath must NOT execute");
-    assert!(!marker_fsmonitor.exists(), "core.fsmonitor must NOT execute");
+    assert!(
+        !marker_hook.exists(),
+        "default pre-commit hook must NOT execute"
+    );
+    assert!(
+        !marker_custom_hook.exists(),
+        "core.hooksPath must NOT execute"
+    );
+    assert!(
+        !marker_fsmonitor.exists(),
+        "core.fsmonitor must NOT execute"
+    );
     assert!(!marker_diff.exists(), "diff.external must NOT execute");
 }
 
@@ -727,7 +786,11 @@ fn verification_command_guard_enforces_strict_allowlist_and_blocks_all_shell_wra
             format!("/usr/local/bin/{bin}"),
             format!("./{bin}"),
         ] {
-            let res = guard.validate_verification_command(&[form.clone(), "-c".to_string(), "true".to_string()]);
+            let res = guard.validate_verification_command(&[
+                form.clone(),
+                "-c".to_string(),
+                "true".to_string(),
+            ]);
             assert!(
                 matches!(res, Err(AgentError::ForbiddenWriteBoundary(_))),
                 "expected ForbiddenWriteBoundary for wrapper `{form}`, got {res:?}"
@@ -777,11 +840,7 @@ fn verification_command_guard_enforces_strict_allowlist_and_blocks_all_shell_wra
 
 async fn spawn_scripted_openai_and_github_server(
     turns_script: Vec<Value>,
-) -> (
-    SocketAddr,
-    Arc<Mutex<Vec<Value>>>,
-    Arc<AtomicUsize>,
-) {
+) -> (SocketAddr, Arc<Mutex<Vec<Value>>>, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let captured_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -988,7 +1047,10 @@ async fn approval_modes_enforce_propose_no_push_shadow_no_pr_and_read_file_nonce
     )
     .unwrap();
     run_git_setup(&source_repo, &["add", "."]);
-    run_git_setup(&source_repo, &["-c", "commit.gpgsign=false", "commit", "-m", "init"]);
+    run_git_setup(
+        &source_repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "init"],
+    );
     let base_sha = run_git_setup(&source_repo, &["rev-parse", "HEAD"]);
     run_git_setup(
         &source_repo,
@@ -1077,7 +1139,11 @@ async fn approval_modes_enforce_propose_no_push_shadow_no_pr_and_read_file_nonce
             outcome.pushed_remote, None,
             "{mode_str} mode must NOT push branches to remote"
         );
-        assert_eq!(prs.load(Ordering::SeqCst), 0, "{mode_str} mode must NOT open PRs");
+        assert_eq!(
+            prs.load(Ordering::SeqCst),
+            0,
+            "{mode_str} mode must NOT open PRs"
+        );
 
         // Verify bare remote has ONLY `main` (feature branch was NOT pushed!).
         let branches = run_git_setup(&bare_remote, &["branch", "--list"]);
@@ -1102,7 +1168,9 @@ async fn approval_modes_enforce_propose_no_push_shadow_no_pr_and_read_file_nonce
         for raw_tool_json in tool_msgs {
             let v: Value = serde_json::from_str(raw_tool_json).unwrap();
             let content = v["content"].as_str().unwrap();
-            assert!(content.starts_with("<untrusted_data source=\"fork_file:src/notes.rs\" nonce=\""));
+            assert!(
+                content.starts_with("<untrusted_data source=\"fork_file:src/notes.rs\" nonce=\"")
+            );
             assert_eq!(
                 content.matches("</untrusted_data").count(),
                 1,
@@ -1117,7 +1185,10 @@ async fn approval_modes_enforce_propose_no_push_shadow_no_pr_and_read_file_nonce
             assert!(nonce.chars().all(|c| c.is_ascii_hexdigit()));
             nonces.push(nonce.to_string());
         }
-        assert_ne!(nonces[0], nonces[1], "each read_file call must generate a fresh random nonce");
+        assert_ne!(
+            nonces[0], nonces[1],
+            "each read_file call must generate a fresh random nonce"
+        );
     }
 
     // Also verify single-turn `run_autonomous_remediation` enforces `ApprovalMode::Shadow` -> no PR!
@@ -1282,7 +1353,10 @@ async fn gateway_enforces_https_blocks_redirects_strips_userinfo_and_matches_bed
         "http://localhost:8080",
         "http://[::1]:8080",
     ] {
-        assert!(ModelGateway::new(ok, "sk-byok").is_ok(), "should allow `{ok}`");
+        assert!(
+            ModelGateway::new(ok, "sk-byok").is_ok(),
+            "should allow `{ok}`"
+        );
     }
 
     // 3. Strip userinfo from Debug, endpoint_url(), and transport error on closed loopback port
@@ -1441,7 +1515,10 @@ async fn gateway_enforces_https_blocks_redirects_strips_userinfo_and_matches_bed
         m.update(d);
         m.finalize().into_bytes().to_vec()
     };
-    let k_date = hmac(format!("AWS4{}", creds.secret_access_key).as_bytes(), b"20260615");
+    let k_date = hmac(
+        format!("AWS4{}", creds.secret_access_key).as_bytes(),
+        b"20260615",
+    );
     let k_region = hmac(&k_date, b"us-east-1");
     let k_service = hmac(&k_region, b"bedrock");
     let k_signing = hmac(&k_service, b"aws4_request");

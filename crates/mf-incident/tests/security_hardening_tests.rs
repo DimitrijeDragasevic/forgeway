@@ -38,9 +38,7 @@ fn sign_body(secret: &[u8], body: &[u8]) -> String {
 
 type MockHttpHandler = Arc<dyn Fn(&str) -> (StatusCode, &'static str, &'static str) + Send + Sync>;
 
-async fn spawn_mock_http(
-    handler: MockHttpHandler,
-) -> (String, tokio::task::JoinHandle<()>) {
+async fn spawn_mock_http(handler: MockHttpHandler) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -144,15 +142,31 @@ async fn new_12_rejects_404_fix_and_body_regression_and_never_fabricates_trifork
     let cfg = MakefastConfig::named("checkout-api");
 
     let (broken_origin, h_broken) = spawn_mock_http(Arc::new(|path| match path {
-        "/pay" => (StatusCode::INTERNAL_SERVER_ERROR, "application/json", r#"{"err":"panic"}"#),
-        _ => (StatusCode::OK, "application/json", r#"{"ok":true,"items":2}"#),
+        "/pay" => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "application/json",
+            r#"{"err":"panic"}"#,
+        ),
+        _ => (
+            StatusCode::OK,
+            "application/json",
+            r#"{"ok":true,"items":2}"#,
+        ),
     }))
     .await;
 
     // 1. "Fix" that turns 500 into 404 MUST be rejected as FixFailed!
     let (fix_404_origin, h_404) = spawn_mock_http(Arc::new(|path| match path {
-        "/pay" => (StatusCode::NOT_FOUND, "application/json", r#"{"err":"not found"}"#),
-        _ => (StatusCode::OK, "application/json", r#"{"ok":true,"items":2}"#),
+        "/pay" => (
+            StatusCode::NOT_FOUND,
+            "application/json",
+            r#"{"err":"not found"}"#,
+        ),
+        _ => (
+            StatusCode::OK,
+            "application/json",
+            r#"{"ok":true,"items":2}"#,
+        ),
     }))
     .await;
     let (rep_404, rcpt_404) = reproduce_and_prove_incident(
@@ -180,7 +194,11 @@ async fn new_12_rejects_404_fix_and_body_regression_and_never_fabricates_trifork
     // 2. "Fix" that silently alters body of previously passing 200 exchange MUST be FixFailed!
     let (fix_body_reg_origin, h_body_reg) = spawn_mock_http(Arc::new(|path| match path {
         "/pay" => (StatusCode::OK, "application/json", r#"{"paid":true}"#),
-        _ => (StatusCode::OK, "application/json", r#"{"ok":false,"items":0}"#),
+        _ => (
+            StatusCode::OK,
+            "application/json",
+            r#"{"ok":false,"items":0}"#,
+        ),
     }))
     .await;
     let (rep_reg, rcpt_reg) = reproduce_and_prove_incident(
@@ -208,7 +226,11 @@ async fn new_12_rejects_404_fix_and_body_regression_and_never_fabricates_trifork
     // 3. Real clean fix produces FixProven, escapes untrusted Markdown, and NEVER fabricates TriForkProofReport
     let (good_origin, h_good) = spawn_mock_http(Arc::new(|path| match path {
         "/pay" => (StatusCode::OK, "application/json", r#"{"paid":true}"#),
-        _ => (StatusCode::OK, "application/json", r#"{"ok":true,"items":2}"#),
+        _ => (
+            StatusCode::OK,
+            "application/json",
+            r#"{"ok":true,"items":2}"#,
+        ),
     }))
     .await;
     let (rep_ok, rcpt_ok) = reproduce_and_prove_incident(

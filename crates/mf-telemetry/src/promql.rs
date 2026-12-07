@@ -1160,8 +1160,7 @@ fn eval_call(
                         duration_to_start = duration_to_zero;
                     }
                 }
-                let duration_to_end =
-                    ((series.window_end_ms - last_ts).max(0) as f64) / 1_000.0;
+                let duration_to_end = ((series.window_end_ms - last_ts).max(0) as f64) / 1_000.0;
                 let extrapolation_threshold = avg_gap * 1.1;
 
                 let mut extrapolate_to_interval = sampled_secs;

@@ -295,7 +295,10 @@ fn promql_topk_and_bottomk_demote_nan_below_infinities() {
         panic!("expected vector");
     };
     assert_eq!(top1.len(), 1);
-    assert_eq!(top1[0].metric.get("id").map(String::as_str), Some("pos_inf"));
+    assert_eq!(
+        top1[0].metric.get("id").map(String::as_str),
+        Some("pos_inf")
+    );
     assert!(top1[0].value.is_infinite() && top1[0].value.is_sign_positive());
 
     let PromEvalResult::Vector(bot1) =
@@ -304,7 +307,10 @@ fn promql_topk_and_bottomk_demote_nan_below_infinities() {
         panic!("expected vector");
     };
     assert_eq!(bot1.len(), 1);
-    assert_eq!(bot1[0].metric.get("id").map(String::as_str), Some("neg_inf"));
+    assert_eq!(
+        bot1[0].metric.get("id").map(String::as_str),
+        Some("neg_inf")
+    );
     assert!(bot1[0].value.is_infinite() && bot1[0].value.is_sign_negative());
 }
 
@@ -497,9 +503,7 @@ fn otlp_proto_and_json_block_quadratic_attribute_amplification_and_bucket_bombs(
     assert!(matches!(err, TelemetryError::PayloadTooLarge(_)));
 
     // 2. Protobuf histogram bucket cap (> 1,024 buckets)
-    let too_many_bounds: Vec<f64> = (0..=MAX_OTLP_HISTOGRAM_BUCKETS)
-        .map(|i| i as f64)
-        .collect();
+    let too_many_bounds: Vec<f64> = (0..=MAX_OTLP_HISTOGRAM_BUCKETS).map(|i| i as f64).collect();
     let too_many_counts: Vec<u64> = vec![1; too_many_bounds.len() + 1];
     let hist_req = ExportMetricsServiceRequest {
         resource_metrics: vec![ResourceMetrics {
@@ -1110,7 +1114,11 @@ async fn aws_emulator_dynamodb_condition_expression_s3_plus_sts_and_kms_hardenin
         .contains("ValidationError"));
 
     // Malformed JWT (not 3 segments) rejected
-    let bad_jwt = sts_call("arn:aws:iam::000000000000:role/deploy-role", "not.a.valid!jwt").await;
+    let bad_jwt = sts_call(
+        "arn:aws:iam::000000000000:role/deploy-role",
+        "not.a.valid!jwt",
+    )
+    .await;
     assert_eq!(bad_jwt.status, 400);
     assert!(std::str::from_utf8(&bad_jwt.body)
         .unwrap()
@@ -1307,9 +1315,10 @@ async fn prometheus_scraper_blocks_cloud_metadata_ssrf_and_allows_localhost() {
         }
     });
 
-    let scraped = scrape_prometheus_endpoint(&format!("http://{addr}/metrics"), "local-svc", &store)
-        .await
-        .expect("localhost scrape must succeed");
+    let scraped =
+        scrape_prometheus_endpoint(&format!("http://{addr}/metrics"), "local-svc", &store)
+            .await
+            .expect("localhost scrape must succeed");
     assert_eq!(scraped, 1);
     srv.abort();
 }

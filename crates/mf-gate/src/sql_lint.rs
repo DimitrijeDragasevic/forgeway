@@ -240,7 +240,8 @@ fn lint_single_statement(
             statement_index: stmt_idx,
             rule_id: "MF-SQL-006".to_string(),
             severity: RiskLevel::High,
-            message: "VACUUM FULL rewrites the entire table under ACCESS EXCLUSIVE lock".to_string(),
+            message: "VACUUM FULL rewrites the entire table under ACCESS EXCLUSIVE lock"
+                .to_string(),
         });
         return;
     }

@@ -682,7 +682,7 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
                             ),
                             (Method::POST, "/app/installations/77/access_tokens") => (
                                 StatusCode::CREATED,
-                                json!({ "token": "ghs_p2_cumulative_tok", "expires_at": "2026-12-01T00:00:00Z" }),
+                                json!({ "token": "ghs_p2_cumulative_tok", "expires_at": "2099-01-01T00:00:00Z" }),
                             ),
                             (Method::GET, p) if p.contains("/comments") => {
                                 (StatusCode::OK, json!([]))
@@ -1051,7 +1051,12 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
         browser: None,
         iac: None,
         sql_lint: None,
-        external_signals: Vec::new(),
+        external_signals: vec![mf_protocol::ExternalCheckSignal {
+            source: "p2-policy-and-drift-checks".to_string(),
+            passed: true,
+            raised_risk: None,
+            summary: "Wasmtime WASI policy and multi-cloud drift checks passed".to_string(),
+        }],
     };
     let (dec, _, council, _, comment_md) = engine
         .prove_evaluate_with_council(

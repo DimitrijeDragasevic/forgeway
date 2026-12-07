@@ -1206,20 +1206,24 @@ fn verify_slsa_parity(
             let rec_deps = &rec_stmt.predicate.build_definition.resolved_dependencies;
             let rep_deps = &rep_stmt.predicate.build_definition.resolved_dependencies;
             let deps_match = rec_deps.len() == rep_deps.len()
-                && rec_deps.iter().zip(rep_deps.iter()).enumerate().all(|(idx, (a, b))| {
-                    if a.name != b.name {
-                        return false;
-                    }
-                    if idx == 0 && resumed_from_step.is_some() {
-                        // When resuming mid-job from step k > 0, the pre-execution workspace
-                        // input digest reflects the restored step-(k-1) snapshot rather than the
-                        // initial step-0 workspace; still require gitCommit parity.
-                        a.digest.get("gitCommit") == b.digest.get("gitCommit")
-                            && b.digest.get("sha256").is_some_and(|s| !s.is_empty())
-                    } else {
-                        a.digest == b.digest
-                    }
-                });
+                && rec_deps
+                    .iter()
+                    .zip(rep_deps.iter())
+                    .enumerate()
+                    .all(|(idx, (a, b))| {
+                        if a.name != b.name {
+                            return false;
+                        }
+                        if idx == 0 && resumed_from_step.is_some() {
+                            // When resuming mid-job from step k > 0, the pre-execution workspace
+                            // input digest reflects the restored step-(k-1) snapshot rather than the
+                            // initial step-0 workspace; still require gitCommit parity.
+                            a.digest.get("gitCommit") == b.digest.get("gitCommit")
+                                && b.digest.get("sha256").is_some_and(|s| !s.is_empty())
+                        } else {
+                            a.digest == b.digest
+                        }
+                    });
 
             let subjects_match = rec_stmt.predicate_type == SLSA_PROVENANCE_V1_TYPE
                 && rep_stmt.predicate_type == SLSA_PROVENANCE_V1_TYPE

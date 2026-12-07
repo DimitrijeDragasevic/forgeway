@@ -914,9 +914,9 @@ fn validate_oidc_url(
             "OIDC {label} URL must not contain embedded credentials"
         )));
     }
-    let host = parsed.host_str().ok_or_else(|| {
-        ControlError::InvalidInput(format!("OIDC {label} URL missing host"))
-    })?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| ControlError::InvalidInput(format!("OIDC {label} URL missing host")))?;
     let clean_host = host.trim_matches(|c| c == '[' || c == ']');
     let lower_host = clean_host.to_ascii_lowercase();
 
@@ -976,9 +976,11 @@ async fn read_bounded_oidc_response(
         }
     }
     let mut out = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        ControlError::Http(format!("failed reading {label} body from `{url}`: {e}"))
-    })? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ControlError::Http(format!("failed reading {label} body from `{url}`: {e}")))?
+    {
         if out.len().saturating_add(chunk.len()) > MAX_OIDC_RESPONSE_BYTES {
             return Err(ControlError::Http(format!(
                 "{label} response from `{url}` exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit"
@@ -1147,11 +1149,12 @@ impl OidcJwksVerifier {
             )));
         }
         let disc_bytes = read_bounded_oidc_response(disc_resp, "OIDC discovery", &disc_url).await?;
-        let discovery: OidcDiscoveryDocument = serde_json::from_slice(&disc_bytes).map_err(|e| {
-            ControlError::Http(format!(
-                "invalid OIDC discovery JSON from `{disc_url}`: {e}"
-            ))
-        })?;
+        let discovery: OidcDiscoveryDocument =
+            serde_json::from_slice(&disc_bytes).map_err(|e| {
+                ControlError::Http(format!(
+                    "invalid OIDC discovery JSON from `{disc_url}`: {e}"
+                ))
+            })?;
 
         if discovery.issuer != self.expected_issuer {
             return Err(ControlError::Unauthorized(format!(
@@ -1413,7 +1416,9 @@ pub fn sign_action_audit_entry(
     allowed: bool,
     detail: &Value,
 ) -> Result<SignedActionAuditEntry, ControlError> {
-    sign_action_audit_entry_chained(signer, surface, actor, action, target, allowed, detail, None)
+    sign_action_audit_entry_chained(
+        signer, surface, actor, action, target, allowed, detail, None,
+    )
 }
 
 /// Signs a hash-chained [`SignedActionAuditEntry`] linked to `prev_entry_sha256`.

@@ -898,8 +898,8 @@ fn fixed_huffman_tables() -> &'static FixedHuffmanTables {
     FIXED_TABLES.get_or_init(|| {
         let lit_len = HuffmanTable::fixed_literal_length()
             .expect("RFC 1951 fixed literal/length Huffman table is valid");
-        let dist = HuffmanTable::fixed_distance()
-            .expect("RFC 1951 fixed distance Huffman table is valid");
+        let dist =
+            HuffmanTable::fixed_distance().expect("RFC 1951 fixed distance Huffman table is valid");
         FixedHuffmanTables { lit_len, dist }
     })
 }
@@ -1339,8 +1339,8 @@ mod tests {
 
         // 257 bytes exceeds MAX_TRNS_CHUNK_LEN and must be rejected cleanly.
         let oversized_257 = build_indexed_png_with_trns(MAX_TRNS_CHUNK_LEN + 1);
-        let err = decode_png_to_rgba(&oversized_257)
-            .expect_err("257-byte tRNS chunk must be rejected");
+        let err =
+            decode_png_to_rgba(&oversized_257).expect_err("257-byte tRNS chunk must be rejected");
         match err {
             BrowserError::PngCodec(msg) => assert!(
                 msg.contains("tRNS"),

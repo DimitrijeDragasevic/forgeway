@@ -534,7 +534,7 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
                                     StatusCode::CREATED,
                                     json!({
                                         "token": "ghs_p1_tls13_live_token",
-                                        "expires_at": "2026-12-01T00:00:00Z"
+                                        "expires_at": "2099-01-01T00:00:00Z"
                                     }),
                                 )
                             }
@@ -810,7 +810,12 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
         browser: None,
         iac: None,
         sql_lint: None,
-        external_signals: Vec::new(),
+        external_signals: vec![mf_protocol::ExternalCheckSignal {
+            source: "p1-integration-checks".to_string(),
+            passed: true,
+            raised_risk: None,
+            summary: "TLS 1.3 forge, OIDC JWKS, and Postgres checks passed".to_string(),
+        }],
     };
     let (dec, _rcpt, council, _chg, comment_md) = engine
         .prove_evaluate_with_council(

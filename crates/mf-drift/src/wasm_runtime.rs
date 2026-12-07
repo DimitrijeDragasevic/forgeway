@@ -529,8 +529,7 @@ impl EpochWatchdog {
         let handle = thread::Builder::new()
             .name("mf-wasm-epoch-watchdog".to_string())
             .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) =
-                    stop_rx.recv_timeout(tick_interval)
+                while let Err(mpsc::RecvTimeoutError::Timeout) = stop_rx.recv_timeout(tick_interval)
                 {
                     engine.increment_epoch();
                 }
@@ -558,7 +557,9 @@ fn map_wasmtime_error(err: wasmtime::Error) -> DriftError {
     if let Some(trap) = err.downcast_ref::<Trap>() {
         return match *trap {
             Trap::OutOfFuel => DriftError::WasmTrap("fuel exhausted".to_string()),
-            Trap::Interrupt => DriftError::WasmTrap("execution epoch deadline exceeded".to_string()),
+            Trap::Interrupt => {
+                DriftError::WasmTrap("execution epoch deadline exceeded".to_string())
+            }
             Trap::StackOverflow => DriftError::WasmTrap(format!(
                 "call stack exhausted (max stack {MAX_WASM_STACK_BYTES} bytes)"
             )),

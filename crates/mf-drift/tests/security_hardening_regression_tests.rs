@@ -505,7 +505,12 @@ fn airgapped_bundle_rejects_bad_checksum_symlinks_hardlinks_traversal_and_tamper
     let tmp = tempdir().expect("tempdir");
 
     // 1. Corrupted tar header checksum -> rejected, extract_dir NOT created
-    let mut bad_cksum_tar = build_ustar_entry("oci-layout", b'0', b"{\"imageLayoutVersion\":\"1.0.0\"}", true);
+    let mut bad_cksum_tar = build_ustar_entry(
+        "oci-layout",
+        b'0',
+        b"{\"imageLayoutVersion\":\"1.0.0\"}",
+        true,
+    );
     bad_cksum_tar.extend_from_slice(&[0u8; 1024]);
     let bad_cksum_path = tmp.path().join("bad-cksum.tar.gz");
     fs::write(&bad_cksum_path, gzip_bytes(&bad_cksum_tar)).unwrap();
@@ -513,7 +518,10 @@ fn airgapped_bundle_rejects_bad_checksum_symlinks_hardlinks_traversal_and_tamper
     let err = import_airgapped_oci_bundle(&bad_cksum_path, &extract_cksum)
         .expect_err("corrupted ustar checksum must fail");
     assert!(err.to_string().contains("checksum"));
-    assert!(!extract_cksum.exists(), "must not create extract_dir on invalid archive");
+    assert!(
+        !extract_cksum.exists(),
+        "must not create extract_dir on invalid archive"
+    );
 
     // 2. Symlink (`b'2'`), hardlink (`b'1'`), special device (`b'3'`), FIFO (`b'6'`),
     //    `..` traversal, leading `/`, and backslash `\` -> all rejected without touching extract_dir
@@ -532,8 +540,9 @@ fn airgapped_bundle_rejects_bad_checksum_symlinks_hardlinks_traversal_and_tamper
         let arch = tmp.path().join(format!("evil-{idx}.tar.gz"));
         fs::write(&arch, gzip_bytes(&tar)).unwrap();
         let dest = tmp.path().join(format!("extract-evil-{idx}"));
-        let err = import_airgapped_oci_bundle(&arch, &dest)
-            .expect_err(&format!("must reject tar entry `{entry_name}` type 0x{typeflag:02x}"));
+        let err = import_airgapped_oci_bundle(&arch, &dest).expect_err(&format!(
+            "must reject tar entry `{entry_name}` type 0x{typeflag:02x}"
+        ));
         assert!(
             err.to_string().contains(expected_substr),
             "unexpected error for `{entry_name}`: {err}"
@@ -951,7 +960,9 @@ async fn oci_ssrf_validation_blocks_metadata_private_ranges_and_default_loopback
         let err = local_client
             .pull_wasm_extension(bad_ref, None)
             .await
-            .expect_err(&format!("insecure-http client must still block `{bad_ref}`"));
+            .expect_err(&format!(
+                "insecure-http client must still block `{bad_ref}`"
+            ));
         assert!(err.to_string().contains("blocked"));
     }
 }
@@ -1053,7 +1064,12 @@ fn wasi_verdict_fails_closed_on_nonzero_exit_empty_non_json_and_truncated_stdout
     let cases: &[(&str, &[u8], i32, bool)] = &[
         ("valid-pass", br#"{"passed":true}"#, 0, true),
         ("explicit-false", br#"{"passed":false}"#, 0, false),
-        ("nonzero-exit-with-passed-true", br#"{"passed":true}"#, 1, false),
+        (
+            "nonzero-exit-with-passed-true",
+            br#"{"passed":true}"#,
+            1,
+            false,
+        ),
         ("empty-stdout-exit-0", b"", 0, false),
         ("non-json-stdout-exit-0", b"PASS OK\n", 0, false),
         ("truncated-json-exit-0", br#"{"passed":tru"#, 0, false),
@@ -1154,18 +1170,18 @@ fn cel_enforces_ternary_nesting_depth_step_budget_concat_caps_and_bounded_regex_
 
     // 4. List concatenation size cap (repeatedly doubling 120 -> 240 -> 480 -> 960 -> 1920 -> 3840 -> 7680 > 4096)
     // Build via nested `+`: 35 copies of `items` (35 * 120 = 4200 > 4096)
-    let list_concat = format!(
-        "({}).size() > 0",
-        vec!["items"; 35].join(" + ")
-    );
-    let err_list = evaluate_cel_expression(&list_concat, &doc)
-        .expect_err("oversized list concat must fail");
+    let list_concat = format!("({}).size() > 0", vec!["items"; 35].join(" + "));
+    let err_list =
+        evaluate_cel_expression(&list_concat, &doc).expect_err("oversized list concat must fail");
     assert!(matches!(err_list, DriftError::PolicyEval(_)));
     assert!(err_list.to_string().contains("list concatenation"));
 
     // 5. Bounded regex cache: > 260 distinct regexes compile & match cleanly without overflow
     for idx in 0..270 {
-        let expr = format!(r#"label.matches("^prod-.*-{}$")"#, if idx % 2 == 0 { "1" } else { "2" });
+        let expr = format!(
+            r#"label.matches("^prod-.*-{}$")"#,
+            if idx % 2 == 0 { "1" } else { "2" }
+        );
         let ok = evaluate_cel_expression(&expr, &doc).expect("cached regex eval");
         assert_eq!(ok, idx % 2 == 0);
     }
@@ -1194,8 +1210,8 @@ fn aws_credentials_debug_redacts_secrets_and_gcp_uses_compute_base_url() {
         "https://compute.googleapis.com"
     );
 
-    let gcp_mock = GcpLiveDiscoveryClient::new("acme-prod", "tok")
-        .with_base_url("https://localhost:8443/");
+    let gcp_mock =
+        GcpLiveDiscoveryClient::new("acme-prod", "tok").with_base_url("https://localhost:8443/");
     assert_eq!(gcp_mock.compute_base_url(), "https://localhost:8443");
 
     let gcp_split = GcpLiveDiscoveryClient::new("acme-prod", "tok")
@@ -1215,8 +1231,8 @@ async fn live_discovery_validates_project_id_https_endpoints_and_caps_error_snip
         "proj with space",
         "proj\nctrl",
     ] {
-        let client = GcpLiveDiscoveryClient::new(bad_project, "tok")
-            .with_base_url("https://localhost:1");
+        let client =
+            GcpLiveDiscoveryClient::new(bad_project, "tok").with_base_url("https://localhost:1");
         assert!(
             client.discover_cloud_assets().await.is_err(),
             "must reject invalid project_id `{bad_project}` on cloud assets"
@@ -1228,23 +1244,41 @@ async fn live_discovery_validates_project_id_https_endpoints_and_caps_error_snip
     }
 
     // 2. Non-loopback HTTP endpoints rejected across all 4 clients
-    let aws_http = AwsLiveDiscoveryClient::new(
-        AwsCredentials::new("AKIA", "SECRET", None),
-        "us-east-1",
-    )
-    .with_endpoints("http://ec2.example.com", "http://s3.example.com");
-    assert!(aws_http.discover_ec2_vpcs().await.unwrap_err().to_string().contains("https://"));
+    let aws_http =
+        AwsLiveDiscoveryClient::new(AwsCredentials::new("AKIA", "SECRET", None), "us-east-1")
+            .with_endpoints("http://ec2.example.com", "http://s3.example.com");
+    assert!(aws_http
+        .discover_ec2_vpcs()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("https://"));
 
     let gcp_http = GcpLiveDiscoveryClient::new("acme-prod", "tok")
         .with_base_url("http://cloudasset.example.com");
-    assert!(gcp_http.discover_cloud_assets().await.unwrap_err().to_string().contains("https://"));
+    assert!(gcp_http
+        .discover_cloud_assets()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("https://"));
 
     let azure_http = AzureLiveDiscoveryClient::new(vec!["sub-1".to_string()], "tok")
         .with_base_url("http://management.example.com");
-    assert!(azure_http.discover_resources().await.unwrap_err().to_string().contains("https://"));
+    assert!(azure_http
+        .discover_resources()
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("https://"));
 
     let k8s_http = KubernetesDiscoveryClient::new("http://k8s.example.com", "tok");
-    assert!(k8s_http.discover_deployments("default").await.unwrap_err().to_string().contains("https://"));
+    assert!(k8s_http
+        .discover_deployments("default")
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("https://"));
 
     // 3. Error body snippet capped to 4 KiB
     let giant_err_srv = TlsTestServer::start(|_req, _| async move {
@@ -1481,8 +1515,10 @@ fn catalogue_verify_digests_passes_builtin_and_rejects_fabricated_placeholders()
     let entries = builtin_stack_catalogue();
     let provenance = builtin_stack_provenance();
     assert_eq!(entries.len(), provenance.len());
-    verify_catalogue_digests(&entries).expect("built-in catalogue must pass verify_catalogue_digests");
-    audit_catalogue_entries(&entries).expect("built-in catalogue must pass audit_catalogue_entries");
+    verify_catalogue_digests(&entries)
+        .expect("built-in catalogue must pass verify_catalogue_digests");
+    audit_catalogue_entries(&entries)
+        .expect("built-in catalogue must pass audit_catalogue_entries");
 
     let fabricated_samples = [
         "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",

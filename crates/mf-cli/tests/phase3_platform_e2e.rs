@@ -147,7 +147,7 @@ jobs:
     let (svc_b, stop_b) = spawn_simple_json_service(r#"{"ok":true,"v":1}"#).await;
     let (svc_c, stop_c) = spawn_simple_json_service(r#"{"ok":true,"v":1,"extra":"new"}"#).await;
 
-    let golden_src = temp.path().join("golden");
+    let golden_src = repo_root.join(".makefast/worker/golden");
     fs::create_dir_all(&golden_src).unwrap();
     fs::write(golden_src.join("customers.sql"), "SELECT 'user@corp.io';\n").unwrap();
 

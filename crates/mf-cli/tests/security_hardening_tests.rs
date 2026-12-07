@@ -117,7 +117,11 @@ esac
         .env("PATH", path_bin_dir.to_str().unwrap())
         .output()
         .unwrap();
-    assert!(ok.status.success(), "bare `tofu` on PATH should succeed: {}", out_text(&ok));
+    assert!(
+        ok.status.success(),
+        "bare `tofu` on PATH should succeed: {}",
+        out_text(&ok)
+    );
 }
 
 #[cfg(unix)]
@@ -384,10 +388,22 @@ fn m_04_secret_cli_flags_accept_env_vars_and_missing_llm_key_fails_closed() {
         (&["serve", "--help"], "MAKEFAST_WEBHOOK_SECRET"),
         (&["serve", "--help"], "MAKEFAST_AGENT_TOKEN"),
         (&["serve", "--help"], "DATABASE_URL"),
-        (&["telemetry", "gateway", "--help"], "MAKEFAST_CLICKHOUSE_PASSWORD"),
-        (&["wasm-check", "push-oci", "--help"], "MAKEFAST_OCI_PASSWORD"),
-        (&["wasm-check", "pull-oci", "--help"], "MAKEFAST_OCI_PASSWORD"),
-        (&["agent", "run-autonomous", "--help"], "MAKEFAST_LLM_API_KEY"),
+        (
+            &["telemetry", "gateway", "--help"],
+            "MAKEFAST_CLICKHOUSE_PASSWORD",
+        ),
+        (
+            &["wasm-check", "push-oci", "--help"],
+            "MAKEFAST_OCI_PASSWORD",
+        ),
+        (
+            &["wasm-check", "pull-oci", "--help"],
+            "MAKEFAST_OCI_PASSWORD",
+        ),
+        (
+            &["agent", "run-autonomous", "--help"],
+            "MAKEFAST_LLM_API_KEY",
+        ),
         (&["agent", "run-autonomous", "--help"], "GITHUB_TOKEN"),
         (&["fork", "neon-branch", "--help"], "NEON_API_KEY"),
         (&["fork", "neon-delete", "--help"], "NEON_API_KEY"),
@@ -505,7 +521,11 @@ async fn up_open_pr_checks_git_status_and_pushes_to_configured_origin_remote() {
             .unwrap()
             .success());
     }
-    fs::write(repo.join("makefast.toml"), "[project]\nname = \"pushtest\"\n").unwrap();
+    fs::write(
+        repo.join("makefast.toml"),
+        "[project]\nname = \"pushtest\"\n",
+    )
+    .unwrap();
     assert!(Command::new("git")
         .arg("-C")
         .arg(&repo)
@@ -613,7 +633,8 @@ async fn live_council_consults_release_feedback_and_records_all_checks_ran() {
     // Start local mock OpenAI-compatible server returning clean council approvals.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let seen_bodies: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_bodies: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen_bodies);
     let server = tokio::spawn(async move {
         loop {
@@ -723,10 +744,18 @@ async fn live_council_consults_release_feedback_and_records_all_checks_ran() {
     server.abort();
 
     // 1. All actual checks present on the bundle must be recorded in `checks_ran`.
-    assert!(changelog.checks_ran.contains(&"ai-review-council-live".to_string()));
-    assert!(changelog.checks_ran.contains(&"tri-fork-replay".to_string()));
-    assert!(changelog.checks_ran.contains(&"iac-blast-radius".to_string()));
-    assert!(changelog.checks_ran.contains(&"sql-migration-lint".to_string()));
+    assert!(changelog
+        .checks_ran
+        .contains(&"ai-review-council-live".to_string()));
+    assert!(changelog
+        .checks_ran
+        .contains(&"tri-fork-replay".to_string()));
+    assert!(changelog
+        .checks_ran
+        .contains(&"iac-blast-radius".to_string()));
+    assert!(changelog
+        .checks_ran
+        .contains(&"sql-migration-lint".to_string()));
 
     // 2. Historical rollback PR #314 from `release-feedback.db` must be surfaced in the council review!
     let mentions_rollback = council.findings.iter().any(|f| {

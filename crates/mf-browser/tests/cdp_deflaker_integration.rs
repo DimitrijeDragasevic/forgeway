@@ -309,8 +309,14 @@ async fn cdp_client_resolves_inflight_fetch_paused_favicon_stubs_and_trackers_wi
         "/checkout".to_string(),
         MockRouteBehavior {
             dom_html: "<html><body><h1>Checkout Ready</h1></body></html>".to_string(),
-            png_bytes: encode_rgba_to_png(2, 2, &[10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255])
-                .expect("encode deterministic checkout PNG"),
+            png_bytes: encode_rgba_to_png(
+                2,
+                2,
+                &[
+                    10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255,
+                ],
+            )
+            .expect("encode deterministic checkout PNG"),
             paused_urls_during_navigate: vec![
                 "http://127.0.0.1:4100/checkout".to_string(),
                 "http://127.0.0.1:4100/static/bundle.js".to_string(),
@@ -627,7 +633,12 @@ async fn capture_route_propagates_png_decode_errors_instead_of_silently_falling_
 
     let client = CdpClient::connect(&ws_url).await.expect("connect mock CDP");
     let err = client
-        .capture_route("http://127.0.0.1:4100", "/corrupt", &policy, 1_700_000_000_000)
+        .capture_route(
+            "http://127.0.0.1:4100",
+            "/corrupt",
+            &policy,
+            1_700_000_000_000,
+        )
         .await
         .expect_err("corrupted PNG bytes starting with PNG_SIGNATURE must return Err");
     drop(client);
@@ -696,7 +707,12 @@ async fn mode5_replayer_fails_closed_on_lane_order_mismatch_and_lane_empty() {
     client.set_ordered_replayer(Some(replayer));
 
     let capture = client
-        .capture_route("http://127.0.0.1:4100", "/orders", &policy, 1_700_000_000_000)
+        .capture_route(
+            "http://127.0.0.1:4100",
+            "/orders",
+            &policy,
+            1_700_000_000_000,
+        )
         .await
         .expect("capture completes while failing closed on mismatched/empty Mode-5 requests");
     let replay_errors = client.network_replay_errors();
@@ -721,8 +737,14 @@ async fn mode5_replayer_fails_closed_on_lane_order_mismatch_and_lane_empty() {
     assert_eq!(
         recorded.failed_requests,
         vec![
-            ("paused-/orders-0".to_string(), "BlockedByClient".to_string()),
-            ("paused-/orders-3".to_string(), "BlockedByClient".to_string()),
+            (
+                "paused-/orders-0".to_string(),
+                "BlockedByClient".to_string()
+            ),
+            (
+                "paused-/orders-3".to_string(),
+                "BlockedByClient".to_string()
+            ),
         ]
     );
 }
@@ -780,10 +802,7 @@ async fn mode5_pacing_serializes_burst_responses_monotonically_using_scheduled_r
                         reply.get("method").and_then(Value::as_str),
                         Some("Fetch.fulfillRequest")
                     );
-                    let req_id = reply["params"]["requestId"]
-                        .as_str()
-                        .unwrap()
-                        .to_string();
+                    let req_id = reply["params"]["requestId"].as_str().unwrap().to_string();
                     arrivals.push((req_id, tokio::time::Instant::now()));
                 }
                 return arrivals;
@@ -805,7 +824,9 @@ async fn mode5_pacing_serializes_burst_responses_monotonically_using_scheduled_r
     }))
     .with_pacing_gap_ms(pacing_gap_ms);
 
-    let client = CdpClient::connect(&ws_url).await.expect("connect pacing server");
+    let client = CdpClient::connect(&ws_url)
+        .await
+        .expect("connect pacing server");
     client.set_allowed_origin(Some("http://127.0.0.1:4100".to_string()));
     client.set_ordered_replayer(Some(replayer));
     client

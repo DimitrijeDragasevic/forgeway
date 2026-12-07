@@ -384,8 +384,9 @@ fn walk_output_root_components(output_dir: &Path) -> Result<Vec<PathBuf>, CloudE
                 if !missing.is_empty() {
                     return Err(CloudError::UnsafePath {
                         path: output_dir.display().to_string(),
-                        reason: "target output directory traverses `..` through a non-existent path"
-                            .to_string(),
+                        reason:
+                            "target output directory traverses `..` through a non-existent path"
+                                .to_string(),
                     });
                 }
                 cursor.pop();

@@ -1542,10 +1542,7 @@ fn is_blocked_metadata_hostname(host: &str) -> bool {
         || lower.ends_with(".local")
 }
 
-async fn validate_proxy_target_ssrf(
-    target_url: &str,
-    allow_loopback: bool,
-) -> Result<(), String> {
+async fn validate_proxy_target_ssrf(target_url: &str, allow_loopback: bool) -> Result<(), String> {
     let uri = target_url
         .parse::<http::Uri>()
         .map_err(|e| format!("SSRF guard rejected invalid target URL: {e}"))?;
@@ -1579,14 +1576,14 @@ async fn validate_proxy_target_ssrf(
 
     if let Ok(ip) = norm_host.parse::<IpAddr>() {
         if is_ssrf_blocked_ip(ip, allow_loopback) {
-            return Err(format!(
-                "SSRF guard blocked disallowed IP address `{ip}`"
-            ));
+            return Err(format!("SSRF guard blocked disallowed IP address `{ip}`"));
         }
         return Ok(());
     }
 
-    let port = uri.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+    let port = uri
+        .port_u16()
+        .unwrap_or(if scheme == "https" { 443 } else { 80 });
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((norm_host, port))
         .await
         .map_err(|e| format!("SSRF guard failed resolving host `{norm_host}`: {e}"))?

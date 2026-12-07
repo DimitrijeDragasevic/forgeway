@@ -1616,7 +1616,10 @@ fn validate_submitted_receipt(
     let mut candidate_keys: Vec<String> = server.trusted_receipt_pubkeys.clone();
     let mut matched_server_key = false;
     let server_keys = [
-        Some((server.job_signer.key_id(), server.job_signer.public_key_hex())),
+        Some((
+            server.job_signer.key_id(),
+            server.job_signer.public_key_hex(),
+        )),
         server
             .pg_audit_signer
             .as_ref()

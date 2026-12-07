@@ -350,8 +350,11 @@ async fn h2_daemon_loop_survives_transient_errors_and_processes_subsequent_jobs(
 
     let (tx, rx) = watch::channel(false);
     let worker_bg = Arc::clone(&worker);
-    let loop_handle =
-        tokio::spawn(async move { worker_bg.run_daemon_loop(Duration::from_millis(10), rx).await });
+    let loop_handle = tokio::spawn(async move {
+        worker_bg
+            .run_daemon_loop(Duration::from_millis(10), rx)
+            .await
+    });
 
     // Wait until at least 4 polls occur (2 errors + 1 job + 1 idle)
     for _ in 0..50 {

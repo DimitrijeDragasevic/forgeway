@@ -719,18 +719,9 @@ impl IacWorkspaceDriver {
         let ended = {
             let run = async {
                 let (status, out_res, err_res) = tokio::try_join!(
-                    async {
-                        child
-                            .wait()
-                            .await
-                            .map_err(|e| (None::<&'static str>, e))
-                    },
-                    async {
-                        read_bounded_async(stdout, MAX_ENGINE_OUTPUT_BYTES, "stdout").await
-                    },
-                    async {
-                        read_bounded_async(stderr, MAX_ENGINE_OUTPUT_BYTES, "stderr").await
-                    }
+                    async { child.wait().await.map_err(|e| (None::<&'static str>, e)) },
+                    async { read_bounded_async(stdout, MAX_ENGINE_OUTPUT_BYTES, "stdout").await },
+                    async { read_bounded_async(stderr, MAX_ENGINE_OUTPUT_BYTES, "stderr").await }
                 )?;
                 Ok::<_, (Option<&'static str>, std::io::Error)>((status, out_res, err_res))
             };
@@ -874,7 +865,9 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
         validate_provider_address(&address)?;
         if !seen_providers.insert(address.to_ascii_lowercase()) {
             return Err(CloudError::LockfileVerification {
-                reason: format!("duplicate `provider \"{address}\"` block in `.terraform.lock.hcl`"),
+                reason: format!(
+                    "duplicate `provider \"{address}\"` block in `.terraform.lock.hcl`"
+                ),
             });
         }
         idx += 1;

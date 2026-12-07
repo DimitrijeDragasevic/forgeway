@@ -121,7 +121,9 @@ pub fn confine_config_path_within_root(
     field_name: &str,
 ) -> anyhow::Result<PathBuf> {
     if raw.trim().is_empty() || raw.contains('\0') {
-        anyhow::bail!("invalid `{field_name}` in makefast.toml: path must not be empty or contain NUL bytes");
+        anyhow::bail!(
+            "invalid `{field_name}` in makefast.toml: path must not be empty or contain NUL bytes"
+        );
     }
     let rel = Path::new(raw);
     if rel.is_absolute() {

@@ -223,9 +223,8 @@ fn h1_oidc_url_ssrf_https_and_rsa_modulus_caps() {
         keys: vec![oversized_jwk],
     };
     let header_b64 = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256","kid":"huge-rsa","typ":"JWT"}"#);
-    let payload_b64 = URL_SAFE_NO_PAD.encode(
-        r#"{"iss":"https://idp.example.com","sub":"u","aud":"aud","exp":9999999999}"#,
-    );
+    let payload_b64 = URL_SAFE_NO_PAD
+        .encode(r#"{"iss":"https://idp.example.com","sub":"u","aud":"aud","exp":9999999999}"#);
     let sig_b64 = URL_SAFE_NO_PAD.encode(vec![0xaa; 256]);
     let token = format!("{header_b64}.{payload_b64}.{sig_b64}");
     let err = verify_jwt_with_jwks(&token, &jwks, "https://idp.example.com", "aud", 0)
@@ -276,8 +275,8 @@ fn sec_c10_and_new08_dsse_domain_separation_and_envelope_freshness() {
     );
 
     // 2. Cross-domain confusion: SignedJobEnvelope can NEVER verify as a SignedAuditReceipt!
-    let sig_b64 = base64::engine::general_purpose::STANDARD
-        .encode(hex::decode(&env.signature_hex).unwrap());
+    let sig_b64 =
+        base64::engine::general_purpose::STANDARD.encode(hex::decode(&env.signature_hex).unwrap());
     let env_payload_bytes = serde_json::to_vec(&env.job).unwrap();
     let fake_receipt = SignedAuditReceipt {
         receipt_id: "rcpt-confused".to_string(),
@@ -346,7 +345,13 @@ async fn h3_complete_job_verifies_receipt_signature_and_repo_commit_binding() {
     let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
 
     queue
-        .enqueue(JobKind::PrProof, "acme/payments", Some(10), "commit10", "{}")
+        .enqueue(
+            JobKind::PrProof,
+            "acme/payments",
+            Some(10),
+            "commit10",
+            "{}",
+        )
         .unwrap();
 
     // Claim job
@@ -480,17 +485,47 @@ async fn h6_hash_chained_audit_store_m4_sqlite_webhook_dedup_and_rel_c4_sslmode_
     let audit = ActionAuditStore::open_in_memory().unwrap();
     let signer = ReceiptSigner::generate();
     let e1 = audit
-        .record_signed_action(&signer, AuditSurface::ControlPlane, "a", "act1", "t1", true, &json!({}))
+        .record_signed_action(
+            &signer,
+            AuditSurface::ControlPlane,
+            "a",
+            "act1",
+            "t1",
+            true,
+            &json!({}),
+        )
         .unwrap();
     let e2 = audit
-        .record_signed_action(&signer, AuditSurface::ControlPlane, "a", "act2", "t2", true, &json!({}))
+        .record_signed_action(
+            &signer,
+            AuditSurface::ControlPlane,
+            "a",
+            "act2",
+            "t2",
+            true,
+            &json!({}),
+        )
         .unwrap();
     let e3 = audit
-        .record_signed_action(&signer, AuditSurface::ControlPlane, "a", "act3", "t3", true, &json!({}))
+        .record_signed_action(
+            &signer,
+            AuditSurface::ControlPlane,
+            "a",
+            "act3",
+            "t3",
+            true,
+            &json!({}),
+        )
         .unwrap();
     assert!(e1.prev_entry_sha256.is_none());
-    assert_eq!(e2.prev_entry_sha256.as_deref(), Some(e1.payload_sha256.as_str()));
-    assert_eq!(e3.prev_entry_sha256.as_deref(), Some(e2.payload_sha256.as_str()));
+    assert_eq!(
+        e2.prev_entry_sha256.as_deref(),
+        Some(e1.payload_sha256.as_str())
+    );
+    assert_eq!(
+        e3.prev_entry_sha256.as_deref(),
+        Some(e2.payload_sha256.as_str())
+    );
     assert!(audit.verify_chain(&signer.public_key_hex()).unwrap());
     // Dropping e2 breaks verify_action_audit_chain!
     assert!(!verify_action_audit_chain(&[e1, e3], &signer.public_key_hex()).unwrap());

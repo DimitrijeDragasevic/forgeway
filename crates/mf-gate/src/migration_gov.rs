@@ -404,7 +404,10 @@ fn analyze_statement_governance(
         return;
     }
 
-    if tokens.len() >= 2 && tokens[0].is_kw("DROP") && tokens[1].is_any_kw(&["TABLE", "SCHEMA", "DATABASE"]) {
+    if tokens.len() >= 2
+        && tokens[0].is_kw("DROP")
+        && tokens[1].is_any_kw(&["TABLE", "SCHEMA", "DATABASE"])
+    {
         let obj_kind = tokens[1].render_sql().to_ascii_uppercase();
         let tbl = extract_drop_table_name(tokens).unwrap_or_else(|| "<unknown>".to_string());
         violations.push(MigrationGovernanceViolation {
@@ -437,7 +440,9 @@ fn analyze_statement_governance(
             table: tbl.clone(),
             column: None,
             message: format!("RENAME TABLE `{tbl}` immediately breaks running N-1 readers"),
-            remediation: "Expose a compatibility view or dual-write before retiring the old table name.".to_string(),
+            remediation:
+                "Expose a compatibility view or dual-write before retiring the old table name."
+                    .to_string(),
         });
         return;
     }

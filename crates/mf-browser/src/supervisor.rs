@@ -166,9 +166,7 @@ impl BrowserSupervisor {
 
     /// Spawns an isolated headless Chrome or `chrome-headless-shell` instance using an explicit
     /// [`BrowserSupervisorConfig`].
-    pub async fn spawn_with_config(
-        config: &BrowserSupervisorConfig,
-    ) -> Result<Self, BrowserError> {
+    pub async fn spawn_with_config(config: &BrowserSupervisorConfig) -> Result<Self, BrowserError> {
         let resolved_binary = match config.binary_path.as_deref() {
             Some(p) => {
                 if is_executable_file(p) {
@@ -767,9 +765,7 @@ async fn create_isolated_page_target(
         .get("targetId")
         .and_then(Value::as_str)
         .ok_or_else(|| {
-            BrowserError::CdpProtocol(
-                "Target.createTarget response missing 'targetId'".to_string(),
-            )
+            BrowserError::CdpProtocol("Target.createTarget response missing 'targetId'".to_string())
         })?
         .to_string();
 
@@ -1022,7 +1018,9 @@ mod tests {
             ]
         );
         assert!(!keys.iter().any(|k| k.starts_with("AWS_")));
-        assert!(!keys.iter().any(|k| k.contains("TOKEN") || k.contains("KEY") || k.contains("URL")));
+        assert!(!keys
+            .iter()
+            .any(|k| k.contains("TOKEN") || k.contains("KEY") || k.contains("URL")));
     }
 
     #[cfg(unix)]

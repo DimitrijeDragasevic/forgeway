@@ -270,11 +270,9 @@ fn candidate_diverges_on_stable_pixels(
     let b2_rgba = resolve_rgba_for_mask(base_2)?;
     let cand_rgba = resolve_rgba_for_mask(cand)?;
 
-    if let (Some(b1), Some(b2), Some(c)) = (
-        b1_rgba.as_deref(),
-        b2_rgba.as_deref(),
-        cand_rgba.as_deref(),
-    ) {
+    if let (Some(b1), Some(b2), Some(c)) =
+        (b1_rgba.as_deref(), b2_rgba.as_deref(), cand_rgba.as_deref())
+    {
         if b1.len() == b2.len() {
             if c.len() != b1.len() {
                 return Ok(true);
@@ -439,9 +437,27 @@ mod tests {
         );
         let flaky_report = evaluate_twin_fork_browser_proof(
             &policy,
-            &[make_rgba_capture("/", "<html>ok</html>", base_1_rgba.clone(), vec![], 0)],
-            Some(&[make_rgba_capture("/", "<html>ok</html>", base_2_rgba.clone(), vec![], 0)]),
-            &[make_rgba_capture("/", "<html>ok</html>", cand_flaky_only, vec![], 0)],
+            &[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                base_1_rgba.clone(),
+                vec![],
+                0,
+            )],
+            Some(&[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                base_2_rgba.clone(),
+                vec![],
+                0,
+            )]),
+            &[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                cand_flaky_only,
+                vec![],
+                0,
+            )],
         )
         .unwrap();
         assert!(flaky_report.passed);
@@ -459,9 +475,27 @@ mod tests {
         );
         let white_screen_report = evaluate_twin_fork_browser_proof(
             &policy,
-            &[make_rgba_capture("/", "<html>ok</html>", base_1_rgba.clone(), vec![], 0)],
-            Some(&[make_rgba_capture("/", "<html>ok</html>", base_2_rgba.clone(), vec![], 0)]),
-            &[make_rgba_capture("/", "<html></html>", blank_white_rgba, vec![], 0)],
+            &[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                base_1_rgba.clone(),
+                vec![],
+                0,
+            )],
+            Some(&[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                base_2_rgba.clone(),
+                vec![],
+                0,
+            )]),
+            &[make_rgba_capture(
+                "/",
+                "<html></html>",
+                blank_white_rgba,
+                vec![],
+                0,
+            )],
         )
         .unwrap();
         assert!(
@@ -485,9 +519,27 @@ mod tests {
         );
         let single_reg_report = evaluate_twin_fork_browser_proof(
             &policy,
-            &[make_rgba_capture("/", "<html>ok</html>", base_1_rgba, vec![], 0)],
-            Some(&[make_rgba_capture("/", "<html>ok</html>", base_2_rgba, vec![], 0)]),
-            &[make_rgba_capture("/", "<html>ok</html>", single_stable_reg, vec![], 0)],
+            &[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                base_1_rgba,
+                vec![],
+                0,
+            )],
+            Some(&[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                base_2_rgba,
+                vec![],
+                0,
+            )]),
+            &[make_rgba_capture(
+                "/",
+                "<html>ok</html>",
+                single_stable_reg,
+                vec![],
+                0,
+            )],
         )
         .unwrap();
         assert!(!single_reg_report.passed);

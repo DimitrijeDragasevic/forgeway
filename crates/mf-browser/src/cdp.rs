@@ -1201,7 +1201,10 @@ mod tests {
         let allowed = Some("http://127.0.0.1:4100");
         assert!(is_allowed_target_url("/", allowed));
         assert!(is_allowed_target_url("/api/pricing?qty=2", allowed));
-        assert!(is_allowed_target_url("http://127.0.0.1:4100/app.js", allowed));
+        assert!(is_allowed_target_url(
+            "http://127.0.0.1:4100/app.js",
+            allowed
+        ));
         assert!(is_allowed_target_url("about:blank", allowed));
 
         for rejected in [

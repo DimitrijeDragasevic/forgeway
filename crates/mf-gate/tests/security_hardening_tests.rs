@@ -8,9 +8,7 @@ use mf_gate::{
     AiCouncilLlmConfig, AiCouncilProviderKind, AiReviewInput, ChangeLogRecordInput,
     GhostExecutionPlan, ReceiptSigner,
 };
-use mf_protocol::{
-    ExternalCheckSignal, GateAction, MakefastConfig, ProofBundleInput, RiskLevel,
-};
+use mf_protocol::{ExternalCheckSignal, GateAction, MakefastConfig, ProofBundleInput, RiskLevel};
 use proptest::prelude::*;
 use serde_json::json;
 
@@ -143,13 +141,19 @@ fn h8_and_new14_sql_lint_blocks_dangerous_ddl_and_unbounded_lock_timeout() {
             "ALTER TABLE users ALTER COLUMN email SET NOT NULL;",
             "SET NOT NULL",
         ),
-        ("ALTER TABLE users RENAME COLUMN name TO full_name;", "RENAME"),
+        (
+            "ALTER TABLE users RENAME COLUMN name TO full_name;",
+            "RENAME",
+        ),
         (
             "ALTER TABLE users ADD CONSTRAINT chk_age CHECK (age > 0);",
             "CHECK",
         ),
         ("TRUNCATE TABLE audit_logs;", "TRUNCATE"),
-        ("ALTER TABLE users MODIFY COLUMN email VARCHAR(512);", "MODIFY"),
+        (
+            "ALTER TABLE users MODIFY COLUMN email VARCHAR(512);",
+            "MODIFY",
+        ),
         (
             "ALTER TABLE users CHANGE COLUMN name full_name VARCHAR(255);",
             "CHANGE",
@@ -174,10 +178,7 @@ fn h8_and_new14_sql_lint_blocks_dangerous_ddl_and_unbounded_lock_timeout() {
     ] {
         let report = lint_sql_migrations(&[("001_lt.sql".to_string(), bad_timeout.to_string())]);
         assert!(
-            report
-                .findings
-                .iter()
-                .any(|f| f.rule_id == "MF-SQL-005"),
+            report.findings.iter().any(|f| f.rule_id == "MF-SQL-005"),
             "unsafe lock_timeout must trigger MF-SQL-005: {bad_timeout} -> {report:?}"
         );
     }
@@ -282,7 +283,8 @@ async fn new_09_and_m1_ai_review_enforces_https_sigv4_markdown_escape_and_static
         "gpt-4o",
         AiCouncilProviderKind::OpenAiCompatible,
     );
-    let input = AiReviewInput::new(&bundle).with_diff_patch("diff --git a/a.rs b/a.rs\n+let x = 1;");
+    let input =
+        AiReviewInput::new(&bundle).with_diff_patch("diff --git a/a.rs b/a.rs\n+let x = 1;");
     let err = evaluate_ai_council_live(&input, &llm_cfg)
         .await
         .expect_err("non-loopback http endpoint must be rejected");
@@ -342,8 +344,7 @@ diff --git a/src/lib.rs b/src/lib.rs
     // 4. Markdown escaping on LLM-returned fields
     let mut injected = review.clone();
     if let Some(first) = injected.role_verdicts.first_mut() {
-        first.summary =
-            "Summary\n[click](https://evil.test)<script>alert(1)</script>".to_string();
+        first.summary = "Summary\n[click](https://evil.test)<script>alert(1)</script>".to_string();
     }
     let md = injected.render_markdown_section();
     assert!(!md.contains("<script>"));
@@ -410,10 +411,11 @@ fn sec_c10_dsse_predicate_subject_cross_check_and_changelog_chain() {
         sign_changelog_entry_chained(&signer, mk_input("c2"), Some(&e1.payload_sha256)).unwrap();
     let e3 =
         sign_changelog_entry_chained(&signer, mk_input("c3"), Some(&e2.payload_sha256)).unwrap();
-    assert!(
-        verify_changelog_chain(&[e1.clone(), e2.clone(), e3.clone()], &signer.public_key_hex())
-            .unwrap()
-    );
+    assert!(verify_changelog_chain(
+        &[e1.clone(), e2.clone(), e3.clone()],
+        &signer.public_key_hex()
+    )
+    .unwrap());
     // Dropping e2 breaks the hash chain!
     assert!(!verify_changelog_chain(&[e1, e3], &signer.public_key_hex()).unwrap());
 }

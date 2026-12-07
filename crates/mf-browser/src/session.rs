@@ -993,8 +993,14 @@ mod tests {
             .expect("export contains evaluate line");
         let prefix = "  await page.evaluate((src) => (0, Function('return (' + src + ')'))(), ";
         let suffix = ");";
-        assert!(eval_line.starts_with(prefix), "unexpected eval line: {eval_line}");
-        assert!(eval_line.ends_with(suffix), "unexpected eval line: {eval_line}");
+        assert!(
+            eval_line.starts_with(prefix),
+            "unexpected eval line: {eval_line}"
+        );
+        assert!(
+            eval_line.ends_with(suffix),
+            "unexpected eval line: {eval_line}"
+        );
         let arg_json = &eval_line[prefix.len()..eval_line.len() - suffix.len()];
         let decoded: String =
             serde_json::from_str(arg_json).expect("evaluate argument must be a valid JSON string");

@@ -465,10 +465,9 @@ async fn handle_standin_request(
                         "sha256": sha256_hex(&body_bytes),
                     }),
                 ),
-                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => error_response(
-                    StatusCode::FORBIDDEN,
-                    format!("refused cache write: {err}"),
-                ),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    error_response(StatusCode::FORBIDDEN, format!("refused cache write: {err}"))
+                }
                 Err(err) => error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to persist cache blob: {err}"),

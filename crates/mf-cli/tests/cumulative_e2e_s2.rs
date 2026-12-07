@@ -372,7 +372,12 @@ async fn cumulative_s1_s2_telemetry_alarm_to_slack_ai_council_github_gitlab_and_
         browser: None,
         iac: None,
         sql_lint: None,
-        external_signals: Vec::new(),
+        external_signals: vec![mf_protocol::ExternalCheckSignal {
+            source: "unit-tests".to_string(),
+            passed: true,
+            raised_risk: None,
+            summary: "inventory lock ordering tests passed".to_string(),
+        }],
     };
     let clean_diff = "--- a/src/orders.rs\n+++ b/src/orders.rs\n@@ -10,1 +10,2 @@\n+let lock = acquire_ordered();\n";
     let (dec1, _rcpt1, council1, chg1, comment1) = engine

@@ -622,14 +622,17 @@ async fn handle_gateway_request(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "default".to_string());
             let svc_clone = service.clone();
-            let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<MetricPoint>, TelemetryError> {
-                let body = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
-                let raw_text = std::str::from_utf8(&body).map_err(|err| {
-                    TelemetryError::InvalidPayload(format!("Prometheus exposition must be UTF-8: {err}"))
-                })?;
-                parse_prometheus_text(raw_text, &svc_clone)
-            })
-            .await;
+            let decoded =
+                tokio::task::spawn_blocking(move || -> Result<Vec<MetricPoint>, TelemetryError> {
+                    let body = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                    let raw_text = std::str::from_utf8(&body).map_err(|err| {
+                        TelemetryError::InvalidPayload(format!(
+                            "Prometheus exposition must be UTF-8: {err}"
+                        ))
+                    })?;
+                    parse_prometheus_text(raw_text, &svc_clone)
+                })
+                .await;
 
             let points = match decoded {
                 Ok(Ok(p)) => p,
@@ -1243,8 +1246,9 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
         .map_err(|e| TelemetryError::InvalidPayload(format!("invalid traces JSON: {e}")))?;
 
     if root.is_array() {
-        let spans = serde_json::from_value::<Vec<SpanRecord>>(root)
-            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid SpanRecord array: {e}")))?;
+        let spans = serde_json::from_value::<Vec<SpanRecord>>(root).map_err(|e| {
+            TelemetryError::InvalidPayload(format!("invalid SpanRecord array: {e}"))
+        })?;
         validate_spans_batch_bounds(&spans)?;
         return Ok(spans);
     }
@@ -1326,7 +1330,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     .unwrap_or_else(|| "span".to_string());
 
                 // Pre-check budget before cloning resource_attrs to block quadratic RAM amplification.
-                if total_attrs.saturating_add(resource_attrs.len()) > MAX_OTLP_ATTRIBUTES_PER_REQUEST
+                if total_attrs.saturating_add(resource_attrs.len())
+                    > MAX_OTLP_ATTRIBUTES_PER_REQUEST
                 {
                     return Err(TelemetryError::PayloadTooLarge(format!(
                         "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
@@ -1549,14 +1554,10 @@ pub fn parse_otlp_metrics_json(raw: &[u8]) -> Result<Vec<MetricPoint>, Telemetry
                         let Some(dp_obj) = dp.as_object() else {
                             continue;
                         };
-                        let explicit_bounds = extract_f64_vec(
-                            dp_obj,
-                            &["explicitBounds", "explicit_bounds"],
-                        );
-                        let bucket_counts = extract_u64_vec(
-                            dp_obj,
-                            &["bucketCounts", "bucket_counts"],
-                        );
+                        let explicit_bounds =
+                            extract_f64_vec(dp_obj, &["explicitBounds", "explicit_bounds"]);
+                        let bucket_counts =
+                            extract_u64_vec(dp_obj, &["bucketCounts", "bucket_counts"]);
                         if explicit_bounds.len() > MAX_OTLP_HISTOGRAM_BUCKETS
                             || bucket_counts.len() > MAX_OTLP_HISTOGRAM_BUCKETS + 1
                         {

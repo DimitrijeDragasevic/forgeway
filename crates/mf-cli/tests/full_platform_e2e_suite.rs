@@ -803,6 +803,10 @@ async fn e2e_2_record_replay_prove_council_changelog_github_merge() {
     assert_eq!(replay_json["all_identical"], true);
 
     // 3. `makefast prove` across `ask`, `propose`, self-approval rejection (`MF-SEC-001`), and `auto`
+    let safe_sql = repo.join("safe_check.sql");
+    fs::write(&safe_sql, "SET lock_timeout = '2s';\nSELECT 1;\n").unwrap();
+    let safe_sql_str = safe_sql.to_string_lossy().to_string();
+
     // 3a. `ask` mode without approver -> AwaitHumanApproval
     fs::write(
         repo.join("makefast.toml"),
@@ -820,6 +824,8 @@ async fn e2e_2_record_replay_prove_council_changelog_github_merge() {
             "42",
             "--actor",
             "alice",
+            "--migrations",
+            &safe_sql_str,
         ],
     );
     assert_ok(&ask_out, "prove ask");
@@ -843,6 +849,8 @@ async fn e2e_2_record_replay_prove_council_changelog_github_merge() {
             "42",
             "--actor",
             "alice",
+            "--migrations",
+            &safe_sql_str,
         ],
     );
     assert_ok(&prop_out, "prove propose");
@@ -868,6 +876,8 @@ async fn e2e_2_record_replay_prove_council_changelog_github_merge() {
             "alice",
             "--approver",
             "@Alice",
+            "--migrations",
+            &safe_sql_str,
         ],
     );
     assert_eq!(self_out.status.code(), Some(2));

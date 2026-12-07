@@ -184,7 +184,9 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
         .unwrap()
         .content;
     validate_hcl_syntax_balance(aks_tf).expect("aks.tf valid HCL");
-    assert!(aks_tf.contains(r#"resource "azurerm_role_assignment" "aks_subnet_network_contributor""#));
+    assert!(
+        aks_tf.contains(r#"resource "azurerm_role_assignment" "aks_subnet_network_contributor""#)
+    );
     assert!(aks_tf.contains(r#"role_definition_name = "Network Contributor""#));
     assert!(aks_tf.contains(r#"resource "azurerm_kubernetes_cluster" "main""#));
     assert!(aks_tf.contains(r#"network_plugin_mode = "overlay""#));
@@ -274,7 +276,9 @@ fn cross_cloud_node_autoscaling_adapter_renders_valid_aws_gcp_and_azure_manifest
     assert!(gcp_file.content.contains("nodePoolAutoCreation:"));
     assert!(gcp_file.content.contains("activeMigration:"));
     assert!(gcp_file.content.contains("optimizeRulePriority: true"));
-    assert!(gcp_file.content.contains("whenUnsatisfiable: ScaleUpAnyway"));
+    assert!(gcp_file
+        .content
+        .contains("whenUnsatisfiable: ScaleUpAnyway"));
     assert!(gcp_file.content.contains("localSSDCount: 1"));
     assert!(!gcp_file.content.contains("autoProvisioningDefaults"));
     assert!(!gcp_file.content.contains("resourceLimits"));

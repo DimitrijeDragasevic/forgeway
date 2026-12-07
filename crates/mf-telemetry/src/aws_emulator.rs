@@ -436,8 +436,7 @@ impl AwsEmulatorServer {
             )));
         }
 
-        let raw_manifest =
-            read_bounded_regular_file(&manifest_path, MAX_PERSISTED_MANIFEST_BYTES)?;
+        let raw_manifest = read_bounded_regular_file(&manifest_path, MAX_PERSISTED_MANIFEST_BYTES)?;
         let manifest: PersistedS3Manifest = serde_json::from_slice(&raw_manifest)?;
         let blobs_dir = root.join("blobs");
         reject_symlink_path(&blobs_dir)?;
@@ -1850,9 +1849,7 @@ fn handle_dynamodb_json(
                 }
             };
 
-            if let Err(resp) =
-                check_dynamo_condition_expression(obj, table.items.get(&key_tuple))
-            {
+            if let Err(resp) = check_dynamo_condition_expression(obj, table.items.get(&key_tuple)) {
                 return *resp;
             }
 
@@ -1902,9 +1899,7 @@ fn handle_dynamodb_json(
                 }
             };
 
-            if let Err(resp) =
-                check_dynamo_condition_expression(obj, table.items.get(&key_tuple))
-            {
+            if let Err(resp) = check_dynamo_condition_expression(obj, table.items.get(&key_tuple)) {
                 return *resp;
             }
 
@@ -1912,7 +1907,8 @@ fn handle_dynamodb_json(
             let mut updated_item = old_item.clone().unwrap_or_else(|| key_map.clone());
 
             if let Some(update_expr) = obj.get("UpdateExpression").and_then(Value::as_str) {
-                if let Err(msg) = apply_dynamo_update_expression(obj, update_expr, &mut updated_item)
+                if let Err(msg) =
+                    apply_dynamo_update_expression(obj, update_expr, &mut updated_item)
                 {
                     return amz_error_json(
                         StatusCode::BAD_REQUEST,
@@ -2022,9 +2018,7 @@ fn handle_dynamodb_json(
                 }
             };
 
-            if let Err(resp) =
-                check_dynamo_condition_expression(obj, table.items.get(&key_tuple))
-            {
+            if let Err(resp) = check_dynamo_condition_expression(obj, table.items.get(&key_tuple)) {
                 return *resp;
             }
 
@@ -2173,13 +2167,13 @@ fn tokenize_dynamo_condition(input: &str) -> Result<Vec<DdbCondToken>, String> {
             b':' => {
                 let start = i;
                 i += 1;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
-                {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
                 if i == start + 1 {
-                    return Err("invalid empty expression attribute value placeholder `:`".to_string());
+                    return Err(
+                        "invalid empty expression attribute value placeholder `:`".to_string()
+                    );
                 }
                 tokens.push(DdbCondToken::ValuePlaceholder(input[start..i].to_string()));
             }
@@ -2291,11 +2285,7 @@ impl<'a> DdbCondParser<'a> {
                 self.next(); // consume '('
                 let path_tok = match self.next() {
                     Some(DdbCondToken::Ident(p)) => p.clone(),
-                    _ => {
-                        return Err(format!(
-                            "expected attribute path inside `{fn_name}(...)`"
-                        ))
-                    }
+                    _ => return Err(format!("expected attribute path inside `{fn_name}(...)`")),
                 };
                 if !matches!(self.next(), Some(DdbCondToken::RParen)) {
                     return Err(format!(
@@ -2318,22 +2308,20 @@ impl<'a> DdbCondParser<'a> {
         // Comparison expression: `operand (= | <> | < | <= | > | >=) operand`
         let left_val = self.parse_operand()?;
         let op = match self.next() {
-            Some(tok @ (DdbCondToken::Eq
-            | DdbCondToken::Neq
-            | DdbCondToken::Lt
-            | DdbCondToken::Lte
-            | DdbCondToken::Gt
-            | DdbCondToken::Gte)) => tok.clone(),
+            Some(
+                tok @ (DdbCondToken::Eq
+                | DdbCondToken::Neq
+                | DdbCondToken::Lt
+                | DdbCondToken::Lte
+                | DdbCondToken::Gt
+                | DdbCondToken::Gte),
+            ) => tok.clone(),
             Some(other) => {
                 return Err(format!(
                     "unsupported or unexpected token `{other:?}` in ConditionExpression comparison"
                 ))
             }
-            None => {
-                return Err(
-                    "expected comparison operator in ConditionExpression".to_string(),
-                )
-            }
+            None => return Err("expected comparison operator in ConditionExpression".to_string()),
         };
         let right_val = self.parse_operand()?;
         eval_dynamo_comparison(&op, left_val, right_val)
@@ -2346,9 +2334,7 @@ impl<'a> DdbCondParser<'a> {
                     .expr_values
                     .and_then(|m| m.get(placeholder))
                     .ok_or_else(|| {
-                        format!(
-                            "ExpressionAttributeValues missing placeholder `{placeholder}`"
-                        )
+                        format!("ExpressionAttributeValues missing placeholder `{placeholder}`")
                     })?;
                 Ok(Some(val))
             }
@@ -2390,7 +2376,10 @@ impl<'a> DdbCondParser<'a> {
             if idx + 1 == resolved_segments.len() {
                 return Ok(Some(val));
             }
-            let Some(next_map) = val.as_object().and_then(|o| o.get("M")).and_then(Value::as_object)
+            let Some(next_map) = val
+                .as_object()
+                .and_then(|o| o.get("M"))
+                .and_then(Value::as_object)
             else {
                 return Ok(None);
             };
@@ -2573,11 +2562,9 @@ fn apply_dynamo_update_expression(
                 .ok_or_else(|| format!("invalid SET assignment `{assign}` in UpdateExpression"))?;
             let attr_name = resolve_dynamo_attr_name(raw_lhs, expr_names)?;
             let rhs_key = raw_rhs.trim();
-            let val = expr_values
-                .and_then(|m| m.get(rhs_key))
-                .ok_or_else(|| {
-                    format!("ExpressionAttributeValues missing placeholder `{rhs_key}`")
-                })?;
+            let val = expr_values.and_then(|m| m.get(rhs_key)).ok_or_else(|| {
+                format!("ExpressionAttributeValues missing placeholder `{rhs_key}`")
+            })?;
             item.insert(attr_name.to_string(), val.clone());
         }
         Ok(())
@@ -3278,8 +3265,7 @@ fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Respons
                     "missing KeyId",
                 );
             };
-            let Some(key_id) =
-                resolve_kms_key_record(&guard, key_ref).map(|r| r.key_id.clone())
+            let Some(key_id) = resolve_kms_key_record(&guard, key_ref).map(|r| r.key_id.clone())
             else {
                 return amz_error_json_v1_1(
                     StatusCode::BAD_REQUEST,

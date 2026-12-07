@@ -254,7 +254,7 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
                             ),
                             (Method::POST, "/app/installations/88/access_tokens") => (
                                 StatusCode::CREATED,
-                                json!({ "token": "ghs_p3_tok", "expires_at": "2026-12-01T00:00:00Z" }),
+                                json!({ "token": "ghs_p3_tok", "expires_at": "2099-01-01T00:00:00Z" }),
                             ),
                             (Method::GET, p) if p.contains("/comments") => {
                                 (StatusCode::OK, json!([]))
@@ -725,7 +725,13 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
         browser: None,
         iac: None,
         sql_lint: None,
-        external_signals: Vec::new(),
+        external_signals: vec![mf_protocol::ExternalCheckSignal {
+            source: "p3-telemetry-and-aws-checks".to_string(),
+            passed: true,
+            raised_risk: None,
+            summary: "OTLP Protobuf, ClickHouse, PromQL, and AWS emulator checks passed"
+                .to_string(),
+        }],
     };
     let (dec, _, council, _, comment_md) = engine
         .prove_evaluate_with_council(

@@ -2587,12 +2587,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     github_token,
                 } = *run_args;
                 let engine = MakefastEngine::open_or_default(&cli.root)?;
-                let key = resolve_llm_api_key(
-                    api_key,
-                    "MAKEFAST_LLM_API_KEY",
-                    "--api-key",
-                    &endpoint,
-                )?;
+                let key =
+                    resolve_llm_api_key(api_key, "MAKEFAST_LLM_API_KEY", "--api-key", &endpoint)?;
                 let ca_bytes = match ca_cert {
                     Some(p) => Some(fs::read(p)?),
                     None => None,
@@ -2666,7 +2662,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     max_tokens: 2048,
                     max_turns,
                     sandbox_backend: default_host_sandbox_backend(),
-                    sandbox_env: BTreeMap::new(),
+                    sandbox_env: std::env::vars().collect(),
                     sandbox_timeout: Duration::from_secs(30),
                     required_verification_command: None,
                     commit_in_git: commit_git,
@@ -4203,7 +4199,8 @@ fn resolve_safe_browser_binary(
              pass `--binary <path>` or set `MAKEFAST_BROWSER_BINARY` explicitly"
         );
     }
-    if let (Ok(canon_root), Ok(canon_bin)) = (fs::canonicalize(repo_root), fs::canonicalize(candidate))
+    if let (Ok(canon_root), Ok(canon_bin)) =
+        (fs::canonicalize(repo_root), fs::canonicalize(candidate))
     {
         if canon_bin.starts_with(&canon_root) {
             anyhow::bail!(
@@ -4285,9 +4282,7 @@ fn resolve_llm_api_key(
     if is_loopback_endpoint(endpoint) {
         return Ok("local-loopback-test-key".to_string());
     }
-    anyhow::bail!(
-        "missing API key for `{endpoint}`: pass `{flag_name}` or set `{env_var}`"
-    )
+    anyhow::bail!("missing API key for `{endpoint}`: pass `{flag_name}` or set `{env_var}`")
 }
 
 fn run_checked_git(root: &Path, args: &[&str]) -> anyhow::Result<()> {

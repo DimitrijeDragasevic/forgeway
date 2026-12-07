@@ -88,6 +88,10 @@ fn diff_prove_json_vs_text_across_passing_and_self_approval_blocked() {
     )
     .unwrap();
 
+    let safe_sql = repo.join("safe.sql");
+    fs::write(&safe_sql, "SET lock_timeout = '2s';\nSELECT 1;\n").unwrap();
+    let safe_sql_str = safe_sql.to_string_lossy().to_string();
+
     // Case A: distinct approver -> exit 0 in both modes
     let pass_args = [
         "prove",
@@ -99,6 +103,8 @@ fn diff_prove_json_vs_text_across_passing_and_self_approval_blocked() {
         "alice",
         "--approver",
         "bob",
+        "--migrations",
+        &safe_sql_str,
     ];
     let pass_json = run_cli(&repo, true, &pass_args);
     let pass_text = run_cli(&repo, false, &pass_args);
@@ -372,6 +378,9 @@ fn diff_audit_list_and_changelog_list_json_vs_text() {
     }
 
     // 2. Populate changelog via `prove` and verify `changelog list` JSON vs text parity
+    let audit_sql = repo.join("audit_safe.sql");
+    fs::write(&audit_sql, "SET lock_timeout = '2s';\nSELECT 1;\n").unwrap();
+    let audit_sql_str = audit_sql.to_string_lossy().to_string();
     assert!(run_cli(
         &repo,
         true,
@@ -382,7 +391,9 @@ fn diff_audit_list_and_changelog_list_json_vs_text() {
             "--pr",
             "19",
             "--actor",
-            "dev"
+            "dev",
+            "--migrations",
+            &audit_sql_str,
         ]
     )
     .status

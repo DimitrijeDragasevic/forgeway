@@ -486,7 +486,8 @@ async fn autonomous_remediation_enforces_propose_vs_ask_modes_and_blocks_adversa
     let mut verification_env = BTreeMap::new();
     verification_env.insert(
         "PATH".to_string(),
-        std::env::var("PATH").unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".to_string()),
+        std::env::var("PATH")
+            .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".to_string()),
     );
     verification_env.insert(
         "AWS_SECRET_ACCESS_KEY".to_string(),
@@ -573,10 +574,9 @@ mode = "propose"
         fs::read_to_string(source_repo.join("src/lib.rs")).unwrap(),
         buggy_code
     );
-    let fork_pricing = fs::read_to_string(
-        std::path::Path::new(&propose_outcome.fork.fork_dir).join("src/lib.rs"),
-    )
-    .unwrap();
+    let fork_pricing =
+        fs::read_to_string(std::path::Path::new(&propose_outcome.fork.fork_dir).join("src/lib.rs"))
+            .unwrap();
     assert!(fork_pricing.contains("subtotal - discount"));
     if cfg!(target_os = "macos") {
         let ver = propose_outcome.verification.as_ref().expect("verification");

@@ -158,8 +158,8 @@ pub async fn execute_sandbox_command(
                 ));
             }
 
-            let authorized_private_tmp =
-                validate_seatbelt_profile(profile, &canonical_wt).map_err(|err| match err {
+            let authorized_private_tmp = validate_seatbelt_profile(profile, &canonical_wt)
+                .map_err(|err| match err {
                     AgentError::InvalidWorktree { reason, .. } => AgentError::InvalidWorktree {
                         path: worktree_dir.display().to_string(),
                         reason,
@@ -541,8 +541,7 @@ pub fn validate_seatbelt_profile(
             }
             "deny" => {
                 let ops: Vec<&str> = items[1..].iter().filter_map(SExpr::as_atom).collect();
-                let filters: Vec<&[SExpr]> =
-                    items[1..].iter().filter_map(SExpr::as_list).collect();
+                let filters: Vec<&[SExpr]> = items[1..].iter().filter_map(SExpr::as_list).collect();
 
                 if ops.contains(&"default") && filters.is_empty() {
                     deny_default_idx.get_or_insert(idx);
@@ -571,8 +570,7 @@ pub fn validate_seatbelt_profile(
             "allow" => {
                 first_allow_idx.get_or_insert(idx);
                 let ops: Vec<&str> = items[1..].iter().filter_map(SExpr::as_atom).collect();
-                let filters: Vec<&[SExpr]> =
-                    items[1..].iter().filter_map(SExpr::as_list).collect();
+                let filters: Vec<&[SExpr]> = items[1..].iter().filter_map(SExpr::as_list).collect();
 
                 if ops
                     .iter()
