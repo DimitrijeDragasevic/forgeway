@@ -13,6 +13,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use mf_protocol::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -50,6 +53,18 @@ pub const DEFAULT_WASM_INPUT_OFFSET: usize = 1024;
 
 /// Recommended default fuel budget for policy check invocations (`250_000` instructions).
 pub const DEFAULT_WASM_MAX_FUEL: u64 = 250_000;
+
+/// Interval at which the Wasm epoch interruption watchdog increments engine epochs (`25 ms`).
+pub const DEFAULT_WASM_EPOCH_TICK_MS: u64 = 25;
+
+/// Default wall-clock execution deadline for Wasm / WASI policy checks (`5_000 ms`).
+pub const DEFAULT_WASM_TIMEOUT_MS: u64 = 5_000;
+
+/// Maximum tables permitted per Wasm / WASI store instance.
+pub const MAX_WASM_TABLES: usize = 4;
+
+/// Maximum table elements permitted per Wasm / WASI store instance.
+pub const MAX_WASM_TABLE_ELEMENTS: usize = 4096;
 
 /// Maximum bytes captured from WASI `stdout` / `stderr` memory pipes (`256 KiB`).
 const MAX_WASI_STDIO_BYTES: usize = 256 * 1024;
@@ -100,6 +115,23 @@ pub fn execute_wasm_check(
     json_input: &[u8],
     max_fuel: u64,
 ) -> Result<WasmCheckOutcome, DriftError> {
+    execute_wasm_check_with_timeout(
+        manifest,
+        wasm_bytes,
+        json_input,
+        max_fuel,
+        Duration::from_millis(DEFAULT_WASM_TIMEOUT_MS),
+    )
+}
+
+/// Same as [`execute_wasm_check`], with an explicit wall-clock epoch interruption deadline.
+pub fn execute_wasm_check_with_timeout(
+    manifest: &WasmExtensionManifest,
+    wasm_bytes: &[u8],
+    json_input: &[u8],
+    max_fuel: u64,
+    timeout: Duration,
+) -> Result<WasmCheckOutcome, DriftError> {
     verify_wasm_extension_bytes(manifest, wasm_bytes)?;
 
     let scan = inspect_wasm_sections(&manifest.name, wasm_bytes, false)?;
@@ -143,6 +175,8 @@ pub fn execute_wasm_check(
     let limits = StoreLimitsBuilder::new()
         .memory_size((MAX_WASM_MEMORY_PAGES as usize) * WASM_PAGE_BYTES)
         .memories(1)
+        .tables(MAX_WASM_TABLES)
+        .table_elements(MAX_WASM_TABLE_ELEMENTS)
         .instances(1)
         .build();
 
@@ -151,6 +185,11 @@ pub fn execute_wasm_check(
     store
         .set_fuel(max_fuel)
         .map_err(|e| DriftError::WasmTrap(format!("failed to configure Wasm fuel budget: {e}")))?;
+
+    let (tick_interval, deadline_ticks) = epoch_budget_for_timeout(timeout);
+    store.set_epoch_deadline(deadline_ticks);
+    store.epoch_deadline_trap();
+    let _watchdog = EpochWatchdog::start(engine.clone(), tick_interval)?;
 
     let linker: Linker<StoreLimits> = Linker::new(&engine);
     let instance = linker
@@ -254,28 +293,48 @@ struct WasiCheckStoreState {
 /// - ZERO preopened host directories, ZERO network sockets, and ZERO inherited host env vars,
 /// - `consume_fuel(true)` instruction metering and bounded linear memory (`MAX_WASI_MEMORY_PAGES`).
 ///
-/// Verdict rules:
-/// - If `stdout` contains a JSON object with a boolean `"passed"` field, `passed` reflects that boolean
-///   (requiring `exit_code == 0` or explicit `{"passed": true}`).
-/// - Otherwise `passed == (exit_code == 0)`.
+/// Verdict rules (fail-closed):
+/// - Requires BOTH `exit_code == 0` AND explicit valid JSON object on `stdout`
+///   containing boolean `"passed": true`.
+/// - Non-zero exit codes, empty stdout, non-JSON stdout, or truncated stdout ALWAYS
+///   yield `passed == false`.
 pub fn execute_wasi_check_module(
     manifest: &WasmExtensionManifest,
     wasm_bytes: &[u8],
     json_input: &[u8],
     max_fuel: u64,
 ) -> Result<WasmCheckOutcome, DriftError> {
+    execute_wasi_check_module_with_timeout(
+        manifest,
+        wasm_bytes,
+        json_input,
+        max_fuel,
+        Duration::from_millis(DEFAULT_WASM_TIMEOUT_MS),
+    )
+}
+
+/// Same as [`execute_wasi_check_module`], with an explicit wall-clock deadline that
+/// interrupts both CPU loops (via Wasmtime epoch interruption) and host-blocking WASI calls
+/// such as `poll_oneoff` (via Tokio timeout cancellation).
+pub fn execute_wasi_check_module_with_timeout(
+    manifest: &WasmExtensionManifest,
+    wasm_bytes: &[u8],
+    json_input: &[u8],
+    max_fuel: u64,
+    timeout: Duration,
+) -> Result<WasmCheckOutcome, DriftError> {
     verify_wasm_extension_bytes(manifest, wasm_bytes)?;
     let _ = inspect_wasm_sections(&manifest.name, wasm_bytes, true)?;
 
-    // `wasmtime_wasi::p1::add_to_linker_sync` internally drives async stdio streams via
-    // `tokio::runtime::Handle::block_on` if a Tokio runtime is active on the current thread.
-    // Running on a clean scoped OS thread when called from inside an active Tokio runtime
-    // prevents nested `block_on` panics while remaining completely synchronous to callers.
+    // Run on a clean scoped OS thread when called from inside an active Tokio runtime so
+    // our isolated single-threaded WASI runtime never collides with a caller runtime.
     if tokio::runtime::Handle::try_current().is_ok() {
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel)
+                    execute_wasi_check_module_sync(
+                        manifest, wasm_bytes, json_input, max_fuel, timeout,
+                    )
                 })
                 .join()
                 .map_err(|_| {
@@ -285,7 +344,7 @@ pub fn execute_wasi_check_module(
                 })?
         })
     } else {
-        execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel)
+        execute_wasi_check_module_sync(manifest, wasm_bytes, json_input, max_fuel, timeout)
     }
 }
 
@@ -294,6 +353,24 @@ fn execute_wasi_check_module_sync(
     wasm_bytes: &[u8],
     json_input: &[u8],
     max_fuel: u64,
+    timeout: Duration,
+) -> Result<WasmCheckOutcome, DriftError> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| DriftError::WasmTrap(format!("failed to initialize WASI runtime: {e}")))?;
+
+    rt.block_on(execute_wasi_check_module_async(
+        manifest, wasm_bytes, json_input, max_fuel, timeout,
+    ))
+}
+
+async fn execute_wasi_check_module_async(
+    manifest: &WasmExtensionManifest,
+    wasm_bytes: &[u8],
+    json_input: &[u8],
+    max_fuel: u64,
+    timeout: Duration,
 ) -> Result<WasmCheckOutcome, DriftError> {
     let engine = build_sandboxed_engine()?;
     let module =
@@ -339,6 +416,8 @@ fn execute_wasi_check_module_sync(
     let limits = StoreLimitsBuilder::new()
         .memory_size((MAX_WASI_MEMORY_PAGES as usize) * WASM_PAGE_BYTES)
         .memories(1)
+        .tables(MAX_WASM_TABLES)
+        .table_elements(MAX_WASM_TABLE_ELEMENTS)
         .instances(1)
         .build();
 
@@ -354,13 +433,19 @@ fn execute_wasi_check_module_sync(
         .set_fuel(max_fuel)
         .map_err(|e| DriftError::WasmTrap(format!("failed to set WASI fuel budget: {e}")))?;
 
+    let (tick_interval, deadline_ticks) = epoch_budget_for_timeout(timeout);
+    store.set_epoch_deadline(deadline_ticks);
+    store.epoch_deadline_trap();
+    let _watchdog = EpochWatchdog::start(engine.clone(), tick_interval)?;
+
     let mut linker: Linker<WasiCheckStoreState> = Linker::new(&engine);
-    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi).map_err(|e| {
+    p1::add_to_linker_async(&mut linker, |state| &mut state.wasi).map_err(|e| {
         DriftError::WasmDecode(format!("failed to bind WASI Preview 1 linker: {e}"))
     })?;
 
-    let instance = linker
-        .instantiate(&mut store, &module)
+    let instance = tokio::time::timeout(timeout, linker.instantiate_async(&mut store, &module))
+        .await
+        .map_err(|_| DriftError::WasmTrap("execution epoch deadline exceeded".to_string()))?
         .map_err(map_wasmtime_error)?;
 
     let start_fn = instance
@@ -371,7 +456,11 @@ fn execute_wasi_check_module_sync(
             ))
         })?;
 
-    let exit_code: i32 = match start_fn.call(&mut store, ()) {
+    let call_outcome = tokio::time::timeout(timeout, start_fn.call_async(&mut store, ()))
+        .await
+        .map_err(|_| DriftError::WasmTrap("execution epoch deadline exceeded".to_string()))?;
+
+    let exit_code: i32 = match call_outcome {
         Ok(()) => 0,
         Err(err) => {
             if let Some(exit) = err.downcast_ref::<I32Exit>() {
@@ -385,6 +474,8 @@ fn execute_wasi_check_module_sync(
     let remaining_fuel = store.get_fuel().unwrap_or(0);
     let fuel_consumed = max_fuel.saturating_sub(remaining_fuel);
 
+    // Fail-closed verdict evaluation: require BOTH `exit_code == 0` AND an explicit valid
+    // JSON object on stdout containing boolean `"passed": true`.
     let stdout_bytes = stdout_pipe.contents();
     let stdout_trimmed = trim_ascii_whitespace(stdout_bytes.as_ref());
     let stdout_verdict: Option<bool> = if stdout_trimmed.is_empty() {
@@ -392,13 +483,10 @@ fn execute_wasi_check_module_sync(
     } else {
         serde_json::from_slice::<Value>(stdout_trimmed)
             .ok()
-            .and_then(|val| val.get("passed").and_then(Value::as_bool))
+            .and_then(|val| val.as_object()?.get("passed")?.as_bool())
     };
 
-    let passed = match stdout_verdict {
-        Some(explicit_passed) => explicit_passed,
-        None => exit_code == 0,
-    };
+    let passed = exit_code == 0 && matches!(stdout_verdict, Some(true));
 
     Ok(WasmCheckOutcome {
         extension_name: manifest.name.clone(),
@@ -411,15 +499,66 @@ fn execute_wasi_check_module_sync(
 fn build_sandboxed_engine() -> Result<Engine, DriftError> {
     let mut config = Config::new();
     config.consume_fuel(true);
+    config.epoch_interruption(true);
     config.max_wasm_stack(MAX_WASM_STACK_BYTES);
     Engine::new(&config)
         .map_err(|e| DriftError::WasmDecode(format!("wasmtime engine init error: {e}")))
+}
+
+fn epoch_budget_for_timeout(timeout: Duration) -> (Duration, u64) {
+    let base_tick = Duration::from_millis(DEFAULT_WASM_EPOCH_TICK_MS);
+    let tick = if timeout < base_tick {
+        timeout.max(Duration::from_millis(1))
+    } else {
+        base_tick
+    };
+    let timeout_ms = timeout.as_millis().max(1);
+    let tick_ms = tick.as_millis().max(1);
+    let ticks = timeout_ms.div_ceil(tick_ms).clamp(1, u64::MAX as u128) as u64;
+    (tick, ticks)
+}
+
+struct EpochWatchdog {
+    stop_tx: Option<mpsc::Sender<()>>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl EpochWatchdog {
+    fn start(engine: Engine, tick_interval: Duration) -> Result<Self, DriftError> {
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let handle = thread::Builder::new()
+            .name("mf-wasm-epoch-watchdog".to_string())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    stop_rx.recv_timeout(tick_interval)
+                {
+                    engine.increment_epoch();
+                }
+            })
+            .map_err(|e| {
+                DriftError::WasmTrap(format!("failed to spawn Wasm epoch watchdog: {e}"))
+            })?;
+        Ok(Self {
+            stop_tx: Some(stop_tx),
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for EpochWatchdog {
+    fn drop(&mut self) {
+        drop(self.stop_tx.take());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
 }
 
 fn map_wasmtime_error(err: wasmtime::Error) -> DriftError {
     if let Some(trap) = err.downcast_ref::<Trap>() {
         return match *trap {
             Trap::OutOfFuel => DriftError::WasmTrap("fuel exhausted".to_string()),
+            Trap::Interrupt => DriftError::WasmTrap("execution epoch deadline exceeded".to_string()),
             Trap::StackOverflow => DriftError::WasmTrap(format!(
                 "call stack exhausted (max stack {MAX_WASM_STACK_BYTES} bytes)"
             )),

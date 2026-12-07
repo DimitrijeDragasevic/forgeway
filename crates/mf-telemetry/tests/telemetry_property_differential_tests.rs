@@ -291,7 +291,24 @@ proptest! {
         let ref_sum: f64 = values.iter().sum();
         let ref_count = values.len() as f64;
         let ref_avg = ref_sum / ref_count;
-        let ref_rate = c_delta / (dt_secs as f64);
+        // Prometheus standard boundary-extrapolated `rate(jobs_done_total[5m])` oracle:
+        // samples sit at `base_ts_ms` and `eval_ts_ms` (`duration_to_end = 0`, `range = 300s`).
+        let sampled_secs = dt_secs as f64;
+        let window_secs = 300.0_f64;
+        let mut dur_to_start = window_secs - sampled_secs;
+        if c_delta > 0.0 && c0 >= 0.0 {
+            let dur_to_zero = sampled_secs * (c0 / c_delta);
+            if dur_to_zero < dur_to_start {
+                dur_to_start = dur_to_zero;
+            }
+        }
+        let threshold = sampled_secs * 1.1;
+        let extrap_start = if dur_to_start < threshold {
+            dur_to_start
+        } else {
+            sampled_secs / 2.0
+        };
+        let ref_rate = (c_delta * ((sampled_secs + extrap_start) / sampled_secs)) / window_secs;
 
         let prom_sum = extract_single_vector_value(
             evaluate_promql_instant(&store, "sum(cpu_busy_pct)", Some(eval_ts_ms)).expect("sum"),

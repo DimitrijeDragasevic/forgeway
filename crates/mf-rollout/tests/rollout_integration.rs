@@ -162,12 +162,21 @@ fn canary_slo_evaluator_handles_exact_boundary_and_zero_baseline_p99() {
         baseline_error_rate: 0.02,
         canary_error_rate: 0.07,
         max_error_rate_delta: 0.05,
-        baseline_p99_ms: 0.0,
-        canary_p99_ms: 15.0,
+        baseline_p99_ms: 15.0,
+        canary_p99_ms: 18.0,
         max_p99_ratio: 1.2,
     };
     let eval = evaluate_canary_slo(&win);
     assert_eq!(eval.decision, CanaryDecisionKind::Promote);
+
+    // Zero baseline p99 fails closed (Hold) instead of blindly promoting.
+    let zero_baseline = CanaryTelemetryWindow {
+        baseline_p99_ms: 0.0,
+        canary_p99_ms: 15.0,
+        ..win.clone()
+    };
+    let zero_eval = evaluate_canary_slo(&zero_baseline);
+    assert_eq!(zero_eval.decision, CanaryDecisionKind::Hold);
 
     let p99_spike = CanaryTelemetryWindow {
         baseline_p99_ms: 50.0,

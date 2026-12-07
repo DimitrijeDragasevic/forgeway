@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +26,7 @@ use serde_json::{json, Value};
 
 use crate::policy::{verify_wasm_extension_bytes, WasmExtensionManifest};
 use crate::wasm_runtime::{
-    load_wasm_oci_layout, package_wasm_oci_layout, OciWasmBundleMetadata, OCI_INDEX_MEDIA_TYPE,
+    package_wasm_oci_layout, OciWasmBundleMetadata, OCI_IMAGE_LAYOUT_VERSION, OCI_INDEX_MEDIA_TYPE,
     OCI_MANIFEST_MEDIA_TYPE, OCI_WASM_ARTIFACT_TYPE, OCI_WASM_CONFIG_MEDIA_TYPE,
     OCI_WASM_LAYER_MEDIA_TYPE,
 };
@@ -32,6 +34,18 @@ use crate::DriftError;
 
 /// Strict maximum OCI manifest/config/layer blob size (`32 MiB`).
 pub const MAX_OCI_BLOB_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum compressed air-gapped `.tar.gz` archive size read from disk (`64 MiB`).
+pub const MAX_AIRGAPPED_ARCHIVE_BYTES: usize = MAX_OCI_BLOB_BYTES * 2;
+
+/// Maximum total decompressed / extracted bytes permitted from an air-gapped `.tar.gz` bundle (`64 MiB`).
+pub const MAX_AIRGAPPED_EXTRACTED_BYTES: usize = MAX_OCI_BLOB_BYTES * 2;
+
+/// Maximum number of entries permitted inside an air-gapped OCI tar archive.
+const MAX_AIRGAPPED_TAR_ENTRIES: usize = 256;
+
+/// Maximum cached OCI Bearer tokens retained per client instance.
+const MAX_TOKEN_CACHE_ENTRIES: usize = 1024;
 
 /// Parsed OCI Distribution Spec v1.1 artifact reference (`host[:port]/repo[:tag]` or `@sha256:<64hex>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,13 +166,15 @@ struct BearerChallenge {
     scope: Option<String>,
 }
 
+type TokenCacheKey = (String, String, String);
+
 /// Production OCI Distribution Spec v1.1 registry client over HTTPS (`reqwest` + `rustls`).
 #[derive(Clone)]
 pub struct OciRegistryClient {
     http: reqwest::Client,
     root_certs_pem: Vec<Vec<u8>>,
     auth: OciAuthConfig,
-    token_cache: Arc<Mutex<BTreeMap<String, String>>>,
+    token_cache: Arc<Mutex<BTreeMap<TokenCacheKey, String>>>,
     allow_insecure_http: bool,
 }
 
@@ -238,6 +254,14 @@ impl OciRegistryClient {
         }
     }
 
+    fn allow_loopback(&self) -> bool {
+        self.allow_insecure_http || !self.root_certs_pem.is_empty()
+    }
+
+    async fn validate_target_url(&self, raw_url: &str) -> Result<reqwest::Url, DriftError> {
+        validate_oci_target_url(raw_url, self.allow_insecure_http, self.allow_loopback()).await
+    }
+
     /// Verifies `manifest` + `wasm_bytes`, uploads the config and `.wasm` layer blobs via
     /// `POST /v2/<repo>/blobs/uploads/` -> `PUT <upload_url>?digest=sha256:...`, and publishes
     /// the OCI v1.1 artifact manifest via `PUT /v2/<repo>/manifests/<ref>`, returning `sha256:<hex>`.
@@ -314,9 +338,12 @@ impl OciRegistryClient {
             HeaderValue::from_static(OCI_MANIFEST_MEDIA_TYPE),
         );
 
+        let push_scope = format!("repository:{}:pull,push", parsed.repository);
         let resp = self
             .send_with_bearer_challenge(
+                &parsed.registry,
                 &parsed.repository,
+                &push_scope,
                 reqwest::Method::PUT,
                 &manifest_url,
                 headers,
@@ -374,9 +401,12 @@ impl OciRegistryClient {
             .map_err(|e| DriftError::OciRegistry(e.to_string()))?,
         );
 
+        let pull_scope = format!("repository:{}:pull", parsed.repository);
         let resp = self
             .send_with_bearer_challenge(
+                &parsed.registry,
                 &parsed.repository,
+                &pull_scope,
                 reqwest::Method::GET,
                 &manifest_url,
                 headers,
@@ -495,9 +525,12 @@ impl OciRegistryClient {
             parsed.registry,
             parsed.repository
         );
+        let push_scope = format!("repository:{}:pull,push", parsed.repository);
         let init_resp = self
             .send_with_bearer_challenge(
+                &parsed.registry,
                 &parsed.repository,
+                &push_scope,
                 reqwest::Method::POST,
                 &initiate_url,
                 HeaderMap::new(),
@@ -547,6 +580,8 @@ impl OciRegistryClient {
             '?'
         };
         let put_url = format!("{base_upload_url}{separator}digest={digest}");
+        let init_parsed_url = self.validate_target_url(&initiate_url).await?;
+        let put_parsed_url = self.validate_target_url(&put_url).await?;
 
         let mut put_headers = HeaderMap::new();
         put_headers.insert(
@@ -554,15 +589,30 @@ impl OciRegistryClient {
             HeaderValue::from_static("application/octet-stream"),
         );
 
-        let put_resp = self
-            .send_with_bearer_challenge(
+        let put_resp = if urls_same_origin(&init_parsed_url, &put_parsed_url) {
+            self.send_with_bearer_challenge(
+                &parsed.registry,
                 &parsed.repository,
+                &push_scope,
                 reqwest::Method::PUT,
                 &put_url,
                 put_headers,
                 Some(bytes.to_vec()),
             )
-            .await?;
+            .await?
+        } else {
+            // Cross-origin 202 Location: strip Authorization and never forward Basic/Bearer credentials.
+            put_headers.remove(AUTHORIZATION);
+            self.http
+                .request(reqwest::Method::PUT, &put_url)
+                .headers(put_headers)
+                .body(bytes.to_vec())
+                .send()
+                .await
+                .map_err(|e| {
+                    DriftError::OciRegistry(format!("OCI cross-origin blob PUT `{put_url}` failed: {e}"))
+                })?
+        };
 
         if !matches!(put_resp.status(), StatusCode::CREATED | StatusCode::OK) {
             let status = put_resp.status();
@@ -602,9 +652,12 @@ impl OciRegistryClient {
             parsed.repository,
             expected_lower
         );
+        let pull_scope = format!("repository:{}:pull", parsed.repository);
         let resp = self
             .send_with_bearer_challenge(
+                &parsed.registry,
                 &parsed.repository,
+                &pull_scope,
                 reqwest::Method::GET,
                 &blob_url,
                 HeaderMap::new(),
@@ -630,20 +683,30 @@ impl OciRegistryClient {
         Ok(bytes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_with_bearer_challenge(
         &self,
+        registry: &str,
         repository: &str,
+        scope: &str,
         method: reqwest::Method,
         url: &str,
         headers: HeaderMap,
         body: Option<Vec<u8>>,
     ) -> Result<reqwest::Response, DriftError> {
+        let origin_url = self.validate_target_url(url).await?;
+        let cache_key: TokenCacheKey = (
+            registry.to_ascii_lowercase(),
+            repository.to_string(),
+            scope.to_string(),
+        );
+
         let cached_token = {
             let guard = self
                 .token_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.get(repository).cloned()
+            guard.get(&cache_key).cloned()
         };
 
         let first_resp = self
@@ -670,14 +733,17 @@ impl OciRegistryClient {
         };
 
         let challenge = parse_www_authenticate_bearer(&www_auth_raw)?;
-        let fresh_token = self.exchange_bearer_token(&challenge).await?;
+        let fresh_token = self.exchange_bearer_token(&origin_url, &challenge).await?;
 
         {
             let mut guard = self
                 .token_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.insert(repository.to_string(), fresh_token.clone());
+            if guard.len() >= MAX_TOKEN_CACHE_ENTRIES {
+                guard.clear();
+            }
+            guard.insert(cache_key, fresh_token.clone());
         }
 
         self.dispatch_once(method, url, headers, body, Some(fresh_token.as_str()))
@@ -727,14 +793,10 @@ impl OciRegistryClient {
 
     async fn exchange_bearer_token(
         &self,
+        registry_origin: &reqwest::Url,
         challenge: &BearerChallenge,
     ) -> Result<String, DriftError> {
-        if !self.allow_insecure_http && !challenge.realm.starts_with("https://") {
-            return Err(DriftError::OciRegistry(format!(
-                "OCI Bearer realm `{}` must use `https://`",
-                challenge.realm
-            )));
-        }
+        let realm_url = self.validate_target_url(&challenge.realm).await?;
 
         let mut query_pairs: Vec<(&str, &str)> = Vec::new();
         if let Some(ref svc) = challenge.service {
@@ -744,9 +806,14 @@ impl OciRegistryClient {
             query_pairs.push(("scope", scope.as_str()));
         }
 
-        let mut req = self.http.get(&challenge.realm).query(&query_pairs);
-        if let OciAuthConfig::Basic { username, password } = &self.auth {
-            req = req.basic_auth(username, Some(password));
+        let mut req = self.http.get(realm_url.clone()).query(&query_pairs);
+        // Only forward Basic credentials when the token realm is strictly same-origin
+        // (`scheme + host + port`) with the target registry. Cross-origin realms never receive
+        // Basic credentials, preventing credential theft via malicious `WWW-Authenticate` challenges.
+        if urls_same_origin(registry_origin, &realm_url) {
+            if let OciAuthConfig::Basic { username, password } = &self.auth {
+                req = req.basic_auth(username, Some(password));
+            }
         }
 
         let resp = req.send().await.map_err(|e| {
@@ -786,6 +853,213 @@ impl OciRegistryClient {
     }
 }
 
+fn urls_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Validates an OCI registry, token realm, or upload location URL against SSRF rules:
+/// - Requires `https://` unless `allow_insecure_http` is enabled,
+/// - Rejects embedded URL credentials (`user:pass@host`),
+/// - Blocks cloud metadata endpoints ALWAYS (`169.254.169.254`, `fd00:ec2::254`,
+///   `metadata.google.internal`, `100.100.100.200`),
+/// - Blocks RFC 1918, link-local, ULA, CGNAT, unspecified, multicast, and reserved IPs ALWAYS,
+/// - Blocks loopback (`127.0.0.0/8`, `::1`, `localhost`) unless `allow_loopback` is true,
+/// - Resolves hostnames via DNS and validates every returned IP address.
+pub(crate) async fn validate_oci_target_url(
+    raw_url: &str,
+    allow_insecure_http: bool,
+    allow_loopback: bool,
+) -> Result<reqwest::Url, DriftError> {
+    let url = reqwest::Url::parse(raw_url)
+        .map_err(|e| DriftError::OciRegistry(format!("invalid OCI URL `{raw_url}`: {e}")))?;
+
+    match url.scheme() {
+        "https" => {}
+        "http" if allow_insecure_http => {}
+        "http" => {
+            return Err(DriftError::OciRegistry(format!(
+                "refusing insecure HTTP OCI URL `{raw_url}` (https:// required)"
+            )));
+        }
+        other => {
+            return Err(DriftError::OciRegistry(format!(
+                "unsupported URL scheme `{other}` in OCI URL `{raw_url}`"
+            )));
+        }
+    }
+
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(DriftError::OciRegistry(format!(
+            "OCI URL `{raw_url}` must not embed userinfo credentials"
+        )));
+    }
+
+    let raw_host = url.host_str().ok_or_else(|| {
+        DriftError::OciRegistry(format!("OCI URL `{raw_url}` is missing a host"))
+    })?;
+    let host_norm = raw_host
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if host_norm.is_empty() {
+        return Err(DriftError::OciRegistry(format!(
+            "OCI URL `{raw_url}` has an empty host"
+        )));
+    }
+
+    if matches!(
+        host_norm.as_str(),
+        "metadata.google.internal"
+            | "metadata"
+            | "instance-data"
+            | "169.254.169.254"
+            | "fd00:ec2::254"
+            | "100.100.100.200"
+    ) {
+        return Err(DriftError::OciRegistry(format!(
+            "blocked cloud instance metadata host `{host_norm}`"
+        )));
+    }
+
+    if let Ok(ip) = IpAddr::from_str(&host_norm) {
+        validate_ssrf_ip(ip, allow_loopback)?;
+        return Ok(url);
+    }
+
+    if host_norm == "localhost" || host_norm.ends_with(".localhost") {
+        if !allow_loopback {
+            return Err(DriftError::OciRegistry(format!(
+                "blocked loopback host `{host_norm}`"
+            )));
+        }
+        return Ok(url);
+    }
+
+    let port = url.port_or_known_default().unwrap_or(443);
+    let resolved = tokio::net::lookup_host((host_norm.as_str(), port))
+        .await
+        .map_err(|e| {
+            DriftError::OciRegistry(format!(
+                "DNS lookup failed for OCI host `{host_norm}`: {e}"
+            ))
+        })?;
+
+    let mut saw_any = false;
+    for sock_addr in resolved {
+        saw_any = true;
+        validate_ssrf_ip(sock_addr.ip(), allow_loopback)?;
+    }
+    if !saw_any {
+        return Err(DriftError::OciRegistry(format!(
+            "DNS lookup returned no addresses for OCI host `{host_norm}`"
+        )));
+    }
+
+    Ok(url)
+}
+
+/// Validates an IP address against SSRF protections.
+///
+/// Always blocks metadata IPs, unspecified, RFC 1918 private ranges, link-local,
+/// ULA (`fc00::/7`), CGNAT (`100.64.0.0/10`), multicast, broadcast, and reserved ranges.
+/// Blocks loopback (`127.0.0.0/8`, `::1`) unless `allow_loopback` is true.
+pub fn validate_ssrf_ip(ip: IpAddr, allow_loopback: bool) -> Result<(), DriftError> {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, d] = v4.octets();
+            if (a == 169 && b == 254 && c == 169 && d == 254)
+                || (a == 100 && b == 100 && c == 100 && d == 200)
+            {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked cloud instance metadata IP `{v4}`"
+                )));
+            }
+            if a == 0 {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked unspecified IPv4 address `{v4}`"
+                )));
+            }
+            if a == 127 {
+                if !allow_loopback {
+                    return Err(DriftError::OciRegistry(format!(
+                        "blocked loopback IPv4 address `{v4}`"
+                    )));
+                }
+                return Ok(());
+            }
+            if a == 10
+                || (a == 172 && (16..=31).contains(&b))
+                || (a == 192 && b == 168)
+            {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked RFC 1918 private IPv4 address `{v4}`"
+                )));
+            }
+            if a == 169 && b == 254 {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked link-local IPv4 address `{v4}`"
+                )));
+            }
+            if a == 100 && (64..=127).contains(&b) {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked CGNAT IPv4 address `{v4}`"
+                )));
+            }
+            if v4.is_broadcast() || v4.is_multicast() || a >= 240 {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked reserved/multicast IPv4 address `{v4}`"
+                )));
+            }
+            Ok(())
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped_v4) = v6.to_ipv4_mapped() {
+                return validate_ssrf_ip(IpAddr::V4(mapped_v4), allow_loopback);
+            }
+            if v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked cloud instance metadata IPv6 address `{v6}`"
+                )));
+            }
+            if v6.is_unspecified() {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked unspecified IPv6 address `{v6}`"
+                )));
+            }
+            if v6.is_loopback() {
+                if !allow_loopback {
+                    return Err(DriftError::OciRegistry(format!(
+                        "blocked loopback IPv6 address `{v6}`"
+                    )));
+                }
+                return Ok(());
+            }
+            let seg0 = v6.segments()[0];
+            if (seg0 & 0xffc0) == 0xfe80 {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked link-local IPv6 address `{v6}`"
+                )));
+            }
+            if (seg0 & 0xfe00) == 0xfc00 {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked ULA private IPv6 address `{v6}`"
+                )));
+            }
+            if v6.is_multicast() {
+                return Err(DriftError::OciRegistry(format!(
+                    "blocked multicast IPv6 address `{v6}`"
+                )));
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(crate) fn build_rustls_client(
     root_certs_pem: &[Vec<u8>],
 ) -> Result<reqwest::Client, DriftError> {
@@ -794,42 +1068,15 @@ pub(crate) fn build_rustls_client(
 
 pub(crate) fn build_rustls_client_with_policy(
     root_certs_pem: &[Vec<u8>],
-    allow_insecure_http: bool,
+    _allow_insecure_http: bool,
 ) -> Result<reqwest::Client, DriftError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("exceeded maximum OCI registry redirects (5)");
-        }
-        let scheme = attempt.url().scheme();
-        if !allow_insecure_http && scheme != "https" {
-            return attempt
-                .error("refusing insecure HTTP redirect downgrade from HTTPS OCI registry");
-        }
-        if scheme != "https" && scheme != "http" {
-            return attempt.error("unsupported redirect scheme in OCI registry response");
-        }
-        if let Some(host) = attempt.url().host_str() {
-            let lower = host
-                .trim_matches(|c| c == '[' || c == ']')
-                .to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "169.254.169.254"
-                    | "fd00:ec2::254"
-                    | "metadata.google.internal"
-                    | "100.100.100.200"
-            ) {
-                return attempt.error("blocked redirect to cloud instance metadata endpoint");
-            }
-        }
-        attempt.follow()
-    });
-
+    // Disable automatic HTTP redirects to prevent redirect-based SSRF and
+    // cross-origin Authorization header leakage.
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
-        .redirect(redirect_policy)
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30));
 
     for pem in root_certs_pem {
@@ -1049,19 +1296,46 @@ pub fn export_airgapped_oci_bundle(
 
 /// Imports and cryptographically verifies an air-gapped `.tar.gz` OCI Image Layout v1.0
 /// Wasm extension bundle into `extract_dir`.
+///
+/// Security guarantees:
+/// - Caps both compressed archive read size and total decompressed/extracted size,
+/// - Verifies POSIX/ustar tar header checksums on every entry,
+/// - Rejects symlinks, hardlinks, device/FIFO/PAX special entries, backslashes, `..`,
+///   and absolute paths,
+/// - Cryptographically verifies `oci-layout`, `index.json`, manifest, config, and Wasm layer
+///   SHA-256 digests and capability policy completely in memory BEFORE writing any file
+///   to `extract_dir` (so invalid or tampered bundles never leave partial files behind).
 pub fn import_airgapped_oci_bundle(
     archive_path: &Path,
     extract_dir: &Path,
 ) -> Result<(WasmExtensionManifest, Vec<u8>), DriftError> {
-    let compressed = fs::read(archive_path).map_err(|e| {
+    let file = fs::File::open(archive_path).map_err(|e| {
         DriftError::OciLayout(format!(
-            "failed to read air-gapped archive `{}`: {e}",
+            "failed to open air-gapped archive `{}`: {e}",
             archive_path.display()
         ))
     })?;
-    let tar_bytes = gunzip_bounded(&compressed, MAX_OCI_BLOB_BYTES * 2)?;
-    extract_ustar_archive(&tar_bytes, extract_dir)?;
-    load_wasm_oci_layout(extract_dir)
+    let mut compressed = Vec::new();
+    file.take((MAX_AIRGAPPED_ARCHIVE_BYTES as u64) + 1)
+        .read_to_end(&mut compressed)
+        .map_err(|e| {
+            DriftError::OciLayout(format!(
+                "failed to read air-gapped archive `{}`: {e}",
+                archive_path.display()
+            ))
+        })?;
+    if compressed.len() > MAX_AIRGAPPED_ARCHIVE_BYTES {
+        return Err(DriftError::OciLayout(format!(
+            "air-gapped archive exceeds maximum compressed size of {MAX_AIRGAPPED_ARCHIVE_BYTES} bytes"
+        )));
+    }
+
+    let tar_bytes = gunzip_bounded(&compressed, MAX_AIRGAPPED_EXTRACTED_BYTES)?;
+    let parsed_entries = parse_ustar_archive_in_memory(&tar_bytes)?;
+    let (ext_manifest, wasm_bytes) = verify_oci_layout_in_memory(&parsed_entries)?;
+
+    write_verified_oci_entries(extract_dir, &parsed_entries)?;
+    Ok((ext_manifest, wasm_bytes))
 }
 
 fn append_ustar_file(out: &mut Vec<u8>, rel_path: &str, content: &[u8]) -> Result<(), DriftError> {
@@ -1108,10 +1382,13 @@ fn write_octal_field(slot: &mut [u8], val: u64, digits: usize) {
     }
 }
 
-fn extract_ustar_archive(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), DriftError> {
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| DriftError::OciLayout(format!("failed creating extract dir: {e}")))?;
+fn parse_ustar_archive_in_memory(
+    tar_bytes: &[u8],
+) -> Result<BTreeMap<String, Vec<u8>>, DriftError> {
+    let mut entries: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut offset = 0usize;
+    let mut entry_count = 0usize;
+    let mut total_extracted_bytes = 0usize;
 
     while offset + 512 <= tar_bytes.len() {
         let header = &tar_bytes[offset..offset + 512];
@@ -1120,21 +1397,66 @@ fn extract_ustar_archive(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), DriftE
             break;
         }
 
-        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
-        let rel_name = std::str::from_utf8(&header[..name_end])
-            .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar entry name: {e}")))?;
-
-        if rel_name.is_empty()
-            || rel_name.starts_with('/')
-            || rel_name.split('/').any(|seg| seg == ".." || seg.is_empty())
-        {
+        entry_count += 1;
+        if entry_count > MAX_AIRGAPPED_TAR_ENTRIES {
             return Err(DriftError::OciLayout(format!(
-                "unsafe path `{rel_name}` in OCI tar bundle"
+                "OCI tar bundle exceeds maximum of {MAX_AIRGAPPED_TAR_ENTRIES} entries"
             )));
         }
 
+        // 1. Verify POSIX/ustar header checksum.
+        verify_ustar_header_checksum(header)?;
+
+        // 2. Strictly validate tar entry typeflag: allow ONLY regular files (`b'0'`/`0`)
+        //    and directories (`b'5'`). Reject symlinks (`b'2'`), hardlinks (`b'1'`),
+        //    device nodes, FIFOs, PAX headers, GNU extensions, etc.
+        let typeflag = header[156];
+        match typeflag {
+            b'0' | 0 | b'5' => {}
+            b'1' => {
+                return Err(DriftError::OciLayout(
+                    "hardlink entries are forbidden in OCI tar bundle".to_string(),
+                ));
+            }
+            b'2' => {
+                return Err(DriftError::OciLayout(
+                    "symlink entries are forbidden in OCI tar bundle".to_string(),
+                ));
+            }
+            other => {
+                return Err(DriftError::OciLayout(format!(
+                    "unsupported tar entry typeflag 0x{other:02x} in OCI tar bundle"
+                )));
+            }
+        }
+
+        // 3. Reconstruct relative path (supporting ustar `prefix` + `name`) and validate strictly.
+        let name_end = header[..100].iter().position(|&b| b == 0).unwrap_or(100);
+        let name_part = std::str::from_utf8(&header[..name_end])
+            .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar entry name: {e}")))?;
+
+        let prefix_end = header[345..500]
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(155);
+        let prefix_part = std::str::from_utf8(&header[345..345 + prefix_end])
+            .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar entry prefix: {e}")))?;
+
+        let raw_rel_name = if prefix_part.is_empty() {
+            name_part.to_string()
+        } else {
+            format!("{prefix_part}/{name_part}")
+        };
+        let normalized_name = if typeflag == b'5' {
+            raw_rel_name.trim_end_matches('/')
+        } else {
+            raw_rel_name.as_str()
+        };
+        validate_safe_tar_rel_path(normalized_name)?;
+
+        // 4. Parse & validate octal size field.
         let size_str = std::str::from_utf8(&header[124..136])
-            .unwrap_or("")
+            .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar size field: {e}")))?
             .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
         let file_size = if size_str.is_empty() {
             0usize
@@ -1143,6 +1465,21 @@ fn extract_ustar_archive(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), DriftE
                 DriftError::OciLayout(format!("invalid tar octal size `{size_str}`: {e}"))
             })?
         };
+
+        if typeflag == b'5' && file_size != 0 {
+            return Err(DriftError::OciLayout(format!(
+                "directory entry `{normalized_name}` in OCI tar bundle must have zero size"
+            )));
+        }
+
+        total_extracted_bytes = total_extracted_bytes
+            .checked_add(file_size)
+            .ok_or_else(|| DriftError::OciLayout("tar total extracted size overflow".to_string()))?;
+        if total_extracted_bytes > MAX_AIRGAPPED_EXTRACTED_BYTES {
+            return Err(DriftError::OciLayout(format!(
+                "OCI tar bundle extracted size exceeds {MAX_AIRGAPPED_EXTRACTED_BYTES} byte cap"
+            )));
+        }
 
         let content_end = offset
             .checked_add(file_size)
@@ -1153,22 +1490,220 @@ fn extract_ustar_archive(tar_bytes: &[u8], dest_dir: &Path) -> Result<(), DriftE
             ));
         }
 
-        let typeflag = header[156];
         if typeflag == b'0' || typeflag == 0 {
-            let out_path = dest_dir.join(rel_name);
-            if let Some(parent) = out_path.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    DriftError::OciLayout(format!("failed creating parent dir: {e}"))
-                })?;
+            if entries.contains_key(normalized_name) {
+                return Err(DriftError::OciLayout(format!(
+                    "duplicate tar entry `{normalized_name}` in OCI tar bundle"
+                )));
             }
-            fs::write(&out_path, &tar_bytes[offset..content_end]).map_err(|e| {
-                DriftError::OciLayout(format!("failed extracting `{rel_name}`: {e}"))
-            })?;
+            entries.insert(
+                normalized_name.to_string(),
+                tar_bytes[offset..content_end].to_vec(),
+            );
         }
 
         let blocks = file_size.div_ceil(512);
-        offset = offset.saturating_add(blocks * 512);
+        let advance = blocks
+            .checked_mul(512)
+            .ok_or_else(|| DriftError::OciLayout("tar block offset overflow".to_string()))?;
+        offset = offset
+            .checked_add(advance)
+            .ok_or_else(|| DriftError::OciLayout("tar stream offset overflow".to_string()))?;
     }
 
+    if entries.is_empty() {
+        return Err(DriftError::OciLayout(
+            "OCI tar bundle contains zero regular files".to_string(),
+        ));
+    }
+
+    Ok(entries)
+}
+
+fn verify_ustar_header_checksum(header: &[u8]) -> Result<(), DriftError> {
+    let raw_cksum = std::str::from_utf8(&header[148..156])
+        .map_err(|e| DriftError::OciLayout(format!("invalid UTF-8 tar header checksum: {e}")))?
+        .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if raw_cksum.is_empty() {
+        return Err(DriftError::OciLayout(
+            "tar header missing checksum field".to_string(),
+        ));
+    }
+    let expected = u32::from_str_radix(raw_cksum, 8).map_err(|e| {
+        DriftError::OciLayout(format!("invalid octal tar header checksum `{raw_cksum}`: {e}"))
+    })?;
+
+    let computed: u32 = header
+        .iter()
+        .enumerate()
+        .map(|(idx, &b)| {
+            if (148..156).contains(&idx) {
+                u32::from(b' ')
+            } else {
+                u32::from(b)
+            }
+        })
+        .sum();
+
+    if computed != expected {
+        return Err(DriftError::OciLayout(format!(
+            "tar header checksum mismatch: header declares 0o{expected:o}, computed 0o{computed:o}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_safe_tar_rel_path(rel_path: &str) -> Result<(), DriftError> {
+    if rel_path.is_empty()
+        || rel_path.starts_with('/')
+        || rel_path.contains('\\')
+        || rel_path.contains(':')
+        || rel_path.chars().any(|c| c.is_control())
+        || rel_path
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(DriftError::OciLayout(format!(
+            "unsafe path `{rel_path}` in OCI tar bundle"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_oci_layout_in_memory(
+    entries: &BTreeMap<String, Vec<u8>>,
+) -> Result<(WasmExtensionManifest, Vec<u8>), DriftError> {
+    // Verify every blob placed under `blobs/sha256/<hex>` matches its own digest name.
+    for (rel_path, content) in entries {
+        if let Some(hex_name) = rel_path.strip_prefix("blobs/sha256/") {
+            if hex_name.len() != 64 || !hex_name.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(DriftError::OciLayout(format!(
+                    "invalid OCI blob filename `{rel_path}` in bundle"
+                )));
+            }
+            if content.len() > MAX_OCI_BLOB_BYTES {
+                return Err(DriftError::OciLayout(format!(
+                    "OCI blob `{rel_path}` exceeds {MAX_OCI_BLOB_BYTES} byte limit"
+                )));
+            }
+            let actual = sha256_hex(content);
+            if !actual.eq_ignore_ascii_case(hex_name) {
+                return Err(DriftError::OciLayout(format!(
+                    "OCI blob digest mismatch for `{rel_path}`: computed `sha256:{actual}`"
+                )));
+            }
+        }
+    }
+
+    let layout_bytes = entries
+        .get("oci-layout")
+        .ok_or_else(|| DriftError::OciLayout("OCI bundle missing `oci-layout`".to_string()))?;
+    let layout_json: Value = serde_json::from_slice(layout_bytes)
+        .map_err(|e| DriftError::OciLayout(format!("invalid oci-layout JSON: {e}")))?;
+    let version = layout_json
+        .get("imageLayoutVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if version != OCI_IMAGE_LAYOUT_VERSION {
+        return Err(DriftError::OciLayout(format!(
+            "unsupported imageLayoutVersion `{version}` (expected `{OCI_IMAGE_LAYOUT_VERSION}`)"
+        )));
+    }
+
+    let index_bytes = entries
+        .get("index.json")
+        .ok_or_else(|| DriftError::OciLayout("OCI bundle missing `index.json`".to_string()))?;
+    let index_json: Value = serde_json::from_slice(index_bytes)
+        .map_err(|e| DriftError::OciLayout(format!("invalid index.json: {e}")))?;
+    let manifest_desc = index_json
+        .get("manifests")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .ok_or_else(|| {
+            DriftError::OciLayout("index.json contains zero manifest descriptors".to_string())
+        })?;
+
+    let manifest_digest = manifest_desc
+        .get("digest")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DriftError::OciLayout("manifest descriptor missing `digest`".to_string()))?;
+    let manifest_bytes = read_verified_memory_blob(entries, manifest_digest)?;
+    let oci_manifest: Value = serde_json::from_slice(manifest_bytes)
+        .map_err(|e| DriftError::OciLayout(format!("invalid OCI manifest JSON: {e}")))?;
+
+    let config_digest = oci_manifest
+        .get("config")
+        .and_then(|c| c.get("digest"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| DriftError::OciLayout("OCI manifest missing `config.digest`".to_string()))?;
+    let config_bytes = read_verified_memory_blob(entries, config_digest)?;
+    let ext_manifest: WasmExtensionManifest = serde_json::from_slice(config_bytes)
+        .map_err(|e| DriftError::OciLayout(format!("invalid WasmExtensionManifest blob: {e}")))?;
+
+    let layer_digest = oci_manifest
+        .get("layers")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|l| l.get("digest"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            DriftError::OciLayout("OCI manifest missing Wasm layer `digest`".to_string())
+        })?;
+    let wasm_bytes = read_verified_memory_blob(entries, layer_digest)?.to_vec();
+
+    verify_wasm_extension_bytes(&ext_manifest, &wasm_bytes)?;
+    Ok((ext_manifest, wasm_bytes))
+}
+
+fn read_verified_memory_blob<'a>(
+    entries: &'a BTreeMap<String, Vec<u8>>,
+    digest: &str,
+) -> Result<&'a [u8], DriftError> {
+    let hex = digest.strip_prefix("sha256:").ok_or_else(|| {
+        DriftError::OciLayout(format!("OCI digest `{digest}` must begin with `sha256:`"))
+    })?;
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(DriftError::OciLayout(format!(
+            "invalid sha256 hex digest `{digest}`"
+        )));
+    }
+    let hex_lower = hex.to_ascii_lowercase();
+    let rel_key = format!("blobs/sha256/{hex_lower}");
+    let bytes = entries
+        .get(&rel_key)
+        .ok_or_else(|| DriftError::OciLayout(format!("OCI bundle missing blob `{rel_key}`")))?;
+    let actual_hex = sha256_hex(bytes);
+    if actual_hex != hex_lower {
+        return Err(DriftError::OciLayout(format!(
+            "OCI blob digest mismatch: expected `sha256:{hex_lower}`, computed `sha256:{actual_hex}`"
+        )));
+    }
+    Ok(bytes.as_slice())
+}
+
+fn write_verified_oci_entries(
+    dest_dir: &Path,
+    entries: &BTreeMap<String, Vec<u8>>,
+) -> Result<(), DriftError> {
+    create_dir_all_private(dest_dir)?;
+    for (rel_name, bytes) in entries {
+        let out_path = dest_dir.join(rel_name);
+        if let Some(parent) = out_path.parent() {
+            create_dir_all_private(parent)?;
+        }
+        fs::write(&out_path, bytes)
+            .map_err(|e| DriftError::OciLayout(format!("failed writing `{rel_name}`: {e}")))?;
+    }
+    Ok(())
+}
+
+fn create_dir_all_private(dir: &Path) -> Result<(), DriftError> {
+    fs::create_dir_all(dir)
+        .map_err(|e| DriftError::OciLayout(format!("failed creating directory: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+    }
     Ok(())
 }

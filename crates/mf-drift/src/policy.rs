@@ -1,14 +1,30 @@
 //! Declarative CEL-subset policy engine and WebAssembly extension manifest / binary verifier.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use crate::DriftError;
 use mf_protocol::{sha256_hex, RiskLevel};
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 
-/// Ambient host/cloud capabilities forbidden in sandboxed Makefast WebAssembly extensions
-/// (`product-plan.md §3.3, §3.7`).
+/// Strict allowlist of safe, read-only capabilities permitted in sandboxed
+/// Makefast WebAssembly extensions (`product-plan.md §3.3, §3.7`).
+/// Any capability outside this allowlist is rejected fail-closed.
+pub const ALLOWED_WASM_CAPABILITIES: &[&str] = &[
+    "read_proof_bundle",
+    "proof_bundle_read",
+    "emit_findings",
+    "policy_eval",
+    "cloud_read",
+    "read_inventory",
+    "read_iac_plan",
+];
+
+/// Retained list of ambient host/cloud capabilities explicitly prohibited in
+/// sandboxed Makefast WebAssembly extensions. Enforcement now uses the strict
+/// [`ALLOWED_WASM_CAPABILITIES`] allowlist.
 pub const FORBIDDEN_WASM_CAPABILITIES: &[&str] = &[
     "host_network",
     "ambient_network",
@@ -125,7 +141,8 @@ pub fn evaluate_cel_expression(expr: &str, doc: &Value) -> Result<bool, DriftErr
 
     let root = CelValue::from_json(doc);
     let mut bindings: Vec<(String, CelValue)> = Vec::new();
-    match eval_ast(&ast, &root, &mut bindings)? {
+    let mut budget = CelEvalBudget::new(MAX_CEL_EVAL_STEPS);
+    match eval_ast(&ast, &root, &mut bindings, &mut budget)? {
         CelValue::Bool(b) => Ok(b),
         other => Err(DriftError::PolicyEval(format!(
             "CEL policy expression must evaluate to bool, got {}",
@@ -136,7 +153,7 @@ pub fn evaluate_cel_expression(expr: &str, doc: &Value) -> Result<bool, DriftErr
 
 /// Verifies a WebAssembly extension binary against its [`WasmExtensionManifest`]:
 /// 1. Non-empty extension `name` and `oci_ref`,
-/// 2. Rejects forbidden ambient capabilities (such as `"host_network"` or `"cloud_write"`),
+/// 2. Enforces the strict [`ALLOWED_WASM_CAPABILITIES`] allowlist (rejecting any unknown or ambient capability),
 /// 3. Verifies the `\0asm` (`[0x00, 0x61, 0x73, 0x6d]`) WebAssembly binary magic header,
 /// 4. Verifies exact SHA-256 digest match against `manifest.wasm_sha256`.
 pub fn verify_wasm_extension_bytes(
@@ -165,14 +182,12 @@ pub fn verify_wasm_extension_bytes(
                 reason: "manifest contains an empty capability entry".to_string(),
             });
         }
-        let cap_lower = cap.to_ascii_lowercase();
-        if FORBIDDEN_WASM_CAPABILITIES
-            .iter()
-            .any(|&forbidden| forbidden.eq_ignore_ascii_case(&cap_lower))
-        {
+        if !ALLOWED_WASM_CAPABILITIES.contains(&cap) {
             return Err(DriftError::WasmVerificationFailed {
                 extension: ext_name.to_string(),
-                reason: format!("forbidden ambient capability `{cap}` requested"),
+                reason: format!(
+                    "capability `{cap}` is not in the read-only Wasm extension allowlist"
+                ),
             });
         }
     }
@@ -201,12 +216,7 @@ pub fn verify_wasm_extension_bytes(
         });
     }
 
-    let mut hasher = Sha256::new();
-    hasher.update(wasm_bytes);
-    let digest_bytes = hasher.finalize();
     let computed_hex = sha256_hex(wasm_bytes);
-    debug_assert_eq!(computed_hex.len(), digest_bytes.len() * 2);
-
     let expected_lower = expected_hex.to_ascii_lowercase();
     let diff = computed_hex
         .bytes()
@@ -550,7 +560,8 @@ impl<'a> CelParser<'a> {
             self.next();
             let then_branch = self.parse_expr()?;
             self.expect(&CelToken::Colon)?;
-            let else_branch = self.parse_ternary()?;
+            // Recurse through `parse_expr` so right-nested ternaries enforce `MAX_CEL_NESTING_DEPTH`.
+            let else_branch = self.parse_expr()?;
             return Ok(CelExpr::Ternary {
                 cond: Box::new(cond),
                 then_branch: Box::new(then_branch),
@@ -942,11 +953,83 @@ impl CelValue {
     }
 }
 
+/// Maximum AST evaluation steps permitted per CEL expression evaluation.
+const MAX_CEL_EVAL_STEPS: usize = 10_000;
+
+/// Maximum byte length produced by string concatenation (`+`) in CEL.
+const MAX_CEL_STRING_BYTES: usize = 65_536;
+
+/// Maximum element count produced by list concatenation (`+`) in CEL.
+const MAX_CEL_LIST_LEN: usize = 4_096;
+
+/// Maximum number of compiled regexes retained in the bounded CEL regex cache.
+const MAX_CEL_REGEX_CACHE_ENTRIES: usize = 256;
+
+/// Maximum length of a regex pattern accepted by `.matches(...)`.
+const MAX_CEL_REGEX_PATTERN_BYTES: usize = 4_096;
+
+static CEL_REGEX_CACHE: OnceLock<Mutex<HashMap<String, Regex>>> = OnceLock::new();
+
+fn compile_cached_regex(pattern: &str) -> Result<Regex, DriftError> {
+    if pattern.len() > MAX_CEL_REGEX_PATTERN_BYTES {
+        return Err(DriftError::PolicyEval(format!(
+            "regex pattern length {} exceeds maximum {MAX_CEL_REGEX_PATTERN_BYTES} bytes",
+            pattern.len()
+        )));
+    }
+    let cache = CEL_REGEX_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(re) = guard.get(pattern) {
+            return Ok(re.clone());
+        }
+    }
+    let compiled = RegexBuilder::new(pattern)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 20)
+        .build()
+        .map_err(|e| DriftError::PolicyEval(format!("invalid regex in `.matches(...)`: {e}")))?;
+    {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() >= MAX_CEL_REGEX_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(pattern.to_string(), compiled.clone());
+    }
+    Ok(compiled)
+}
+
+struct CelEvalBudget {
+    remaining: usize,
+}
+
+impl CelEvalBudget {
+    fn new(limit: usize) -> Self {
+        Self { remaining: limit }
+    }
+
+    fn tick(&mut self) -> Result<(), DriftError> {
+        if self.remaining == 0 {
+            return Err(DriftError::PolicyEval(format!(
+                "CEL expression exceeded evaluation step budget ({MAX_CEL_EVAL_STEPS})"
+            )));
+        }
+        self.remaining -= 1;
+        Ok(())
+    }
+}
+
 fn eval_ast(
     expr: &CelExpr,
     root: &CelValue,
     bindings: &mut Vec<(String, CelValue)>,
+    budget: &mut CelEvalBudget,
 ) -> Result<CelValue, DriftError> {
+    budget.tick()?;
     match expr {
         CelExpr::Literal(v) => Ok(v.clone()),
         CelExpr::Ident(name) => {
@@ -969,29 +1052,35 @@ fn eval_ast(
             }
         }
         CelExpr::List(items) => {
+            if items.len() > MAX_CEL_LIST_LEN {
+                return Err(DriftError::PolicyEval(format!(
+                    "list literal length {} exceeds maximum {MAX_CEL_LIST_LEN}",
+                    items.len()
+                )));
+            }
             let mut vals = Vec::with_capacity(items.len());
             for item in items {
-                vals.push(eval_ast(item, root, bindings)?);
+                vals.push(eval_ast(item, root, bindings, budget)?);
             }
             Ok(CelValue::List(vals))
         }
         CelExpr::Map(entries) => {
             let mut map = Map::new();
             for (k_expr, v_expr) in entries {
-                let k_val = eval_ast(k_expr, root, bindings)?;
+                let k_val = eval_ast(k_expr, root, bindings, budget)?;
                 let CelValue::Str(k_str) = k_val else {
                     return Err(DriftError::PolicyEval(format!(
                         "map literal keys must be strings, got {}",
                         k_val.type_name()
                     )));
                 };
-                let v_val = eval_ast(v_expr, root, bindings)?;
+                let v_val = eval_ast(v_expr, root, bindings, budget)?;
                 map.insert(k_str, v_val.to_json());
             }
             Ok(CelValue::Map(map))
         }
         CelExpr::Field { target, field } => {
-            let parent = eval_ast(target, root, bindings)?;
+            let parent = eval_ast(target, root, bindings, budget)?;
             match parent {
                 CelValue::Map(map) => match map.get(field) {
                     Some(v) => Ok(CelValue::from_json(v)),
@@ -1006,8 +1095,8 @@ fn eval_ast(
             }
         }
         CelExpr::Index { target, index } => {
-            let container = eval_ast(target, root, bindings)?;
-            let idx_val = eval_ast(index, root, bindings)?;
+            let container = eval_ast(target, root, bindings, budget)?;
+            let idx_val = eval_ast(index, root, bindings, budget)?;
             match (container, idx_val) {
                 (CelValue::List(items), CelValue::Int(idx)) => {
                     if idx < 0 || (idx as usize) >= items.len() {
@@ -1031,9 +1120,9 @@ fn eval_ast(
                 ))),
             }
         }
-        CelExpr::Has(inner) => eval_has(inner, root, bindings).map(CelValue::Bool),
+        CelExpr::Has(inner) => eval_has(inner, root, bindings, budget).map(CelValue::Bool),
         CelExpr::Size(inner) => {
-            let val = eval_ast(inner, root, bindings)?;
+            let val = eval_ast(inner, root, bindings, budget)?;
             eval_size(&val).map(CelValue::Int)
         }
         CelExpr::MethodCall {
@@ -1041,12 +1130,12 @@ fn eval_ast(
             method,
             args,
         } => {
-            let recv = eval_ast(target, root, bindings)?;
+            let recv = eval_ast(target, root, bindings, budget)?;
             let mut eval_args = Vec::with_capacity(args.len());
             for a in args {
-                eval_args.push(eval_ast(a, root, bindings)?);
+                eval_args.push(eval_ast(a, root, bindings, budget)?);
             }
-            eval_method(&recv, method, &eval_args)
+            eval_method(&recv, method, &eval_args, budget)
         }
         CelExpr::Comprehension {
             target,
@@ -1054,7 +1143,7 @@ fn eval_ast(
             predicate,
             all,
         } => {
-            let recv = eval_ast(target, root, bindings)?;
+            let recv = eval_ast(target, root, bindings, budget)?;
             let CelValue::List(items) = recv else {
                 return Err(DriftError::PolicyEval(format!(
                     "comprehension requires list receiver, got {}",
@@ -1062,8 +1151,9 @@ fn eval_ast(
                 )));
             };
             for item in items {
+                budget.tick()?;
                 bindings.push((var_name.clone(), item));
-                let step = eval_ast(predicate, root, bindings);
+                let step = eval_ast(predicate, root, bindings, budget);
                 bindings.pop();
                 let CelValue::Bool(b) = step? else {
                     return Err(DriftError::PolicyEval(
@@ -1079,14 +1169,14 @@ fn eval_ast(
             }
             Ok(CelValue::Bool(*all))
         }
-        CelExpr::UnaryNot(inner) => match eval_ast(inner, root, bindings)? {
+        CelExpr::UnaryNot(inner) => match eval_ast(inner, root, bindings, budget)? {
             CelValue::Bool(b) => Ok(CelValue::Bool(!b)),
             other => Err(DriftError::PolicyEval(format!(
                 "logical `!` requires bool operand, got {}",
                 other.type_name()
             ))),
         },
-        CelExpr::UnaryNeg(inner) => match eval_ast(inner, root, bindings)? {
+        CelExpr::UnaryNeg(inner) => match eval_ast(inner, root, bindings, budget)? {
             CelValue::Int(n) => n
                 .checked_neg()
                 .map(CelValue::Int)
@@ -1101,9 +1191,9 @@ fn eval_ast(
             cond,
             then_branch,
             else_branch,
-        } => match eval_ast(cond, root, bindings)? {
-            CelValue::Bool(true) => eval_ast(then_branch, root, bindings),
-            CelValue::Bool(false) => eval_ast(else_branch, root, bindings),
+        } => match eval_ast(cond, root, bindings, budget)? {
+            CelValue::Bool(true) => eval_ast(then_branch, root, bindings, budget),
+            CelValue::Bool(false) => eval_ast(else_branch, root, bindings, budget),
             other => Err(DriftError::PolicyEval(format!(
                 "ternary condition must be bool, got {}",
                 other.type_name()
@@ -1111,7 +1201,7 @@ fn eval_ast(
         },
         CelExpr::Binary { op, lhs, rhs } => match op {
             BinOp::Or => {
-                let l = eval_ast(lhs, root, bindings)?;
+                let l = eval_ast(lhs, root, bindings, budget)?;
                 let CelValue::Bool(lb) = l else {
                     return Err(DriftError::PolicyEval(format!(
                         "`||` requires bool left operand, got {}",
@@ -1121,7 +1211,7 @@ fn eval_ast(
                 if lb {
                     return Ok(CelValue::Bool(true));
                 }
-                let r = eval_ast(rhs, root, bindings)?;
+                let r = eval_ast(rhs, root, bindings, budget)?;
                 let CelValue::Bool(rb) = r else {
                     return Err(DriftError::PolicyEval(format!(
                         "`||` requires bool right operand, got {}",
@@ -1131,7 +1221,7 @@ fn eval_ast(
                 Ok(CelValue::Bool(rb))
             }
             BinOp::And => {
-                let l = eval_ast(lhs, root, bindings)?;
+                let l = eval_ast(lhs, root, bindings, budget)?;
                 let CelValue::Bool(lb) = l else {
                     return Err(DriftError::PolicyEval(format!(
                         "`&&` requires bool left operand, got {}",
@@ -1141,7 +1231,7 @@ fn eval_ast(
                 if !lb {
                     return Ok(CelValue::Bool(false));
                 }
-                let r = eval_ast(rhs, root, bindings)?;
+                let r = eval_ast(rhs, root, bindings, budget)?;
                 let CelValue::Bool(rb) = r else {
                     return Err(DriftError::PolicyEval(format!(
                         "`&&` requires bool right operand, got {}",
@@ -1151,9 +1241,9 @@ fn eval_ast(
                 Ok(CelValue::Bool(rb))
             }
             other_op => {
-                let l = eval_ast(lhs, root, bindings)?;
-                let r = eval_ast(rhs, root, bindings)?;
-                eval_binary_eager(*other_op, l, r)
+                let l = eval_ast(lhs, root, bindings, budget)?;
+                let r = eval_ast(rhs, root, bindings, budget)?;
+                eval_binary_eager(*other_op, l, r, budget)
             }
         },
     }
@@ -1163,7 +1253,9 @@ fn eval_has(
     expr: &CelExpr,
     root: &CelValue,
     bindings: &mut Vec<(String, CelValue)>,
+    budget: &mut CelEvalBudget,
 ) -> Result<bool, DriftError> {
+    budget.tick()?;
     match expr {
         CelExpr::Ident(name) => {
             if bindings.iter().any(|(b, _)| b == name) {
@@ -1175,10 +1267,10 @@ fn eval_has(
             }
         }
         CelExpr::Field { target, field } => {
-            if !eval_has(target, root, bindings)? {
+            if !eval_has(target, root, bindings, budget)? {
                 return Ok(false);
             }
-            let parent = eval_ast(target, root, bindings)?;
+            let parent = eval_ast(target, root, bindings, budget)?;
             match parent {
                 CelValue::Map(m) => Ok(m.get(field).is_some_and(|v| !v.is_null())),
                 _ => Ok(false),
@@ -1202,7 +1294,12 @@ fn eval_size(val: &CelValue) -> Result<i64, DriftError> {
     }
 }
 
-fn eval_method(recv: &CelValue, method: &str, args: &[CelValue]) -> Result<CelValue, DriftError> {
+fn eval_method(
+    recv: &CelValue,
+    method: &str,
+    args: &[CelValue],
+    budget: &mut CelEvalBudget,
+) -> Result<CelValue, DriftError> {
     match method {
         "size" => {
             if !args.is_empty() {
@@ -1222,9 +1319,15 @@ fn eval_method(recv: &CelValue, method: &str, args: &[CelValue]) -> Result<CelVa
                 (CelValue::Str(haystack), CelValue::Str(needle)) => {
                     Ok(CelValue::Bool(haystack.contains(needle.as_str())))
                 }
-                (CelValue::List(items), needle) => Ok(CelValue::Bool(
-                    items.iter().any(|it| values_equal(it, needle)),
-                )),
+                (CelValue::List(items), needle) => {
+                    for it in items {
+                        budget.tick()?;
+                        if values_equal(it, needle) {
+                            return Ok(CelValue::Bool(true));
+                        }
+                    }
+                    Ok(CelValue::Bool(false))
+                }
                 (r, a) => Err(DriftError::PolicyEval(format!(
                     "`.contains(...)` unsupported for receiver {} and argument {}",
                     r.type_name(),
@@ -1274,9 +1377,7 @@ fn eval_method(recv: &CelValue, method: &str, args: &[CelValue]) -> Result<CelVa
             }
             match (recv, &args[0]) {
                 (CelValue::Str(s), CelValue::Str(pattern)) => {
-                    let re = Regex::new(pattern).map_err(|e| {
-                        DriftError::PolicyEval(format!("invalid regex in `.matches(...)`: {e}"))
-                    })?;
+                    let re = compile_cached_regex(pattern)?;
                     Ok(CelValue::Bool(re.is_match(s)))
                 }
                 (r, a) => Err(DriftError::PolicyEval(format!(
@@ -1292,13 +1393,24 @@ fn eval_method(recv: &CelValue, method: &str, args: &[CelValue]) -> Result<CelVa
     }
 }
 
-fn eval_binary_eager(op: BinOp, l: CelValue, r: CelValue) -> Result<CelValue, DriftError> {
+fn eval_binary_eager(
+    op: BinOp,
+    l: CelValue,
+    r: CelValue,
+    budget: &mut CelEvalBudget,
+) -> Result<CelValue, DriftError> {
     match op {
         BinOp::Eq => Ok(CelValue::Bool(values_equal(&l, &r))),
         BinOp::NotEq => Ok(CelValue::Bool(!values_equal(&l, &r))),
         BinOp::In => match r {
             CelValue::List(items) => {
-                Ok(CelValue::Bool(items.iter().any(|it| values_equal(&l, it))))
+                for it in &items {
+                    budget.tick()?;
+                    if values_equal(&l, it) {
+                        return Ok(CelValue::Bool(true));
+                    }
+                }
+                Ok(CelValue::Bool(false))
             }
             CelValue::Map(map) => match l {
                 CelValue::Str(k) => Ok(CelValue::Bool(map.contains_key(&k))),
@@ -1331,8 +1443,23 @@ fn eval_binary_eager(op: BinOp, l: CelValue, r: CelValue) -> Result<CelValue, Dr
             (CelValue::Float(a), CelValue::Float(b)) => Ok(CelValue::Float(a + b)),
             (CelValue::Int(a), CelValue::Float(b)) => Ok(CelValue::Float((a as f64) + b)),
             (CelValue::Float(a), CelValue::Int(b)) => Ok(CelValue::Float(a + (b as f64))),
-            (CelValue::Str(a), CelValue::Str(b)) => Ok(CelValue::Str(format!("{a}{b}"))),
+            (CelValue::Str(mut a), CelValue::Str(b)) => {
+                let total_len = a.len().saturating_add(b.len());
+                if total_len > MAX_CEL_STRING_BYTES {
+                    return Err(DriftError::PolicyEval(format!(
+                        "string concatenation length {total_len} exceeds maximum {MAX_CEL_STRING_BYTES} bytes"
+                    )));
+                }
+                a.push_str(&b);
+                Ok(CelValue::Str(a))
+            }
             (CelValue::List(mut a), CelValue::List(b)) => {
+                let total_len = a.len().saturating_add(b.len());
+                if total_len > MAX_CEL_LIST_LEN {
+                    return Err(DriftError::PolicyEval(format!(
+                        "list concatenation length {total_len} exceeds maximum {MAX_CEL_LIST_LEN} elements"
+                    )));
+                }
                 a.extend(b);
                 Ok(CelValue::List(a))
             }

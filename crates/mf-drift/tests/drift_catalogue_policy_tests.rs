@@ -498,7 +498,10 @@ fn builtin_stack_catalogue_covers_all_required_components_and_passes_audit() {
 
 #[test]
 fn catalogue_auditor_rejects_forbidden_licenses_shipped_tools_and_bad_digests() {
-    let valid_digest = format!("sha256:{}", "a1b2c3d4".repeat(8));
+    let valid_digest = format!(
+        "sha256:{}",
+        sha256_hex(b"makefast-catalogue-test-fixture-v1.0.0")
+    );
 
     for &bad_license in FORBIDDEN_LICENSES {
         let entry = StackComponentEntry {

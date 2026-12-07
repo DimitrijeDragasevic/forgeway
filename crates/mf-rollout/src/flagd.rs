@@ -3,10 +3,11 @@
 //! `starts_with`, `ends_with`) and OpenFeature Remote Evaluation Protocol (OFREP)
 //! HTTP Server (`product-plan.md §8`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
@@ -14,19 +15,24 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
-use semver::{Version, VersionReq};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use semver::{BuildMetadata, Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::RolloutError;
 
 const MAX_OFREP_BODY_BYTES: usize = 1024 * 1024;
+const MAX_OFREP_CONCURRENT_CONNS: usize = 256;
+const OFREP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const OFREP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_JSONLOGIC_DEPTH: usize = 64;
+const MAX_JSONLOGIC_STEPS: usize = 10_000;
+const MAX_CAT_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Operational state of a `flagd` feature flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,7 +87,7 @@ impl FlagdConfig {
     }
 
     /// Validates that every configured flag's `defaultVariant` (when non-null) references
-    /// a defined key in `variants`.
+    /// a defined key in `variants`, and that `$evaluators` / `$ref` graphs contain no cycles.
     pub fn validate(&self) -> Result<(), RolloutError> {
         for (key, def) in &self.flags {
             if key.trim().is_empty() {
@@ -97,8 +103,102 @@ impl FlagdConfig {
                 }
             }
         }
+        validate_evaluator_cycles(&self.evaluators)?;
         Ok(())
     }
+}
+
+fn validate_evaluator_cycles(evaluators: &BTreeMap<String, Value>) -> Result<(), RolloutError> {
+    let mut deps: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (name, expr) in evaluators {
+        deps.insert(name.as_str(), collect_evaluator_refs(expr)?);
+    }
+
+    let mut visiting: HashSet<&str> = HashSet::new();
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut path: Vec<&str> = Vec::new();
+
+    for name in evaluators.keys() {
+        if !visited.contains(name.as_str()) {
+            dfs_check_cycle(
+                name.as_str(),
+                &deps,
+                &mut visiting,
+                &mut visited,
+                &mut path,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_evaluator_refs(expr: &Value) -> Result<Vec<String>, RolloutError> {
+    let mut refs = Vec::new();
+    let mut stack = vec![expr];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Array(items) => {
+                for item in items.iter().rev() {
+                    stack.push(item);
+                }
+            }
+            Value::Object(obj) => {
+                if obj.len() == 1 {
+                    if let Some(raw_ref) = obj.get("$ref") {
+                        let ref_name = raw_ref.as_str().ok_or_else(|| {
+                            RolloutError::InvalidInput("`$ref` target must be a string".to_string())
+                        })?;
+                        refs.push(ref_name.to_string());
+                        continue;
+                    }
+                }
+                for val in obj.values() {
+                    stack.push(val);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(refs)
+}
+
+fn dfs_check_cycle<'a>(
+    node: &'a str,
+    deps: &'a BTreeMap<&'a str, Vec<String>>,
+    visiting: &mut HashSet<&'a str>,
+    visited: &mut HashSet<&'a str>,
+    path: &mut Vec<&'a str>,
+) -> Result<(), RolloutError> {
+    visiting.insert(node);
+    path.push(node);
+
+    if let Some(children) = deps.get(node) {
+        for child in children {
+            let child_str = child.as_str();
+            if visiting.contains(child_str) {
+                let mut cycle: Vec<&str> = path
+                    .iter()
+                    .copied()
+                    .skip_while(|&p| p != child_str)
+                    .collect();
+                cycle.push(child_str);
+                return Err(RolloutError::InvalidInput(format!(
+                    "cyclic `$evaluators` reference detected: {}",
+                    cycle.join(" -> ")
+                )));
+            }
+            if !visited.contains(child_str) {
+                if let Some((&next_key, _)) = deps.get_key_value(child_str) {
+                    dfs_check_cycle(next_key, deps, visiting, visited, path)?;
+                }
+            }
+        }
+    }
+
+    path.pop();
+    visiting.remove(node);
+    visited.insert(node);
+    Ok(())
 }
 
 /// Single flag evaluation payload conforming to the OpenFeature Remote Evaluation Protocol (OFREP).
@@ -226,7 +326,8 @@ fn evaluate_definition(
 
     let enriched_ctx = enrich_flagd_context(flag_key, raw_context);
     let rule = def.targeting.as_ref().expect("checked non-empty targeting");
-    let eval_out = eval_json_logic(rule, &enriched_ctx, flag_key, shared_evaluators, 0)?;
+    let mut budget = EvalBudget::new();
+    let eval_out = eval_json_logic(rule, &enriched_ctx, flag_key, shared_evaluators, 0, &mut budget)?;
 
     match eval_out {
         Value::Null => Ok(resolve_default(FlagEvalReason::Default)),
@@ -283,13 +384,37 @@ fn enrich_flagd_context(flag_key: &str, raw_context: &Value) -> Value {
 // JSONLogic + `flagd` Custom Operators (`fractional`, `sem_ver`, `starts_with`, `ends_with`)
 // ===========================================================================
 
+struct EvalBudget {
+    steps_remaining: usize,
+}
+
+impl EvalBudget {
+    fn new() -> Self {
+        Self {
+            steps_remaining: MAX_JSONLOGIC_STEPS,
+        }
+    }
+
+    fn tick(&mut self) -> Result<(), RolloutError> {
+        if self.steps_remaining == 0 {
+            return Err(RolloutError::InvalidInput(format!(
+                "flagd targeting expression exceeded maximum evaluation step budget ({MAX_JSONLOGIC_STEPS})"
+            )));
+        }
+        self.steps_remaining -= 1;
+        Ok(())
+    }
+}
+
 fn eval_json_logic(
     expr: &Value,
     ctx: &Value,
     flag_key: &str,
     shared_evaluators: &BTreeMap<String, Value>,
     depth: usize,
+    budget: &mut EvalBudget,
 ) -> Result<Value, RolloutError> {
+    budget.tick()?;
     if depth > MAX_JSONLOGIC_DEPTH {
         return Err(RolloutError::InvalidInput(
             "flagd targeting expression exceeded maximum nesting depth".to_string(),
@@ -306,6 +431,7 @@ fn eval_json_logic(
                     flag_key,
                     shared_evaluators,
                     depth + 1,
+                    budget,
                 )?);
             }
             Ok(Value::Array(out))
@@ -321,9 +447,24 @@ fn eval_json_logic(
                         "unknown `$evaluators` reference `{ref_name}`"
                     ))
                 })?;
-                return eval_json_logic(target, ctx, flag_key, shared_evaluators, depth + 1);
+                return eval_json_logic(
+                    target,
+                    ctx,
+                    flag_key,
+                    shared_evaluators,
+                    depth + 1,
+                    budget,
+                );
             }
-            eval_operator(op, raw_arg, ctx, flag_key, shared_evaluators, depth + 1)
+            eval_operator(
+                op,
+                raw_arg,
+                ctx,
+                flag_key,
+                shared_evaluators,
+                depth + 1,
+                budget,
+            )
         }
         // Multi-key or empty JSON objects and scalar literals evaluate to themselves.
         other => Ok(other.clone()),
@@ -337,21 +478,30 @@ fn eval_operator(
     flag_key: &str,
     shared_evaluators: &BTreeMap<String, Value>,
     depth: usize,
+    budget: &mut EvalBudget,
 ) -> Result<Value, RolloutError> {
     match op {
-        "var" => eval_var(raw_arg, ctx, flag_key, shared_evaluators, depth),
+        "var" => eval_var(raw_arg, ctx, flag_key, shared_evaluators, depth, budget),
         "if" | "?:" => {
             let args = as_arg_slice(raw_arg);
             let mut i = 0usize;
             while i + 1 < args.len() {
-                let cond = eval_json_logic(&args[i], ctx, flag_key, shared_evaluators, depth)?;
+                let cond =
+                    eval_json_logic(&args[i], ctx, flag_key, shared_evaluators, depth, budget)?;
                 if json_truthy(&cond) {
-                    return eval_json_logic(&args[i + 1], ctx, flag_key, shared_evaluators, depth);
+                    return eval_json_logic(
+                        &args[i + 1],
+                        ctx,
+                        flag_key,
+                        shared_evaluators,
+                        depth,
+                        budget,
+                    );
                 }
                 i += 2;
             }
             if i < args.len() {
-                eval_json_logic(&args[i], ctx, flag_key, shared_evaluators, depth)
+                eval_json_logic(&args[i], ctx, flag_key, shared_evaluators, depth, budget)
             } else {
                 Ok(Value::Null)
             }
@@ -363,7 +513,7 @@ fn eval_operator(
             }
             let mut last = Value::Bool(true);
             for item in args {
-                last = eval_json_logic(item, ctx, flag_key, shared_evaluators, depth)?;
+                last = eval_json_logic(item, ctx, flag_key, shared_evaluators, depth, budget)?;
                 if !json_truthy(&last) {
                     return Ok(last);
                 }
@@ -377,7 +527,7 @@ fn eval_operator(
             }
             let mut last = Value::Bool(false);
             for item in args {
-                last = eval_json_logic(item, ctx, flag_key, shared_evaluators, depth)?;
+                last = eval_json_logic(item, ctx, flag_key, shared_evaluators, depth, budget)?;
                 if json_truthy(&last) {
                     return Ok(last);
                 }
@@ -387,7 +537,9 @@ fn eval_operator(
         "!" => {
             let args = as_arg_slice(raw_arg);
             let target = match args.first() {
-                Some(first) => eval_json_logic(first, ctx, flag_key, shared_evaluators, depth)?,
+                Some(first) => {
+                    eval_json_logic(first, ctx, flag_key, shared_evaluators, depth, budget)?
+                }
                 None => Value::Null,
             };
             Ok(Value::Bool(!json_truthy(&target)))
@@ -395,42 +547,52 @@ fn eval_operator(
         "!!" => {
             let args = as_arg_slice(raw_arg);
             let target = match args.first() {
-                Some(first) => eval_json_logic(first, ctx, flag_key, shared_evaluators, depth)?,
+                Some(first) => {
+                    eval_json_logic(first, ctx, flag_key, shared_evaluators, depth, budget)?
+                }
                 None => Value::Null,
             };
             Ok(Value::Bool(json_truthy(&target)))
         }
         "==" => {
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             Ok(Value::Bool(json_loose_eq(&lhs, &rhs)))
         }
         "===" => {
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             Ok(Value::Bool(json_strict_eq(&lhs, &rhs)))
         }
         "!=" => {
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             Ok(Value::Bool(!json_loose_eq(&lhs, &rhs)))
         }
         "!==" => {
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             Ok(Value::Bool(!json_strict_eq(&lhs, &rhs)))
         }
         "<" | "<=" | ">" | ">=" => {
             let args = as_arg_slice(raw_arg);
             if args.len() == 3 && matches!(op, "<" | "<=") {
-                let a = eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth)?;
-                let b = eval_json_logic(&args[1], ctx, flag_key, shared_evaluators, depth)?;
-                let c = eval_json_logic(&args[2], ctx, flag_key, shared_evaluators, depth)?;
+                let a =
+                    eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
+                let b =
+                    eval_json_logic(&args[1], ctx, flag_key, shared_evaluators, depth, budget)?;
+                let c =
+                    eval_json_logic(&args[2], ctx, flag_key, shared_evaluators, depth, budget)?;
                 let ok = compare_json_ord(&a, &b, op) && compare_json_ord(&b, &c, op);
                 return Ok(Value::Bool(ok));
             }
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             Ok(Value::Bool(compare_json_ord(&lhs, &rhs, op)))
         }
         "in" => {
             let (needle, haystack) =
-                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             let found = match haystack {
                 Value::Array(items) => items.iter().any(|el| json_loose_eq(&needle, el)),
                 Value::String(s) => match needle {
@@ -449,29 +611,36 @@ fn eval_operator(
             let args = as_arg_slice(raw_arg);
             let mut buf = String::new();
             for item in args {
-                let v = eval_json_logic(item, ctx, flag_key, shared_evaluators, depth)?;
+                let v = eval_json_logic(item, ctx, flag_key, shared_evaluators, depth, budget)?;
                 if let Some(s) = value_to_scalar_string(&v) {
+                    if buf.len().saturating_add(s.len()) > MAX_CAT_OUTPUT_BYTES {
+                        return Err(RolloutError::InvalidInput(format!(
+                            "`cat` output exceeded maximum allowed size ({MAX_CAT_OUTPUT_BYTES} bytes)"
+                        )));
+                    }
                     buf.push_str(&s);
                 }
             }
             Ok(Value::String(buf))
         }
         "starts_with" => {
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             match (lhs, rhs) {
                 (Value::String(a), Value::String(b)) => Ok(Value::Bool(a.starts_with(b.as_str()))),
                 _ => Ok(Value::Bool(false)),
             }
         }
         "ends_with" => {
-            let (lhs, rhs) = eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth)?;
+            let (lhs, rhs) =
+                eval_binary_args(raw_arg, ctx, flag_key, shared_evaluators, depth, budget)?;
             match (lhs, rhs) {
                 (Value::String(a), Value::String(b)) => Ok(Value::Bool(a.ends_with(b.as_str()))),
                 _ => Ok(Value::Bool(false)),
             }
         }
-        "sem_ver" => eval_sem_ver(raw_arg, ctx, flag_key, shared_evaluators, depth),
-        "fractional" => eval_fractional(raw_arg, ctx, flag_key, shared_evaluators, depth),
+        "sem_ver" => eval_sem_ver(raw_arg, ctx, flag_key, shared_evaluators, depth, budget),
+        "fractional" => eval_fractional(raw_arg, ctx, flag_key, shared_evaluators, depth, budget),
         other => Err(RolloutError::InvalidInput(format!(
             "unsupported flagd JSONLogic operator `{other}`"
         ))),
@@ -484,21 +653,22 @@ fn eval_var(
     flag_key: &str,
     shared_evaluators: &BTreeMap<String, Value>,
     depth: usize,
+    budget: &mut EvalBudget,
 ) -> Result<Value, RolloutError> {
     let (path_val, default_val) = match raw_arg {
         Value::Array(arr) => {
             let p = match arr.first() {
-                Some(v) => eval_json_logic(v, ctx, flag_key, shared_evaluators, depth)?,
+                Some(v) => eval_json_logic(v, ctx, flag_key, shared_evaluators, depth, budget)?,
                 None => return Ok(ctx.clone()),
             };
             let d = match arr.get(1) {
-                Some(v) => eval_json_logic(v, ctx, flag_key, shared_evaluators, depth)?,
+                Some(v) => eval_json_logic(v, ctx, flag_key, shared_evaluators, depth, budget)?,
                 None => Value::Null,
             };
             (p, d)
         }
         single => (
-            eval_json_logic(single, ctx, flag_key, shared_evaluators, depth)?,
+            eval_json_logic(single, ctx, flag_key, shared_evaluators, depth, budget)?,
             Value::Null,
         ),
     };
@@ -548,12 +718,20 @@ fn lookup_dotted_path(root: &Value, path: &str) -> Option<Value> {
     }
 }
 
+fn parse_semver_without_build(raw: &str) -> Option<Version> {
+    let mut ver = Version::parse(raw).ok()?;
+    // SemVer 2.0.0 §10: build metadata MUST be ignored when determining version precedence/equality.
+    ver.build = BuildMetadata::EMPTY;
+    Some(ver)
+}
+
 fn eval_sem_ver(
     raw_arg: &Value,
     ctx: &Value,
     flag_key: &str,
     shared_evaluators: &BTreeMap<String, Value>,
     depth: usize,
+    budget: &mut EvalBudget,
 ) -> Result<Value, RolloutError> {
     let args = raw_arg.as_array().ok_or_else(|| {
         RolloutError::InvalidInput("`sem_ver` expects a 3-element array".to_string())
@@ -565,9 +743,9 @@ fn eval_sem_ver(
         )));
     }
 
-    let lhs_val = eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth)?;
-    let op_val = eval_json_logic(&args[1], ctx, flag_key, shared_evaluators, depth)?;
-    let rhs_val = eval_json_logic(&args[2], ctx, flag_key, shared_evaluators, depth)?;
+    let lhs_val = eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
+    let op_val = eval_json_logic(&args[1], ctx, flag_key, shared_evaluators, depth, budget)?;
+    let rhs_val = eval_json_logic(&args[2], ctx, flag_key, shared_evaluators, depth, budget)?;
 
     let (Some(lhs_raw), Some(op_str), Some(rhs_raw)) =
         (lhs_val.as_str(), op_val.as_str(), rhs_val.as_str())
@@ -584,59 +762,71 @@ fn eval_sem_ver(
         .strip_prefix('v')
         .unwrap_or_else(|| rhs_raw.trim());
 
-    let Ok(lhs_ver) = Version::parse(lhs_clean) else {
+    let Some(lhs_ver) = parse_semver_without_build(lhs_clean) else {
         return Ok(Value::Bool(false));
     };
 
     match op_str.trim() {
         "=" | "==" => {
-            let Ok(rhs_ver) = Version::parse(rhs_clean) else {
+            let Some(rhs_ver) = parse_semver_without_build(rhs_clean) else {
                 return Ok(Value::Bool(false));
             };
             Ok(Value::Bool(lhs_ver == rhs_ver))
         }
         "!=" => {
-            let Ok(rhs_ver) = Version::parse(rhs_clean) else {
+            let Some(rhs_ver) = parse_semver_without_build(rhs_clean) else {
                 return Ok(Value::Bool(false));
             };
             Ok(Value::Bool(lhs_ver != rhs_ver))
         }
         "<" => {
-            let Ok(rhs_ver) = Version::parse(rhs_clean) else {
+            let Some(rhs_ver) = parse_semver_without_build(rhs_clean) else {
                 return Ok(Value::Bool(false));
             };
             Ok(Value::Bool(lhs_ver < rhs_ver))
         }
         "<=" => {
-            let Ok(rhs_ver) = Version::parse(rhs_clean) else {
+            let Some(rhs_ver) = parse_semver_without_build(rhs_clean) else {
                 return Ok(Value::Bool(false));
             };
             Ok(Value::Bool(lhs_ver <= rhs_ver))
         }
         ">" => {
-            let Ok(rhs_ver) = Version::parse(rhs_clean) else {
+            let Some(rhs_ver) = parse_semver_without_build(rhs_clean) else {
                 return Ok(Value::Bool(false));
             };
             Ok(Value::Bool(lhs_ver > rhs_ver))
         }
         ">=" => {
-            let Ok(rhs_ver) = Version::parse(rhs_clean) else {
+            let Some(rhs_ver) = parse_semver_without_build(rhs_clean) else {
                 return Ok(Value::Bool(false));
             };
             Ok(Value::Bool(lhs_ver >= rhs_ver))
         }
-        "^" => {
-            let req_str = format!("^{rhs_clean}");
+        op @ ("^" | "~") => {
+            if rhs_clean.is_empty()
+                || rhs_clean.contains(',')
+                || rhs_clean.chars().any(char::is_whitespace)
+                || rhs_clean.contains(['<', '>', '=', '^', '~', '*', '|', '&'])
+            {
+                return Err(RolloutError::InvalidInput(format!(
+                    "invalid `sem_ver` target `{rhs_raw}`: commas, whitespace, and compound operators are not allowed"
+                )));
+            }
+            // Strip SemVer build metadata from target before building VersionReq.
+            let rhs_target = match parse_semver_without_build(rhs_clean) {
+                Some(v) => v.to_string(),
+                None => rhs_clean.to_string(),
+            };
+            let req_str = format!("{op}{rhs_target}");
             let Ok(req) = VersionReq::parse(&req_str) else {
                 return Ok(Value::Bool(false));
             };
-            Ok(Value::Bool(req.matches(&lhs_ver)))
-        }
-        "~" => {
-            let req_str = format!("~{rhs_clean}");
-            let Ok(req) = VersionReq::parse(&req_str) else {
-                return Ok(Value::Bool(false));
-            };
+            if req.comparators.len() != 1 {
+                return Err(RolloutError::InvalidInput(format!(
+                    "invalid compound `sem_ver` requirement `{rhs_raw}`"
+                )));
+            }
             Ok(Value::Bool(req.matches(&lhs_ver)))
         }
         other => Err(RolloutError::InvalidInput(format!(
@@ -645,15 +835,83 @@ fn eval_sem_ver(
     }
 }
 
+/// Computes standard MurmurHash3 x86 32-bit (`murmurhash3_x86_32`) with `seed`.
+///
+/// Matches the OpenFeature `flagd` fractional operator hash algorithm (seed `0`).
+pub fn murmurhash3_x86_32(data: &[u8], seed: u32) -> u32 {
+    const C1: u32 = 0xcc9e_2d51;
+    const C2: u32 = 0x1b87_3593;
+
+    let mut h1 = seed;
+    let nblocks = data.len() / 4;
+
+    for i in 0..nblocks {
+        let offset = i * 4;
+        let mut k1 = u32::from_le_bytes([
+            data[offset],
+            data[offset + 1],
+            data[offset + 2],
+            data[offset + 3],
+        ]);
+        k1 = k1.wrapping_mul(C1);
+        k1 = k1.rotate_left(15);
+        k1 = k1.wrapping_mul(C2);
+
+        h1 ^= k1;
+        h1 = h1.rotate_left(13);
+        h1 = h1.wrapping_mul(5).wrapping_add(0xe654_6b64);
+    }
+
+    let tail = &data[nblocks * 4..];
+    let mut k1: u32 = 0;
+    match tail.len() {
+        3 => {
+            k1 ^= (tail[2] as u32) << 16;
+            k1 ^= (tail[1] as u32) << 8;
+            k1 ^= tail[0] as u32;
+            k1 = k1.wrapping_mul(C1);
+            k1 = k1.rotate_left(15);
+            k1 = k1.wrapping_mul(C2);
+            h1 ^= k1;
+        }
+        2 => {
+            k1 ^= (tail[1] as u32) << 8;
+            k1 ^= tail[0] as u32;
+            k1 = k1.wrapping_mul(C1);
+            k1 = k1.rotate_left(15);
+            k1 = k1.wrapping_mul(C2);
+            h1 ^= k1;
+        }
+        1 => {
+            k1 ^= tail[0] as u32;
+            k1 = k1.wrapping_mul(C1);
+            k1 = k1.rotate_left(15);
+            k1 = k1.wrapping_mul(C2);
+            h1 ^= k1;
+        }
+        _ => {}
+    }
+
+    h1 ^= data.len() as u32;
+    h1 ^= h1 >> 16;
+    h1 = h1.wrapping_mul(0x85eb_ca6b);
+    h1 ^= h1 >> 13;
+    h1 = h1.wrapping_mul(0xc2b2_ae35);
+    h1 ^= h1 >> 16;
+    h1
+}
+
 /// Evaluates `flagd` `fractional` bucketing:
 /// `[bucket_prop_expr_optional, ["variantA", weightA], ["variantB", weightB], ...]`
-/// hashing `format!("{flag_key}:{targeting_key}")` deterministically via SHA-256.
+/// hashing the bucketing key deterministically via MurmurHash3 x86 32-bit (seed 0)
+/// per the OpenFeature `flagd` specification.
 fn eval_fractional(
     raw_arg: &Value,
     ctx: &Value,
     flag_key: &str,
     shared_evaluators: &BTreeMap<String, Value>,
     depth: usize,
+    budget: &mut EvalBudget,
 ) -> Result<Value, RolloutError> {
     let args = raw_arg.as_array().ok_or_else(|| {
         RolloutError::InvalidInput("`fractional` expects an array of arguments".to_string())
@@ -672,20 +930,15 @@ fn eval_fractional(
         if tk.is_empty() {
             return Ok(Value::Null);
         }
-        (format!("{flag_key}:{tk}"), &args[..])
+        // Per flagd spec: default bucketing key is concat(flagKey, targetingKey).
+        (format!("{flag_key}{tk}"), &args[..])
     } else {
-        let evaluated = eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth)?;
+        let evaluated =
+            eval_json_logic(&args[0], ctx, flag_key, shared_evaluators, depth, budget)?;
         let Some(prop_str) = value_to_scalar_string(&evaluated).filter(|s| !s.is_empty()) else {
             return Ok(Value::Null);
         };
-        // If caller explicitly concatenated `flagKey` already, still deterministic; prefixing
-        // `{flag_key}:{prop_str}` guarantees per-flag independent bucketing across flags.
-        let seed = if prop_str.starts_with(&format!("{flag_key}:")) {
-            prop_str
-        } else {
-            format!("{flag_key}:{prop_str}")
-        };
-        (seed, &args[1..])
+        (prop_str, &args[1..])
     };
 
     if bucket_slice.is_empty() {
@@ -701,14 +954,14 @@ fn eval_fractional(
                 "`fractional` bucket entry must be `[variant, weight]`".to_string(),
             )
         })?;
-        let variant_val = match tuple.first() {
-            Some(v) => eval_json_logic(v, ctx, flag_key, shared_evaluators, depth)?,
-            None => {
-                return Err(RolloutError::InvalidInput(
-                    "empty `fractional` bucket entry".to_string(),
-                ));
-            }
-        };
+        if tuple.is_empty() || tuple.len() > 2 {
+            return Err(RolloutError::InvalidInput(
+                "`fractional` bucket entry must have 1 or 2 elements (`[variant]` or `[variant, weight]`)"
+                    .to_string(),
+            ));
+        }
+        let variant_val =
+            eval_json_logic(&tuple[0], ctx, flag_key, shared_evaluators, depth, budget)?;
         let variant_name = variant_val.as_str().ok_or_else(|| {
             RolloutError::InvalidInput(
                 "`fractional` bucket variant name must evaluate to a string".to_string(),
@@ -716,8 +969,13 @@ fn eval_fractional(
         })?;
         let weight = match tuple.get(1) {
             Some(w_expr) => {
-                let w_val = eval_json_logic(w_expr, ctx, flag_key, shared_evaluators, depth)?;
-                w_val.as_f64().unwrap_or(0.0)
+                let w_val =
+                    eval_json_logic(w_expr, ctx, flag_key, shared_evaluators, depth, budget)?;
+                w_val.as_f64().ok_or_else(|| {
+                    RolloutError::InvalidInput(format!(
+                        "`fractional` bucket `{variant_name}` weight must be a finite number"
+                    ))
+                })?
             }
             None => 1.0,
         };
@@ -728,21 +986,32 @@ fn eval_fractional(
         }
         if weight > 0.0 {
             total_weight += weight;
+            if !total_weight.is_finite() {
+                return Err(RolloutError::InvalidInput(
+                    "`fractional` total weight overflowed to non-finite value".to_string(),
+                ));
+            }
             parsed_buckets.push((variant_name.to_string(), weight));
         }
     }
 
+    if !total_weight.is_finite() {
+        return Err(RolloutError::InvalidInput(
+            "`fractional` total weight must be finite".to_string(),
+        ));
+    }
     if total_weight <= 0.0 || parsed_buckets.is_empty() {
         return Ok(Value::Null);
     }
 
-    let digest = Sha256::digest(seed_string.as_bytes());
-    let hi_u64 = u64::from_be_bytes([
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    ]);
-    // Uniform 53-bit fraction in `[0.0, 1.0)` scaled to `[0.0, total_weight)`
-    let unit = ((hi_u64 >> 11) as f64) / ((1u64 << 53) as f64);
-    let ticket = unit * total_weight;
+    // Per OpenFeature `flagd` spec:
+    //   hashValue = int32(murmurhash3_x86_32(bucketingKey, seed=0))
+    //   hashRatio = abs(float64(hashValue)) / float64(i32::MAX) * 100.0
+    //   ticket    = (hashRatio / 100.0) * totalWeight
+    // Cast `hash_i32` to `f64` BEFORE `.abs()` so `i32::MIN` never overflows.
+    let hash_i32 = murmurhash3_x86_32(seed_string.as_bytes(), 0) as i32;
+    let hash_ratio = ((hash_i32 as f64).abs() / (i32::MAX as f64)).min(1.0);
+    let ticket = hash_ratio * total_weight;
 
     let mut cumulative = 0.0f64;
     for (idx, (variant_name, weight)) in parsed_buckets.iter().enumerate() {
@@ -755,11 +1024,12 @@ fn eval_fractional(
     Ok(Value::Null)
 }
 
+/// Distinguishes a `[variant, weight?]` bucket tuple (which is always a JSON array,
+/// even when its variant or weight is a dynamic JSONLogic expression) from an optional
+/// bucketing-key expression (which is a string/scalar or JSONLogic operator object such
+/// as `{"var": "..."}` or `{"cat": [...]}`).
 fn is_fractional_bucket_tuple(val: &Value) -> bool {
-    let Some(arr) = val.as_array() else {
-        return false;
-    };
-    matches!(arr.len(), 1 | 2) && arr[0].is_string()
+    val.is_array()
 }
 
 fn as_arg_slice(raw_arg: &Value) -> &[Value] {
@@ -775,14 +1045,15 @@ fn eval_binary_args(
     flag_key: &str,
     shared_evaluators: &BTreeMap<String, Value>,
     depth: usize,
+    budget: &mut EvalBudget,
 ) -> Result<(Value, Value), RolloutError> {
     let args = as_arg_slice(raw_arg);
     let lhs = match args.first() {
-        Some(a) => eval_json_logic(a, ctx, flag_key, shared_evaluators, depth)?,
+        Some(a) => eval_json_logic(a, ctx, flag_key, shared_evaluators, depth, budget)?,
         None => Value::Null,
     };
     let rhs = match args.get(1) {
-        Some(b) => eval_json_logic(b, ctx, flag_key, shared_evaluators, depth)?,
+        Some(b) => eval_json_logic(b, ctx, flag_key, shared_evaluators, depth, budget)?,
         None => Value::Null,
     };
     Ok((lhs, rhs))
@@ -982,6 +1253,30 @@ impl Drop for FlagdOfrepServerHandle {
     }
 }
 
+/// Configuration options for the hardened OFREP HTTP server.
+#[derive(Debug, Clone)]
+pub struct FlagdOfrepServerConfig {
+    /// Optional Bearer token required on `/ofrep/...` endpoints (constant-time verified).
+    pub bearer_token: Option<String>,
+    /// Maximum number of concurrent active TCP connections (default: 256).
+    pub max_concurrent_connections: usize,
+    /// HTTP/1 header read timeout to mitigate Slowloris attacks (default: 15s).
+    pub header_read_timeout: Duration,
+    /// HTTP request body read timeout (default: 30s).
+    pub body_read_timeout: Duration,
+}
+
+impl Default for FlagdOfrepServerConfig {
+    fn default() -> Self {
+        Self {
+            bearer_token: None,
+            max_concurrent_connections: MAX_OFREP_CONCURRENT_CONNS,
+            header_read_timeout: OFREP_HEADER_READ_TIMEOUT,
+            body_read_timeout: OFREP_BODY_READ_TIMEOUT,
+        }
+    }
+}
+
 /// Binds `bind_addr` and serves OpenFeature Remote Evaluation Protocol (OFREP) endpoints:
 /// - `POST /ofrep/v1/evaluate/flags/{key}`
 /// - `POST /ofrep/v1/evaluate/flags`
@@ -990,9 +1285,55 @@ pub async fn start_flagd_ofrep_server<E: SharedFlagdBackend>(
     bind_addr: SocketAddr,
     evaluator: E,
 ) -> Result<FlagdOfrepServerHandle, RolloutError> {
+    start_flagd_ofrep_server_with_auth(bind_addr, evaluator, None).await
+}
+
+/// Binds `bind_addr` and serves OFREP endpoints with optional constant-time Bearer token
+/// authentication (`Authorization: Bearer <token>`).
+pub async fn start_flagd_ofrep_server_with_auth<E: SharedFlagdBackend>(
+    bind_addr: SocketAddr,
+    evaluator: E,
+    bearer_token: Option<String>,
+) -> Result<FlagdOfrepServerHandle, RolloutError> {
+    let config = FlagdOfrepServerConfig {
+        bearer_token,
+        ..FlagdOfrepServerConfig::default()
+    };
+    start_flagd_ofrep_server_with_config(bind_addr, evaluator, config).await
+}
+
+/// Binds `bind_addr` and serves OFREP endpoints with explicit [`FlagdOfrepServerConfig`].
+pub async fn start_flagd_ofrep_server_with_config<E: SharedFlagdBackend>(
+    bind_addr: SocketAddr,
+    evaluator: E,
+    config: FlagdOfrepServerConfig,
+) -> Result<FlagdOfrepServerHandle, RolloutError> {
+    if config.max_concurrent_connections == 0 {
+        return Err(RolloutError::InvalidInput(
+            "OFREP max_concurrent_connections must be at least 1".to_string(),
+        ));
+    }
+    let expected_token_hash: Option<[u8; 32]> = match config.bearer_token {
+        Some(ref token) => {
+            if token.trim().is_empty() {
+                return Err(RolloutError::InvalidInput(
+                    "OFREP bearer token must not be empty".to_string(),
+                ));
+            }
+            let digest = Sha256::digest(token.as_bytes());
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&digest);
+            Some(out)
+        }
+        None => None,
+    };
+
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
     let shared_eval: Arc<dyn SharedFlagdBackend> = Arc::new(evaluator);
+    let conn_semaphore = Arc::new(Semaphore::new(config.max_concurrent_connections));
+    let header_read_timeout = config.header_read_timeout;
+    let body_read_timeout = config.body_read_timeout;
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
@@ -1001,49 +1342,86 @@ pub async fn start_flagd_ofrep_server<E: SharedFlagdBackend>(
         let mut conn_tasks = JoinSet::new();
 
         loop {
-            tokio::select! {
+            // Reap any completed connection tasks so `conn_tasks` never grows unboundedly.
+            while conn_tasks.try_join_next().is_some() {}
+
+            let permit = tokio::select! {
                 _ = &mut shutdown_rx => {
                     let _ = conn_shutdown_tx.send(true);
                     break;
                 }
-                accept_res = listener.accept() => {
-                    let Ok((stream, _peer)) = accept_res else {
-                        continue;
-                    };
-                    let _ = stream.set_nodelay(true);
-                    let io = TokioIo::new(stream);
-                    let eval_ref = Arc::clone(&shared_eval);
-                    let mut watch_rx = conn_shutdown_rx.clone();
+                _ = conn_tasks.join_next(), if !conn_tasks.is_empty() => {
+                    continue;
+                }
+                permit_res = Arc::clone(&conn_semaphore).acquire_owned() => {
+                    match permit_res {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    }
+                }
+            };
 
-                    conn_tasks.spawn(async move {
-                        let svc = service_fn(move |req: Request<Incoming>| {
-                            let eval_ref = Arc::clone(&eval_ref);
-                            async move {
-                                Ok::<_, Infallible>(handle_ofrep_request(eval_ref, req).await)
-                            }
-                        });
+            let accept_res = tokio::select! {
+                _ = &mut shutdown_rx => {
+                    drop(permit);
+                    let _ = conn_shutdown_tx.send(true);
+                    break;
+                }
+                _ = conn_tasks.join_next(), if !conn_tasks.is_empty() => {
+                    drop(permit);
+                    continue;
+                }
+                res = listener.accept() => res,
+            };
 
-                        let conn = http1::Builder::new().serve_connection(io, svc);
-                        tokio::pin!(conn);
+            let Ok((stream, _peer)) = accept_res else {
+                drop(permit);
+                continue;
+            };
+            let _ = stream.set_nodelay(true);
+            let io = TokioIo::new(stream);
+            let eval_ref = Arc::clone(&shared_eval);
+            let mut watch_rx = conn_shutdown_rx.clone();
 
-                        loop {
-                            tokio::select! {
-                                res = conn.as_mut() => {
-                                    let _ = res;
-                                    break;
-                                }
-                                changed = watch_rx.changed() => {
-                                    if changed.is_err() || *watch_rx.borrow() {
-                                        conn.as_mut().graceful_shutdown();
-                                        let _ = conn.as_mut().await;
-                                        break;
-                                    }
-                                }
+            conn_tasks.spawn(async move {
+                let _conn_permit = permit;
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let eval_ref = Arc::clone(&eval_ref);
+                    async move {
+                        Ok::<_, Infallible>(
+                            handle_ofrep_request(
+                                eval_ref,
+                                expected_token_hash,
+                                body_read_timeout,
+                                req,
+                            )
+                            .await,
+                        )
+                    }
+                });
+
+                let conn = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(header_read_timeout)
+                    .serve_connection(io, svc);
+                tokio::pin!(conn);
+
+                loop {
+                    tokio::select! {
+                        res = conn.as_mut() => {
+                            let _ = res;
+                            break;
+                        }
+                        changed = watch_rx.changed() => {
+                            if changed.is_err() || *watch_rx.borrow() {
+                                conn.as_mut().graceful_shutdown();
+                                let _ = conn.as_mut().await;
+                                break;
                             }
                         }
-                    });
+                    }
                 }
-            }
+            });
         }
 
         while conn_tasks.join_next().await.is_some() {}
@@ -1054,6 +1432,34 @@ pub async fn start_flagd_ofrep_server<E: SharedFlagdBackend>(
         shutdown_tx: Some(shutdown_tx),
         join_handle: Some(join_handle),
     })
+}
+
+fn constant_time_token_eq(provided: &str, expected_sha256: &[u8; 32]) -> bool {
+    let provided_digest = Sha256::digest(provided.as_bytes());
+    let mut diff = 0u8;
+    for (a, b) in provided_digest.iter().zip(expected_sha256.iter()) {
+        diff |= std::hint::black_box(*a ^ *b);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+fn verify_ofrep_bearer_auth(
+    headers: &http::HeaderMap,
+    expected_token_hash: Option<[u8; 32]>,
+) -> bool {
+    let Some(expected) = expected_token_hash else {
+        return true;
+    };
+    let Some(raw_auth) = headers.get(header::AUTHORIZATION) else {
+        return false;
+    };
+    let Ok(auth_str) = raw_auth.to_str() else {
+        return false;
+    };
+    let Some(token) = auth_str.strip_prefix("Bearer ") else {
+        return false;
+    };
+    constant_time_token_eq(token, &expected)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1068,6 +1474,8 @@ fn empty_json_object() -> Value {
 
 async fn handle_ofrep_request(
     evaluator: Arc<dyn SharedFlagdBackend>,
+    expected_token_hash: Option<[u8; 32]>,
+    body_read_timeout: Duration,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
@@ -1083,6 +1491,21 @@ async fn handle_ofrep_request(
         return ofrep_json_response(StatusCode::OK, &json!({ "status": "ok" }));
     }
 
+    if path.starts_with("/ofrep/") && !verify_ofrep_bearer_auth(req.headers(), expected_token_hash) {
+        let bytes = serde_json::to_vec(&json!({
+            "errorCode": "GENERAL",
+            "errorDetails": "unauthorized"
+        }))
+        .unwrap_or_else(|_| b"{\"errorCode\":\"GENERAL\"}".to_vec());
+        return Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::WWW_AUTHENTICATE, "Bearer")
+            .header(header::CONTENT_LENGTH, bytes.len())
+            .body(Full::new(Bytes::from(bytes)))
+            .unwrap_or_else(|_| Response::new(Full::new(Bytes::from_static(b"{}"))));
+    }
+
     if path == "/ofrep/v1/evaluate/flags" || path == "/ofrep/v1/evaluate/flags/" {
         if method != Method::POST {
             return ofrep_json_response(
@@ -1090,7 +1513,8 @@ async fn handle_ofrep_request(
                 &json!({ "errorCode": "GENERAL", "errorDetails": "method not allowed" }),
             );
         }
-        let context = match parse_ofrep_context(req.into_body()).await {
+        let context = match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await
+        {
             Ok(ctx) => ctx,
             Err(resp) => return resp,
         };
@@ -1119,7 +1543,8 @@ async fn handle_ofrep_request(
             );
         }
         let flag_key = percent_decode_path_segment(raw_key);
-        let context = match parse_ofrep_context(req.into_body()).await {
+        let context = match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await
+        {
             Ok(ctx) => ctx,
             Err(resp) => return resp,
         };
@@ -1145,6 +1570,19 @@ async fn handle_ofrep_request(
     }
 
     ofrep_json_response(StatusCode::NOT_FOUND, &json!({ "error": "not found" }))
+}
+
+async fn parse_ofrep_context_with_timeout(
+    body: Incoming,
+    timeout_dur: Duration,
+) -> Result<Value, Response<Full<Bytes>>> {
+    match tokio::time::timeout(timeout_dur, parse_ofrep_context(body)).await {
+        Ok(res) => res,
+        Err(_) => Err(ofrep_json_response(
+            StatusCode::REQUEST_TIMEOUT,
+            &json!({ "errorCode": "GENERAL", "errorDetails": "request body read timed out" }),
+        )),
+    }
 }
 
 async fn parse_ofrep_context(mut body: Incoming) -> Result<Value, Response<Full<Bytes>>> {

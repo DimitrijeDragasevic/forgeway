@@ -3,6 +3,8 @@
 //! and Kubernetes Discovery Clients (`product-plan.md §3.4, §5`).
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::str::FromStr;
 
 use chrono::Utc;
 use hmac::{Hmac, Mac};
@@ -23,17 +25,36 @@ type HmacSha256 = Hmac<Sha256>;
 /// Maximum discovery API response body size (`16 MiB`).
 const MAX_DISCOVERY_BODY_BYTES: usize = 16 * 1024 * 1024;
 
+/// Maximum error response body snippet retained in diagnostics (`4 KiB`).
+const MAX_ERROR_SNIPPET_BYTES: usize = 4 * 1024;
+
+/// Maximum pagination iterations permitted per discovery API call.
+pub const MAX_DISCOVERY_PAGES: usize = 50;
+
 // ===========================================================================
 // 1. RFC-Compliant AWS Signature Version 4 (`AWS4-HMAC-SHA256`) Signer
 // ===========================================================================
 
 /// Short-lived or static IAM credentials used by [`sign_aws_sigv4_headers`] and [`AwsLiveDiscoveryClient`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AwsCredentials {
     pub access_key_id: String,
     pub secret_access_key: String,
     #[serde(default)]
     pub session_token: Option<String>,
+}
+
+impl std::fmt::Debug for AwsCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwsCredentials")
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl AwsCredentials {
@@ -404,30 +425,78 @@ impl AwsLiveDiscoveryClient {
     }
 
     pub async fn discover_ec2_vpcs(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
-        let url = format!(
-            "{}/?Action=DescribeVpcs&Version=2016-11-15",
-            self.ec2_endpoint
-        );
-        let body = self.signed_get(&url, "ec2").await?;
-        parse_aws_ec2_vpcs_response(&body)
+        validate_discovery_endpoint(&self.ec2_endpoint)?;
+        let mut all = Vec::new();
+        let mut next_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &next_token {
+                Some(tok) => format!(
+                    "{}/?Action=DescribeVpcs&Version=2016-11-15&NextToken={}",
+                    self.ec2_endpoint,
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!(
+                    "{}/?Action=DescribeVpcs&Version=2016-11-15",
+                    self.ec2_endpoint
+                ),
+            };
+            let body = self.signed_get(&url, "ec2").await?;
+            all.extend(parse_aws_ec2_vpcs_response(&body)?);
+            next_token = extract_aws_next_token(&body);
+            if next_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS DescribeVpcs pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
     }
 
     pub async fn discover_ec2_instances(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
-        let url = format!(
-            "{}/?Action=DescribeInstances&Version=2016-11-15",
-            self.ec2_endpoint
-        );
-        let body = self.signed_get(&url, "ec2").await?;
-        parse_aws_ec2_instances_response(&body)
+        validate_discovery_endpoint(&self.ec2_endpoint)?;
+        let mut all = Vec::new();
+        let mut next_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &next_token {
+                Some(tok) => format!(
+                    "{}/?Action=DescribeInstances&Version=2016-11-15&NextToken={}",
+                    self.ec2_endpoint,
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!(
+                    "{}/?Action=DescribeInstances&Version=2016-11-15",
+                    self.ec2_endpoint
+                ),
+            };
+            let body = self.signed_get(&url, "ec2").await?;
+            all.extend(parse_aws_ec2_instances_response(&body)?);
+            next_token = extract_aws_next_token(&body);
+            if next_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS DescribeInstances pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
     }
 
     pub async fn discover_s3_buckets(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        validate_discovery_endpoint(&self.s3_endpoint)?;
         let url = format!("{}/", self.s3_endpoint);
         let body = self.signed_get(&url, "s3").await?;
         parse_aws_s3_buckets_response(&body)
     }
 
     async fn signed_get(&self, url: &str, service: &str) -> Result<String, DriftError> {
+        validate_discovery_endpoint(url)?;
         let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let signed = sign_aws_sigv4_headers(
             "GET",
@@ -450,7 +519,7 @@ impl AwsLiveDiscoveryClient {
 
         if resp.status() != StatusCode::OK {
             let status = resp.status();
-            let err_body = read_text_bounded(resp).await.unwrap_or_default();
+            let err_body = read_error_snippet(resp).await;
             return Err(DriftError::LiveDiscovery(format!(
                 "AWS `{service}` endpoint `{url}` returned HTTP {status}: {err_body}"
             )));
@@ -458,6 +527,22 @@ impl AwsLiveDiscoveryClient {
 
         read_text_bounded(resp).await
     }
+}
+
+fn extract_aws_next_token(body: &str) -> Option<String> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            return val
+                .get("NextToken")
+                .or_else(|| val.get("nextToken"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+        }
+    }
+    extract_xml_leaf(trimmed, "nextToken").or_else(|| extract_xml_leaf(trimmed, "NextToken"))
 }
 
 fn parse_aws_ec2_vpcs_response(body: &str) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
@@ -792,6 +877,7 @@ pub struct GcpLiveDiscoveryClient {
     project_id: String,
     bearer_token: String,
     base_url: String,
+    compute_base_url: String,
 }
 
 impl std::fmt::Debug for GcpLiveDiscoveryClient {
@@ -799,6 +885,7 @@ impl std::fmt::Debug for GcpLiveDiscoveryClient {
         f.debug_struct("GcpLiveDiscoveryClient")
             .field("project_id", &self.project_id)
             .field("base_url", &self.base_url)
+            .field("compute_base_url", &self.compute_base_url)
             .finish_non_exhaustive()
     }
 }
@@ -811,12 +898,25 @@ impl GcpLiveDiscoveryClient {
             project_id: project_id.into(),
             bearer_token: bearer_token.into(),
             base_url: "https://cloudasset.googleapis.com".to_string(),
+            compute_base_url: "https://compute.googleapis.com".to_string(),
         }
     }
 
     pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into().trim_end_matches('/').to_string();
+        let trimmed = base_url.into().trim_end_matches('/').to_string();
+        self.base_url = trimmed.clone();
+        self.compute_base_url = trimmed;
         self
+    }
+
+    pub fn with_compute_base_url(mut self, compute_base_url: impl Into<String>) -> Self {
+        self.compute_base_url = compute_base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Returns the configured Compute Engine API base URL.
+    pub fn compute_base_url(&self) -> &str {
+        &self.compute_base_url
     }
 
     pub fn with_root_certificate_pem(mut self, pem: &[u8]) -> Result<Self, DriftError> {
@@ -825,57 +925,124 @@ impl GcpLiveDiscoveryClient {
         Ok(self)
     }
 
-    /// Queries GCP Cloud Asset Inventory (`GET /v1/projects/{project}/assets?contentType=RESOURCE`).
+    /// Queries GCP Cloud Asset Inventory (`GET /v1/projects/{project}/assets?contentType=RESOURCE`)
+    /// with pagination across `nextPageToken`.
     pub async fn discover_cloud_assets(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
-        let url = format!(
-            "{}/v1/projects/{}/assets?contentType=RESOURCE",
-            self.base_url, self.project_id
-        );
-        let body = bearer_get_json(&self.http, &url, &self.bearer_token, "GCP Cloud Asset").await?;
-        parse_cloud_inventory_json(&body)
+        validate_gcp_project_id(&self.project_id)?;
+        validate_discovery_endpoint(&self.base_url)?;
+
+        let mut all = Vec::new();
+        let mut page_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &page_token {
+                Some(tok) => format!(
+                    "{}/v1/projects/{}/assets?contentType=RESOURCE&pageToken={}",
+                    self.base_url,
+                    self.project_id,
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!(
+                    "{}/v1/projects/{}/assets?contentType=RESOURCE",
+                    self.base_url, self.project_id
+                ),
+            };
+            let body =
+                bearer_get_json(&self.http, &url, &self.bearer_token, "GCP Cloud Asset").await?;
+            all.extend(parse_cloud_inventory_json(&body)?);
+            let root: Value = serde_json::from_str(&body)
+                .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+            page_token = root
+                .get("nextPageToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if page_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "GCP Cloud Asset pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
     }
 
-    /// Queries GCP Compute Engine REST JSON (`GET /compute/v1/projects/{project}/global/networks`).
+    /// Queries GCP Compute Engine REST JSON (`GET /compute/v1/projects/{project}/global/networks`)
+    /// against `compute_base_url` with pagination across `nextPageToken`.
     pub async fn discover_compute_networks(
         &self,
     ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
-        let url = format!(
-            "{}/compute/v1/projects/{}/global/networks",
-            self.base_url, self.project_id
-        );
-        let body = bearer_get_json(&self.http, &url, &self.bearer_token, "GCP Compute").await?;
-        let root: Value = serde_json::from_str(&body)
-            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
-        let items = root
-            .get("items")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        validate_gcp_project_id(&self.project_id)?;
+        validate_discovery_endpoint(&self.compute_base_url)?;
 
-        let mut out = Vec::with_capacity(items.len());
-        for net in items {
-            let name = net.get("name").and_then(Value::as_str).ok_or_else(|| {
-                DriftError::InvalidInventoryJson("GCP network missing `name`".to_string())
-            })?;
-            let resource_id = format!("projects/{}/global/networks/{name}", self.project_id);
-            let mut attrs = BTreeMap::new();
-            attrs.insert("name".to_string(), json!(name));
-            if let Some(auto_sub) = net.get("autoCreateSubnetworks").and_then(Value::as_bool) {
-                attrs.insert("auto_create_subnetworks".to_string(), json!(auto_sub));
+        let mut out = Vec::new();
+        let mut page_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &page_token {
+                Some(tok) => format!(
+                    "{}/compute/v1/projects/{}/global/networks?pageToken={}",
+                    self.compute_base_url,
+                    self.project_id,
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!(
+                    "{}/compute/v1/projects/{}/global/networks",
+                    self.compute_base_url, self.project_id
+                ),
+            };
+            let body =
+                bearer_get_json(&self.http, &url, &self.bearer_token, "GCP Compute").await?;
+            let root: Value = serde_json::from_str(&body)
+                .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+            let items = root
+                .get("items")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+
+            for net in items {
+                let name = net.get("name").and_then(Value::as_str).ok_or_else(|| {
+                    DriftError::InvalidInventoryJson("GCP network missing `name`".to_string())
+                })?;
+                let resource_id = format!("projects/{}/global/networks/{name}", self.project_id);
+                let mut attrs = BTreeMap::new();
+                attrs.insert("name".to_string(), json!(name));
+                if let Some(auto_sub) = net.get("autoCreateSubnetworks").and_then(Value::as_bool) {
+                    attrs.insert("auto_create_subnetworks".to_string(), json!(auto_sub));
+                }
+                if let Some(routing) = net
+                    .get("routingConfig")
+                    .and_then(|r| r.get("routingMode"))
+                    .and_then(Value::as_str)
+                {
+                    attrs.insert("routing_mode".to_string(), json!(routing));
+                }
+                out.push(CloudResourceSnapshot {
+                    resource_type: "google_compute_network".to_string(),
+                    resource_id,
+                    suggested_name: Some(name.to_string()),
+                    attributes: attrs,
+                });
             }
-            if let Some(routing) = net
-                .get("routingConfig")
-                .and_then(|r| r.get("routingMode"))
+
+            page_token = root
+                .get("nextPageToken")
                 .and_then(Value::as_str)
-            {
-                attrs.insert("routing_mode".to_string(), json!(routing));
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if page_token.is_none() {
+                return Ok(out);
             }
-            out.push(CloudResourceSnapshot {
-                resource_type: "google_compute_network".to_string(),
-                resource_id,
-                suggested_name: Some(name.to_string()),
-                attributes: attrs,
-            });
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "GCP Compute networks pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
         }
         Ok(out)
     }
@@ -926,45 +1093,84 @@ impl AzureLiveDiscoveryClient {
         Ok(self)
     }
 
-    /// Queries `POST {base_url}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01`.
+    /// Queries `POST {base_url}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01`
+    /// with pagination across `$skipToken`.
     pub async fn discover_resources(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        validate_discovery_endpoint(&self.base_url)?;
         let url = format!(
             "{}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01",
             self.base_url
         );
-        let payload = serde_json::to_vec(&json!({
-            "subscriptions": self.subscription_ids,
-            "query": "Resources | project id, name, type, location, resourceGroup, sku, tags, properties"
-        }))
-        .map_err(|e| DriftError::LiveDiscovery(e.to_string()))?;
 
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        let auth_val = HeaderValue::from_str(&format!("Bearer {}", self.bearer_token))
-            .map_err(|e| DriftError::LiveDiscovery(format!("invalid Azure Bearer token: {e}")))?;
-        headers.insert(AUTHORIZATION, auth_val);
+        let mut all = Vec::new();
+        let mut skip_token: Option<String> = None;
 
-        let resp = self
-            .http
-            .post(&url)
-            .headers(headers)
-            .body(payload)
-            .send()
-            .await
-            .map_err(|e| {
-                DriftError::LiveDiscovery(format!("Azure Resource Graph POST `{url}` failed: {e}"))
-            })?;
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let req_body = match &skip_token {
+                Some(tok) => json!({
+                    "subscriptions": self.subscription_ids,
+                    "query": "Resources | project id, name, type, location, resourceGroup, sku, tags, properties",
+                    "options": {
+                        "$skipToken": tok
+                    }
+                }),
+                None => json!({
+                    "subscriptions": self.subscription_ids,
+                    "query": "Resources | project id, name, type, location, resourceGroup, sku, tags, properties"
+                }),
+            };
+            let payload = serde_json::to_vec(&req_body)
+                .map_err(|e| DriftError::LiveDiscovery(e.to_string()))?;
 
-        if resp.status() != StatusCode::OK {
-            let status = resp.status();
-            let err_body = read_text_bounded(resp).await.unwrap_or_default();
-            return Err(DriftError::LiveDiscovery(format!(
-                "Azure Resource Graph `{url}` returned HTTP {status}: {err_body}"
-            )));
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let auth_val = HeaderValue::from_str(&format!("Bearer {}", self.bearer_token))
+                .map_err(|e| {
+                    DriftError::LiveDiscovery(format!("invalid Azure Bearer token: {e}"))
+                })?;
+            headers.insert(AUTHORIZATION, auth_val);
+
+            let resp = self
+                .http
+                .post(&url)
+                .headers(headers)
+                .body(payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    DriftError::LiveDiscovery(format!(
+                        "Azure Resource Graph POST `{url}` failed: {e}"
+                    ))
+                })?;
+
+            if resp.status() != StatusCode::OK {
+                let status = resp.status();
+                let err_body = read_error_snippet(resp).await;
+                return Err(DriftError::LiveDiscovery(format!(
+                    "Azure Resource Graph `{url}` returned HTTP {status}: {err_body}"
+                )));
+            }
+
+            let body = read_text_bounded(resp).await?;
+            all.extend(parse_cloud_inventory_json(&body)?);
+            let root: Value = serde_json::from_str(&body)
+                .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+            skip_token = root
+                .get("$skipToken")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if skip_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "Azure Resource Graph pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
         }
-
-        let body = read_text_bounded(resp).await?;
-        parse_cloud_inventory_json(&body)
+        Ok(all)
     }
 }
 
@@ -1015,138 +1221,254 @@ impl KubernetesDiscoveryClient {
         Ok(snapshots)
     }
 
-    /// Queries `GET /apis/apps/v1/namespaces/{ns}/deployments`.
+    /// Queries `GET /apis/apps/v1/namespaces/{ns}/deployments` with `metadata.continue` pagination.
     pub async fn discover_deployments(
         &self,
         namespace: &str,
     ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
         validate_k8s_namespace(namespace)?;
-        let url = format!(
-            "{}/apis/apps/v1/namespaces/{namespace}/deployments",
-            self.api_server_url
-        );
-        let body = bearer_get_json(&self.http, &url, &self.bearer_token, "Kubernetes API").await?;
-        let root: Value = serde_json::from_str(&body)
-            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
-        let items = root.get("items").and_then(Value::as_array).ok_or_else(|| {
-            DriftError::InvalidInventoryJson(
-                "Kubernetes DeploymentList missing `items` array".to_string(),
-            )
-        })?;
+        validate_discovery_endpoint(&self.api_server_url)?;
 
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            let meta = item.get("metadata").and_then(Value::as_object);
-            let name = meta
-                .and_then(|m| m.get("name"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    DriftError::InvalidInventoryJson(
-                        "Kubernetes Deployment missing `metadata.name`".to_string(),
-                    )
-                })?;
-            let ns = meta
-                .and_then(|m| m.get("namespace"))
-                .and_then(Value::as_str)
-                .unwrap_or(namespace);
+        let mut out = Vec::new();
+        let mut continue_token: Option<String> = None;
 
-            let mut attrs = BTreeMap::new();
-            attrs.insert("name".to_string(), json!(name));
-            attrs.insert("namespace".to_string(), json!(ns));
-            if let Some(labels) = meta
-                .and_then(|m| m.get("labels"))
-                .and_then(Value::as_object)
-            {
-                attrs.insert("labels".to_string(), Value::Object(labels.clone()));
-            }
-            if let Some(spec) = item.get("spec").and_then(Value::as_object) {
-                if let Some(replicas) = spec.get("replicas").and_then(Value::as_i64) {
-                    attrs.insert("replicas".to_string(), json!(replicas));
-                }
-                if let Some(image) = spec
-                    .get("template")
-                    .and_then(|t| t.get("spec"))
-                    .and_then(|s| s.get("containers"))
-                    .and_then(Value::as_array)
-                    .and_then(|c| c.first())
-                    .and_then(|c0| c0.get("image"))
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &continue_token {
+                Some(tok) => format!(
+                    "{}/apis/apps/v1/namespaces/{namespace}/deployments?continue={}",
+                    self.api_server_url,
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!(
+                    "{}/apis/apps/v1/namespaces/{namespace}/deployments",
+                    self.api_server_url
+                ),
+            };
+            let body =
+                bearer_get_json(&self.http, &url, &self.bearer_token, "Kubernetes API").await?;
+            let root: Value = serde_json::from_str(&body)
+                .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+            let items = root.get("items").and_then(Value::as_array).ok_or_else(|| {
+                DriftError::InvalidInventoryJson(
+                    "Kubernetes DeploymentList missing `items` array".to_string(),
+                )
+            })?;
+
+            for item in items {
+                let meta = item.get("metadata").and_then(Value::as_object);
+                let name = meta
+                    .and_then(|m| m.get("name"))
                     .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        DriftError::InvalidInventoryJson(
+                            "Kubernetes Deployment missing `metadata.name`".to_string(),
+                        )
+                    })?;
+                let ns = meta
+                    .and_then(|m| m.get("namespace"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(namespace);
+
+                let mut attrs = BTreeMap::new();
+                attrs.insert("name".to_string(), json!(name));
+                attrs.insert("namespace".to_string(), json!(ns));
+                if let Some(labels) = meta
+                    .and_then(|m| m.get("labels"))
+                    .and_then(Value::as_object)
                 {
-                    attrs.insert("image".to_string(), json!(image));
+                    attrs.insert("labels".to_string(), Value::Object(labels.clone()));
                 }
+                if let Some(spec) = item.get("spec").and_then(Value::as_object) {
+                    if let Some(replicas) = spec.get("replicas").and_then(Value::as_i64) {
+                        attrs.insert("replicas".to_string(), json!(replicas));
+                    }
+                    if let Some(image) = spec
+                        .get("template")
+                        .and_then(|t| t.get("spec"))
+                        .and_then(|s| s.get("containers"))
+                        .and_then(Value::as_array)
+                        .and_then(|c| c.first())
+                        .and_then(|c0| c0.get("image"))
+                        .and_then(Value::as_str)
+                    {
+                        attrs.insert("image".to_string(), json!(image));
+                    }
+                }
+
+                out.push(CloudResourceSnapshot {
+                    resource_type: "kubernetes_deployment_v1".to_string(),
+                    resource_id: format!("{ns}/{name}"),
+                    suggested_name: Some(name.to_string()),
+                    attributes: attrs,
+                });
             }
 
-            out.push(CloudResourceSnapshot {
-                resource_type: "kubernetes_deployment_v1".to_string(),
-                resource_id: format!("{ns}/{name}"),
-                suggested_name: Some(name.to_string()),
-                attributes: attrs,
-            });
+            continue_token = root
+                .get("metadata")
+                .and_then(|m| m.get("continue"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if continue_token.is_none() {
+                return Ok(out);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "Kubernetes Deployments pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
         }
         Ok(out)
     }
 
-    /// Queries `GET /api/v1/namespaces/{ns}/services`.
+    /// Queries `GET /api/v1/namespaces/{ns}/services` with `metadata.continue` pagination.
     pub async fn discover_services(
         &self,
         namespace: &str,
     ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
         validate_k8s_namespace(namespace)?;
-        let url = format!(
-            "{}/api/v1/namespaces/{namespace}/services",
-            self.api_server_url
-        );
-        let body = bearer_get_json(&self.http, &url, &self.bearer_token, "Kubernetes API").await?;
-        let root: Value = serde_json::from_str(&body)
-            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
-        let items = root.get("items").and_then(Value::as_array).ok_or_else(|| {
-            DriftError::InvalidInventoryJson(
-                "Kubernetes ServiceList missing `items` array".to_string(),
-            )
-        })?;
+        validate_discovery_endpoint(&self.api_server_url)?;
 
-        let mut out = Vec::with_capacity(items.len());
-        for item in items {
-            let meta = item.get("metadata").and_then(Value::as_object);
-            let name = meta
-                .and_then(|m| m.get("name"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    DriftError::InvalidInventoryJson(
-                        "Kubernetes Service missing `metadata.name`".to_string(),
-                    )
-                })?;
-            let ns = meta
-                .and_then(|m| m.get("namespace"))
-                .and_then(Value::as_str)
-                .unwrap_or(namespace);
+        let mut out = Vec::new();
+        let mut continue_token: Option<String> = None;
 
-            let mut attrs = BTreeMap::new();
-            attrs.insert("name".to_string(), json!(name));
-            attrs.insert("namespace".to_string(), json!(ns));
-            if let Some(labels) = meta
-                .and_then(|m| m.get("labels"))
-                .and_then(Value::as_object)
-            {
-                attrs.insert("labels".to_string(), Value::Object(labels.clone()));
-            }
-            if let Some(spec) = item.get("spec").and_then(Value::as_object) {
-                if let Some(svc_type) = spec.get("type").and_then(Value::as_str) {
-                    attrs.insert("type".to_string(), json!(svc_type));
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &continue_token {
+                Some(tok) => format!(
+                    "{}/api/v1/namespaces/{namespace}/services?continue={}",
+                    self.api_server_url,
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!(
+                    "{}/api/v1/namespaces/{namespace}/services",
+                    self.api_server_url
+                ),
+            };
+            let body =
+                bearer_get_json(&self.http, &url, &self.bearer_token, "Kubernetes API").await?;
+            let root: Value = serde_json::from_str(&body)
+                .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+            let items = root.get("items").and_then(Value::as_array).ok_or_else(|| {
+                DriftError::InvalidInventoryJson(
+                    "Kubernetes ServiceList missing `items` array".to_string(),
+                )
+            })?;
+
+            for item in items {
+                let meta = item.get("metadata").and_then(Value::as_object);
+                let name = meta
+                    .and_then(|m| m.get("name"))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        DriftError::InvalidInventoryJson(
+                            "Kubernetes Service missing `metadata.name`".to_string(),
+                        )
+                    })?;
+                let ns = meta
+                    .and_then(|m| m.get("namespace"))
+                    .and_then(Value::as_str)
+                    .unwrap_or(namespace);
+
+                let mut attrs = BTreeMap::new();
+                attrs.insert("name".to_string(), json!(name));
+                attrs.insert("namespace".to_string(), json!(ns));
+                if let Some(labels) = meta
+                    .and_then(|m| m.get("labels"))
+                    .and_then(Value::as_object)
+                {
+                    attrs.insert("labels".to_string(), Value::Object(labels.clone()));
                 }
-                if let Some(selector) = spec.get("selector").and_then(Value::as_object) {
-                    attrs.insert("selector".to_string(), Value::Object(selector.clone()));
+                if let Some(spec) = item.get("spec").and_then(Value::as_object) {
+                    if let Some(svc_type) = spec.get("type").and_then(Value::as_str) {
+                        attrs.insert("type".to_string(), json!(svc_type));
+                    }
+                    if let Some(selector) = spec.get("selector").and_then(Value::as_object) {
+                        attrs.insert("selector".to_string(), Value::Object(selector.clone()));
+                    }
                 }
+
+                out.push(CloudResourceSnapshot {
+                    resource_type: "kubernetes_service_v1".to_string(),
+                    resource_id: format!("{ns}/{name}"),
+                    suggested_name: Some(name.to_string()),
+                    attributes: attrs,
+                });
             }
 
-            out.push(CloudResourceSnapshot {
-                resource_type: "kubernetes_service_v1".to_string(),
-                resource_id: format!("{ns}/{name}"),
-                suggested_name: Some(name.to_string()),
-                attributes: attrs,
-            });
+            continue_token = root
+                .get("metadata")
+                .and_then(|m| m.get("continue"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if continue_token.is_none() {
+                return Ok(out);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "Kubernetes Services pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
         }
         Ok(out)
+    }
+}
+
+fn validate_gcp_project_id(project_id: &str) -> Result<(), DriftError> {
+    if project_id.is_empty()
+        || project_id.len() > 64
+        || project_id.contains("..")
+        || project_id.starts_with('.')
+        || project_id.ends_with('.')
+        || project_id.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '?' | '#' | '%' | '\\')
+                || !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    {
+        return Err(DriftError::LiveDiscovery(format!(
+            "invalid GCP project_id `{project_id}`"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_discovery_endpoint(raw_url: &str) -> Result<(), DriftError> {
+    let url = reqwest::Url::parse(raw_url)
+        .map_err(|e| DriftError::LiveDiscovery(format!("invalid discovery endpoint `{raw_url}`: {e}")))?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| DriftError::LiveDiscovery(format!("discovery endpoint `{raw_url}` missing host")))?;
+    let host_norm = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+
+    if matches!(
+        host_norm.as_str(),
+        "169.254.169.254" | "fd00:ec2::254" | "metadata.google.internal" | "100.100.100.200"
+    ) {
+        return Err(DriftError::LiveDiscovery(format!(
+            "blocked cloud metadata endpoint `{raw_url}`"
+        )));
+    }
+
+    let is_loopback = host_norm == "localhost"
+        || host_norm.ends_with(".localhost")
+        || IpAddr::from_str(&host_norm).is_ok_and(|ip| ip.is_loopback());
+
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if is_loopback => Ok(()),
+        "http" => Err(DriftError::LiveDiscovery(format!(
+            "non-loopback discovery endpoint `{raw_url}` must use https://"
+        ))),
+        other => Err(DriftError::LiveDiscovery(format!(
+            "unsupported discovery endpoint scheme `{other}` in `{raw_url}`"
+        ))),
     }
 }
 
@@ -1170,6 +1492,7 @@ async fn bearer_get_json(
     bearer_token: &str,
     provider_label: &str,
 ) -> Result<String, DriftError> {
+    validate_discovery_endpoint(url)?;
     let auth_val = HeaderValue::from_str(&format!("Bearer {bearer_token}"))
         .map_err(|e| DriftError::LiveDiscovery(format!("invalid Bearer header: {e}")))?;
     let mut headers = HeaderMap::new();
@@ -1181,13 +1504,36 @@ async fn bearer_get_json(
 
     if resp.status() != StatusCode::OK {
         let status = resp.status();
-        let err_body = read_text_bounded(resp).await.unwrap_or_default();
+        let err_body = read_error_snippet(resp).await;
         return Err(DriftError::LiveDiscovery(format!(
             "{provider_label} `{url}` returned HTTP {status}: {err_body}"
         )));
     }
 
     read_text_bounded(resp).await
+}
+
+async fn read_error_snippet(mut resp: reqwest::Response) -> String {
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = MAX_ERROR_SNIPPET_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        if chunk.len() > remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let mut text = String::from_utf8_lossy(&buf).into_owned();
+    if truncated {
+        text.push_str("...[truncated]");
+    }
+    text
 }
 
 fn btreemap_to_headermap(map: &BTreeMap<String, String>) -> Result<HeaderMap, DriftError> {

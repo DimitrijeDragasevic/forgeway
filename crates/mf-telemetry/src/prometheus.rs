@@ -3,6 +3,8 @@
 //! (`product-plan.md §3.10`).
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -12,13 +14,16 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::rt::TokioIo;
 use mf_protocol::now_utc_rfc3339;
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpStream;
+use tokio::net::{lookup_host, TcpStream};
 
 use crate::store::{MetricPoint, TelemetryStore};
 use crate::TelemetryError;
 
 /// Maximum permitted HTTP response body when scraping a Prometheus `/metrics` endpoint (16 MiB).
 pub const MAX_PROMETHEUS_SCRAPE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum connect/read duration permitted for a single Prometheus scrape request (15s).
+pub const PROMETHEUS_SCRAPE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Floating-point classification for a parsed Prometheus sample value.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -469,6 +474,93 @@ fn parse_prometheus_timestamp(token: &str, line_num: usize) -> Result<String, Te
     )))
 }
 
+fn validate_scrape_host_and_ip(host: &str, raw_url: &str) -> Result<Option<IpAddr>, TelemetryError> {
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty() {
+        return Err(TelemetryError::InvalidUri {
+            uri: raw_url.to_string(),
+            reason: "empty host".to_string(),
+        });
+    }
+    if matches!(
+        lower.as_str(),
+        "metadata"
+            | "metadata.google.internal"
+            | "metadata.goog"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    ) {
+        return Err(TelemetryError::InvalidUri {
+            uri: raw_url.to_string(),
+            reason: format!("SSRF protection blocked cloud metadata host `{host}`"),
+        });
+    }
+    if let Ok(ip) = lower.parse::<IpAddr>() {
+        validate_scrape_ip(ip, raw_url)?;
+        return Ok(Some(ip));
+    }
+    Ok(None)
+}
+
+fn validate_scrape_ip(ip: IpAddr, raw_url: &str) -> Result<(), TelemetryError> {
+    if ip.is_loopback() {
+        return Ok(());
+    }
+    let blocked_reason = match ip {
+        IpAddr::V4(v4) => blocked_ipv4_reason(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                if mapped.is_loopback() {
+                    return Ok(());
+                }
+                blocked_ipv4_reason(mapped)
+            } else {
+                blocked_ipv6_reason(v6)
+            }
+        }
+    };
+    if let Some(reason) = blocked_reason {
+        return Err(TelemetryError::InvalidUri {
+            uri: raw_url.to_string(),
+            reason: format!("SSRF protection blocked scrape target IP `{ip}` ({reason})"),
+        });
+    }
+    Ok(())
+}
+
+fn blocked_ipv4_reason(v4: Ipv4Addr) -> Option<&'static str> {
+    let octets = v4.octets();
+    if v4.is_unspecified() || octets[0] == 0 {
+        Some("unspecified/zero network")
+    } else if v4.is_link_local() {
+        // Covers 169.254.0.0/16 including cloud metadata 169.254.169.254 and ECS 169.254.170.2
+        Some("link-local / cloud metadata range 169.254.0.0/16")
+    } else if octets[0] == 100 && (octets[1] & 0b1100_0000) == 64 {
+        // Covers 100.64.0.0/10 including Alibaba Cloud IMDS 100.100.100.200
+        Some("shared address / cloud metadata range 100.64.0.0/10")
+    } else if v4.is_multicast() || v4.is_broadcast() {
+        Some("multicast or broadcast address")
+    } else {
+        None
+    }
+}
+
+fn blocked_ipv6_reason(v6: Ipv6Addr) -> Option<&'static str> {
+    let seg0 = v6.segments()[0];
+    if v6.is_unspecified() {
+        Some("unspecified IPv6 address")
+    } else if (seg0 & 0xffc0) == 0xfe80 {
+        Some("IPv6 link-local range fe80::/10")
+    } else if (seg0 & 0xfe00) == 0xfc00 {
+        // Covers fc00::/7 unique local addresses including AWS EC2 IPv6 IMDS fd00:ec2::254
+        Some("IPv6 unique-local / EC2 metadata range fc00::/7")
+    } else if v6.is_multicast() {
+        Some("IPv6 multicast address")
+    } else {
+        None
+    }
+}
+
 async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
@@ -518,72 +610,108 @@ async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host_raw)
         .to_string();
+    let literal_ip = validate_scrape_host_and_ip(&connect_host, raw_url)?;
     let port = uri.port_u16().unwrap_or(80);
     let path_and_query = uri
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/metrics".to_string());
 
-    let stream = TcpStream::connect((connect_host.as_str(), port))
-        .await
-        .map_err(|e| TelemetryError::Upstream {
-            target: raw_url.to_string(),
-            reason: e.to_string(),
-        })?;
-    let _ = stream.set_nodelay(true);
-
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
-        .await
-        .map_err(|e| TelemetryError::Upstream {
-            target: raw_url.to_string(),
-            reason: e.to_string(),
-        })?;
-
-    tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
-    let req = Request::builder()
-        .method(Method::GET)
-        .uri(&path_and_query)
-        .header(HOST, &authority)
-        .header(ACCEPT, "text/plain; version=0.0.4; charset=utf-8")
-        .header(CONNECTION, "close")
-        .body(Full::new(Bytes::new()))?;
-
-    let resp = sender
-        .send_request(req)
-        .await
-        .map_err(|e| TelemetryError::Upstream {
-            target: raw_url.to_string(),
-            reason: e.to_string(),
-        })?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(TelemetryError::Upstream {
-            target: raw_url.to_string(),
-            reason: format!("HTTP {}", status.as_u16()),
-        });
-    }
-
-    let body = Limited::new(resp.into_body(), MAX_PROMETHEUS_SCRAPE_BYTES)
-        .collect()
-        .await
-        .map_err(|err| {
-            if err.downcast_ref::<LengthLimitError>().is_some() {
-                TelemetryError::InvalidPayload(format!(
-                    "Prometheus endpoint exceeded {MAX_PROMETHEUS_SCRAPE_BYTES} byte limit"
-                ))
-            } else {
-                TelemetryError::Upstream {
+    let scrape_fut = async move {
+        let target_addr: SocketAddr = if let Some(ip) = literal_ip {
+            SocketAddr::new(ip, port)
+        } else {
+            let resolved: Vec<SocketAddr> = lookup_host((connect_host.as_str(), port))
+                .await
+                .map_err(|e| TelemetryError::Upstream {
                     target: raw_url.to_string(),
-                    reason: err.to_string(),
-                }
+                    reason: e.to_string(),
+                })?
+                .collect();
+            if resolved.is_empty() {
+                return Err(TelemetryError::Upstream {
+                    target: raw_url.to_string(),
+                    reason: format!("DNS resolution returned no addresses for `{connect_host}`"),
+                });
             }
-        })?
-        .to_bytes();
+            for addr in &resolved {
+                validate_scrape_ip(addr.ip(), raw_url)?;
+            }
+            resolved[0]
+        };
 
-    Ok(body)
+        let stream =
+            TcpStream::connect(target_addr)
+                .await
+                .map_err(|e| TelemetryError::Upstream {
+                    target: raw_url.to_string(),
+                    reason: e.to_string(),
+                })?;
+        let _ = stream.set_nodelay(true);
+
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| TelemetryError::Upstream {
+                target: raw_url.to_string(),
+                reason: e.to_string(),
+            })?;
+
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&path_and_query)
+            .header(HOST, &authority)
+            .header(ACCEPT, "text/plain; version=0.0.4; charset=utf-8")
+            .header(CONNECTION, "close")
+            .body(Full::new(Bytes::new()))?;
+
+        let resp = sender
+            .send_request(req)
+            .await
+            .map_err(|e| TelemetryError::Upstream {
+                target: raw_url.to_string(),
+                reason: e.to_string(),
+            })?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(TelemetryError::Upstream {
+                target: raw_url.to_string(),
+                reason: format!("HTTP {}", status.as_u16()),
+            });
+        }
+
+        let body = Limited::new(resp.into_body(), MAX_PROMETHEUS_SCRAPE_BYTES)
+            .collect()
+            .await
+            .map_err(|err| {
+                if err.downcast_ref::<LengthLimitError>().is_some() {
+                    TelemetryError::InvalidPayload(format!(
+                        "Prometheus endpoint exceeded {MAX_PROMETHEUS_SCRAPE_BYTES} byte limit"
+                    ))
+                } else {
+                    TelemetryError::Upstream {
+                        target: raw_url.to_string(),
+                        reason: err.to_string(),
+                    }
+                }
+            })?
+            .to_bytes();
+
+        Ok(body)
+    };
+
+    tokio::time::timeout(PROMETHEUS_SCRAPE_TIMEOUT, scrape_fut)
+        .await
+        .map_err(|_| TelemetryError::Upstream {
+            target: raw_url.to_string(),
+            reason: format!(
+                "Prometheus scrape timed out after {}s",
+                PROMETHEUS_SCRAPE_TIMEOUT.as_secs()
+            ),
+        })?
 }
