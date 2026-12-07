@@ -539,9 +539,9 @@ export function FeatureProfileView({
 
           <div className="hw-stat-block">
             <div className="hw-bar-head">
-              <span className="hw-label">NVMe / Disk Headroom</span>
+              <span className="hw-label">NVMe Free</span>
               <span className="hw-metric mono tabular">
-                {`${hardware.disk_free_gib.toFixed(1)} GiB free / ${hardware.disk_total_gib.toFixed(1)} GiB`}
+                {`${hardware.disk_free_gib.toFixed(1)} / ${hardware.disk_total_gib.toFixed(1)} GiB`}
               </span>
             </div>
             <div className="util-track" role="progressbar" aria-valuenow={Math.round(diskPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Host disk usage">

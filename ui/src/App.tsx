@@ -424,7 +424,11 @@ export function App() {
               />
             </svg>
           </button>
-          <img src="/icon.svg" alt="" className="brand-logo" />
+          <svg viewBox="0 0 64 64" width="26" height="26" className="brand-logo" aria-hidden="true">
+            <rect x="4" y="4" width="56" height="56" rx="14" fill="#0b1220" stroke="#38bdf8" strokeWidth="3" />
+            <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="#f8fafc" />
+            <circle cx="49" cy="15" r="4" fill="#22c55e" />
+          </svg>
           <div className="brand-title">{snapshot.project_name}</div>
           <div className="meta-pills">
             <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">

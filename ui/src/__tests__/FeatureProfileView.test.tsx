@@ -405,7 +405,7 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     expect(hwCard).toHaveTextContent('16P / 16L cores');
     expect(hwCard).toHaveTextContent('3.25x vs AWS m7g.xlarge');
     expect(hwCard).toHaveTextContent('21.5 / 64.0 GiB');
-    expect(hwCard).toHaveTextContent('620.0 GiB free / 1000.0 GiB');
+    expect(hwCard).toHaveTextContent('620.0 / 1000.0 GiB');
 
     // Precision SVG Charts & CI Waterfall
     const latencyChart = screen.getByTestId('latency-comparison-chart');
