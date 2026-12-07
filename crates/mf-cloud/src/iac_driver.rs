@@ -2,11 +2,11 @@
 //! `.terraform.lock.hcl` parser and `zh:` SHA-256 / gzip-bomb / tar-traversal provider
 //! archive verifier.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -28,6 +28,12 @@ use crate::CloudError;
 /// zip/gzip decompression bombs before any filesystem writes occur.
 pub const MAX_PROVIDER_ARCHIVE_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
 
+/// Maximum number of entries permitted in a provider tar archive.
+pub const MAX_PROVIDER_ARCHIVE_ENTRIES: usize = 4_096;
+
+/// Maximum permitted stdout or stderr bytes captured from a single engine command (`64 MiB`).
+pub const MAX_ENGINE_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
+
 /// How long one engine command may run before it is stopped (`init` downloading providers
 /// and `plan` refreshing a large state can both take minutes).
 pub const DEFAULT_ENGINE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -36,14 +42,31 @@ const DEFAULT_SAFE_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:
 static ARCHIVE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// True for the environment variables the engine never receives: those that change how
-/// the dynamic loader starts it (`LD_*`, `DYLD_*`) or add arguments to its commands
-/// (`TF_CLI_ARGS`, `TF_CLI_ARGS_<command>`). Matched without regard to case.
+/// the dynamic loader starts it (`LD_*`, `DYLD_*`), add arguments or redirect CLI/plugin
+/// config (`TF_CLI_ARGS`, `TF_CLI_ARGS_<command>`, `TF_CLI_CONFIG_FILE`, `TF_DATA_DIR`,
+/// `TF_PLUGIN_CACHE_DIR`, `TF_LOG_PATH`), hijack git/shell execution (`GIT_SSH_COMMAND`,
+/// `GIT_EXEC_PATH`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, `BASH_ENV`, `ENV`, `IFS`).
+/// Matched without regard to case.
 pub fn is_blocked_engine_env(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     upper.starts_with("LD_")
         || upper.starts_with("DYLD_")
         || upper == "TF_CLI_ARGS"
         || upper.starts_with("TF_CLI_ARGS_")
+        || matches!(
+            upper.as_str(),
+            "TF_CLI_CONFIG_FILE"
+                | "TF_DATA_DIR"
+                | "TF_PLUGIN_CACHE_DIR"
+                | "TF_LOG_PATH"
+                | "GIT_SSH_COMMAND"
+                | "GIT_EXEC_PATH"
+                | "GIT_CONFIG_PARAMETERS"
+                | "GIT_CONFIG_COUNT"
+                | "BASH_ENV"
+                | "ENV"
+                | "IFS"
+        )
 }
 
 /// The environment the engine runs with: the user's own (so every credential, proxy and
@@ -684,34 +707,45 @@ impl IacWorkspaceDriver {
 
         let mut child = cmd.spawn()?;
         let group = ProcessGroupKiller::new(child.id());
-        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
-        else {
+        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
             unreachable!("stdout and stderr are piped");
         };
-        enum Ended {
+        enum OutputReadOutcome {
             Exited(std::io::Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)>),
+            OutputLimitExceeded(&'static str),
             TimedOut,
             Stopped,
         }
         let ended = {
             let run = async {
-                let mut out = Vec::new();
-                let mut err = Vec::new();
-                let (status, _, _) = tokio::try_join!(
-                    child.wait(),
-                    stdout.read_to_end(&mut out),
-                    stderr.read_to_end(&mut err)
+                let (status, out_res, err_res) = tokio::try_join!(
+                    async {
+                        child
+                            .wait()
+                            .await
+                            .map_err(|e| (None::<&'static str>, e))
+                    },
+                    async {
+                        read_bounded_async(stdout, MAX_ENGINE_OUTPUT_BYTES, "stdout").await
+                    },
+                    async {
+                        read_bounded_async(stderr, MAX_ENGINE_OUTPUT_BYTES, "stderr").await
+                    }
                 )?;
-                Ok((status, out, err))
+                Ok::<_, (Option<&'static str>, std::io::Error)>((status, out_res, err_res))
             };
             tokio::select! {
-                result = run => Ended::Exited(result),
-                _ = tokio::time::sleep(self.timeout) => Ended::TimedOut,
-                _ = stop_requested(self.stop.clone()) => Ended::Stopped,
+                result = run => match result {
+                    Ok(v) => OutputReadOutcome::Exited(Ok(v)),
+                    Err((Some(stream_name), _)) => OutputReadOutcome::OutputLimitExceeded(stream_name),
+                    Err((None, io_err)) => OutputReadOutcome::Exited(Err(io_err)),
+                },
+                _ = tokio::time::sleep(self.timeout) => OutputReadOutcome::TimedOut,
+                _ = stop_requested(self.stop.clone()) => OutputReadOutcome::Stopped,
             }
         };
         match ended {
-            Ended::Exited(result) => {
+            OutputReadOutcome::Exited(result) => {
                 group.disarm();
                 let (status, out, err) = result?;
                 Ok((
@@ -720,14 +754,25 @@ impl IacWorkspaceDriver {
                     String::from_utf8_lossy(&err).into_owned(),
                 ))
             }
-            Ended::TimedOut => {
+            OutputReadOutcome::OutputLimitExceeded(stream_name) => {
+                group.stop(&mut child).await;
+                Err(CloudError::IacCommandFailed {
+                    command,
+                    exit_code: None,
+                    stderr: format!(
+                        "engine {stream_name} exceeded maximum captured output limit of {} MiB",
+                        MAX_ENGINE_OUTPUT_BYTES / (1024 * 1024)
+                    ),
+                })
+            }
+            OutputReadOutcome::TimedOut => {
                 group.stop(&mut child).await;
                 Err(CloudError::IacCommandTimeout {
                     command,
                     timeout: format_engine_timeout(self.timeout),
                 })
             }
-            Ended::Stopped => {
+            OutputReadOutcome::Stopped => {
                 group.stop(&mut child).await;
                 Err(CloudError::IacStopped {
                     command,
@@ -735,6 +780,33 @@ impl IacWorkspaceDriver {
                 })
             }
         }
+    }
+}
+
+/// Reads up to `limit` bytes from an async stream; fails immediately if the stream emits
+/// more than `limit` bytes so callers can terminate a runaway child without OOM or deadlock.
+async fn read_bounded_async<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+    stream_name: &'static str,
+) -> Result<Vec<u8>, (Option<&'static str>, std::io::Error)> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .await
+            .map_err(|e| (None::<&'static str>, e))?;
+        if n == 0 {
+            return Ok(out);
+        }
+        if out.len().saturating_add(n) > limit {
+            return Err((
+                Some(stream_name),
+                std::io::Error::other(format!("{stream_name} exceeded {limit} byte limit")),
+            ));
+        }
+        out.extend_from_slice(&chunk[..n]);
     }
 }
 
@@ -776,6 +848,7 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
     let tokens = lex_lockfile_tokens(source)?;
     let mut idx = 0usize;
     let mut providers = Vec::new();
+    let mut seen_providers: BTreeSet<String> = BTreeSet::new();
 
     while idx < tokens.len() {
         let LockToken::Ident(block_kw) = &tokens[idx] else {
@@ -799,6 +872,11 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
             });
         };
         validate_provider_address(&address)?;
+        if !seen_providers.insert(address.to_ascii_lowercase()) {
+            return Err(CloudError::LockfileVerification {
+                reason: format!("duplicate `provider \"{address}\"` block in `.terraform.lock.hcl`"),
+            });
+        }
         idx += 1;
 
         if !matches!(tokens.get(idx), Some(LockToken::LBrace)) {
@@ -810,6 +888,7 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
 
         let mut version: Option<String> = None;
         let mut constraints: Option<String> = None;
+        let mut saw_hashes = false;
         let mut raw_hashes: Vec<String> = Vec::new();
         let mut zh_sha256_hex: Vec<String> = Vec::new();
         let mut h1_hashes: Vec<String> = Vec::new();
@@ -834,6 +913,13 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
 
             match attr_name.as_str() {
                 "version" => {
+                    if version.is_some() {
+                        return Err(CloudError::LockfileVerification {
+                            reason: format!(
+                                "duplicate `version` attribute in `provider \"{address}\"`"
+                            ),
+                        });
+                    }
                     let Some(LockToken::Str(ver)) = tokens.get(idx).cloned() else {
                         return Err(CloudError::LockfileVerification {
                             reason: format!(
@@ -852,6 +938,13 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
                     idx += 1;
                 }
                 "constraints" => {
+                    if constraints.is_some() {
+                        return Err(CloudError::LockfileVerification {
+                            reason: format!(
+                                "duplicate `constraints` attribute in `provider \"{address}\"`"
+                            ),
+                        });
+                    }
                     let Some(LockToken::Str(c)) = tokens.get(idx).cloned() else {
                         return Err(CloudError::LockfileVerification {
                             reason: format!(
@@ -863,6 +956,14 @@ pub fn parse_terraform_lock_hcl(source: &str) -> Result<TerraformLockfile, Cloud
                     idx += 1;
                 }
                 "hashes" => {
+                    if saw_hashes {
+                        return Err(CloudError::LockfileVerification {
+                            reason: format!(
+                                "duplicate `hashes` attribute in `provider \"{address}\"`"
+                            ),
+                        });
+                    }
+                    saw_hashes = true;
                     if !matches!(tokens.get(idx), Some(LockToken::LBracket)) {
                         return Err(CloudError::LockfileVerification {
                             reason: format!(
@@ -1216,6 +1317,13 @@ fn parse_and_validate_tar_stream(tar_bytes: &[u8]) -> Result<Vec<ValidatedTarEnt
         if header.iter().all(|&b| b == 0) {
             break;
         }
+        if entries.len() >= MAX_PROVIDER_ARCHIVE_ENTRIES {
+            return Err(CloudError::ArchiveVerification {
+                reason: format!(
+                    "provider tar archive exceeds maximum entry count of {MAX_PROVIDER_ARCHIVE_ENTRIES}"
+                ),
+            });
+        }
 
         verify_tar_header_checksum(header)?;
 
@@ -1486,83 +1594,118 @@ fn ensure_safe_subdir_step(dir: &Path) -> Result<(), CloudError> {
     }
 }
 
-fn validate_non_symlink_destination(dest_dir: &Path) -> Result<(), CloudError> {
-    if dest_dir.as_os_str().is_empty() {
+#[cfg(target_os = "macos")]
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    let expected = match path.to_str() {
+        Some("/var") => "private/var",
+        Some("/tmp") => "private/tmp",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    fs::read_link(path).is_ok_and(|target| target == Path::new(expected))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_macos_system_root_symlink(_path: &Path) -> bool {
+    false
+}
+
+/// Walks `target` component-by-component from root down to the leaf so symlinked parent
+/// directories are always caught and rejected (never short-circuiting on a real existing
+/// child beneath a symlinked ancestor). Returns the ordered list of missing directory
+/// paths to create from shallowest to deepest when `must_exist` is `false`.
+fn walk_non_symlink_dir_components(
+    target: &Path,
+    label: &str,
+    must_exist: bool,
+) -> Result<Vec<PathBuf>, CloudError> {
+    if target.as_os_str().is_empty() {
         return Err(CloudError::UnsafePath {
             path: String::new(),
-            reason: "dest_dir must not be empty".to_string(),
+            reason: format!("{label} must not be empty"),
         });
     }
-    for ancestor in dest_dir.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            break;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
+
+    let abs_target = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(target)
+    };
+
+    let mut cursor = PathBuf::new();
+    let mut missing: Vec<PathBuf> = Vec::new();
+
+    for comp in abs_target.components() {
+        match comp {
+            Component::Prefix(p) => cursor.push(p.as_os_str()),
+            Component::RootDir => cursor.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !missing.is_empty() {
                     return Err(CloudError::UnsafePath {
-                        path: ancestor.display().to_string(),
-                        reason: "destination directory must not be a symlink".to_string(),
+                        path: target.display().to_string(),
+                        reason: format!("{label} traverses `..` through a non-existent directory"),
                     });
                 }
-                if !meta.is_dir() {
-                    return Err(CloudError::UnsafePath {
-                        path: ancestor.display().to_string(),
-                        reason: "destination path exists and is not a directory".to_string(),
-                    });
-                }
-                break;
+                cursor.pop();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(CloudError::Io(e)),
+            Component::Normal(seg) => {
+                cursor.push(seg);
+                if !missing.is_empty() {
+                    missing.push(cursor.clone());
+                    continue;
+                }
+                match fs::symlink_metadata(&cursor) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            if is_macos_system_root_symlink(&cursor) {
+                                continue;
+                            }
+                            return Err(CloudError::UnsafePath {
+                                path: cursor.display().to_string(),
+                                reason: format!("{label} must not traverse a symlink"),
+                            });
+                        }
+                        if !meta.is_dir() {
+                            return Err(CloudError::UnsafePath {
+                                path: cursor.display().to_string(),
+                                reason: format!("{label} path exists and is not a directory"),
+                            });
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if must_exist {
+                            return Err(CloudError::UnsafePath {
+                                path: target.display().to_string(),
+                                reason: format!("{label} does not exist"),
+                            });
+                        }
+                        missing.push(cursor.clone());
+                    }
+                    Err(e) => return Err(CloudError::Io(e)),
+                }
+            }
         }
     }
+
+    Ok(missing)
+}
+
+fn validate_non_symlink_destination(dest_dir: &Path) -> Result<(), CloudError> {
+    let _ = walk_non_symlink_dir_components(dest_dir, "destination directory", false)?;
     Ok(())
 }
 
 fn ensure_non_symlink_dir_created(dest_dir: &Path) -> Result<(), CloudError> {
-    let mut missing: Vec<&Path> = Vec::new();
-    for ancestor in dest_dir.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            break;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(CloudError::UnsafePath {
-                        path: ancestor.display().to_string(),
-                        reason: "destination directory must not be a symlink".to_string(),
-                    });
-                }
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
-            Err(e) => return Err(CloudError::Io(e)),
-        }
-    }
-    for dir in missing.into_iter().rev() {
-        fs::create_dir(dir)?;
+    let missing = walk_non_symlink_dir_components(dest_dir, "destination directory", false)?;
+    for dir in missing {
+        fs::create_dir(&dir)?;
     }
     Ok(())
 }
 
 fn verify_safe_working_dir(working_dir: &Path) -> Result<(), CloudError> {
-    if working_dir.as_os_str().is_empty() {
-        return Err(CloudError::UnsafePath {
-            path: String::new(),
-            reason: "working_dir must not be empty".to_string(),
-        });
-    }
-    let meta = fs::symlink_metadata(working_dir).map_err(|_| CloudError::UnsafePath {
-        path: working_dir.display().to_string(),
-        reason: "working_dir does not exist".to_string(),
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(CloudError::UnsafePath {
-            path: working_dir.display().to_string(),
-            reason: "working_dir must be a real directory, not a symlink".to_string(),
-        });
-    }
+    let _ = walk_non_symlink_dir_components(working_dir, "working_dir", true)?;
     let dot_tf = working_dir.join(".terraform");
     if let Ok(tf_meta) = fs::symlink_metadata(&dot_tf) {
         if tf_meta.file_type().is_symlink() {
@@ -1804,16 +1947,27 @@ mod tests {
             "TF_CLI_ARGS",
             "TF_CLI_ARGS_plan",
             "tf_cli_args_init",
+            "TF_CLI_CONFIG_FILE",
+            "tf_cli_config_file",
+            "TF_DATA_DIR",
+            "TF_PLUGIN_CACHE_DIR",
+            "TF_LOG_PATH",
+            "GIT_SSH_COMMAND",
+            "git_ssh_command",
+            "GIT_EXEC_PATH",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "BASH_ENV",
+            "ENV",
+            "IFS",
         ] {
             assert!(is_blocked_engine_env(blocked), "{blocked}");
         }
-        // Credentials and engine settings an allowlist used to drop all pass.
+        // Credentials and safe engine settings still pass through.
         for kept in [
             "TF_VAR_region",
             "TF_TOKEN_app_terraform_io",
             "TF_WORKSPACE",
-            "TF_CLI_CONFIG_FILE",
-            "TF_PLUGIN_CACHE_DIR",
             "TF_HTTP_PASSWORD",
             "AWS_SECRET_ACCESS_KEY",
             "GOOGLE_APPLICATION_CREDENTIALS",
@@ -1970,5 +2124,110 @@ mod tests {
         fs::write(tmp.path().join("README.md"), "doc\n").unwrap();
         let err = resolve_module_dir(tmp.path(), Path::new("README.md/..")).unwrap_err();
         assert!(matches!(err, CloudError::UnsafePath { .. }), "{err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ancestor_symlink_is_caught_even_when_existing_child_dir_sits_below_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        let real_child = outside.join("child");
+        fs::create_dir_all(&real_child).unwrap();
+        let symlink_parent = tmp.path().join("link-parent");
+        std::os::unix::fs::symlink(&outside, &symlink_parent).unwrap();
+
+        let existing_below_symlink = symlink_parent.join("child");
+        let new_leaf_below_symlink = existing_below_symlink.join("new-leaf");
+
+        assert!(matches!(
+            verify_safe_working_dir(&existing_below_symlink),
+            Err(CloudError::UnsafePath { .. })
+        ));
+        assert!(matches!(
+            validate_non_symlink_destination(&existing_below_symlink),
+            Err(CloudError::UnsafePath { .. })
+        ));
+        assert!(matches!(
+            validate_non_symlink_destination(&new_leaf_below_symlink),
+            Err(CloudError::UnsafePath { .. })
+        ));
+        assert!(matches!(
+            ensure_non_symlink_dir_created(&new_leaf_below_symlink),
+            Err(CloudError::UnsafePath { .. })
+        ));
+        assert!(!real_child.join("new-leaf").exists());
+    }
+
+    #[test]
+    fn lockfile_parser_rejects_duplicate_provider_version_and_hashes() {
+        let sha = "a".repeat(64);
+        let dup_provider = format!(
+            r#"
+provider "registry.opentofu.org/hashicorp/aws" {{
+  version = "5.0.0"
+  hashes = ["zh:{sha}"]
+}}
+provider "registry.opentofu.org/hashicorp/aws" {{
+  version = "5.1.0"
+  hashes = ["zh:{sha}"]
+}}
+"#
+        );
+        let err = parse_terraform_lock_hcl(&dup_provider).unwrap_err();
+        assert!(err.to_string().contains("duplicate `provider"), "{err}");
+
+        let dup_version = format!(
+            r#"
+provider "registry.opentofu.org/hashicorp/aws" {{
+  version = "5.0.0"
+  version = "5.1.0"
+  hashes = ["zh:{sha}"]
+}}
+"#
+        );
+        let err = parse_terraform_lock_hcl(&dup_version).unwrap_err();
+        assert!(err.to_string().contains("duplicate `version`"), "{err}");
+
+        let dup_hashes = format!(
+            r#"
+provider "registry.opentofu.org/hashicorp/aws" {{
+  version = "5.0.0"
+  hashes = ["zh:{sha}"]
+  hashes = ["zh:{sha}"]
+}}
+"#
+        );
+        let err = parse_terraform_lock_hcl(&dup_hashes).unwrap_err();
+        assert!(err.to_string().contains("duplicate `hashes`"), "{err}");
+    }
+
+    #[test]
+    fn safe_unpack_rejects_tar_archives_exceeding_entry_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entries: Vec<ArchiveEntryInput> = (0..=MAX_PROVIDER_ARCHIVE_ENTRIES)
+            .map(|i| ArchiveEntryInput::regular_file(format!("f{i}.txt"), Vec::new(), false))
+            .collect();
+        let archive = build_ustar_gzip_archive(&entries).unwrap();
+        let dest = tmp.path().join("too-many");
+        let err = safe_unpack_gzip_tar_or_entries(&archive, &dest, None).unwrap_err();
+        assert!(
+            matches!(err, CloudError::ArchiveVerification { ref reason } if reason.contains("maximum entry count")),
+            "{err:?}"
+        );
+        assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn bounded_async_output_reader_enforces_byte_cap() {
+        let data = vec![b'x'; 2048];
+        let ok = read_bounded_async(&data[..], 2048, "stdout")
+            .await
+            .expect("exact limit passes");
+        assert_eq!(ok.len(), 2048);
+
+        let err = read_bounded_async(&data[..], 1024, "stdout")
+            .await
+            .expect_err("exceeding limit fails");
+        assert_eq!(err.0, Some("stdout"));
     }
 }

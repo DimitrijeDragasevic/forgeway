@@ -25,9 +25,10 @@ use mf_cli::iac_setup::{plan_comment_marker, render_plan_comment, resolve_plan_e
 use mf_cli::init::{InitFlags, InquirePrompter, Prompter};
 use mf_cli::MakefastEngine;
 use mf_cloud::{
-    format_engine_timeout, generate_cloud_plan_for_engine, parse_engine_timeout, read_plan_json,
-    render_node_autoscaling_manifest, resolve_module_dir, write_cloud_plan, CloudUpOptions,
-    IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec, DEFAULT_ENGINE_TIMEOUT,
+    format_engine_timeout, generate_cloud_plan_for_engine, locate_engine_binary,
+    parse_engine_timeout, read_plan_json, render_node_autoscaling_manifest, resolve_module_dir,
+    write_cloud_plan, CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
+    DEFAULT_ENGINE_TIMEOUT,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -341,7 +342,7 @@ enum Commands {
         candidate: String,
         #[arg(long, value_delimiter = ',', default_value = "/")]
         routes: Vec<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_BROWSER_BINARY")]
         binary: Option<String>,
         #[arg(long, default_value_t = 1_764_250_000_000)]
         epoch_ms: i64,
@@ -361,7 +362,7 @@ enum Commands {
         origin: String,
         #[arg(long, default_value_t = 3)]
         runs: usize,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_BROWSER_BINARY")]
         binary: Option<String>,
     },
 
@@ -401,11 +402,11 @@ enum Commands {
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         bind: SocketAddr,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_WEBHOOK_SECRET")]
         webhook_secret: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_AGENT_TOKEN")]
         agent_token: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "DATABASE_URL")]
         database_url: Option<String>,
         #[arg(long)]
         postgres_ca_cert: Option<PathBuf>,
@@ -489,7 +490,7 @@ enum Commands {
     Ui {
         #[arg(long, default_value = "127.0.0.1:8789")]
         bind: SocketAddr,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_UI_TOKEN")]
         token: Option<String>,
     },
 
@@ -534,7 +535,7 @@ enum Commands {
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_MCP_TOKEN")]
         token: Option<String>,
         #[arg(long)]
         oauth_issuer: Option<String>,
@@ -571,7 +572,7 @@ enum Commands {
     /// Verify a Slack `v0` HMAC interactive callback and record PR human approval/rejection.
     SlackApprove {
         payload_path: PathBuf,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_SLACK_SECRET")]
         secret: String,
         #[arg(long)]
         timestamp: String,
@@ -637,7 +638,7 @@ struct ProveArgs {
     ai_council_provider: String,
     #[arg(long, default_value = "gpt-4o")]
     ai_council_model: String,
-    #[arg(long)]
+    #[arg(long, env = "MAKEFAST_AI_COUNCIL_API_KEY")]
     ai_council_api_key: Option<String>,
     #[arg(long)]
     ai_council_ca_cert: Option<PathBuf>,
@@ -695,7 +696,7 @@ enum IncidentCommands {
 struct WorkerArgs {
     #[arg(long)]
     control_plane: String,
-    #[arg(long)]
+    #[arg(long, env = "MAKEFAST_WORKER_TOKEN")]
     token: String,
     #[arg(long)]
     pubkey: Option<String>,
@@ -768,7 +769,7 @@ struct RunAutonomousArgs {
     provider: String,
     #[arg(long, default_value = "gpt-4o")]
     model: String,
-    #[arg(long)]
+    #[arg(long, env = "MAKEFAST_LLM_API_KEY")]
     api_key: Option<String>,
     #[arg(long)]
     ca_cert: Option<PathBuf>,
@@ -788,7 +789,7 @@ struct RunAutonomousArgs {
     git_remote: Option<String>,
     #[arg(long)]
     github_api_url: Option<String>,
-    #[arg(long)]
+    #[arg(long, env = "GITHUB_TOKEN")]
     github_token: Option<String>,
 }
 
@@ -859,9 +860,9 @@ enum WasmCommands {
         module: PathBuf,
         #[arg(long)]
         username: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_OCI_PASSWORD")]
         password: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_OCI_TOKEN")]
         token: Option<String>,
         #[arg(long)]
         ca_cert: Option<PathBuf>,
@@ -876,9 +877,9 @@ enum WasmCommands {
         out_dir: PathBuf,
         #[arg(long)]
         username: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_OCI_PASSWORD")]
         password: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_OCI_TOKEN")]
         token: Option<String>,
         #[arg(long)]
         ca_cert: Option<PathBuf>,
@@ -1054,7 +1055,7 @@ enum TelemetryCommands {
         clickhouse_db: String,
         #[arg(long)]
         clickhouse_user: Option<String>,
-        #[arg(long)]
+        #[arg(long, env = "MAKEFAST_CLICKHOUSE_PASSWORD")]
         clickhouse_password: Option<String>,
         #[arg(long)]
         clickhouse_ca_cert: Option<PathBuf>,
@@ -1276,44 +1277,70 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         Some(raw) => parse_engine_timeout(&raw)?,
                         None => DEFAULT_ENGINE_TIMEOUT,
                     };
-                    // Paths from makefast.toml are relative to it; paths from flags are
-                    // relative to the current directory, like any other command argument.
-                    let var_files: Vec<PathBuf> = iac
-                        .into_iter()
-                        .flat_map(|c| c.var_files.iter().map(|f| cli.root.join(f)))
-                        .chain(var_files)
-                        .collect();
-                    if let Some(missing) = var_files.iter().find(|f| !f.is_file()) {
+                    // Paths from makefast.toml must stay confined inside the repository root
+                    // (no absolute paths, `..`, or symlinks); explicit CLI flags remain
+                    // relative to the current directory for operators.
+                    let mut all_var_files: Vec<PathBuf> = Vec::new();
+                    if let Some(c) = iac {
+                        for f in &c.var_files {
+                            all_var_files.push(mf_cli::confine_config_path_within_root(
+                                &cli.root,
+                                f,
+                                "[iac].var_files",
+                            )?);
+                        }
+                    }
+                    all_var_files.extend(var_files);
+                    if let Some(missing) = all_var_files.iter().find(|f| !f.is_file()) {
                         anyhow::bail!("variable file `{}` is not a file", missing.display());
                     }
                     // A value with `=` is a `key=value` setting, anything else a file, as
-                    // the engine reads `-backend-config`; files resolve like var files.
-                    // Each value is classified before a path is joined to it.
+                    // the engine reads `-backend-config`; config files stay confined inside
+                    // the repository root while CLI flags remain operator-controlled.
                     use mf_cloud::BackendConfig;
-                    let backend_config: Vec<BackendConfig> = iac
-                        .into_iter()
-                        .flat_map(|c| {
-                            c.backend_config
-                                .iter()
-                                .map(|v| BackendConfig::parse(v, &cli.root))
-                        })
-                        .chain(
-                            backend_config
-                                .iter()
-                                .map(|v| BackendConfig::parse(v, Path::new(""))),
-                        )
-                        .collect();
-                    if let Some(BackendConfig::File(missing)) = backend_config
+                    let mut all_backend_config: Vec<BackendConfig> = Vec::new();
+                    if let Some(c) = iac {
+                        for v in &c.backend_config {
+                            if v.contains('=') {
+                                all_backend_config.push(BackendConfig::Setting(v.clone()));
+                            } else {
+                                let confined = mf_cli::confine_config_path_within_root(
+                                    &cli.root,
+                                    v,
+                                    "[iac].backend_config",
+                                )?;
+                                all_backend_config.push(BackendConfig::File(confined));
+                            }
+                        }
+                    }
+                    all_backend_config.extend(
+                        backend_config
+                            .iter()
+                            .map(|v| BackendConfig::parse(v, Path::new(""))),
+                    );
+                    if let Some(BackendConfig::File(missing)) = all_backend_config
                         .iter()
                         .find(|c| matches!(c, BackendConfig::File(f) if !f.is_file()))
                     {
                         anyhow::bail!("backend config file `{}` is not a file", missing.display());
                     }
-                    let binary = iac_binary.or_else(|| {
-                        iac.and_then(|c| c.binary.as_ref())
-                            .map(|b| cli.root.join(b))
-                    });
-                    Some((module.path, timeout, var_files, backend_config, binary))
+                    // Never execute arbitrary paths or scripts from `[iac].binary` in a
+                    // repo-controlled `makefast.toml`; only allow explicit `--iac-binary`
+                    // on the CLI or a bare engine name (`tofu`/`terraform`) resolved via PATH.
+                    let binary = match iac_binary {
+                        Some(explicit) => Some(explicit),
+                        None => match iac.and_then(|c| c.binary.as_deref()) {
+                            Some(raw) => Some(resolve_safe_config_iac_binary(raw)?),
+                            None => None,
+                        },
+                    };
+                    Some((
+                        module.path,
+                        timeout,
+                        all_var_files,
+                        all_backend_config,
+                        binary,
+                    ))
                 }
             };
 
@@ -1714,9 +1741,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let repo_for_github = github_repo.unwrap_or_else(|| input.repo.clone());
             let (decision, receipt, council_review, changelog_entry, mut comment_md) =
                 if let Some(ep) = ai_council_endpoint {
-                    let key = ai_council_api_key
-                        .or_else(|| std::env::var("MAKEFAST_AI_COUNCIL_API_KEY").ok())
-                        .unwrap_or_else(|| "byok-key".to_string());
+                    let key = resolve_llm_api_key(
+                        ai_council_api_key,
+                        "MAKEFAST_AI_COUNCIL_API_KEY",
+                        "--ai-council-api-key",
+                        &ep,
+                    )?;
                     let provider_kind = match ai_council_provider.to_ascii_lowercase().as_str() {
                         "anthropic" | "anthropic_messages" => AiCouncilProviderKind::Anthropic,
                         "bedrock" | "aws_bedrock" | "aws_bedrock_converse" => {
@@ -1885,9 +1915,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if !routes.is_empty() {
                 pol.routes = routes;
             }
-            if binary.is_some() {
-                pol.binary_path = binary;
-            }
+            pol.binary_path =
+                resolve_safe_browser_binary(binary, pol.binary_path.as_deref(), &cli.root)?;
             let report =
                 prove_routes_with_live_browser(&pol, &base, &candidate, BTreeMap::new(), epoch_ms)
                     .await?;
@@ -1944,9 +1973,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let raw = fs::read_to_string(session_path)?;
             let session: RecordedBrowserSession = serde_json::from_str(&raw)?;
             let mut pol = engine.config().browser.clone();
-            if binary.is_some() {
-                pol.binary_path = binary;
-            }
+            pol.binary_path =
+                resolve_safe_browser_binary(binary, pol.binary_path.as_deref(), &cli.root)?;
             let report = prove_session_determinism(&session, &origin, runs, &pol).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -2559,9 +2587,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     github_token,
                 } = *run_args;
                 let engine = MakefastEngine::open_or_default(&cli.root)?;
-                let key = api_key
-                    .or_else(|| std::env::var("MAKEFAST_LLM_API_KEY").ok())
-                    .unwrap_or_else(|| "byok-key".to_string());
+                let key = resolve_llm_api_key(
+                    api_key,
+                    "MAKEFAST_LLM_API_KEY",
+                    "--api-key",
+                    &endpoint,
+                )?;
                 let ca_bytes = match ca_cert {
                     Some(p) => Some(fs::read(p)?),
                     None => None,
@@ -3435,29 +3466,40 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 });
                 let base =
                     base_branch.unwrap_or_else(|| engine.config().project.default_branch.clone());
-                let _ = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(&cli.root)
-                    .args(["checkout", "-B", &branch_name])
-                    .output();
-                let mut add_cmd = std::process::Command::new("git");
-                add_cmd.arg("-C").arg(&cli.root).args(["add", "--"]);
+                run_checked_git(&cli.root, &["checkout", "-B", &branch_name])?;
+                let mut add_args: Vec<std::ffi::OsString> = vec!["add".into(), "--".into()];
                 for path in &written {
-                    add_cmd.arg(path);
+                    add_args.push(path.as_os_str().to_os_string());
                 }
-                let _ = add_cmd.output();
-                let _ = std::process::Command::new("git")
+                run_checked_git_os(&cli.root, &add_args)?;
+                let diff_status = std::process::Command::new("git")
                     .arg("-C")
                     .arg(&cli.root)
-                    .args([
-                        "commit",
-                        "-m",
-                        &format!(
+                    .args(["diff", "--cached", "--quiet"])
+                    .status()?;
+                match diff_status.code() {
+                    Some(1) => {
+                        let commit_msg = format!(
                             "Provision {:?} infrastructure and GitOps delivery for {}",
                             provider, raw_name
-                        ),
-                    ])
-                    .output();
+                        );
+                        run_checked_git(&cli.root, &["commit", "-m", &commit_msg])?;
+                    }
+                    Some(0) => {}
+                    _ => anyhow::bail!("git diff --cached failed with status {diff_status}"),
+                }
+                let origin_check = std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(&cli.root)
+                    .args(["remote", "get-url", "origin"])
+                    .output()?;
+                if origin_check.status.success()
+                    && !String::from_utf8_lossy(&origin_check.stdout)
+                        .trim()
+                        .is_empty()
+                {
+                    run_checked_git(&cli.root, &["push", "-u", "origin", &branch_name])?;
+                }
                 if let (Some(repo_slug), Ok(token)) = (github_repo, std::env::var("GITHUB_TOKEN")) {
                     if !token.trim().is_empty() {
                         let api = github_api_url
@@ -3566,14 +3608,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         "arguments_json": ev.arguments_json,
                         "error_message": ev.error_message,
                     });
-                    let _ = audit_engine.record_audit(
+                    if let Err(err) = audit_engine.record_audit(
                         AuditSurface::Mcp,
                         "mcp-client",
                         &format!("mcp.{}", ev.tool_name),
                         &ev.tool_name,
                         ev.succeeded,
                         &detail,
-                    );
+                    ) {
+                        eprintln!(
+                            "warning: failed to record MCP audit entry for `{}`: {err}",
+                            ev.tool_name
+                        );
+                    }
                 });
             if let Some(tok) = token {
                 server = server.with_bearer_token(tok);
@@ -3770,14 +3817,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 AlarmCommands::Ack { alarm_id, by } => {
                     let updated = engine.alarm_engine().acknowledge_alarm(&alarm_id, &by)?;
-                    let _ = engine.record_audit(
+                    engine.record_audit(
                         AuditSurface::Cli,
                         &by,
                         "alarm.ack",
                         &alarm_id,
                         true,
                         &serde_json::json!({ "service": updated.service }),
-                    );
+                    )?;
                     if cli.json {
                         println!("{}", serde_json::to_string_pretty(&updated)?);
                     } else {
@@ -3894,7 +3941,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             engine.store().record_pr_approval(&record)?;
             let target = format!("{}#{}", record.repo, record.pr_number);
-            let _ = engine.record_audit(
+            engine.record_audit(
                 AuditSurface::Slack,
                 &record.actor_handle,
                 if record.approved {
@@ -3908,7 +3955,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     "commit_sha": record.commit_sha,
                     "approved": record.approved,
                 }),
-            );
+            )?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&record)?);
             } else {
@@ -4092,6 +4139,186 @@ fn validate_github_repo_slug(repo: &str) -> anyhow::Result<()> {
                 "GitHub repository `{repo}` has an invalid segment `{seg}` (expected `owner/repo`)"
             );
         }
+    }
+    Ok(())
+}
+
+/// Validates `[iac].binary` loaded from `makefast.toml`: only bare allowed engine names
+/// (`tofu` or `terraform`) resolved via `PATH` are permitted. Relative/absolute paths,
+/// path separators, scripts, and arbitrary executables are rejected so an untrusted
+/// repository cannot achieve code execution via `makefast.toml`.
+fn resolve_safe_config_iac_binary(raw: &str) -> anyhow::Result<PathBuf> {
+    if raw.contains('/') || raw.contains('\\') || raw.contains('\0') {
+        anyhow::bail!(
+            "refusing untrusted `[iac].binary = {raw:?}` in makefast.toml: \
+             paths and scripts are not allowed in repository config; \
+             only bare engine names (`tofu` or `terraform`) resolved via PATH are permitted, \
+             or pass `--iac-binary <path>` explicitly on the CLI"
+        );
+    }
+    let engine = match raw {
+        "tofu" => IacEngineKind::OpenTofu,
+        "terraform" => IacEngineKind::Terraform,
+        #[cfg(windows)]
+        s if s.eq_ignore_ascii_case("tofu.exe") => IacEngineKind::OpenTofu,
+        #[cfg(windows)]
+        s if s.eq_ignore_ascii_case("terraform.exe") => IacEngineKind::Terraform,
+        _ => anyhow::bail!(
+            "refusing untrusted `[iac].binary = {raw:?}` in makefast.toml: \
+             only bare engine names (`tofu` or `terraform`) resolved via PATH are permitted, \
+             or pass `--iac-binary <path>` explicitly on the CLI"
+        ),
+    };
+    Ok(locate_engine_binary(engine, None)?)
+}
+
+/// Resolves the headless browser binary from `--binary` / `MAKEFAST_BROWSER_BINARY` or a
+/// validated system Chrome/Chromium installation path in `[browser].binary_path`.
+/// Rejects relative paths, repo-local scripts, and non-system binaries from `makefast.toml`.
+fn resolve_safe_browser_binary(
+    cli_or_env: Option<String>,
+    config_binary: Option<&str>,
+    repo_root: &Path,
+) -> anyhow::Result<Option<String>> {
+    if let Some(explicit) = cli_or_env {
+        if explicit.trim().is_empty() || explicit.contains('\0') {
+            anyhow::bail!("invalid `--binary` / `MAKEFAST_BROWSER_BINARY` value");
+        }
+        return Ok(Some(explicit));
+    }
+    let Some(raw) = config_binary else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() || raw.contains('\0') {
+        anyhow::bail!("invalid `[browser].binary_path` in makefast.toml");
+    }
+    let candidate = Path::new(raw);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        anyhow::bail!(
+            "refusing untrusted relative `[browser].binary_path = {raw:?}` from makefast.toml: \
+             pass `--binary <path>` or set `MAKEFAST_BROWSER_BINARY` explicitly"
+        );
+    }
+    if let (Ok(canon_root), Ok(canon_bin)) = (fs::canonicalize(repo_root), fs::canonicalize(candidate))
+    {
+        if canon_bin.starts_with(&canon_root) {
+            anyhow::bail!(
+                "refusing repo-local `[browser].binary_path = {raw:?}` from makefast.toml: \
+                 pass `--binary <path>` or set `MAKEFAST_BROWSER_BINARY` explicitly"
+            );
+        }
+    }
+    let file_name = candidate
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let allowed_name = matches!(
+        file_name,
+        "Google Chrome"
+            | "Google Chrome for Testing"
+            | "Chromium"
+            | "chrome"
+            | "chromium"
+            | "chromium-browser"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "chrome-headless-shell"
+    );
+    let allowed_prefix = candidate.starts_with("/Applications/")
+        || candidate.starts_with("/usr/bin/")
+        || candidate.starts_with("/usr/local/bin/")
+        || candidate.starts_with("/opt/homebrew/bin/")
+        || candidate.starts_with("/opt/google/chrome/")
+        || candidate.starts_with("/snap/bin/");
+    if !allowed_name || !allowed_prefix {
+        anyhow::bail!(
+            "refusing untrusted `[browser].binary_path = {raw:?}` from makefast.toml: \
+             only standard system Chrome/Chromium paths are allowed in repository config; \
+             pass `--binary <path>` or set `MAKEFAST_BROWSER_BINARY` explicitly"
+        );
+    }
+    Ok(Some(raw.to_string()))
+}
+
+fn is_loopback_endpoint(endpoint: &str) -> bool {
+    let without_scheme = endpoint
+        .strip_prefix("https://")
+        .or_else(|| endpoint.strip_prefix("http://"))
+        .unwrap_or(endpoint);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or_default()
+    } else {
+        host_port.split(':').next().unwrap_or_default()
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
+fn resolve_llm_api_key(
+    explicit: Option<String>,
+    env_var: &str,
+    flag_name: &str,
+    endpoint: &str,
+) -> anyhow::Result<String> {
+    if let Some(k) = explicit.filter(|s| !s.trim().is_empty()) {
+        return Ok(k);
+    }
+    if let Ok(k) = std::env::var(env_var) {
+        if !k.trim().is_empty() {
+            return Ok(k);
+        }
+    }
+    if is_loopback_endpoint(endpoint) {
+        return Ok("local-loopback-test-key".to_string());
+    }
+    anyhow::bail!(
+        "missing API key for `{endpoint}`: pass `{flag_name}` or set `{env_var}`"
+    )
+}
+
+fn run_checked_git(root: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let os_args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    run_checked_git_os(root, &os_args)
+}
+
+fn run_checked_git_os(root: &Path, args: &[std::ffi::OsString]) -> anyhow::Result<()> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let cmd_str = args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        anyhow::bail!(
+            "git {cmd_str} failed (status {:?}): {}{}",
+            output.status.code(),
+            stderr.trim(),
+            if stderr.trim().is_empty() && !stdout.trim().is_empty() {
+                stdout.trim()
+            } else {
+                ""
+            }
+        );
     }
     Ok(())
 }

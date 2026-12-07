@@ -1516,8 +1516,10 @@ async fn github_pr_403_preserves_rendered_plan_on_stdout_and_exits_nonzero() {
     let _ = stop.send(());
 }
 
-/// `Plan-G2`: `[iac].binary` in `<repo>/makefast.toml` resolves relative to `makefast.toml`
-/// (`<repo>/bin/custom-tofu`) rather than the current working directory.
+/// `Plan-G2` (hardened for `NEW-01`): `[iac].binary` in `<repo>/makefast.toml` must not
+/// execute arbitrary repo-local or CWD scripts/paths; only bare engine names (`tofu` /
+/// `terraform`) resolved via `PATH` are permitted in `makefast.toml`, while `--iac-binary`
+/// on the CLI still accepts explicit paths.
 #[cfg(unix)]
 #[test]
 fn iac_binary_in_makefast_toml_resolves_relative_to_makefast_toml_not_cwd() {
@@ -1532,8 +1534,6 @@ fn iac_binary_in_makefast_toml_resolves_relative_to_makefast_toml_not_cwd() {
         let custom_name = format!("custom-{engine}");
         std::os::unix::fs::symlink(&bin, repo.join("bin").join(&custom_name)).unwrap();
 
-        // Decoy at `<cwd>/bin/custom-<engine>`: if `makefast` resolved `[iac].binary`
-        // relative to CWD instead of `makefast.toml`, this trap would run and fail!
         let poison = tmp.path().join("cwd-binary-ran");
         stand_in_engine(
             &cwd.join("bin").join(&custom_name),
@@ -1557,10 +1557,34 @@ fn iac_binary_in_makefast_toml_resolves_relative_to_makefast_toml_not_cwd() {
             ),
         );
 
-        let out = makefast(&cwd)
+        // Repo-controlled path in `[iac].binary` must be refused before running anything.
+        let blocked = makefast(&cwd)
             .arg("--root")
             .arg(&repo)
             .args(["plan", "--no-prompt"])
+            .output()
+            .unwrap();
+        let blocked_shown = text(&blocked);
+        assert!(
+            !blocked.status.success(),
+            "{engine}: path in [iac].binary must be rejected: {blocked_shown}"
+        );
+        assert!(
+            blocked_shown.contains("refusing untrusted `[iac].binary`")
+                || blocked_shown.contains("refusing untrusted `[iac].binary ="),
+            "{engine}: {blocked_shown}"
+        );
+        assert!(
+            !poison.exists(),
+            "{engine}: CWD's bin/{custom_name} ran unexpectedly!"
+        );
+
+        // Explicit `--iac-binary` CLI flag still works cleanly.
+        let out = makefast(&cwd)
+            .arg("--root")
+            .arg(&repo)
+            .args(["plan", "--no-prompt", "--iac-binary"])
+            .arg(repo.join("bin").join(&custom_name))
             .output()
             .unwrap();
         let shown = text(&out);
@@ -1568,10 +1592,6 @@ fn iac_binary_in_makefast_toml_resolves_relative_to_makefast_toml_not_cwd() {
         assert!(
             shown.contains("+ terraform_data.rel_bin"),
             "{engine}: {shown}"
-        );
-        assert!(
-            !poison.exists(),
-            "{engine}: CWD's bin/{custom_name} ran instead of <repo>/bin/{custom_name}!"
         );
     }
 }

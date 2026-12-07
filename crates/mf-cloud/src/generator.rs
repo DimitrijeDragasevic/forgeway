@@ -339,7 +339,26 @@ pub fn write_cloud_plan(
     Ok(written_paths)
 }
 
-fn validate_output_root(output_dir: &Path) -> Result<(), CloudError> {
+#[cfg(target_os = "macos")]
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    let expected = match path.to_str() {
+        Some("/var") => "private/var",
+        Some("/tmp") => "private/tmp",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    fs::read_link(path).is_ok_and(|target| target == Path::new(expected))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_macos_system_root_symlink(_path: &Path) -> bool {
+    false
+}
+
+/// Walks `output_dir` component-by-component from root down to the leaf so symlinked
+/// parent directories are always caught and rejected (without tripping over macOS
+/// system root symlinks `/var -> private/var`, `/tmp -> private/tmp`, `/etc -> private/etc`).
+fn walk_output_root_components(output_dir: &Path) -> Result<Vec<PathBuf>, CloudError> {
     if output_dir.as_os_str().is_empty() {
         return Err(CloudError::UnsafePath {
             path: String::new(),
@@ -347,59 +366,77 @@ fn validate_output_root(output_dir: &Path) -> Result<(), CloudError> {
         });
     }
 
-    // Check `output_dir` itself (if present) or its deepest existing ancestor so we reject
-    // symlinked target roots (including dangling symlinks) without tripping over OS-level
-    // `/var -> /private/var` system links above `tempdir()` on macOS.
-    for ancestor in output_dir.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            break;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
+    let abs_target = if output_dir.is_absolute() {
+        output_dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(output_dir)
+    };
+
+    let mut cursor = PathBuf::new();
+    let mut missing: Vec<PathBuf> = Vec::new();
+
+    for comp in abs_target.components() {
+        match comp {
+            Component::Prefix(p) => cursor.push(p.as_os_str()),
+            Component::RootDir => cursor.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !missing.is_empty() {
                     return Err(CloudError::UnsafePath {
-                        path: ancestor.display().to_string(),
-                        reason: "target output directory must not be a symlink".to_string(),
+                        path: output_dir.display().to_string(),
+                        reason: "target output directory traverses `..` through a non-existent path"
+                            .to_string(),
                     });
                 }
-                if !meta.is_dir() {
-                    return Err(CloudError::UnsafePath {
-                        path: ancestor.display().to_string(),
-                        reason: "target output directory path is not a directory".to_string(),
-                    });
-                }
-                break;
+                cursor.pop();
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(CloudError::Io(e)),
+            Component::Normal(seg) => {
+                cursor.push(seg);
+                if !missing.is_empty() {
+                    missing.push(cursor.clone());
+                    continue;
+                }
+                match fs::symlink_metadata(&cursor) {
+                    Ok(meta) => {
+                        if meta.file_type().is_symlink() {
+                            if is_macos_system_root_symlink(&cursor) {
+                                continue;
+                            }
+                            return Err(CloudError::UnsafePath {
+                                path: cursor.display().to_string(),
+                                reason: "target output directory must not be or traverse a symlink"
+                                    .to_string(),
+                            });
+                        }
+                        if !meta.is_dir() {
+                            return Err(CloudError::UnsafePath {
+                                path: cursor.display().to_string(),
+                                reason: "target output directory path is not a directory"
+                                    .to_string(),
+                            });
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        missing.push(cursor.clone());
+                    }
+                    Err(e) => return Err(CloudError::Io(e)),
+                }
+            }
         }
     }
 
+    Ok(missing)
+}
+
+fn validate_output_root(output_dir: &Path) -> Result<(), CloudError> {
+    let _ = walk_output_root_components(output_dir)?;
     Ok(())
 }
 
 fn ensure_output_root_created(output_dir: &Path) -> Result<(), CloudError> {
-    let mut missing: Vec<&Path> = Vec::new();
-    for ancestor in output_dir.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            break;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(CloudError::UnsafePath {
-                        path: ancestor.display().to_string(),
-                        reason: "target output directory must not be a symlink".to_string(),
-                    });
-                }
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(ancestor),
-            Err(e) => return Err(CloudError::Io(e)),
-        }
-    }
-    for dir in missing.into_iter().rev() {
-        fs::create_dir(dir)?;
+    let missing = walk_output_root_components(output_dir)?;
+    for dir in missing {
+        fs::create_dir(&dir)?;
     }
     Ok(())
 }
@@ -461,4 +498,43 @@ fn validate_relative_path(rel: &str) -> Result<Vec<String>, CloudError> {
     }
 
     Ok(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn write_cloud_plan_rejects_symlinked_ancestor_even_with_existing_child_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        let existing_child = outside.join("child");
+        fs::create_dir_all(&existing_child).unwrap();
+        let symlink_parent = tmp.path().join("link-parent");
+        std::os::unix::fs::symlink(&outside, &symlink_parent).unwrap();
+
+        let opts = CloudUpOptions {
+            provider: CloudProvider::Aws,
+            project_name: "symtest".to_string(),
+            region: "us-east-1".to_string(),
+            fork_instance_type: None,
+            include_managed_k8s: false,
+            include_flux_gitops: false,
+            control_plane_url: "https://control.makefast.io".to_string(),
+        };
+        let plan = generate_cloud_plan(&opts).unwrap();
+
+        for bad_out in [
+            symlink_parent.join("child"),
+            symlink_parent.join("child").join("nested-out"),
+        ] {
+            let err = write_cloud_plan(&plan, &bad_out, true).unwrap_err();
+            assert!(matches!(err, CloudError::UnsafePath { .. }), "{err:?}");
+        }
+        assert!(
+            fs::read_dir(&existing_child).unwrap().next().is_none(),
+            "outside directory must remain untouched"
+        );
+    }
 }
