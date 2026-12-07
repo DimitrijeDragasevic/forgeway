@@ -340,7 +340,8 @@ async fn end_to_end_verified_pr_proof_with_cow_forks_trifork_replay_opentofu_and
     };
     let worker =
         ClusterAgentWorker::new(worker_cfg, worker_signer.clone(), Arc::clone(&worker_state))
-            .expect("construct worker");
+            .expect("construct worker")
+            .with_allowed_golden_root(&golden_dir);
 
     // Execute the claimed job!
     let outcome = worker

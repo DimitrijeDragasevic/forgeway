@@ -133,6 +133,49 @@ pub fn parse_github_webhook_job(
     }))
 }
 
+/// Outcome of ingesting a GitHub App webhook into [`JobQueue`].
+#[derive(Debug, Clone)]
+pub enum WebhookIngestOutcome {
+    Enqueued(Box<ControlJob>),
+    Duplicate,
+    Ignored,
+}
+
+/// Parses an incoming GitHub App webhook payload and enqueues a proof job into SQLite,
+/// deduplicating redeliveries when `delivery_id` (`X-GitHub-Delivery`) is provided.
+pub fn handle_github_webhook_event_with_delivery(
+    queue: &JobQueue,
+    github_event: &str,
+    delivery_id: Option<&str>,
+    body: &[u8],
+) -> Result<WebhookIngestOutcome, ControlError> {
+    let Some(parsed_job) = parse_github_webhook_job(github_event, body)? else {
+        return Ok(WebhookIngestOutcome::Ignored);
+    };
+    if let Some(delivery) = delivery_id.map(str::trim).filter(|s| !s.is_empty()) {
+        match queue.enqueue_with_delivery_id(
+            delivery,
+            parsed_job.kind,
+            &parsed_job.repo,
+            parsed_job.pr_number,
+            &parsed_job.commit_sha,
+            &parsed_job.payload_json,
+        )? {
+            Some(job) => Ok(WebhookIngestOutcome::Enqueued(Box::new(job))),
+            None => Ok(WebhookIngestOutcome::Duplicate),
+        }
+    } else {
+        let job = queue.enqueue(
+            parsed_job.kind,
+            &parsed_job.repo,
+            parsed_job.pr_number,
+            &parsed_job.commit_sha,
+            &parsed_job.payload_json,
+        )?;
+        Ok(WebhookIngestOutcome::Enqueued(Box::new(job)))
+    }
+}
+
 /// Parses an incoming GitHub App webhook payload and enqueues a proof job when actionable:
 ///
 /// - `pull_request` with `action` in `["opened", "synchronize", "reopened"]` -> [`JobKind::PrProof`]
@@ -143,51 +186,9 @@ pub fn handle_github_webhook_event(
     github_event: &str,
     body: &[u8],
 ) -> Result<Option<ControlJob>, ControlError> {
-    let raw_json = std::str::from_utf8(body)
-        .map_err(|e| ControlError::InvalidInput(format!("webhook body is not valid UTF-8: {e}")))?;
-    let payload: Value = serde_json::from_str(raw_json)?;
-
-    match github_event.trim() {
-        "pull_request" => {
-            let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-            if !matches!(action, "opened" | "synchronize" | "reopened") {
-                return Ok(None);
-            }
-
-            let repo = required_non_empty_str(&payload, "/repository/full_name", "pull_request")?;
-            let pr_number = payload
-                .get("number")
-                .and_then(Value::as_u64)
-                .or_else(|| {
-                    payload
-                        .pointer("/pull_request/number")
-                        .and_then(Value::as_u64)
-                })
-                .ok_or_else(|| {
-                    ControlError::InvalidInput(
-                        "missing pull_request number in webhook payload".to_string(),
-                    )
-                })?;
-            let head_sha =
-                required_non_empty_str(&payload, "/pull_request/head/sha", "pull_request")?;
-
-            let job = queue.enqueue(JobKind::PrProof, repo, Some(pr_number), head_sha, raw_json)?;
-            Ok(Some(job))
-        }
-        "merge_group" => {
-            let action = payload.get("action").and_then(Value::as_str).unwrap_or("");
-            if action != "checks_requested" {
-                return Ok(None);
-            }
-
-            let repo = required_non_empty_str(&payload, "/repository/full_name", "merge_group")?;
-            let head_sha =
-                required_non_empty_str(&payload, "/merge_group/head_sha", "merge_group")?;
-
-            let job = queue.enqueue(JobKind::MergeGroupProof, repo, None, head_sha, raw_json)?;
-            Ok(Some(job))
-        }
-        _ => Ok(None),
+    match handle_github_webhook_event_with_delivery(queue, github_event, None, body)? {
+        WebhookIngestOutcome::Enqueued(job) => Ok(Some(*job)),
+        WebhookIngestOutcome::Duplicate | WebhookIngestOutcome::Ignored => Ok(None),
     }
 }
 

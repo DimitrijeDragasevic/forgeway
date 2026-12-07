@@ -573,9 +573,13 @@ async fn reproduces_live_500_on_cow_fork_rejects_bad_fixes_and_proves_real_fix()
         repro_report.selected_snapshot_id.as_deref(),
         Some("snap-clean-pre")
     );
-    assert_eq!(
-        repro_report.repro_fork_id.as_deref(),
-        Some("repro-INC-4242")
+    let actual_fork_id = repro_report
+        .repro_fork_id
+        .as_deref()
+        .expect("repro_fork_id must be set");
+    assert!(
+        actual_fork_id.starts_with("repro-INC-4242-"),
+        "expected collision-resistant hashed fork id, got {actual_fork_id}"
     );
     assert_eq!(repro_report.before_5xx_count, 2);
     assert_eq!(
@@ -585,7 +589,7 @@ async fn reproduces_live_500_on_cow_fork_rejects_bad_fixes_and_proves_real_fix()
     assert!(repro_rcpt.is_none());
 
     // Verify CoW fork directory on disk is network-sealed and PII/secret-masked while parent is intact!
-    let forked_dir = fork_target_root.join("repro-INC-4242");
+    let forked_dir = fork_target_root.join(actual_fork_id);
     let forked_env = std::fs::read_to_string(forked_dir.join("fixture.env")).expect("forked env");
     assert!(!forked_env.contains("alice.real@customer-domain.com"));
     assert!(!forked_env.contains("sk_live_9876543210abcdefABCDEF"));

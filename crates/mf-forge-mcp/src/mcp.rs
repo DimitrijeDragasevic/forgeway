@@ -4,9 +4,10 @@
 //! and all 16 typed Makefast platform tools.
 
 use std::convert::Infallible;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
@@ -14,7 +15,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
     CanarySloEvaluation, CloudProvider, DashboardSnapshot, DriftAndImportReport, ForkSpec,
@@ -27,7 +28,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::ForgeMcpError;
@@ -35,6 +36,15 @@ use crate::store::PrApprovalRecord;
 
 /// Supported stateless Model Context Protocol revision.
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// Maximum JSON-RPC 2.0 batch request array length accepted in a single call.
+pub const MAX_JSONRPC_BATCH_LEN: usize = 32;
+
+/// Maximum line length accepted by [`McpServer::serve_stdio`] (16 MiB).
+pub const MAX_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+const MAX_CONCURRENT_MCP_CONNECTIONS: usize = 256;
+const MCP_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -265,6 +275,17 @@ impl<O: MakefastOperations> McpServer<O> {
                         Value::Null,
                         JSONRPC_INVALID_REQUEST,
                         "Invalid Request: empty batch",
+                    );
+                    return Some(serialize_single_line(&resp));
+                }
+                if items.len() > MAX_JSONRPC_BATCH_LEN {
+                    let resp = jsonrpc_error(
+                        Value::Null,
+                        JSONRPC_INVALID_REQUEST,
+                        format!(
+                            "Invalid Request: batch length {} exceeds maximum of {MAX_JSONRPC_BATCH_LEN}",
+                            items.len()
+                        ),
                     );
                     return Some(serialize_single_line(&resp));
                 }
@@ -631,19 +652,31 @@ impl<O: MakefastOperations> McpServer<O> {
         }
     }
 
-    /// Serves line-delimited JSON-RPC 2.0 over `reader` and `writer` (MCP stdio transport).
+    /// Serves line-delimited JSON-RPC 2.0 over `reader` and `writer` (MCP stdio transport),
+    /// strictly bounding each input line to [`MAX_STDIO_LINE_BYTES`] (16 MiB).
     pub fn serve_stdio<R: BufRead, W: Write>(
         &self,
         mut reader: R,
         mut writer: W,
     ) -> Result<(), ForgeMcpError> {
-        let mut line = String::new();
+        let mut buf = Vec::new();
         loop {
-            line.clear();
-            let bytes_read = reader.read_line(&mut line)?;
+            buf.clear();
+            let bytes_read = reader
+                .by_ref()
+                .take((MAX_STDIO_LINE_BYTES + 1) as u64)
+                .read_until(b'\n', &mut buf)?;
             if bytes_read == 0 {
                 break;
             }
+            if buf.len() > MAX_STDIO_LINE_BYTES {
+                return Err(ForgeMcpError::InvalidInput(format!(
+                    "stdio JSON-RPC line exceeded {MAX_STDIO_LINE_BYTES} byte limit"
+                )));
+            }
+            let line = std::str::from_utf8(&buf).map_err(|e| {
+                ForgeMcpError::InvalidInput(format!("stdio JSON-RPC line is not valid UTF-8: {e}"))
+            })?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -675,15 +708,38 @@ impl<O: MakefastOperations + 'static> McpServer<O> {
 
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
+            let conn_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_MCP_CONNECTIONS));
 
             loop {
-                tokio::select! {
+                let permit = tokio::select! {
                     _ = &mut shutdown_rx => {
                         let _ = conn_shutdown_tx.send(true);
                         break;
                     }
+                    _ = conn_tasks.join_next(), if !conn_tasks.is_empty() => {
+                        continue;
+                    }
+                    permit_res = Arc::clone(&conn_semaphore).acquire_owned() => {
+                        match permit_res {
+                            Ok(p) => p,
+                            Err(_) => break,
+                        }
+                    }
+                };
+
+                tokio::select! {
+                    _ = &mut shutdown_rx => {
+                        drop(permit);
+                        let _ = conn_shutdown_tx.send(true);
+                        break;
+                    }
+                    _ = conn_tasks.join_next(), if !conn_tasks.is_empty() => {
+                        drop(permit);
+                        continue;
+                    }
                     accept_res = listener.accept() => {
                         let Ok((stream, _peer)) = accept_res else {
+                            drop(permit);
                             continue;
                         };
                         let _ = stream.set_nodelay(true);
@@ -692,6 +748,7 @@ impl<O: MakefastOperations + 'static> McpServer<O> {
                         let mut watch_rx = conn_shutdown_rx.clone();
 
                         conn_tasks.spawn(async move {
+                            let _permit = permit;
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let server = Arc::clone(&server);
                                 async move {
@@ -699,7 +756,10 @@ impl<O: MakefastOperations + 'static> McpServer<O> {
                                 }
                             });
 
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(MCP_HEADER_READ_TIMEOUT)
+                                .serve_connection(io, svc);
                             tokio::pin!(conn);
 
                             loop {
@@ -804,10 +864,12 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
 fn verify_mcp_bearer_auth(
     expected_token: Option<&str>,
     bearer_validator: Option<&McpBearerValidator>,
+    oauth_metadata_configured: bool,
     auth_header: Option<&header::HeaderValue>,
 ) -> bool {
     if expected_token.is_none() && bearer_validator.is_none() {
-        return true;
+        // Fail closed when OAuth protected resource metadata is enabled without any verifier!
+        return !oauth_metadata_configured;
     }
 
     let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
@@ -897,6 +959,7 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
             if !verify_mcp_bearer_auth(
                 server.bearer_token.as_deref(),
                 server.bearer_validator.as_ref(),
+                server.oauth_resource_metadata.is_some(),
                 req.headers().get(header::AUTHORIZATION),
             ) {
                 let payload = jsonrpc_error(

@@ -6,20 +6,114 @@
 //! The console, chat and PWA link to it and can record a decision, but the pull request
 //! holds the record."*
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+
 use bytes::Bytes;
 use hmac::{Hmac, Mac};
 use http::header::{HeaderName, HeaderValue, ACCEPT, USER_AGENT};
 use http::{Method, Uri};
-use mf_protocol::{now_utc_rfc3339, RiskLevel};
+use mf_protocol::{now_utc_rfc3339, sha256_hex, RiskLevel};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::error::ForgeMcpError;
-use crate::forge_client::{build_forge_http_client, send_reqwest_bytes};
+use crate::forge_client::{build_forge_http_client, is_loopback_host, send_reqwest_bytes};
 
 type HmacSha256 = Hmac<Sha256>;
+
+const DEFAULT_SLACK_REPLAY_CACHE_CAPACITY: usize = 4_096;
+
+type SlackReplayCacheState = (HashMap<String, i64>, VecDeque<(String, i64)>);
+
+/// Bounded, thread-safe replay cache for verified Slack `(timestamp, signature)` pairs within
+/// the configured `max_skew_secs` window.
+#[derive(Debug)]
+pub struct SlackReplayGuard {
+    max_entries: usize,
+    seen: Mutex<SlackReplayCacheState>,
+}
+
+impl Default for SlackReplayGuard {
+    fn default() -> Self {
+        Self::new(DEFAULT_SLACK_REPLAY_CACHE_CAPACITY)
+    }
+}
+
+impl SlackReplayGuard {
+    /// Creates a replay guard caching up to `max_entries` recent `(timestamp, signature)` digests.
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            seen: Mutex::new((HashMap::new(), VecDeque::new())),
+        }
+    }
+
+    /// Verifies the Slack HMAC-SHA256 signature and timestamp skew, AND rejects any duplicate
+    /// `(timestamp, signature)` already accepted within `max_skew_secs`.
+    pub fn verify_and_record(
+        &self,
+        signing_secret: &[u8],
+        timestamp: &str,
+        signature_header: &str,
+        raw_body: &[u8],
+        now_epoch_secs: i64,
+        max_skew_secs: i64,
+    ) -> bool {
+        if !verify_slack_signature(
+            signing_secret,
+            timestamp,
+            signature_header,
+            raw_body,
+            now_epoch_secs,
+            max_skew_secs,
+        ) {
+            return false;
+        }
+        let Ok(ts) = timestamp.parse::<i64>() else {
+            return false;
+        };
+        let key = sha256_hex(format!("{timestamp}:{}", signature_header.trim()).as_bytes());
+        let Ok(mut guard) = self.seen.lock() else {
+            return false;
+        };
+        let (map, order) = &mut *guard;
+
+        // Evict expired entries outside `max_skew_secs`.
+        let cutoff = now_epoch_secs.saturating_sub(max_skew_secs);
+        while let Some((_, oldest_ts)) = order.front() {
+            if *oldest_ts < cutoff {
+                if let Some((expired_key, expired_ts)) = order.pop_front() {
+                    if map.get(&expired_key).copied() == Some(expired_ts) {
+                        map.remove(&expired_key);
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+
+        if map.contains_key(&key) {
+            return false;
+        }
+
+        while map.len() >= self.max_entries {
+            if let Some((evict_key, evict_ts)) = order.pop_front() {
+                if map.get(&evict_key).copied() == Some(evict_ts) {
+                    map.remove(&evict_key);
+                }
+            } else {
+                break;
+            }
+        }
+
+        map.insert(key.clone(), ts);
+        order.push_back((key, ts));
+        true
+    }
+}
 
 /// Parsed interactive approval or rejection decision received from a Slack `block_actions` callback.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,15 +373,23 @@ pub async fn post_slack_webhook_with_client(
             "Slack webhook URL missing host".to_string(),
         ));
     }
+    if uri.scheme_str() == Some("http") && !is_loopback_host(connect_host) {
+        return Err(ForgeMcpError::InvalidInput(
+            "cleartext `http://` Slack webhook URL is only permitted for loopback hosts; use `https://`"
+                .to_string(),
+        ));
+    }
 
-    // Identify any secret trailing segment in `/services/T.../B.../<secret>` or query string so
-    // errors never leak Slack webhook credentials.
+    // Redact the full webhook URL, full path, every non-empty path segment, and any query string
+    // so errors never leak Slack workspace/bot/token credentials.
     let path = uri.path();
     let mut secret_candidates: Vec<String> = Vec::new();
-    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
-    if segments.len() >= 2 {
-        if let Some(last_seg) = segments.last().copied().filter(|s| !s.is_empty()) {
-            secret_candidates.push(last_seg.to_string());
+    if !path.is_empty() && path != "/" {
+        secret_candidates.push(path.to_string());
+    }
+    for seg in path.trim_matches('/').split('/') {
+        if !seg.is_empty() && seg != "services" {
+            secret_candidates.push(seg.to_string());
         }
     }
     if let Some(q) = uri.query().filter(|q| !q.is_empty()) {

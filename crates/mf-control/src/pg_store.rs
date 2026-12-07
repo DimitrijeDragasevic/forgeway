@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use chrono::{SecondsFormat, Utc};
 use mf_forge_mcp::PrApprovalRecord;
 use mf_gate::ReceiptSigner;
 use mf_protocol::{now_utc_rfc3339, ControlJob, JobKind, JobStatus, SignedAuditReceipt};
@@ -19,6 +20,7 @@ use rustls_pki_types::{CertificateDer, ServerName};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
 use tokio::task::JoinHandle;
 use tokio_postgres::config::SslMode;
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
@@ -248,21 +250,39 @@ fn is_loopback_or_unix_pg_config(cfg: &PgConfig) -> bool {
     })
 }
 
-fn url_requests_sslmode_disable(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.contains("sslmode=disable")
+/// Inspects the parsed PostgreSQL connection configuration to determine whether
+/// `sslmode=disable` was genuinely requested (avoiding false positives from credentials or paths).
+pub fn url_requests_sslmode_disable(url: &str) -> bool {
+    url.trim()
+        .parse::<PgConfig>()
+        .map(|cfg| cfg.get_ssl_mode() == SslMode::Disable)
+        .unwrap_or(false)
+}
+
+#[derive(Clone)]
+struct PgConnectionSpec {
+    postgres_url: String,
+    root_cert_pem: Option<Vec<u8>>,
+    use_tls: bool,
+}
+
+struct PgConnSlot {
+    client: Arc<Client>,
+    driver_handle: JoinHandle<()>,
 }
 
 /// Async PostgreSQL-backed control-plane job queue, signed audit log, and receipt/approval store.
 pub struct PostgresControlStore {
-    client: Client,
-    driver_handle: JoinHandle<()>,
+    spec: PgConnectionSpec,
+    slot: AsyncRwLock<PgConnSlot>,
+    reconnect_lock: AsyncMutex<()>,
 }
 
 impl std::fmt::Debug for PostgresControlStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PostgresControlStore")
-            .field("closed", &self.client.is_closed())
+            .field("closed", &self.is_closed())
+            .field("use_tls", &self.spec.use_tls)
             .finish_non_exhaustive()
     }
 }
@@ -283,7 +303,7 @@ impl PostgresControlStore {
             ));
         }
         let parsed_cfg: PgConfig = trimmed.parse()?;
-        if allow_insecure_notls || url_requests_sslmode_disable(trimmed) {
+        if allow_insecure_notls || parsed_cfg.get_ssl_mode() == SslMode::Disable {
             if !allow_insecure_notls && !is_loopback_or_unix_pg_config(&parsed_cfg) {
                 return Err(ControlError::InvalidInput(
                     "refusing cleartext `sslmode=disable` PostgreSQL connection to non-loopback host without `--postgres-insecure-notls`"
@@ -307,22 +327,16 @@ impl PostgresControlStore {
                 "postgres_url must not be empty".to_string(),
             ));
         }
-        let mut cfg: PgConfig = trimmed.parse()?;
-        if cfg.get_ssl_mode() == SslMode::Disable {
-            return Err(ControlError::InvalidInput(
-                "connect_tls cannot be used with `sslmode=disable`".to_string(),
-            ));
-        }
-        cfg.ssl_mode(SslMode::Require);
-        let tls = RustlsPgMakeTls::new(root_cert_pem)?;
-        let (client, connection) = cfg.connect(tls).await?;
-        let driver_handle = tokio::spawn(async move {
-            let _ = connection.await;
-        });
-
+        let spec = PgConnectionSpec {
+            postgres_url: trimmed.to_string(),
+            root_cert_pem: root_cert_pem.map(|b| b.to_vec()),
+            use_tls: true,
+        };
+        let slot = Self::dial_spec(&spec).await?;
         Ok(Self {
-            client,
-            driver_handle,
+            spec,
+            slot: AsyncRwLock::new(slot),
+            reconnect_lock: AsyncMutex::new(()),
         })
     }
 
@@ -346,33 +360,118 @@ impl PostgresControlStore {
     }
 
     async fn connect_notls_unchecked(trimmed: &str) -> Result<Self, ControlError> {
-        let (client, connection) = tokio_postgres::connect(trimmed, NoTls).await?;
-        let driver_handle = tokio::spawn(async move {
-            let _ = connection.await;
-        });
-
+        let spec = PgConnectionSpec {
+            postgres_url: trimmed.to_string(),
+            root_cert_pem: None,
+            use_tls: false,
+        };
+        let slot = Self::dial_spec(&spec).await?;
         Ok(Self {
-            client,
-            driver_handle,
+            spec,
+            slot: AsyncRwLock::new(slot),
+            reconnect_lock: AsyncMutex::new(()),
         })
     }
 
-    /// Borrows the underlying [`tokio_postgres::Client`].
-    pub fn client(&self) -> &Client {
-        &self.client
+    async fn dial_spec(spec: &PgConnectionSpec) -> Result<PgConnSlot, ControlError> {
+        if spec.use_tls {
+            let mut cfg: PgConfig = spec.postgres_url.parse()?;
+            if cfg.get_ssl_mode() == SslMode::Disable {
+                return Err(ControlError::InvalidInput(
+                    "connect_tls cannot be used with `sslmode=disable`".to_string(),
+                ));
+            }
+            cfg.ssl_mode(SslMode::Require);
+            let tls = RustlsPgMakeTls::new(spec.root_cert_pem.as_deref())?;
+            let (client, connection) = cfg.connect(tls).await?;
+            let driver_handle = tokio::spawn(async move {
+                if let Err(err) = connection.await {
+                    eprintln!("mf-control: postgres TLS connection driver exited: {err}");
+                }
+            });
+            Ok(PgConnSlot {
+                client: Arc::new(client),
+                driver_handle,
+            })
+        } else {
+            let (client, connection) = tokio_postgres::connect(&spec.postgres_url, NoTls).await?;
+            let driver_handle = tokio::spawn(async move {
+                if let Err(err) = connection.await {
+                    eprintln!("mf-control: postgres connection driver exited: {err}");
+                }
+            });
+            Ok(PgConnSlot {
+                client: Arc::new(client),
+                driver_handle,
+            })
+        }
+    }
+
+    /// Re-establishes the underlying PostgreSQL connection if it has closed or dropped.
+    pub async fn reconnect_if_closed(&self) -> Result<Arc<Client>, ControlError> {
+        {
+            let guard = self.slot.read().await;
+            if !guard.client.is_closed() && !guard.driver_handle.is_finished() {
+                return Ok(Arc::clone(&guard.client));
+            }
+        }
+        let _reconn_guard = self.reconnect_lock.lock().await;
+        {
+            let guard = self.slot.read().await;
+            if !guard.client.is_closed() && !guard.driver_handle.is_finished() {
+                return Ok(Arc::clone(&guard.client));
+            }
+        }
+        let fresh = Self::dial_spec(&self.spec).await?;
+        let fresh_client = Arc::clone(&fresh.client);
+        let mut write_guard = self.slot.write().await;
+        write_guard.driver_handle.abort();
+        *write_guard = fresh;
+        Ok(fresh_client)
+    }
+
+    /// Forces a fresh connection to PostgreSQL, replacing any dropped client handle.
+    pub async fn reconnect(&self) -> Result<(), ControlError> {
+        let _reconn_guard = self.reconnect_lock.lock().await;
+        let fresh = Self::dial_spec(&self.spec).await?;
+        let mut write_guard = self.slot.write().await;
+        write_guard.driver_handle.abort();
+        *write_guard = fresh;
+        Ok(())
     }
 
     /// Returns `true` if the underlying PostgreSQL connection has closed.
     pub fn is_closed(&self) -> bool {
-        self.client.is_closed() || self.driver_handle.is_finished()
+        match self.slot.try_read() {
+            Ok(guard) => guard.client.is_closed() || guard.driver_handle.is_finished(),
+            Err(_) => false,
+        }
+    }
+
+    /// Executes `SELECT 1` to verify PostgreSQL liveness and readiness, automatically
+    /// reconnecting once if the connection was dropped.
+    pub async fn health_check(&self) -> Result<(), ControlError> {
+        let client = self.reconnect_if_closed().await?;
+        match client.query_one("SELECT 1", &[]).await {
+            Ok(_) => Ok(()),
+            Err(first_err) if client.is_closed() => {
+                self.reconnect().await?;
+                let retry_client = self.reconnect_if_closed().await?;
+                retry_client
+                    .query_one("SELECT 1", &[])
+                    .await
+                    .map(|_| ())
+                    .map_err(|_| ControlError::from(first_err))
+            }
+            Err(err) => Err(err.into()),
+        }
     }
 
     /// Creates `control_jobs`, `control_audit_log`, `control_receipts`, and
     /// `control_pr_approvals` tables and indexes idempotently.
     pub async fn ensure_schema(&self) -> Result<(), ControlError> {
-        self.client
-            .batch_execute(POSTGRES_CONTROL_SCHEMA_DDL)
-            .await?;
+        let client = self.reconnect_if_closed().await?;
+        client.batch_execute(POSTGRES_CONTROL_SCHEMA_DDL).await?;
         Ok(())
     }
 
@@ -409,8 +508,8 @@ impl PostgresControlStore {
         let pr_i64: Option<i64> = job.pr_number.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
         let attempts_i32: i32 = i32::try_from(job.attempts).unwrap_or(i32::MAX);
 
-        let affected = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let affected = client
             .execute(
                 "INSERT INTO control_jobs (
                      job_id, delivery_id, kind, status, repo, pr_number, commit_sha,
@@ -452,8 +551,8 @@ impl PostgresControlStore {
         }
 
         let now = now_utc_rfc3339();
-        let row_opt = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let row_opt = client
             .query_opt(
                 "WITH next_job AS (
                      SELECT job_id
@@ -492,8 +591,8 @@ impl PostgresControlStore {
         }
 
         let now = now_utc_rfc3339();
-        let updated = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let updated = client
             .execute(
                 "UPDATE control_jobs
                  SET status = 'succeeded',
@@ -506,14 +605,87 @@ impl PostgresControlStore {
         Ok(updated == 1)
     }
 
+    /// Fetches a single [`ControlJob`] by `job_id`.
+    pub async fn get_job(&self, job_id: &str) -> Result<Option<ControlJob>, ControlError> {
+        let job_clean = job_id.trim();
+        if job_clean.is_empty() {
+            return Ok(None);
+        }
+        let client = self.reconnect_if_closed().await?;
+        let row_opt = client
+            .query_opt(
+                "SELECT job_id, kind, status, repo, pr_number, commit_sha,
+                        payload_json, worker_id, created_at_utc, updated_at_utc,
+                        attempts, last_error
+                 FROM control_jobs
+                 WHERE job_id = $1",
+                &[&job_clean],
+            )
+            .await?;
+        match row_opt {
+            Some(row) => Ok(Some(pg_row_to_control_job(&row)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Marks `job_id` as `failed` with `error_message` if and only if it is currently `running`
+    /// and leased by `worker_id`.
+    pub async fn fail_job(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        error_message: &str,
+    ) -> Result<bool, ControlError> {
+        let job_clean = job_id.trim();
+        let worker_clean = worker_id.trim();
+        if job_clean.is_empty() || worker_clean.is_empty() {
+            return Ok(false);
+        }
+        let now = now_utc_rfc3339();
+        let client = self.reconnect_if_closed().await?;
+        let updated = client
+            .execute(
+                "UPDATE control_jobs
+                 SET status = 'failed',
+                     last_error = $1,
+                     updated_at_utc = $2
+                 WHERE job_id = $3 AND worker_id = $4 AND status = 'running'",
+                &[&error_message, &now, &job_clean, &worker_clean],
+            )
+            .await?;
+        Ok(updated == 1)
+    }
+
+    /// Reclaims stale `running` job leases whose `updated_at_utc` is older than
+    /// `lease_timeout_secs`, transitioning them back to `pending` so another worker can run them.
+    pub async fn reclaim_stale_leases(&self, lease_timeout_secs: i64) -> Result<u64, ControlError> {
+        let timeout = lease_timeout_secs.max(1);
+        let now = now_utc_rfc3339();
+        let cutoff = (Utc::now() - chrono::Duration::seconds(timeout))
+            .to_rfc3339_opts(SecondsFormat::Secs, true);
+        let client = self.reconnect_if_closed().await?;
+        let reclaimed = client
+            .execute(
+                "UPDATE control_jobs
+                 SET status = 'pending',
+                     worker_id = NULL,
+                     updated_at_utc = $1,
+                     last_error = COALESCE(last_error, 'lease expired and reclaimed')
+                 WHERE status = 'running' AND updated_at_utc < $2",
+                &[&now, &cutoff],
+            )
+            .await?;
+        Ok(reclaimed)
+    }
+
     /// Lists up to `limit` most recent [`ControlJob`] records (newest first).
     pub async fn list_jobs(&self, limit: usize) -> Result<Vec<ControlJob>, ControlError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
         let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let rows = client
             .query(
                 "SELECT job_id, kind, status, repo, pr_number, commit_sha,
                         payload_json, worker_id, created_at_utc, updated_at_utc,
@@ -550,7 +722,8 @@ impl PostgresControlStore {
         let entry_json = serde_json::to_string(&entry)?;
         let surface_str = entry.surface.as_str();
 
-        self.client
+        let client = self.reconnect_if_closed().await?;
+        client
             .execute(
                 "INSERT INTO control_audit_log (
                      audit_id, timestamp_utc, surface, actor, action, target,
@@ -586,8 +759,8 @@ impl PostgresControlStore {
             return Ok(Vec::new());
         }
         let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let rows = client
             .query(
                 "SELECT entry_json
                  FROM control_audit_log
@@ -610,7 +783,8 @@ impl PostgresControlStore {
         let compliance_json = serde_json::to_string(&receipt.compliance_controls)?;
         let payload_json = serde_json::to_string(receipt)?;
 
-        self.client
+        let client = self.reconnect_if_closed().await?;
+        client
             .execute(
                 "INSERT INTO control_receipts (
                      receipt_id, created_at_utc, statement_sha256,
@@ -642,8 +816,8 @@ impl PostgresControlStore {
             return Ok(Vec::new());
         }
         let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let rows = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let rows = client
             .query(
                 "SELECT payload_json
                  FROM control_receipts
@@ -669,7 +843,8 @@ impl PostgresControlStore {
         let pr_i64 = i64::try_from(approval.pr_number).unwrap_or(i64::MAX);
         let payload_json = serde_json::to_string(approval)?;
 
-        self.client
+        let client = self.reconnect_if_closed().await?;
+        client
             .execute(
                 "INSERT INTO control_pr_approvals (
                      repo, pr_number, commit_sha, actor_handle, approved,
@@ -704,8 +879,8 @@ impl PostgresControlStore {
         commit_sha: &str,
     ) -> Result<Option<PrApprovalRecord>, ControlError> {
         let pr_i64 = i64::try_from(pr_number).unwrap_or(i64::MAX);
-        let row_opt = self
-            .client
+        let client = self.reconnect_if_closed().await?;
+        let row_opt = client
             .query_opt(
                 "SELECT payload_json
                  FROM control_pr_approvals

@@ -9,22 +9,38 @@ use serde_json::Value;
 
 use crate::GateError;
 
-/// Stateful database and object/volume storage resource types whose deletion or
+/// Stateful database, secret/KMS, and object/volume storage resource types whose deletion or
 /// replacement poses critical data-loss risk.
 pub const STATEFUL_RESOURCE_TYPES: &[&str] = &[
     "aws_db_instance",
     "aws_rds_cluster",
     "aws_s3_bucket",
     "aws_dynamodb_table",
+    "aws_ebs_volume",
+    "aws_efs_file_system",
+    "aws_redshift_cluster",
+    "aws_elasticache_cluster",
+    "aws_elasticache_replication_group",
+    "aws_secretsmanager_secret",
+    "aws_kms_key",
+    "aws_kms_replica_key",
     "google_sql_database_instance",
     "google_storage_bucket",
+    "google_spanner_instance",
+    "google_spanner_database",
     "azurerm_storage_account",
     "azurerm_mssql_server",
     "azurerm_mssql_database",
     "azurerm_postgresql_flexible_server",
     "azurerm_cosmosdb_account",
     "azurerm_managed_disk",
+    "azurerm_key_vault",
+    "azurerm_key_vault_key",
+    "azurerm_key_vault_secret",
     "kubernetes_persistent_volume_claim",
+    "kubernetes_persistent_volume_claim_v1",
+    "kubernetes_stateful_set",
+    "kubernetes_stateful_set_v1",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -67,6 +83,7 @@ enum ClassifiedAction {
     Replace,
     Delete,
     NoOp,
+    Unknown,
 }
 
 impl ClassifiedAction {
@@ -77,22 +94,34 @@ impl ClassifiedAction {
             Self::Replace => "replace",
             Self::Delete => "delete",
             Self::NoOp => "no-op",
+            Self::Unknown => "unknown",
         }
     }
 }
 
-/// Returns `true` if `resource_type` is a stateful database or storage resource.
+/// Returns `true` if `resource_type` is a stateful database, key/secret, or storage resource.
 pub fn is_stateful_resource_type(resource_type: &str) -> bool {
     STATEFUL_RESOURCE_TYPES.contains(&resource_type)
+        || resource_type.starts_with("aws_elasticache_")
+        || resource_type.starts_with("aws_kms_key")
+        || resource_type.starts_with("google_spanner_")
+        || resource_type.starts_with("azurerm_key_vault")
+        || resource_type.starts_with("kubernetes_persistent_volume_claim")
+        || resource_type.starts_with("kubernetes_stateful_set")
 }
 
 /// Returns `true` if `resource_type` governs cloud IAM permissions or network security boundaries.
 pub fn is_iam_or_network_resource_type(resource_type: &str) -> bool {
     resource_type.starts_with("aws_iam_")
+        || resource_type.starts_with("aws_s3_bucket_policy")
+        || resource_type.starts_with("aws_kms_key")
+        || resource_type.starts_with("aws_eks_access_")
         || resource_type.starts_with("aws_security_group")
         || resource_type.starts_with("aws_vpc_security_group_")
         || resource_type.starts_with("aws_network_acl")
         || resource_type.starts_with("google_project_iam_")
+        || resource_type.starts_with("google_organization_iam_")
+        || resource_type.starts_with("google_folder_iam_")
         || resource_type.starts_with("google_compute_firewall")
         || resource_type.starts_with("azurerm_role_assignment")
         || resource_type.starts_with("azurerm_role_definition")
@@ -101,6 +130,9 @@ pub fn is_iam_or_network_resource_type(resource_type: &str) -> bool {
         || resource_type.starts_with("azurerm_subnet_network_security_group_association")
         || resource_type.starts_with("azurerm_federated_identity_credential")
         || resource_type.starts_with("azurerm_user_assigned_identity")
+        || resource_type.starts_with("azurerm_key_vault")
+        || resource_type.starts_with("azuread_")
+        || resource_type.starts_with("kubernetes_role")
         || resource_type.starts_with("kubernetes_cluster_role")
         || resource_type.starts_with("kubernetes_network_policy")
 }
@@ -137,6 +169,7 @@ pub fn score_plan_json(
     let mut monthly_delta_usd = 0.0_f64;
     let mut stateful_destroyed_or_replaced = false;
     let mut unguarded_stateful_destruction = false;
+    let mut has_unknown_or_forget_action = false;
 
     for rc in plan.resource_changes.unwrap_or_default() {
         let Some(change) = rc.change else {
@@ -186,6 +219,9 @@ pub fn score_plan_json(
             ClassifiedAction::NoOp => {
                 counts.no_op += 1;
             }
+            ClassifiedAction::Unknown => {
+                has_unknown_or_forget_action = true;
+            }
         }
 
         let is_stateful = is_stateful_resource_type(&rc.resource_type);
@@ -196,7 +232,15 @@ pub fn score_plan_json(
         ) {
             if is_stateful {
                 stateful_destroyed_or_replaced = true;
-                if !has_deletion_protection(change.after.as_ref()) {
+                let protected = match classified {
+                    ClassifiedAction::Delete => has_deletion_protection(change.before.as_ref()),
+                    ClassifiedAction::Replace => {
+                        has_deletion_protection(change.before.as_ref())
+                            || has_deletion_protection(change.after.as_ref())
+                    }
+                    _ => false,
+                };
+                if !protected {
                     unguarded_stateful_destruction = true;
                 }
                 destructive_resources.push(format!(
@@ -206,6 +250,17 @@ pub fn score_plan_json(
                 ));
             } else {
                 destructive_resources.push(format!("{} [{}]", address, classified.as_label()));
+            }
+        } else if classified == ClassifiedAction::Unknown {
+            let action_label = if change.actions.iter().any(|a| a == "forget") {
+                "forget"
+            } else {
+                classified.as_label()
+            };
+            if is_stateful {
+                destructive_resources.push(format!("{address} [stateful:{action_label}]"));
+            } else {
+                destructive_resources.push(format!("{address} [{action_label}]"));
             }
         }
 
@@ -220,7 +275,10 @@ pub fn score_plan_json(
 
     let risk_floor = if stateful_destroyed_or_replaced {
         RiskLevel::Critical
-    } else if !destructive_resources.is_empty() || !iam_or_network_changes.is_empty() {
+    } else if !destructive_resources.is_empty()
+        || !iam_or_network_changes.is_empty()
+        || has_unknown_or_forget_action
+    {
         RiskLevel::High
     } else if counts.update > 0 || estimated_monthly_delta_usd > 100.0 {
         RiskLevel::Medium
@@ -258,6 +316,7 @@ fn detect_engine(terraform_version: Option<&str>, engine_hint: Option<&str>) -> 
 
 fn classify_actions(actions: &[String]) -> ClassifiedAction {
     match actions {
+        [] => ClassifiedAction::NoOp,
         [only] if only == "create" => ClassifiedAction::Create,
         [only] if only == "update" => ClassifiedAction::Update,
         [only] if only == "delete" => ClassifiedAction::Delete,
@@ -272,10 +331,15 @@ fn classify_actions(actions: &[String]) -> ClassifiedAction {
             let has_create = other.iter().any(|a| a == "create");
             let has_delete = other.iter().any(|a| a == "delete");
             let has_update = other.iter().any(|a| a == "update");
+            let has_unknown_or_forget = other
+                .iter()
+                .any(|a| !matches!(a.as_str(), "create" | "update" | "delete" | "no-op" | "read"));
             if has_create && has_delete {
                 ClassifiedAction::Replace
             } else if has_delete {
                 ClassifiedAction::Delete
+            } else if has_unknown_or_forget {
+                ClassifiedAction::Unknown
             } else if has_create {
                 ClassifiedAction::Create
             } else if has_update {
@@ -287,8 +351,8 @@ fn classify_actions(actions: &[String]) -> ClassifiedAction {
     }
 }
 
-fn has_deletion_protection(after: Option<&Value>) -> bool {
-    let Some(obj) = after.and_then(Value::as_object) else {
+fn has_deletion_protection(state: Option<&Value>) -> bool {
+    let Some(obj) = state.and_then(Value::as_object) else {
         return false;
     };
     let dp = obj
@@ -307,6 +371,9 @@ fn has_deletion_protection(after: Option<&Value>) -> bool {
 }
 
 fn round_cents(val: f64) -> f64 {
+    if !val.is_finite() {
+        return 0.0;
+    }
     let rounded = (val * 100.0).round() / 100.0;
     if rounded.abs() < 0.005 {
         0.0
@@ -482,11 +549,12 @@ fn extract_gcp_disk_gb(obj: &serde_json::Map<String, Value>) -> Option<f64> {
 }
 
 fn extract_f64(val: Option<&Value>) -> Option<f64> {
-    match val? {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
+    let parsed = match val? {
+        Value::Number(n) => n.as_f64()?,
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    parsed.is_finite().then_some(parsed)
 }
 
 fn score_aws_db_class(class: &str) -> f64 {
@@ -530,6 +598,8 @@ fn score_aws_instance_type(instance_type: &str) -> f64 {
         s if s.ends_with("xlarge") => s
             .trim_end_matches("xlarge")
             .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n > 0.0)
             .map(|n| n * 2.0)
             .unwrap_or(2.0),
         _ => 1.0,
@@ -548,7 +618,11 @@ fn score_gcp_machine_type(machine_type: &str) -> f64 {
         _ => {
             let parts: Vec<&str> = short.split('-').collect();
             if parts.len() >= 3 {
-                if let Ok(vcpus) = parts[parts.len() - 1].parse::<f64>() {
+                if let Some(vcpus) = parts[parts.len() - 1]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                {
                     let profile = parts[1];
                     let per_vcpu = match profile {
                         "highmem" => 33.0,
@@ -572,8 +646,16 @@ fn score_gcp_sql_tier(tier: &str) -> f64 {
         _ if lower.starts_with("db-custom-") => {
             let parts: Vec<&str> = lower.split('-').collect();
             if parts.len() >= 4 {
-                let vcpus = parts[2].parse::<f64>().unwrap_or(2.0);
-                let mem_mb = parts[3].parse::<f64>().unwrap_or(7680.0);
+                let vcpus = parts[2]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(2.0);
+                let mem_mb = parts[3]
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .unwrap_or(7680.0);
                 return vcpus * 30.15 + (mem_mb / 1024.0) * 5.11;
             }
             98.0

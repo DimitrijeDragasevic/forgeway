@@ -3,6 +3,7 @@
 //! specification builder, and Ed25519-signed SQLite WAL `ActionAuditStore` (`product-plan.md §3.6`).
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -26,7 +27,7 @@ use rsa::pkcs1v15::{
 use rsa::signature::{SignatureEncoding, Signer, Verifier};
 use rsa::traits::PublicKeyParts;
 use rsa::{BigUint, RsaPrivateKey, RsaPublicKey};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -43,6 +44,10 @@ const DEFAULT_JWKS_CACHE_TTL: Duration = Duration::from_secs(300);
 const DEFAULT_JWKS_MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 const DEFAULT_OIDC_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_OIDC_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+/// Maximum allowed OIDC discovery or JWKS HTTP response size (1 MiB).
+pub const MAX_OIDC_RESPONSE_BYTES: usize = 1024 * 1024;
+const MIN_RSA_MODULUS_BYTES: usize = 256; // 2048 bits
+const MAX_RSA_MODULUS_BYTES: usize = 1024; // 8192 bits
 
 // ---------------------------------------------------------------------------
 // 1. OIDC JWT Minting & Verification (`EdDSA`, `HS256`, `RS256`, `ES256` & JWKS)
@@ -654,14 +659,31 @@ fn verify_signature_against_jwk(
                     "RSA JWK 'n' and 'e' must be non-empty".to_string(),
                 ));
             }
+            let significant_n_bytes = n_bytes.iter().skip_while(|&&b| b == 0).count();
+            if significant_n_bytes < MIN_RSA_MODULUS_BYTES {
+                return Err(ControlError::Unauthorized(
+                    "RSA JWK modulus must be at least 2048 bits".to_string(),
+                ));
+            }
+            if significant_n_bytes > MAX_RSA_MODULUS_BYTES {
+                return Err(ControlError::Unauthorized(
+                    "RSA JWK modulus exceeds maximum allowed 8192 bits".to_string(),
+                ));
+            }
+            let significant_e_bytes = e_bytes.iter().skip_while(|&&b| b == 0).count();
+            if significant_e_bytes == 0 || significant_e_bytes > 8 {
+                return Err(ControlError::Unauthorized(
+                    "RSA JWK exponent is invalid or exceeds maximum size".to_string(),
+                ));
+            }
             let pub_key = RsaPublicKey::new(
                 BigUint::from_bytes_be(&n_bytes),
                 BigUint::from_bytes_be(&e_bytes),
             )
             .map_err(|_| ControlError::Unauthorized("invalid RSA JWK parameters".to_string()))?;
-            if pub_key.size() < 256 {
+            if pub_key.size() < MIN_RSA_MODULUS_BYTES || pub_key.size() > MAX_RSA_MODULUS_BYTES {
                 return Err(ControlError::Unauthorized(
-                    "RSA JWK modulus must be at least 2048 bits".to_string(),
+                    "RSA JWK modulus must be between 2048 and 8192 bits".to_string(),
                 ));
             }
             let verifying_key = RsaPkcs1v15VerifyingKey::<Sha256>::new(pub_key);
@@ -843,6 +865,130 @@ struct CachedJwksSnapshot {
     fetched_at: Instant,
 }
 
+fn is_blocked_non_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            let is_zero_net = octets[0] == 0;
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || is_cgnat
+                || is_zero_net
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_loopback() || is_blocked_non_loopback_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+        }
+    }
+}
+
+fn host_is_loopback(host: &str) -> bool {
+    let clean = host.trim_matches(|c| c == '[' || c == ']');
+    let lower = clean.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn validate_oidc_url(
+    raw_url: &str,
+    label: &str,
+    allow_loopback: bool,
+) -> Result<reqwest::Url, ControlError> {
+    let parsed = reqwest::Url::parse(raw_url.trim()).map_err(|e| {
+        ControlError::InvalidInput(format!("invalid OIDC {label} URL `{raw_url}`: {e}"))
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(ControlError::InvalidInput(format!(
+            "OIDC {label} URL must not contain embedded credentials"
+        )));
+    }
+    let host = parsed.host_str().ok_or_else(|| {
+        ControlError::InvalidInput(format!("OIDC {label} URL missing host"))
+    })?;
+    let clean_host = host.trim_matches(|c| c == '[' || c == ']');
+    let lower_host = clean_host.to_ascii_lowercase();
+
+    if matches!(
+        lower_host.as_str(),
+        "metadata.google.internal" | "metadata.goog" | "instance-data"
+    ) || lower_host.ends_with(".metadata.google.internal")
+    {
+        return Err(ControlError::InvalidInput(format!(
+            "OIDC {label} URL targets forbidden cloud metadata host `{clean_host}`"
+        )));
+    }
+
+    let is_loopback = host_is_loopback(clean_host);
+    if is_loopback && !allow_loopback {
+        return Err(ControlError::InvalidInput(format!(
+            "OIDC {label} URL refuses loopback host `{clean_host}` for non-loopback issuer"
+        )));
+    }
+
+    if let Ok(ip) = clean_host.parse::<IpAddr>() {
+        if !ip.is_loopback() && is_blocked_non_loopback_ip(ip) {
+            return Err(ControlError::InvalidInput(format!(
+                "OIDC {label} URL targets forbidden private/link-local/metadata IP `{ip}`"
+            )));
+        }
+    }
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback && allow_loopback => {}
+        "http" => {
+            return Err(ControlError::InvalidInput(format!(
+                "OIDC {label} URL must use `https://` for non-loopback host `{clean_host}`"
+            )));
+        }
+        other => {
+            return Err(ControlError::InvalidInput(format!(
+                "OIDC {label} URL uses unsupported scheme `{other}`"
+            )));
+        }
+    }
+
+    Ok(parsed)
+}
+
+async fn read_bounded_oidc_response(
+    mut resp: reqwest::Response,
+    label: &str,
+    url: &str,
+) -> Result<Vec<u8>, ControlError> {
+    if let Some(len) = resp.content_length() {
+        if len > MAX_OIDC_RESPONSE_BYTES as u64 {
+            return Err(ControlError::Http(format!(
+                "{label} response from `{url}` exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit ({len} bytes)"
+            )));
+        }
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        ControlError::Http(format!("failed reading {label} body from `{url}`: {e}"))
+    })? {
+        if out.len().saturating_add(chunk.len()) > MAX_OIDC_RESPONSE_BYTES {
+            return Err(ControlError::Http(format!(
+                "{label} response from `{url}` exceeds {MAX_OIDC_RESPONSE_BYTES} byte limit"
+            )));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 fn build_oidc_http_client(root_cert_pem: Option<&[u8]>) -> Result<reqwest::Client, ControlError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = reqwest::Client::builder()
@@ -857,10 +1003,17 @@ fn build_oidc_http_client(root_cert_pem: Option<&[u8]>) -> Result<reqwest::Clien
                 "OIDC custom root certificate PEM must not be empty".to_string(),
             ));
         }
-        let cert = reqwest::Certificate::from_pem(pem_bytes).map_err(|e| {
+        let certs = reqwest::Certificate::from_pem_bundle(pem_bytes).map_err(|e| {
             ControlError::InvalidInput(format!("invalid OIDC root certificate PEM: {e}"))
         })?;
-        builder = builder.add_root_certificate(cert);
+        if certs.is_empty() {
+            return Err(ControlError::InvalidInput(
+                "no X.509 certificates found in OIDC root certificate PEM".to_string(),
+            ));
+        }
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
     }
 
     builder
@@ -908,6 +1061,7 @@ impl OidcJwksVerifier {
                 "expected_issuer and expected_audience must not be empty".to_string(),
             ));
         }
+        validate_oidc_url(&iss, "expected_issuer", true)?;
 
         let client = build_oidc_http_client(None)?;
         Ok(Self {
@@ -978,6 +1132,9 @@ impl OidcJwksVerifier {
 
     async fn fetch_discovery_and_jwks(&self) -> Result<JwkSet, ControlError> {
         let disc_url = self.discovery_url();
+        let disc_parsed = validate_oidc_url(&disc_url, "discovery", true)?;
+        let discovery_is_loopback = disc_parsed.host_str().is_some_and(host_is_loopback);
+
         let disc_resp = self.client.get(&disc_url).send().await.map_err(|e| {
             ControlError::Http(format!(
                 "OIDC discovery request to `{disc_url}` failed: {e}"
@@ -989,7 +1146,8 @@ impl OidcJwksVerifier {
                 disc_resp.status().as_u16()
             )));
         }
-        let discovery: OidcDiscoveryDocument = disc_resp.json().await.map_err(|e| {
+        let disc_bytes = read_bounded_oidc_response(disc_resp, "OIDC discovery", &disc_url).await?;
+        let discovery: OidcDiscoveryDocument = serde_json::from_slice(&disc_bytes).map_err(|e| {
             ControlError::Http(format!(
                 "invalid OIDC discovery JSON from `{disc_url}`: {e}"
             ))
@@ -1001,6 +1159,8 @@ impl OidcJwksVerifier {
                 discovery.issuer, self.expected_issuer
             )));
         }
+
+        validate_oidc_url(&discovery.jwks_uri, "jwks_uri", discovery_is_loopback)?;
 
         let jwks_resp = self
             .client
@@ -1020,7 +1180,9 @@ impl OidcJwksVerifier {
                 jwks_resp.status().as_u16()
             )));
         }
-        let jwks: JwkSet = jwks_resp.json().await.map_err(|e| {
+        let jwks_bytes =
+            read_bounded_oidc_response(jwks_resp, "OIDC JWKS", &discovery.jwks_uri).await?;
+        let jwks: JwkSet = serde_json::from_slice(&jwks_bytes).map_err(|e| {
             ControlError::Http(format!(
                 "invalid OIDC JWKS JSON from `{}`: {e}",
                 discovery.jwks_uri
@@ -1194,6 +1356,8 @@ pub struct SignedActionAuditEntry {
     pub target: String,
     pub allowed: bool,
     pub detail_json: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_entry_sha256: Option<String>,
     pub payload_sha256: String,
     pub key_id: String,
     pub signature_hex: String,
@@ -1206,6 +1370,8 @@ struct CanonicalActionAuditPayload<'a> {
     allowed: bool,
     audit_id: &'a str,
     detail_json: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prev_entry_sha256: Option<&'a str>,
     surface: AuditSurface,
     target: &'a str,
     timestamp_utc: &'a str,
@@ -1247,6 +1413,21 @@ pub fn sign_action_audit_entry(
     allowed: bool,
     detail: &Value,
 ) -> Result<SignedActionAuditEntry, ControlError> {
+    sign_action_audit_entry_chained(signer, surface, actor, action, target, allowed, detail, None)
+}
+
+/// Signs a hash-chained [`SignedActionAuditEntry`] linked to `prev_entry_sha256`.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_action_audit_entry_chained(
+    signer: &ReceiptSigner,
+    surface: AuditSurface,
+    actor: &str,
+    action: &str,
+    target: &str,
+    allowed: bool,
+    detail: &Value,
+    prev_entry_sha256: Option<&str>,
+) -> Result<SignedActionAuditEntry, ControlError> {
     if actor.trim().is_empty() {
         return Err(ControlError::InvalidInput(
             "audit actor must not be empty".to_string(),
@@ -1262,13 +1443,14 @@ pub fn sign_action_audit_entry(
     let seq = AUDIT_SEQ.fetch_add(1, Ordering::Relaxed);
     let detail_json = serde_json::to_string(&canonicalize_json(detail.clone()))?;
     let id_seed = format!(
-        "{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}",
         timestamp_utc,
         surface.as_str(),
         actor,
         action,
         target,
         allowed,
+        prev_entry_sha256.unwrap_or(""),
         seq
     );
     let audit_id = format!("aud-{}", &sha256_hex(id_seed.as_bytes())[..16]);
@@ -1279,6 +1461,7 @@ pub fn sign_action_audit_entry(
         allowed,
         audit_id: &audit_id,
         detail_json: &detail_json,
+        prev_entry_sha256,
         surface,
         target,
         timestamp_utc: &timestamp_utc,
@@ -1296,6 +1479,7 @@ pub fn sign_action_audit_entry(
         target: target.to_string(),
         allowed,
         detail_json,
+        prev_entry_sha256: prev_entry_sha256.map(str::to_string),
         payload_sha256,
         key_id: signer.key_id(),
         signature_hex: hex::encode(sig_bytes),
@@ -1347,6 +1531,7 @@ pub fn verify_action_audit_entry(
         allowed: entry.allowed,
         audit_id: &entry.audit_id,
         detail_json: &entry.detail_json,
+        prev_entry_sha256: entry.prev_entry_sha256.as_deref(),
         surface: entry.surface,
         target: &entry.target,
         timestamp_utc: &entry.timestamp_utc,
@@ -1357,6 +1542,28 @@ pub fn verify_action_audit_entry(
     }
 
     Ok(verifying_key.verify_strict(&canonical_bytes, &sig).is_ok())
+}
+
+/// Verifies an ordered (oldest-to-newest) hash-chained sequence of [`SignedActionAuditEntry`] records.
+///
+/// Every entry must pass Ed25519 signature verification, the genesis entry must have
+/// `prev_entry_sha256 == None`, and every subsequent entry `i` must bind
+/// `entries[i].prev_entry_sha256 == Some(entries[i - 1].payload_sha256)`.
+pub fn verify_action_audit_chain(
+    entries_chronological: &[SignedActionAuditEntry],
+    pubkey_hex: &str,
+) -> Result<bool, ControlError> {
+    let mut expected_prev: Option<&str> = None;
+    for entry in entries_chronological {
+        if !verify_action_audit_entry(entry, pubkey_hex)? {
+            return Ok(false);
+        }
+        if entry.prev_entry_sha256.as_deref() != expected_prev {
+            return Ok(false);
+        }
+        expected_prev = Some(entry.payload_sha256.as_str());
+    }
+    Ok(true)
 }
 
 /// Thread-safe SQLite WAL store persisting [`SignedActionAuditEntry`] records in `action_audit_log`.
@@ -1434,7 +1641,7 @@ impl ActionAuditStore {
         Ok(mode.to_ascii_lowercase())
     }
 
-    /// Signs and persists an action audit record in `action_audit_log`.
+    /// Signs and persists a hash-chained action audit record in `action_audit_log`.
     #[allow(clippy::too_many_arguments)]
     pub fn record_signed_action(
         &self,
@@ -1446,44 +1653,89 @@ impl ActionAuditStore {
         allowed: bool,
         detail: &Value,
     ) -> Result<SignedActionAuditEntry, ControlError> {
-        let entry =
-            sign_action_audit_entry(signer, surface, actor, action, target, allowed, detail)?;
-        let entry_json = serde_json::to_string(&entry)?;
-        let allowed_i64 = i64::from(entry.allowed);
-
         let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO action_audit_log (
-                 audit_id,
-                 timestamp_utc,
-                 surface,
-                 actor,
-                 action,
-                 target,
-                 allowed,
-                 detail_json,
-                 payload_sha256,
-                 key_id,
-                 signature_hex,
-                 entry_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                entry.audit_id,
-                entry.timestamp_utc,
-                entry.surface.as_str(),
-                entry.actor,
-                entry.action,
-                entry.target,
-                allowed_i64,
-                entry.detail_json,
-                entry.payload_sha256,
-                entry.key_id,
-                entry.signature_hex,
-                entry_json,
-            ],
-        )?;
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let tx_res = (|| -> Result<SignedActionAuditEntry, ControlError> {
+            let prev_sha: Option<String> = conn
+                .query_row(
+                    "SELECT payload_sha256 FROM action_audit_log ORDER BY seq DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let entry = sign_action_audit_entry_chained(
+                signer,
+                surface,
+                actor,
+                action,
+                target,
+                allowed,
+                detail,
+                prev_sha.as_deref(),
+            )?;
+            let entry_json = serde_json::to_string(&entry)?;
+            let allowed_i64 = i64::from(entry.allowed);
 
-        Ok(entry)
+            conn.execute(
+                "INSERT INTO action_audit_log (
+                     audit_id,
+                     timestamp_utc,
+                     surface,
+                     actor,
+                     action,
+                     target,
+                     allowed,
+                     detail_json,
+                     payload_sha256,
+                     key_id,
+                     signature_hex,
+                     entry_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    entry.audit_id,
+                    entry.timestamp_utc,
+                    entry.surface.as_str(),
+                    entry.actor,
+                    entry.action,
+                    entry.target,
+                    allowed_i64,
+                    entry.detail_json,
+                    entry.payload_sha256,
+                    entry.key_id,
+                    entry.signature_hex,
+                    entry_json,
+                ],
+            )?;
+            Ok(entry)
+        })();
+
+        match tx_res {
+            Ok(entry) => {
+                conn.execute_batch("COMMIT;")?;
+                Ok(entry)
+            }
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
+
+    /// Verifies the full chronological hash chain and Ed25519 signatures of every entry stored
+    /// in `action_audit_log` against `pubkey_hex`.
+    pub fn verify_chain(&self, pubkey_hex: &str) -> Result<bool, ControlError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT entry_json
+             FROM action_audit_log
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut chronological = Vec::new();
+        for row in rows {
+            chronological.push(serde_json::from_str::<SignedActionAuditEntry>(&row?)?);
+        }
+        verify_action_audit_chain(&chronological, pubkey_hex)
     }
 
     /// Lists up to `limit` most recent [`SignedActionAuditEntry`] records (newest first).
@@ -1550,6 +1802,16 @@ pub fn build_openapi_v3_1_spec() -> Value {
                     "summary": "Liveness probe and Ed25519 envelope verifying key",
                     "responses": {
                         "200": { "description": "Control plane healthy" }
+                    }
+                }
+            },
+            "/readyz": {
+                "get": {
+                    "operationId": "getReadyz",
+                    "summary": "Readiness probe verifying active job store connectivity",
+                    "responses": {
+                        "200": { "description": "Control plane ready" },
+                        "503": { "description": "Backing store unavailable" }
                     }
                 }
             },

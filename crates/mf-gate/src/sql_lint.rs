@@ -34,6 +34,8 @@ impl SqlToken {
     }
 }
 
+const MAX_SAFE_LOCK_TIMEOUT_MS: u64 = 5_000;
+
 /// Lints an ordered list of `(file_name, sql_source)` migration files.
 pub fn lint_sql_migrations(files: &[(String, String)]) -> SqlMigrationLintReport {
     let mut findings = Vec::new();
@@ -48,13 +50,13 @@ pub fn lint_sql_migrations(files: &[(String, String)]) -> SqlMigrationLintReport
         let mut first_unguarded_ddl_stmt: Option<usize> = None;
 
         for (stmt_idx, tokens) in statements.iter().enumerate() {
-            if let Some(is_local) = sets_nonzero_lock_timeout_scope(tokens) {
+            if let Some(is_local) = sets_bounded_lock_timeout_scope(tokens) {
                 if is_local {
                     local_lock_timeout = true;
                 } else {
                     session_lock_timeout = true;
                 }
-            } else if resets_lock_timeout_to_zero(tokens) {
+            } else if resets_or_invalidates_lock_timeout(tokens) {
                 session_lock_timeout = false;
                 local_lock_timeout = false;
             } else if ends_transaction_scope(tokens) {
@@ -78,7 +80,7 @@ pub fn lint_sql_migrations(files: &[(String, String)]) -> SqlMigrationLintReport
                 rule_id: "MF-SQL-005".to_string(),
                 severity: RiskLevel::Medium,
                 message:
-                    "ALTER TABLE / CREATE INDEX DDL executed without prior SET [LOCAL] lock_timeout"
+                    "DDL executed without a prior bounded SET [LOCAL] lock_timeout (1ms..=5000ms)"
                         .to_string(),
             });
         }
@@ -161,7 +163,43 @@ fn lint_single_statement(
         return;
     }
 
-    // MF-SQL-001: CREATE [UNIQUE] INDEX or DROP INDEX without CONCURRENTLY.
+    // MF-SQL-006: Anonymous PL/pgSQL DO blocks and dynamic EXECUTE bypass static DDL inspection.
+    if tokens[0].is_kw("DO") {
+        let has_dynamic_execute = tokens.iter().any(|tok| match tok {
+            SqlToken::StringLiteral(body) => lex_statements(body)
+                .iter()
+                .any(|inner| inner.iter().any(|t| t.is_kw("EXECUTE"))),
+            SqlToken::Word(w) => w == "EXECUTE",
+            _ => false,
+        });
+        let msg = if has_dynamic_execute {
+            "DO block with dynamic EXECUTE bypasses static zero-downtime DDL verification"
+        } else {
+            "Anonymous DO $$ ... $$ block executes arbitrary procedural SQL that can acquire blocking locks"
+        };
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-006".to_string(),
+            severity: RiskLevel::High,
+            message: msg.to_string(),
+        });
+        return;
+    }
+
+    if tokens[0].is_kw("EXECUTE") {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-006".to_string(),
+            severity: RiskLevel::High,
+            message: "Dynamic EXECUTE statement bypasses static zero-downtime DDL verification"
+                .to_string(),
+        });
+        return;
+    }
+
+    // MF-SQL-001: CREATE [UNIQUE] INDEX, DROP INDEX, or REINDEX without CONCURRENTLY.
     if let Some(after_index_idx) = match_create_or_drop_index(tokens) {
         let has_concurrently = tokens
             .get(after_index_idx)
@@ -184,15 +222,94 @@ fn lint_single_statement(
         }
     }
 
-    // MF-SQL-002: DROP TABLE or TRUNCATE.
-    if tokens.len() >= 2 && tokens[0].is_kw("DROP") && tokens[1].is_kw("TABLE") {
+    if tokens[0].is_kw("REINDEX") && !tokens.iter().any(|t| t.is_kw("CONCURRENTLY")) {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-001".to_string(),
+            severity: RiskLevel::High,
+            message: "REINDEX without CONCURRENTLY acquires blocking table locks; use REINDEX ... CONCURRENTLY".to_string(),
+        });
+        return;
+    }
+
+    // MF-SQL-006: Blocking table rewrite / explicit lock statements (`VACUUM FULL`, `CLUSTER`, `LOCK TABLE`).
+    if tokens[0].is_kw("VACUUM") && tokens.iter().any(|t| t.is_kw("FULL")) {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-006".to_string(),
+            severity: RiskLevel::High,
+            message: "VACUUM FULL rewrites the entire table under ACCESS EXCLUSIVE lock".to_string(),
+        });
+        return;
+    }
+
+    if tokens[0].is_kw("CLUSTER") {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-006".to_string(),
+            severity: RiskLevel::High,
+            message: "CLUSTER rewrites table storage under ACCESS EXCLUSIVE lock".to_string(),
+        });
+        return;
+    }
+
+    if tokens[0].is_kw("LOCK") {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-006".to_string(),
+            severity: RiskLevel::High,
+            message: "Explicit LOCK TABLE blocks concurrent production traffic".to_string(),
+        });
+        return;
+    }
+
+    // MF-SQL-002: DROP TABLE / DROP SCHEMA / DROP DATABASE / TRUNCATE / MySQL RENAME TABLE.
+    if tokens.len() >= 2 && tokens[0].is_kw("DROP") {
+        if tokens[1].is_kw("TABLE") {
+            findings.push(SqlLintFinding {
+                file: file_name.to_string(),
+                statement_index: stmt_idx,
+                rule_id: "MF-SQL-002".to_string(),
+                severity: RiskLevel::Critical,
+                message: "DROP TABLE causes irreversible data loss and breaks running base code"
+                    .to_string(),
+            });
+            return;
+        }
+        if tokens[1].is_kw("SCHEMA") {
+            findings.push(SqlLintFinding {
+                file: file_name.to_string(),
+                statement_index: stmt_idx,
+                rule_id: "MF-SQL-002".to_string(),
+                severity: RiskLevel::Critical,
+                message: "DROP SCHEMA causes irreversible data loss across all contained objects"
+                    .to_string(),
+            });
+            return;
+        }
+        if tokens[1].is_kw("DATABASE") {
+            findings.push(SqlLintFinding {
+                file: file_name.to_string(),
+                statement_index: stmt_idx,
+                rule_id: "MF-SQL-002".to_string(),
+                severity: RiskLevel::Critical,
+                message: "DROP DATABASE destroys the entire database".to_string(),
+            });
+            return;
+        }
+    }
+
+    if tokens.len() >= 2 && tokens[0].is_kw("RENAME") && tokens[1].is_kw("TABLE") {
         findings.push(SqlLintFinding {
             file: file_name.to_string(),
             statement_index: stmt_idx,
             rule_id: "MF-SQL-002".to_string(),
             severity: RiskLevel::Critical,
-            message: "DROP TABLE causes irreversible data loss and breaks running base code"
-                .to_string(),
+            message: "RENAME TABLE immediately breaks running N-1 deployment readers".to_string(),
         });
         return;
     }
@@ -244,11 +361,18 @@ fn is_ddl_requiring_lock_timeout(tokens: &[SqlToken]) -> bool {
     {
         return true;
     }
+    if tokens.len() >= 2 && tokens[0].is_kw("DROP") && tokens[1].is_kw("INDEX") {
+        return true;
+    }
+    if tokens.len() >= 2 && tokens[0].is_kw("RENAME") && tokens[1].is_kw("TABLE") {
+        return true;
+    }
     false
 }
 
-fn sets_nonzero_lock_timeout_scope(tokens: &[SqlToken]) -> Option<bool> {
-    // Returns Some(true) for SET LOCAL lock_timeout, Some(false) for session SET lock_timeout.
+fn sets_bounded_lock_timeout_scope(tokens: &[SqlToken]) -> Option<bool> {
+    // Returns Some(true) for SET LOCAL lock_timeout, Some(false) for session SET lock_timeout,
+    // strictly requiring a finite bounded duration within 1..=5000ms.
     if tokens.first().is_some_and(|t| t.is_kw("SET")) {
         let mut idx = 1;
         let mut is_local = false;
@@ -268,8 +392,10 @@ fn sets_nonzero_lock_timeout_scope(tokens: &[SqlToken]) -> Option<bool> {
             {
                 idx += 1;
                 if let Some(val_tok) = tokens.get(idx) {
-                    if !is_zero_timeout_token(val_tok) {
-                        return Some(is_local);
+                    if let Some(ms) = parse_bounded_lock_timeout_ms(val_tok) {
+                        if (1..=MAX_SAFE_LOCK_TIMEOUT_MS).contains(&ms) {
+                            return Some(is_local);
+                        }
                     }
                 }
             }
@@ -278,7 +404,7 @@ fn sets_nonzero_lock_timeout_scope(tokens: &[SqlToken]) -> Option<bool> {
     None
 }
 
-fn resets_lock_timeout_to_zero(tokens: &[SqlToken]) -> bool {
+fn resets_or_invalidates_lock_timeout(tokens: &[SqlToken]) -> bool {
     if tokens.first().is_some_and(|t| t.is_kw("RESET"))
         && tokens
             .get(1)
@@ -295,16 +421,8 @@ fn resets_lock_timeout_to_zero(tokens: &[SqlToken]) -> bool {
             idx += 1;
         }
         if tokens.get(idx).is_some_and(|t| t.is_kw("LOCK_TIMEOUT")) {
-            idx += 1;
-            if tokens
-                .get(idx)
-                .is_some_and(|t| matches!(t, SqlToken::Punct('=')) || t.is_kw("TO"))
-            {
-                idx += 1;
-                if let Some(val_tok) = tokens.get(idx) {
-                    return is_zero_timeout_token(val_tok);
-                }
-            }
+            // Any SET lock_timeout that did NOT qualify as bounded 1..=5000ms invalidates the guard.
+            return true;
         }
     }
     false
@@ -316,17 +434,50 @@ fn ends_transaction_scope(tokens: &[SqlToken]) -> bool {
         .is_some_and(|t| t.is_any_kw(&["COMMIT", "ROLLBACK", "END"]))
 }
 
-fn is_zero_timeout_token(tok: &SqlToken) -> bool {
+/// Parses a PostgreSQL `lock_timeout` literal into milliseconds, returning `Some(ms)` only when
+/// the value is finite and strictly within `1..=5000` ms. Rejects `'0 ms'`, `'0min'`, `'999999s'`,
+/// negative durations, `DEFAULT`, and unknown units.
+fn parse_bounded_lock_timeout_ms(tok: &SqlToken) -> Option<u64> {
     match tok {
-        SqlToken::NumberLiteral(n) => n.parse::<f64>().is_ok_and(|v| v == 0.0),
+        SqlToken::NumberLiteral(n) => {
+            let v = n.parse::<f64>().ok()?;
+            if !v.is_finite() || v < 1.0 || v > MAX_SAFE_LOCK_TIMEOUT_MS as f64 {
+                return None;
+            }
+            Some(v.round() as u64)
+        }
         SqlToken::StringLiteral(s) => {
             let trimmed = s.trim();
-            trimmed == "0"
-                || trimmed.eq_ignore_ascii_case("0ms")
-                || trimmed.eq_ignore_ascii_case("0s")
+            if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.starts_with('+') {
+                return None;
+            }
+            let num_end = trimmed
+                .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .unwrap_or(trimmed.len());
+            if num_end == 0 {
+                return None;
+            }
+            let num_str = &trimmed[..num_end];
+            let unit_str = trimmed[num_end..].trim().to_ascii_lowercase();
+            let val = num_str.parse::<f64>().ok()?;
+            if !val.is_finite() || val <= 0.0 {
+                return None;
+            }
+            let ms = match unit_str.as_str() {
+                "" | "ms" => val,
+                "us" => val / 1_000.0,
+                "s" => val * 1_000.0,
+                "min" => val * 60_000.0,
+                "h" => val * 3_600_000.0,
+                "d" => val * 86_400_000.0,
+                _ => return None,
+            };
+            if !ms.is_finite() || ms < 1.0 || ms > MAX_SAFE_LOCK_TIMEOUT_MS as f64 {
+                return None;
+            }
+            Some(ms.round() as u64)
         }
-        SqlToken::Word(w) => w == "DEFAULT",
-        _ => false,
+        _ => None,
     }
 }
 
@@ -415,7 +566,32 @@ fn lint_alter_table_action(
         }
     }
 
-    // 2. MF-SQL-003 (Part A): ALTER [COLUMN] <col> [SET DATA] TYPE <new_type>
+    // 1b. MF-SQL-002: RENAME [COLUMN] ... TO ... or RENAME TO ...
+    if action[0].is_kw("RENAME") {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-002".to_string(),
+            severity: RiskLevel::Critical,
+            message: "ALTER TABLE ... RENAME immediately breaks running N-1 deployment queries"
+                .to_string(),
+        });
+        return;
+    }
+
+    // 1c. MySQL MODIFY [COLUMN] / CHANGE [COLUMN]
+    if action[0].is_any_kw(&["MODIFY", "CHANGE"]) {
+        findings.push(SqlLintFinding {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-SQL-003".to_string(),
+            severity: RiskLevel::High,
+            message: "MySQL ALTER TABLE ... MODIFY/CHANGE COLUMN can lock and rebuild the table; use gh-ost online DDL".to_string(),
+        });
+        return;
+    }
+
+    // 2. MF-SQL-003 (Part A): ALTER [COLUMN] <col> [SET DATA] TYPE <new_type> OR SET NOT NULL
     if action[0].is_kw("ALTER") {
         let mut idx = 1;
         if action.get(idx).is_some_and(|t| t.is_kw("COLUMN")) {
@@ -423,6 +599,20 @@ fn lint_alter_table_action(
         }
         // Skip column identifier
         idx += 1;
+        if idx + 2 < action.len()
+            && action[idx].is_kw("SET")
+            && action[idx + 1].is_kw("NOT")
+            && action[idx + 2].is_kw("NULL")
+        {
+            findings.push(SqlLintFinding {
+                file: file_name.to_string(),
+                statement_index: stmt_idx,
+                rule_id: "MF-SQL-003".to_string(),
+                severity: RiskLevel::High,
+                message: "ALTER COLUMN ... SET NOT NULL acquires ACCESS EXCLUSIVE lock to scan all rows unless backed by a pre-validated CHECK constraint".to_string(),
+            });
+            return;
+        }
         if idx + 1 < action.len() && action[idx].is_kw("SET") && action[idx + 1].is_kw("DATA") {
             idx += 2;
         }
@@ -462,6 +652,27 @@ fn lint_alter_table_action(
                     rule_id: "MF-SQL-004".to_string(),
                     severity: RiskLevel::Medium,
                     message: "ADD CONSTRAINT ... FOREIGN KEY without NOT VALID blocks writes during full table validation scan".to_string(),
+                });
+            } else if action.iter().any(|t| t.is_kw("CHECK"))
+                && !contains_kw_pair(action, "NOT", "VALID")
+            {
+                findings.push(SqlLintFinding {
+                    file: file_name.to_string(),
+                    statement_index: stmt_idx,
+                    rule_id: "MF-SQL-004".to_string(),
+                    severity: RiskLevel::High,
+                    message: "ADD CONSTRAINT ... CHECK without NOT VALID scans the entire table under ACCESS EXCLUSIVE lock".to_string(),
+                });
+            } else if (action.iter().any(|t| t.is_kw("UNIQUE"))
+                || contains_kw_pair(action, "PRIMARY", "KEY"))
+                && !contains_kw_pair(action, "USING", "INDEX")
+            {
+                findings.push(SqlLintFinding {
+                    file: file_name.to_string(),
+                    statement_index: stmt_idx,
+                    rule_id: "MF-SQL-004".to_string(),
+                    severity: RiskLevel::High,
+                    message: "ADD CONSTRAINT ... UNIQUE/PRIMARY KEY without USING INDEX builds an index under ACCESS EXCLUSIVE lock".to_string(),
                 });
             }
         } else {

@@ -45,6 +45,8 @@ struct CanonicalChangeLogPayload<'a> {
     pub entry_id: &'a str,
     pub gate_action: GateAction,
     pub pr_number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_entry_sha256: Option<&'a str>,
     pub receipt_id: Option<&'a str>,
     pub repo: &'a str,
     pub what_changed: &'a str,
@@ -70,6 +72,8 @@ pub struct SignedChangeLogEntry {
     pub gate_action: GateAction,
     #[serde(default)]
     pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_entry_sha256: Option<String>,
     pub payload_sha256: String,
     pub key_id: String,
     pub signature_hex: String,
@@ -80,6 +84,16 @@ pub struct SignedChangeLogEntry {
 pub fn sign_changelog_entry(
     signer: &ReceiptSigner,
     input: ChangeLogRecordInput,
+) -> Result<SignedChangeLogEntry, GateError> {
+    sign_changelog_entry_chained(signer, input, None)
+}
+
+/// Builds a hash-chained deterministic canonical JSON payload for `input`, linking to
+/// `prev_entry_sha256` when provided, and signs it with `signer`.
+pub fn sign_changelog_entry_chained(
+    signer: &ReceiptSigner,
+    input: ChangeLogRecordInput,
+    prev_entry_sha256: Option<&str>,
 ) -> Result<SignedChangeLogEntry, GateError> {
     if input.repo.trim().is_empty() {
         return Err(GateError::InvalidInput(
@@ -112,9 +126,14 @@ pub fn sign_changelog_entry(
         ));
     }
 
+    let prev_sha = prev_entry_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
     let created_at_utc = now_utc_rfc3339();
     let seed_material = format!(
-        "{}:{}:{:?}:{}:{}:{}:{}",
+        "{}:{}:{:?}:{}:{}:{}:{}:{:?}",
         input.repo,
         input.commit_sha,
         input.pr_number,
@@ -122,6 +141,7 @@ pub fn sign_changelog_entry(
         input.what_changed,
         input.approved_by,
         input.approval_source,
+        prev_sha,
     );
     let entry_id = format!("chg-{}", &sha256_hex(seed_material.as_bytes())[..16]);
 
@@ -135,6 +155,7 @@ pub fn sign_changelog_entry(
         entry_id: &entry_id,
         gate_action: input.gate_action,
         pr_number: input.pr_number,
+        prev_entry_sha256: prev_sha.as_deref(),
         receipt_id: input.receipt_id.as_deref(),
         repo: &input.repo,
         what_changed: &input.what_changed,
@@ -158,6 +179,7 @@ pub fn sign_changelog_entry(
         approval_source: input.approval_source,
         gate_action: input.gate_action,
         receipt_id: input.receipt_id,
+        prev_entry_sha256: prev_sha,
         payload_sha256,
         key_id: signer.key_id(),
         signature_hex: hex::encode(sig_bytes),
@@ -212,6 +234,7 @@ pub fn verify_changelog_entry(
         entry_id: &entry.entry_id,
         gate_action: entry.gate_action,
         pr_number: entry.pr_number,
+        prev_entry_sha256: entry.prev_entry_sha256.as_deref(),
         receipt_id: entry.receipt_id.as_deref(),
         repo: &entry.repo,
         what_changed: &entry.what_changed,
@@ -223,6 +246,25 @@ pub fn verify_changelog_entry(
     }
 
     Ok(verifying_key.verify_strict(&canonical_bytes, &sig).is_ok())
+}
+
+/// Verifies an ordered (oldest-first) chain of [`SignedChangeLogEntry`] records against
+/// `public_key_hex`, checking both every Ed25519 signature and contiguous `prev_entry_sha256` links.
+pub fn verify_changelog_chain(
+    entries_oldest_first: &[SignedChangeLogEntry],
+    public_key_hex: &str,
+) -> Result<bool, GateError> {
+    let mut expected_prev: Option<&str> = None;
+    for entry in entries_oldest_first {
+        if !verify_changelog_entry(entry, public_key_hex)? {
+            return Ok(false);
+        }
+        if entry.prev_entry_sha256.as_deref() != expected_prev {
+            return Ok(false);
+        }
+        expected_prev = Some(entry.payload_sha256.as_str());
+    }
+    Ok(true)
 }
 
 fn serialize_canonical_payload(

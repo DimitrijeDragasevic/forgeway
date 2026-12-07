@@ -18,6 +18,20 @@ pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateD
     let mut checks_passed = true;
     let mut reasons = Vec::new();
 
+    // Fail closed when zero proof signals are supplied so an empty bundle can never auto-merge.
+    let has_any_proof_signal = input.tri_fork.is_some()
+        || input.browser.is_some()
+        || input.iac.is_some()
+        || input.sql_lint.is_some()
+        || !input.external_signals.is_empty();
+    if !has_any_proof_signal {
+        checks_passed = false;
+        reasons.push(
+            "Proof bundle contains zero proof signals; failing closed to prevent unverified merge"
+                .to_string(),
+        );
+    }
+
     // 1. IaC blast-radius & policy proof
     if let Some(iac) = &input.iac {
         computed_risk = computed_risk.max(iac.risk_floor);
@@ -277,9 +291,49 @@ name = "payments-core"
             tri_fork: None,
             browser: None,
             iac: None,
-            sql_lint: None,
+            sql_lint: Some(mf_protocol::SqlMigrationLintReport {
+                files_checked: 1,
+                statements_checked: 1,
+                findings: Vec::new(),
+                risk_floor: RiskLevel::Low,
+                passed: true,
+            }),
             external_signals: Vec::new(),
         }
+    }
+
+    #[test]
+    fn empty_proof_bundle_fails_closed_and_never_auto_merges() {
+        let empty = ProofBundleInput {
+            repo: "acme/payments-core".to_string(),
+            pr_number: Some(42),
+            base_commit: "1111111".to_string(),
+            candidate_commit: "2222222".to_string(),
+            change_category: None,
+            environment: None,
+            triggering_actor: "claude-agent".to_string(),
+            approving_actor: Some("distinct-human".to_string()),
+            tri_fork: None,
+            browser: None,
+            iac: None,
+            sql_lint: None,
+            external_signals: Vec::new(),
+        };
+
+        for mode in ["auto", "ask", "propose"] {
+            let cfg = sample_config(&format!("[approval]\nmode = \"{mode}\"\n"));
+            let decision = evaluate_gate(&cfg, &empty);
+            assert!(
+                !decision.checks_passed,
+                "empty bundle must fail checks in {mode} mode"
+            );
+            assert_eq!(decision.action, GateAction::BlockedFailedChecks);
+        }
+
+        let shadow_cfg = sample_config("[approval]\nmode = \"shadow\"\n");
+        let shadow_decision = evaluate_gate(&shadow_cfg, &empty);
+        assert!(!shadow_decision.checks_passed);
+        assert_eq!(shadow_decision.action, GateAction::ShadowReportOnly);
     }
 
     #[test]

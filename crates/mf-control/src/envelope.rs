@@ -4,25 +4,29 @@
 //! every claimed [`ControlJob`] is cryptographically bound to all job fields, `issued_at_utc`,
 //! and `key_id` using Makefast's Ed25519 DSSE signing primitive.
 
-use std::collections::BTreeMap;
-
-use mf_gate::{
-    sign_receipt, verify_receipt, InTotoStatement, InTotoSubject, MakefastProofPredicate,
-    ReceiptSigner, COMPLIANCE_CONTROLS, IN_TOTO_PAYLOAD_TYPE, IN_TOTO_STATEMENT_V1_TYPE,
-    MAKEFAST_PROOF_PREDICATE_V1,
-};
-use mf_protocol::{
-    sha256_hex, ApprovalMode, ControlJob, DsseEnvelope, DsseSignature, GateAction, GateDecision,
-    JobKind, JobStatus, ProofBundleInput, RiskLevel, SignedAuditReceipt,
-};
+use chrono::{DateTime, Utc};
+use ed25519_dalek::{Signature, VerifyingKey};
+use mf_gate::{dsse_pae, ReceiptSigner, IN_TOTO_STATEMENT_V1_TYPE};
+use mf_protocol::{now_utc_rfc3339, sha256_hex, ControlJob, JobKind, JobStatus};
 use serde::{Deserialize, Serialize};
 
 use crate::error::ControlError;
 
-/// Domain-separated prefix binding canonical `ControlJob` digests into the signed DSSE predicate.
-const ENVELOPE_REASON_PREFIX: &str = "mf-cluster-job-envelope-v1:sha256:";
-const ENVELOPE_CATEGORY: &str = "cluster_job_envelope_v1";
-const ENVELOPE_ACTOR: &str = "mf-control";
+/// Domain-separated DSSE payload type for signed cluster job envelopes (strictly distinct from
+/// `application/vnd.in-toto+json` used by compliance `SignedAuditReceipt`s).
+pub const CLUSTER_JOB_ENVELOPE_PAYLOAD_TYPE: &str =
+    "application/vnd.makefast.cluster-job-envelope+json";
+
+/// Distinct DSSE in-toto `predicateType` for signed cluster job envelopes so a `SignedJobEnvelope`
+/// can NEVER verify as a `SignedAuditReceipt`.
+pub const MAKEFAST_JOB_ENVELOPE_PREDICATE_V1: &str =
+    "https://makefast.dev/attestation/cluster-job-envelope/v1";
+
+/// Default maximum permitted age (15 minutes) for a claimed [`SignedJobEnvelope`].
+pub const DEFAULT_ENVELOPE_MAX_AGE_SECS: i64 = 15 * 60;
+
+/// Maximum tolerated future clock skew (60 seconds) on `issued_at_utc`.
+const MAX_ENVELOPE_FUTURE_SKEW_SECS: i64 = 60;
 
 /// Cryptographically signed job assignment returned to dial-out VPC runners on `/api/v1/jobs/claim`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,10 +137,39 @@ struct CanonicalControlJob<'a> {
     last_error: Option<&'a str>,
 }
 
-fn build_envelope_binding(
+#[derive(Serialize)]
+struct CanonicalJobEnvelopeSubject<'a> {
+    name: &'a str,
+    #[serde(rename = "gitCommit")]
+    git_commit: &'a str,
+    #[serde(rename = "jobDigestSha256")]
+    job_digest_sha256: &'a str,
+}
+
+#[derive(Serialize)]
+struct CanonicalJobEnvelopePredicate<'a> {
+    job: CanonicalControlJob<'a>,
+    job_digest_sha256: &'a str,
+    issued_at_utc: &'a str,
+    key_id: &'a str,
+}
+
+#[derive(Serialize)]
+struct CanonicalJobEnvelopeStatement<'a> {
+    #[serde(rename = "_type")]
+    statement_type: &'a str,
+    subject: CanonicalJobEnvelopeSubject<'a>,
+    #[serde(rename = "predicateType")]
+    predicate_type: &'a str,
+    predicate: CanonicalJobEnvelopePredicate<'a>,
+}
+
+fn build_envelope_pae(
     job: &ControlJob,
-) -> Result<(ProofBundleInput, GateDecision), ControlError> {
-    let canonical_bytes = serde_json::to_vec(&CanonicalControlJob {
+    issued_at_utc: &str,
+    key_id: &str,
+) -> Result<Vec<u8>, ControlError> {
+    let canonical_job = CanonicalControlJob {
         job_id: &job.job_id,
         kind: job.kind,
         status: job.status,
@@ -149,82 +182,96 @@ fn build_envelope_binding(
         updated_at_utc: &job.updated_at_utc,
         attempts: job.attempts,
         last_error: job.last_error.as_deref(),
-    })?;
-    let job_digest = sha256_hex(&canonical_bytes);
-
-    let input = ProofBundleInput {
-        repo: job.repo.clone(),
-        pr_number: job.pr_number,
-        base_commit: job.job_id.clone(),
-        candidate_commit: job.commit_sha.clone(),
-        change_category: Some(ENVELOPE_CATEGORY.to_string()),
-        environment: job.worker_id.clone(),
-        triggering_actor: ENVELOPE_ACTOR.to_string(),
-        approving_actor: None,
-        tri_fork: None,
-        browser: None,
-        iac: None,
-        sql_lint: None,
-        external_signals: Vec::new(),
     };
+    let canonical_job_bytes = serde_json::to_vec(&canonical_job)?;
+    let job_digest = sha256_hex(&canonical_job_bytes);
 
-    let decision = GateDecision {
-        effective_mode: ApprovalMode::Ask,
-        computed_risk: RiskLevel::Low,
-        checks_passed: true,
-        distinct_approver_satisfied: true,
-        action: GateAction::ShadowReportOnly,
-        reasons: vec![format!("{ENVELOPE_REASON_PREFIX}{job_digest}")],
+    let statement = CanonicalJobEnvelopeStatement {
+        statement_type: IN_TOTO_STATEMENT_V1_TYPE,
+        subject: CanonicalJobEnvelopeSubject {
+            name: &job.repo,
+            git_commit: &job.commit_sha,
+            job_digest_sha256: &job_digest,
+        },
+        predicate_type: MAKEFAST_JOB_ENVELOPE_PREDICATE_V1,
+        predicate: CanonicalJobEnvelopePredicate {
+            job: canonical_job,
+            job_digest_sha256: &job_digest,
+            issued_at_utc,
+            key_id,
+        },
     };
-
-    Ok((input, decision))
+    let payload_bytes = serde_json::to_vec(&statement)?;
+    Ok(dsse_pae(CLUSTER_JOB_ENVELOPE_PAYLOAD_TYPE, &payload_bytes))
 }
 
 /// Signs a [`ControlJob`] with an Ed25519 [`ClusterJobSigner`] or [`ReceiptSigner`], returning
-/// a self-contained [`SignedJobEnvelope`].
+/// a domain-separated [`SignedJobEnvelope`].
 pub fn sign_job_envelope<S: JobEnvelopeSigner>(
     signer: &S,
     job: ControlJob,
 ) -> Result<SignedJobEnvelope, ControlError> {
-    let (input, decision) = build_envelope_binding(&job)?;
-    let receipt = sign_receipt(signer.as_receipt_signer(), &input, decision)?;
-
-    let sig_entry = receipt.envelope.signatures.first().ok_or_else(|| {
-        ControlError::InvalidInput("missing Ed25519 signature in receipt".to_string())
-    })?;
-    let raw_sig = base64_decode(&sig_entry.sig_base64).ok_or_else(|| {
-        ControlError::InvalidInput("invalid base64 signature in receipt".to_string())
-    })?;
+    let receipt_signer = signer.as_receipt_signer();
+    let issued_at_utc = now_utc_rfc3339();
+    let key_id = receipt_signer.key_id();
+    let pae = build_envelope_pae(&job, &issued_at_utc, &key_id)?;
+    let raw_sig = receipt_signer.sign_bytes(&pae);
 
     Ok(SignedJobEnvelope {
         job,
-        issued_at_utc: receipt.created_at_utc,
-        key_id: sig_entry.keyid.clone(),
+        issued_at_utc,
+        key_id,
         signature_hex: hex::encode(raw_sig),
     })
 }
 
-/// Verifies the Ed25519 signature and canonical job binding of `envelope` against `public_key_hex`.
+/// Verifies the domain-separated Ed25519 signature, RFC 3339 freshness window (15 minutes),
+/// and canonical job binding of `envelope` against `public_key_hex` at the current UTC time.
 ///
 /// Returns:
 /// - `Err(ControlError)` when `public_key_hex` is malformed hex or not 32 bytes.
 /// - `Ok(false)` when any field of `envelope` (`job`, `issued_at_utc`, `key_id`, or `signature_hex`)
-///   is tampered with or signed by a different key.
+///   is tampered with, expired/future-dated outside the freshness window, or signed by a different key.
 /// - `Ok(true)` when the Ed25519 signature strictly verifies against `public_key_hex`.
 pub fn verify_job_envelope(
     envelope: &SignedJobEnvelope,
     public_key_hex: &str,
 ) -> Result<bool, ControlError> {
+    verify_job_envelope_at(
+        envelope,
+        public_key_hex,
+        Utc::now(),
+        DEFAULT_ENVELOPE_MAX_AGE_SECS,
+    )
+}
+
+/// Verifies `envelope` against `public_key_hex` at an explicit UTC timestamp `now_utc` and
+/// freshness window `max_age_secs`.
+pub fn verify_job_envelope_at(
+    envelope: &SignedJobEnvelope,
+    public_key_hex: &str,
+    now_utc: DateTime<Utc>,
+    max_age_secs: i64,
+) -> Result<bool, ControlError> {
     let pk_vec = hex::decode(public_key_hex.trim())
         .map_err(|e| ControlError::InvalidHex(format!("invalid public key hex: {e}")))?;
-    if pk_vec.len() != 32 {
-        return Err(ControlError::InvalidHex(format!(
+    let pk_bytes: [u8; 32] = pk_vec.try_into().map_err(|v: Vec<u8>| {
+        ControlError::InvalidHex(format!(
             "Ed25519 public key hex must decode to 32 bytes, got {} bytes",
-            pk_vec.len()
-        )));
-    }
+            v.len()
+        ))
+    })?;
 
     if envelope.issued_at_utc.trim().is_empty() || envelope.key_id.trim().is_empty() {
+        return Ok(false);
+    }
+
+    let Ok(issued_dt) = DateTime::parse_from_rfc3339(envelope.issued_at_utc.trim()) else {
+        return Ok(false);
+    };
+    let issued_utc = issued_dt.with_timezone(&Utc);
+    let age_secs = now_utc.signed_duration_since(issued_utc).num_seconds();
+    if age_secs > max_age_secs.max(0) || age_secs < -MAX_ENVELOPE_FUTURE_SKEW_SECS {
         return Ok(false);
     }
 
@@ -235,163 +282,52 @@ pub fn verify_job_envelope(
         return Ok(false);
     }
 
-    let (input, decision) = build_envelope_binding(&envelope.job)?;
-    let compliance_controls: Vec<String> = COMPLIANCE_CONTROLS
-        .iter()
-        .map(|c| (*c).to_string())
-        .collect();
+    let expected_key_id = format!("mf-ed25519-{}", &sha256_hex(&pk_bytes)[..16]);
+    if envelope.key_id != expected_key_id {
+        return Ok(false);
+    }
 
-    let mut subject_digest = BTreeMap::new();
-    subject_digest.insert("gitCommit".to_string(), input.candidate_commit.clone());
-    subject_digest.insert(
-        "sha256".to_string(),
-        sha256_hex(format!("{}:{}", input.repo, input.candidate_commit).as_bytes()),
-    );
-
-    let statement = InTotoStatement {
-        statement_type: IN_TOTO_STATEMENT_V1_TYPE.to_string(),
-        subject: vec![InTotoSubject {
-            name: input.repo.clone(),
-            digest: subject_digest,
-        }],
-        predicate_type: MAKEFAST_PROOF_PREDICATE_V1.to_string(),
-        predicate: MakefastProofPredicate {
-            repo: input.repo.clone(),
-            pr_number: input.pr_number,
-            base_commit: input.base_commit.clone(),
-            candidate_commit: input.candidate_commit.clone(),
-            change_category: input.change_category.clone(),
-            environment: input.environment.clone(),
-            triggering_actor: input.triggering_actor.clone(),
-            approving_actor: input.approving_actor.clone(),
-            decision: decision.clone(),
-            compliance_controls: compliance_controls.clone(),
-            issued_at_utc: envelope.issued_at_utc.clone(),
-        },
+    let Ok(verifying_key) = VerifyingKey::from_bytes(&pk_bytes) else {
+        return Ok(false);
+    };
+    let Ok(sig) = Signature::from_slice(&sig_bytes) else {
+        return Ok(false);
     };
 
-    let payload_bytes = serde_json::to_vec(&statement)?;
-    let statement_sha256 = sha256_hex(&payload_bytes);
-    let receipt_id = format!("rcpt-{}", &statement_sha256[..16]);
-
-    let reconstructed = SignedAuditReceipt {
-        receipt_id,
-        created_at_utc: envelope.issued_at_utc.clone(),
-        statement_sha256,
-        compliance_controls,
-        decision,
-        envelope: DsseEnvelope {
-            payload_type: IN_TOTO_PAYLOAD_TYPE.to_string(),
-            payload_base64: base64_encode(&payload_bytes),
-            signatures: vec![DsseSignature {
-                keyid: envelope.key_id.clone(),
-                sig_base64: base64_encode(&sig_bytes),
-            }],
-        },
-    };
-
-    Ok(verify_receipt(&reconstructed, public_key_hex)?)
-}
-
-const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(input: &[u8]) -> String {
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
-
-        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        out.push(char::from(B64_ALPHABET[((n >> 18) & 0x3f) as usize]));
-        out.push(char::from(B64_ALPHABET[((n >> 12) & 0x3f) as usize]));
-        if chunk.len() > 1 {
-            out.push(char::from(B64_ALPHABET[((n >> 6) & 0x3f) as usize]));
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(char::from(B64_ALPHABET[(n & 0x3f) as usize]));
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-fn b64_val(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
-fn base64_decode(input: &str) -> Option<Vec<u8>> {
-    let bytes = input.trim().as_bytes();
-    if bytes.is_empty() {
-        return Some(Vec::new());
-    }
-    if !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for (idx, quad) in bytes.chunks_exact(4).enumerate() {
-        let is_last = (idx + 1) * 4 == bytes.len();
-        let v0 = b64_val(quad[0])?;
-        let v1 = b64_val(quad[1])?;
-
-        match (quad[2], quad[3]) {
-            (b'=', b'=') => {
-                if !is_last {
-                    return None;
-                }
-                out.push((v0 << 2) | (v1 >> 4));
-            }
-            (c2, b'=') => {
-                if !is_last {
-                    return None;
-                }
-                let v2 = b64_val(c2)?;
-                out.push((v0 << 2) | (v1 >> 4));
-                out.push((v1 << 4) | (v2 >> 2));
-            }
-            (b'=', _) => return None,
-            (c2, c3) => {
-                let v2 = b64_val(c2)?;
-                let v3 = b64_val(c3)?;
-                out.push((v0 << 2) | (v1 >> 4));
-                out.push((v1 << 4) | (v2 >> 2));
-                out.push((v2 << 6) | v3);
-            }
-        }
-    }
-    Some(out)
+    let pae = build_envelope_pae(&envelope.job, &envelope.issued_at_utc, &envelope.key_id)?;
+    Ok(verifying_key.verify_strict(&pae, &sig).is_ok())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration as ChronoDuration;
 
     #[test]
-    fn rfc4648_base64_roundtrip() {
-        let cases: &[(&[u8], &str)] = &[
-            (b"", ""),
-            (b"f", "Zg=="),
-            (b"fo", "Zm8="),
-            (b"foo", "Zm9v"),
-            (b"foob", "Zm9vYg=="),
-            (b"fooba", "Zm9vYmE="),
-            (b"foobar", "Zm9vYmFy"),
-        ];
-        for (plain, expected) in cases {
-            let enc = base64_encode(plain);
-            assert_eq!(&enc, expected);
-            assert_eq!(base64_decode(&enc).as_deref(), Some(*plain));
-        }
+    fn domain_separated_envelope_rejects_expired_and_future_timestamps() {
+        let signer = ClusterJobSigner::from_seed_bytes([0x55; 32]);
+        let job = ControlJob {
+            job_id: "job-fresh-1".to_string(),
+            kind: JobKind::PrProof,
+            status: JobStatus::Running,
+            repo: "acme/api".to_string(),
+            pr_number: Some(12),
+            commit_sha: "abc123def456".to_string(),
+            payload_json: "{}".to_string(),
+            worker_id: Some("worker-1".to_string()),
+            created_at_utc: now_utc_rfc3339(),
+            updated_at_utc: now_utc_rfc3339(),
+            attempts: 1,
+            last_error: None,
+        };
+        let env = sign_job_envelope(&signer, job).expect("sign");
+        let now = Utc::now();
+        assert!(verify_job_envelope_at(&env, &signer.public_key_hex(), now, 900).unwrap());
+        // Expired (> 15 min old) -> false
+        let future = now + ChronoDuration::seconds(905);
+        assert!(!verify_job_envelope_at(&env, &signer.public_key_hex(), future, 900).unwrap());
+        // Future-dated (> 60s skew) -> false
+        let past = now - ChronoDuration::seconds(120);
+        assert!(!verify_job_envelope_at(&env, &signer.public_key_hex(), past, 900).unwrap());
     }
 }
