@@ -541,7 +541,7 @@ resource "azurerm_kubernetes_cluster" "main" {
   network_profile {
     network_plugin      = "azure"
     network_plugin_mode = "overlay"
-    ebpf_dataplane      = "cilium"
+    network_data_plane  = "cilium"
     network_policy      = "cilium"
     outbound_type       = "userAssignedNATGateway"
   }

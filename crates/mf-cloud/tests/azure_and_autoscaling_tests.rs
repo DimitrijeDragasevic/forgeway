@@ -159,7 +159,7 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
     validate_hcl_syntax_balance(aks_tf).expect("aks.tf valid HCL");
     assert!(aks_tf.contains(r#"resource "azurerm_kubernetes_cluster" "main""#));
     assert!(aks_tf.contains(r#"network_plugin_mode = "overlay""#));
-    assert!(aks_tf.contains(r#"ebpf_dataplane      = "cilium""#));
+    assert!(aks_tf.contains(r#"network_data_plane  = "cilium""#));
     assert!(aks_tf.contains("oidc_issuer_enabled       = true"));
     assert!(aks_tf.contains("workload_identity_enabled = true"));
     assert!(aks_tf.contains("node_provisioning_profile {"));
@@ -189,7 +189,7 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
     assert_eq!(written.len(), full_plan.files.len());
     assert!(fs::read_to_string(out_dir.join("infra/azure/aks.tf"))
         .unwrap()
-        .contains("ebpf_dataplane"));
+        .contains("network_data_plane"));
 }
 
 #[test]

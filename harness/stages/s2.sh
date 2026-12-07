@@ -18,6 +18,9 @@
 # CHECK: S2-11 new — cluster fork creates isolated namespace with cloned PostgreSQL PVC, running app pod, and default-deny NetworkPolicy
 # CHECK: S2-12 new — cluster fork enforces write isolation, answers outbound HTTP via stand-in, and blocks raw external egress
 # CHECK: S2-13 new — cluster fork destroy removes the fork namespace, PVCs, and VolumeSnapshots cleanly
+# CHECK: S2-14 new — fork create on ZFS dataset clones via real ZFS snapshot/clone with write isolation and clean destroy
+# CHECK: S2-15 new — fork create on XFS reflink filesystem clones via real reflink CoW with write isolation and clean destroy
+# CHECK: S2-16 new — Linux bubblewrap agent sandbox blocks outbound network and scrubs host cloud secrets
 
 set -euo pipefail
 
@@ -27,7 +30,7 @@ set -euo pipefail
 record_all_fail() {
   local reason="$1"
   local cid
-  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13; do
+  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16; do
     fail_check "$cid" "$reason"
   done
 }
@@ -70,6 +73,9 @@ SRC_APP_PID=""
 PGBENCH_PID=""
 STARTED_PG=0
 MOUNTED_BTRFS=0
+MOUNTED_XFS=0
+CREATED_ZPOOL=""
+XFS_MNT="$RUN_DIR/xfs-mnt"
 CREATED_FORKS=()
 
 cleanup_guest() {
@@ -92,13 +98,19 @@ cleanup_guest() {
   if [ "$MOUNTED_BTRFS" -eq 1 ]; then
     sudo -n umount -l "$BTRFS_MNT" >/dev/null 2>&1 || true
   fi
+  if [ "$MOUNTED_XFS" -eq 1 ]; then
+    sudo -n umount -l "$XFS_MNT" >/dev/null 2>&1 || true
+  fi
+  if [ -n "$CREATED_ZPOOL" ]; then
+    sudo -n zpool destroy -f "$CREATED_ZPOOL" >/dev/null 2>&1 || true
+  fi
   rm -rf "$RUN_DIR" >/dev/null 2>&1 || sudo -n rm -rf "$RUN_DIR" >/dev/null 2>&1 || true
 }
 trap cleanup_guest EXIT
 
 # 1. Verify S1 left makefast.toml with [app] in $REPO_DIR
 if [ ! -f "$REPO_DIR/makefast.toml" ] || ! grep -q '\[\[app\.services\]\]' "$REPO_DIR/makefast.toml"; then
-  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13; do
+  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16; do
     emit "$cid" "FAIL" "S1 did not leave makefast.toml with [[app.services]] in repo"
   done
   exit 0
@@ -572,6 +584,135 @@ else
   emit "S2-11" "FAIL" "no reachable Kubernetes cluster (kubectl) inside VM"
   emit "S2-12" "FAIL" "no reachable Kubernetes cluster (kubectl) inside VM"
   emit "S2-13" "FAIL" "no reachable Kubernetes cluster (kubectl) inside VM"
+fi
+
+# 15. S2-14: Real ZFS CoW dataset fork, write isolation, and clean destroy
+if command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
+  ZFS_IMG="$RUN_DIR/zfs-pool.img"
+  ZFS_POOL="mfzpool$$"
+  ZFS_REPO="$RUN_DIR/zfs-repo"
+  ZFS_SRC_MNT="$RUN_DIR/zfs-src"
+  ZFS_FORK_ROOT="$RUN_DIR/zfs-forks"
+  mkdir -p "$ZFS_REPO" "$ZFS_SRC_MNT" "$ZFS_FORK_ROOT"
+  truncate -s 256M "$ZFS_IMG"
+  if sudo -n zpool create -f -m "$ZFS_SRC_MNT" "$ZFS_POOL" "$ZFS_IMG" >/dev/null 2>&1; then
+    CREATED_ZPOOL="$ZFS_POOL"
+    sudo -n chmod 0777 "$ZFS_SRC_MNT" "$ZFS_FORK_ROOT"
+    dd if=/dev/urandom of="$ZFS_SRC_MNT/data.bin" bs=1M count=8 status=none
+    printf 'zfs-seed\n' > "$ZFS_SRC_MNT/marker.txt"
+    ZFS_JSON="$RUN_DIR/zfs-fork.json"
+    ZFS_ERR="$RUN_DIR/zfs-fork.err"
+    ZFS_RC=0
+    sudo -n "$MF_BIN" --root "$ZFS_REPO" --json fork create zf1 \
+      --source "$ZFS_SRC_MNT" \
+      --target-root "$ZFS_FORK_ROOT" \
+      --backend zfs \
+      --no-network-seal \
+      --no-standin \
+      >"$ZFS_JSON" 2>"$ZFS_ERR" || ZFS_RC=$?
+    ZFS_BACKEND="$(jq -r '.backend // empty' "$ZFS_JSON" 2>/dev/null || true)"
+    ZFS_FORK_DIR="$(jq -r '.fork_path // empty' "$ZFS_JSON" 2>/dev/null || true)"
+    ZFS_ISO_OK=0
+    if [ "$ZFS_RC" -eq 0 ] && [ "$ZFS_BACKEND" = "zfs" ] && [ -n "$ZFS_FORK_DIR" ] && [ -f "$ZFS_FORK_DIR/marker.txt" ]; then
+      sudo -n sh -c "printf 'zfs-fork-only\n' >> '${ZFS_FORK_DIR}/marker.txt'"
+      if ! grep -q 'zfs-fork-only' "$ZFS_SRC_MNT/marker.txt"; then
+        ZFS_ISO_OK=1
+      fi
+    fi
+    ZFS_DESTROY_RC=0
+    sudo -n "$MF_BIN" --root "$ZFS_REPO" fork destroy zf1 >/dev/null 2>&1 || ZFS_DESTROY_RC=$?
+    sudo -n zpool destroy -f "$ZFS_POOL" >/dev/null 2>&1 || true
+    CREATED_ZPOOL=""
+    if [ "$ZFS_RC" -eq 0 ] && [ "$ZFS_ISO_OK" -eq 1 ] && [ "$ZFS_DESTROY_RC" -eq 0 ]; then
+      emit "S2-14" "PASS" "ZFS fork zf1 cloned real ZFS dataset with write isolation and clean destroy"
+    else
+      emit "S2-14" "FAIL" "ZFS fork failed (rc=$ZFS_RC backend=$ZFS_BACKEND iso=$ZFS_ISO_OK destroy_rc=$ZFS_DESTROY_RC err=$(head -c 160 "$ZFS_ERR"))"
+    fi
+  else
+    emit "S2-14" "FAIL" "failed to create loopback ZFS pool $ZFS_POOL"
+  fi
+else
+  emit "S2-14" "FAIL" "zpool/zfs tools unavailable inside VM"
+fi
+
+# 16. S2-15: Real XFS reflink CoW fork, write isolation, and clean destroy
+if command -v mkfs.xfs >/dev/null 2>&1; then
+  XFS_IMG="$RUN_DIR/xfs.img"
+  mkdir -p "$XFS_MNT"
+  truncate -s 512M "$XFS_IMG"
+  if mkfs.xfs -q -m reflink=1,crc=1 "$XFS_IMG" >/dev/null 2>&1 && sudo -n mount -o loop "$XFS_IMG" "$XFS_MNT" >/dev/null 2>&1; then
+    MOUNTED_XFS=1
+    sudo -n chmod 0777 "$XFS_MNT"
+    XFS_SRC="$XFS_MNT/src"
+    XFS_FORK_ROOT="$XFS_MNT/forks"
+    mkdir -p "$XFS_SRC" "$XFS_FORK_ROOT"
+    dd if=/dev/urandom of="$XFS_SRC/data.bin" bs=1M count=8 status=none
+    printf 'xfs-seed\n' > "$XFS_SRC/marker.txt"
+    XFS_JSON="$RUN_DIR/xfs-fork.json"
+    XFS_ERR="$RUN_DIR/xfs-fork.err"
+    XFS_RC=0
+    "$MF_BIN" --root "$REPO_DIR" --json fork create xf1 \
+      --source "$XFS_SRC" \
+      --target-root "$XFS_FORK_ROOT" \
+      --backend xfs-reflink \
+      --no-network-seal \
+      --no-standin \
+      >"$XFS_JSON" 2>"$XFS_ERR" || XFS_RC=$?
+    XFS_BACKEND="$(jq -r '.backend // empty' "$XFS_JSON" 2>/dev/null || true)"
+    XFS_FORK_DIR="$(jq -r '.fork_path // empty' "$XFS_JSON" 2>/dev/null || true)"
+    XFS_ISO_OK=0
+    if [ "$XFS_RC" -eq 0 ] && [ "$XFS_BACKEND" = "xfs_reflink" ] && [ -n "$XFS_FORK_DIR" ] && [ -f "$XFS_FORK_DIR/marker.txt" ]; then
+      printf 'xfs-fork-only\n' >> "$XFS_FORK_DIR/marker.txt"
+      if ! grep -q 'xfs-fork-only' "$XFS_SRC/marker.txt"; then
+        XFS_ISO_OK=1
+      fi
+    fi
+    XFS_DESTROY_RC=0
+    "$MF_BIN" --root "$REPO_DIR" fork destroy xf1 >/dev/null 2>&1 || XFS_DESTROY_RC=$?
+    sudo -n umount -l "$XFS_MNT" >/dev/null 2>&1 || true
+    MOUNTED_XFS=0
+    if [ "$XFS_RC" -eq 0 ] && [ "$XFS_ISO_OK" -eq 1 ] && [ "$XFS_DESTROY_RC" -eq 0 ]; then
+      emit "S2-15" "PASS" "XFS reflink fork xf1 cloned real XFS reflink directory with write isolation and clean destroy"
+    else
+      emit "S2-15" "FAIL" "XFS reflink fork failed (rc=$XFS_RC backend=$XFS_BACKEND iso=$XFS_ISO_OK destroy_rc=$XFS_DESTROY_RC err=$(head -c 160 "$XFS_ERR"))"
+    fi
+  else
+    emit "S2-15" "FAIL" "failed to format or mount loopback XFS reflink filesystem"
+  fi
+else
+  emit "S2-15" "FAIL" "mkfs.xfs unavailable inside VM"
+fi
+
+# 17. S2-16: Real Linux bubblewrap agent sandbox blocks outbound TCP and scrubs secrets
+if command -v bwrap >/dev/null 2>&1; then
+  BWRAP_WT="$RUN_DIR/bwrap-wt"
+  mkdir -p "$BWRAP_WT"
+  BWRAP_JSON="$RUN_DIR/bwrap.json"
+  BWRAP_ERR="$RUN_DIR/bwrap.err"
+  BWRAP_RC=0
+  sudo -n env AWS_SECRET_ACCESS_KEY="SUPERSECRETVALUE123" \
+    "$MF_BIN" --root "$REPO_DIR" --json agent sandbox-exec \
+    --backend bubblewrap \
+    --worktree "$BWRAP_WT" \
+    -- sh -c 'python3 -c "import os, socket
+assert \"AWS_SECRET_ACCESS_KEY\" not in os.environ
+blocked = False
+try:
+    s = socket.create_connection((\"1.1.1.1\", 443), timeout=2)
+    s.close()
+except OSError:
+    blocked = True
+assert blocked
+open(\"sandbox-ok.txt\", \"w\").write(\"ok\")
+print(\"bwrap-verified\")"' >"$BWRAP_JSON" 2>"$BWRAP_ERR" || BWRAP_RC=$?
+  if [ "$BWRAP_RC" -eq 0 ] && [ -f "$BWRAP_WT/sandbox-ok.txt" ] && \
+     jq -e '.exit_code == 0 and (.stdout | contains("bwrap-verified"))' "$BWRAP_JSON" >/dev/null 2>&1; then
+    emit "S2-16" "PASS" "Linux bubblewrap sandbox blocked outbound TCP, scrubbed AWS_SECRET_ACCESS_KEY, and isolated worktree writes"
+  else
+    emit "S2-16" "FAIL" "Linux bubblewrap sandbox failed (rc=$BWRAP_RC err=$(head -c 180 "$BWRAP_ERR") out=$(head -c 180 "$BWRAP_JSON"))"
+  fi
+else
+  emit "S2-16" "FAIL" "bwrap unavailable inside VM"
 fi
 GUEST_EOF
 chmod +x "$GUEST_SCRIPT"
