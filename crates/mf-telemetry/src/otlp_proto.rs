@@ -31,6 +31,16 @@ use crate::TelemetryError;
 /// Strict upper bound on decompressed OTLP HTTP/gRPC payloads (32 MiB) to defeat zip/zstd bombs.
 pub const MAX_OTLP_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
 
+/// Maximum decoded spans, metric samples, or log records permitted per OTLP request.
+pub const MAX_OTLP_RECORDS_PER_REQUEST: usize = 50_000;
+
+/// Maximum cumulative decoded attribute / label entries permitted across all records in one OTLP request
+/// to prevent quadratic RAM amplification when cloning resource/scope attributes.
+pub const MAX_OTLP_ATTRIBUTES_PER_REQUEST: usize = 100_000;
+
+/// Maximum explicit histogram buckets or summary quantiles permitted per data point.
+pub const MAX_OTLP_HISTOGRAM_BUCKETS: usize = 1_024;
+
 /// gRPC-framed OTLP collector service route for traces.
 pub const GRPC_TRACE_EXPORT_PATH: &str =
     "/opentelemetry.proto.collector.trace.v1.TraceService/Export";
@@ -261,6 +271,7 @@ pub fn convert_trace_export_request(
 ) -> Result<Vec<SpanRecord>, TelemetryError> {
     let now_default = now_utc_rfc3339();
     let mut out = Vec::new();
+    let mut total_attrs = 0usize;
 
     for rs in &req.resource_spans {
         let resource_attrs = extract_proto_resource_attrs(rs.resource.as_ref());
@@ -274,6 +285,11 @@ pub fn convert_trace_export_request(
                 .unwrap_or_default();
 
             for span in &scope_spans.spans {
+                if out.len() >= MAX_OTLP_RECORDS_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP trace request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} spans"
+                    )));
+                }
                 if span.trace_id.is_empty() || span.span_id.is_empty() {
                     return Err(TelemetryError::InvalidPayload(
                         "OTLP protobuf span missing `trace_id` or `span_id`".to_string(),
@@ -291,12 +307,26 @@ pub fn convert_trace_export_request(
                     }
                 };
 
+                // Pre-check attribute budget before cloning resource/scope maps to defeat quadratic amplification.
+                let min_attrs = resource_attrs.len().max(scope_attrs.len());
+                if total_attrs.saturating_add(min_attrs) > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
+                }
+
                 let mut attributes = resource_attrs.clone();
                 for (k, v) in &scope_attrs {
                     attributes.insert(k.clone(), v.clone());
                 }
                 for (k, v) in convert_proto_kv_slice(&span.attributes) {
                     attributes.insert(k, v);
+                }
+                total_attrs = total_attrs.saturating_add(attributes.len());
+                if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
                 }
 
                 let http_route = attributes
@@ -357,12 +387,33 @@ pub fn decode_otlp_metrics_proto(raw: &[u8]) -> Result<Vec<MetricSample>, Teleme
     convert_metrics_export_request(&req)
 }
 
+fn push_bounded_metric_sample(
+    out: &mut Vec<MetricSample>,
+    total_attrs: &mut usize,
+    sample: MetricSample,
+) -> Result<(), TelemetryError> {
+    if out.len() >= MAX_OTLP_RECORDS_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP metrics request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} metric samples"
+        )));
+    }
+    *total_attrs = total_attrs.saturating_add(sample.labels.len());
+    if *total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+        )));
+    }
+    out.push(sample);
+    Ok(())
+}
+
 /// Converts a parsed [`ExportMetricsServiceRequest`] into normalized [`MetricSample`]s.
 pub fn convert_metrics_export_request(
     req: &ExportMetricsServiceRequest,
 ) -> Result<Vec<MetricSample>, TelemetryError> {
     let now_default = now_utc_rfc3339();
     let mut out = Vec::new();
+    let mut total_attrs = 0usize;
 
     for rm in &req.resource_metrics {
         let resource_attrs = extract_proto_resource_attrs(rm.resource.as_ref());
@@ -388,22 +439,24 @@ pub fn convert_metrics_export_request(
                     metric::Data::Gauge(gauge) => {
                         append_number_data_points(
                             &mut out,
+                            &mut total_attrs,
                             metric_name,
                             &resource_attrs,
                             &scope_attrs,
                             &gauge.data_points,
                             &now_default,
-                        );
+                        )?;
                     }
                     metric::Data::Sum(sum) => {
                         append_number_data_points(
                             &mut out,
+                            &mut total_attrs,
                             metric_name,
                             &resource_attrs,
                             &scope_attrs,
                             &sum.data_points,
                             &now_default,
-                        );
+                        )?;
                     }
                     metric::Data::Histogram(hist) => {
                         let base_name = metric_name.strip_suffix("_bucket").unwrap_or(metric_name);
@@ -412,6 +465,22 @@ pub fn convert_metrics_export_request(
                         let sum_metric = format!("{base_name}_sum");
 
                         for dp in &hist.data_points {
+                            if dp.explicit_bounds.len() > MAX_OTLP_HISTOGRAM_BUCKETS
+                                || dp.bucket_counts.len() > MAX_OTLP_HISTOGRAM_BUCKETS + 1
+                            {
+                                return Err(TelemetryError::PayloadTooLarge(format!(
+                                    "OTLP histogram data point exceeds maximum of {MAX_OTLP_HISTOGRAM_BUCKETS} buckets"
+                                )));
+                            }
+                            let min_attrs = resource_attrs.len().max(scope_attrs.len());
+                            if total_attrs.saturating_add(min_attrs)
+                                > MAX_OTLP_ATTRIBUTES_PER_REQUEST
+                            {
+                                return Err(TelemetryError::PayloadTooLarge(format!(
+                                    "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                                )));
+                            }
+
                             let dp_attrs = convert_proto_kv_slice(&dp.attributes);
                             let service_name =
                                 resolve_service_name(&resource_attrs, Some(&dp_attrs));
@@ -429,13 +498,17 @@ pub fn convert_metrics_export_request(
 
                                     let mut bucket_labels = base_labels.clone();
                                     bucket_labels.insert("le".to_string(), format_le_bound(bound));
-                                    out.push(MetricSample {
-                                        service_name: service_name.clone(),
-                                        metric_name: bucket_metric.clone(),
-                                        labels: bucket_labels,
-                                        value: cumulative_count as f64,
-                                        recorded_at_utc: recorded_at_utc.clone(),
-                                    });
+                                    push_bounded_metric_sample(
+                                        &mut out,
+                                        &mut total_attrs,
+                                        MetricSample {
+                                            service_name: service_name.clone(),
+                                            metric_name: bucket_metric.clone(),
+                                            labels: bucket_labels,
+                                            value: cumulative_count as f64,
+                                            recorded_at_utc: recorded_at_utc.clone(),
+                                        },
+                                    )?;
                                 }
 
                                 let inf_delta = dp
@@ -448,32 +521,44 @@ pub fn convert_metrics_export_request(
 
                                 let mut inf_labels = base_labels.clone();
                                 inf_labels.insert("le".to_string(), "+Inf".to_string());
-                                out.push(MetricSample {
-                                    service_name: service_name.clone(),
-                                    metric_name: bucket_metric.clone(),
-                                    labels: inf_labels,
-                                    value: cumulative_count as f64,
-                                    recorded_at_utc: recorded_at_utc.clone(),
-                                });
+                                push_bounded_metric_sample(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricSample {
+                                        service_name: service_name.clone(),
+                                        metric_name: bucket_metric.clone(),
+                                        labels: inf_labels,
+                                        value: cumulative_count as f64,
+                                        recorded_at_utc: recorded_at_utc.clone(),
+                                    },
+                                )?;
                             }
 
-                            out.push(MetricSample {
-                                service_name: service_name.clone(),
-                                metric_name: count_metric.clone(),
-                                labels: base_labels.clone(),
-                                value: dp.count as f64,
-                                recorded_at_utc: recorded_at_utc.clone(),
-                            });
+                            push_bounded_metric_sample(
+                                &mut out,
+                                &mut total_attrs,
+                                MetricSample {
+                                    service_name: service_name.clone(),
+                                    metric_name: count_metric.clone(),
+                                    labels: base_labels.clone(),
+                                    value: dp.count as f64,
+                                    recorded_at_utc: recorded_at_utc.clone(),
+                                },
+                            )?;
 
                             if let Some(sum_val) = dp.sum {
                                 if sum_val.is_finite() {
-                                    out.push(MetricSample {
-                                        service_name,
-                                        metric_name: sum_metric.clone(),
-                                        labels: base_labels,
-                                        value: sum_val,
-                                        recorded_at_utc,
-                                    });
+                                    push_bounded_metric_sample(
+                                        &mut out,
+                                        &mut total_attrs,
+                                        MetricSample {
+                                            service_name,
+                                            metric_name: sum_metric.clone(),
+                                            labels: base_labels,
+                                            value: sum_val,
+                                            recorded_at_utc,
+                                        },
+                                    )?;
                                 }
                             }
                         }
@@ -482,6 +567,20 @@ pub fn convert_metrics_export_request(
                         let count_metric = format!("{metric_name}_count");
                         let sum_metric = format!("{metric_name}_sum");
                         for dp in &summary.data_points {
+                            if dp.quantile_values.len() > MAX_OTLP_HISTOGRAM_BUCKETS {
+                                return Err(TelemetryError::PayloadTooLarge(format!(
+                                    "OTLP summary data point exceeds maximum of {MAX_OTLP_HISTOGRAM_BUCKETS} quantiles"
+                                )));
+                            }
+                            let min_attrs = resource_attrs.len().max(scope_attrs.len());
+                            if total_attrs.saturating_add(min_attrs)
+                                > MAX_OTLP_ATTRIBUTES_PER_REQUEST
+                            {
+                                return Err(TelemetryError::PayloadTooLarge(format!(
+                                    "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                                )));
+                            }
+
                             let dp_attrs = convert_proto_kv_slice(&dp.attributes);
                             let service_name =
                                 resolve_service_name(&resource_attrs, Some(&dp_attrs));
@@ -498,31 +597,43 @@ pub fn convert_metrics_export_request(
                                 let mut q_labels = base_labels.clone();
                                 q_labels
                                     .insert("quantile".to_string(), format_le_bound(qv.quantile));
-                                out.push(MetricSample {
-                                    service_name: service_name.clone(),
-                                    metric_name: metric_name.to_string(),
-                                    labels: q_labels,
-                                    value: qv.value,
-                                    recorded_at_utc: recorded_at_utc.clone(),
-                                });
+                                push_bounded_metric_sample(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricSample {
+                                        service_name: service_name.clone(),
+                                        metric_name: metric_name.to_string(),
+                                        labels: q_labels,
+                                        value: qv.value,
+                                        recorded_at_utc: recorded_at_utc.clone(),
+                                    },
+                                )?;
                             }
 
-                            out.push(MetricSample {
-                                service_name: service_name.clone(),
-                                metric_name: count_metric.clone(),
-                                labels: base_labels.clone(),
-                                value: dp.count as f64,
-                                recorded_at_utc: recorded_at_utc.clone(),
-                            });
+                            push_bounded_metric_sample(
+                                &mut out,
+                                &mut total_attrs,
+                                MetricSample {
+                                    service_name: service_name.clone(),
+                                    metric_name: count_metric.clone(),
+                                    labels: base_labels.clone(),
+                                    value: dp.count as f64,
+                                    recorded_at_utc: recorded_at_utc.clone(),
+                                },
+                            )?;
 
                             if dp.sum.is_finite() {
-                                out.push(MetricSample {
-                                    service_name,
-                                    metric_name: sum_metric.clone(),
-                                    labels: base_labels,
-                                    value: dp.sum,
-                                    recorded_at_utc,
-                                });
+                                push_bounded_metric_sample(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricSample {
+                                        service_name,
+                                        metric_name: sum_metric.clone(),
+                                        labels: base_labels,
+                                        value: dp.sum,
+                                        recorded_at_utc,
+                                    },
+                                )?;
                             }
                         }
                     }
@@ -530,6 +641,32 @@ pub fn convert_metrics_export_request(
                         let count_metric = format!("{metric_name}_count");
                         let sum_metric = format!("{metric_name}_sum");
                         for dp in &exp_hist.data_points {
+                            let pos_buckets = dp
+                                .positive
+                                .as_ref()
+                                .map(|b| b.bucket_counts.len())
+                                .unwrap_or(0);
+                            let neg_buckets = dp
+                                .negative
+                                .as_ref()
+                                .map(|b| b.bucket_counts.len())
+                                .unwrap_or(0);
+                            if pos_buckets > MAX_OTLP_HISTOGRAM_BUCKETS
+                                || neg_buckets > MAX_OTLP_HISTOGRAM_BUCKETS
+                            {
+                                return Err(TelemetryError::PayloadTooLarge(format!(
+                                    "OTLP exponential histogram exceeds maximum of {MAX_OTLP_HISTOGRAM_BUCKETS} buckets"
+                                )));
+                            }
+                            let min_attrs = resource_attrs.len().max(scope_attrs.len());
+                            if total_attrs.saturating_add(min_attrs)
+                                > MAX_OTLP_ATTRIBUTES_PER_REQUEST
+                            {
+                                return Err(TelemetryError::PayloadTooLarge(format!(
+                                    "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                                )));
+                            }
+
                             let dp_attrs = convert_proto_kv_slice(&dp.attributes);
                             let service_name =
                                 resolve_service_name(&resource_attrs, Some(&dp_attrs));
@@ -539,23 +676,31 @@ pub fn convert_metrics_export_request(
                                 .or_else(|| non_zero_nanos_to_rfc3339(dp.start_time_unix_nano))
                                 .unwrap_or_else(|| now_default.clone());
 
-                            out.push(MetricSample {
-                                service_name: service_name.clone(),
-                                metric_name: count_metric.clone(),
-                                labels: base_labels.clone(),
-                                value: dp.count as f64,
-                                recorded_at_utc: recorded_at_utc.clone(),
-                            });
+                            push_bounded_metric_sample(
+                                &mut out,
+                                &mut total_attrs,
+                                MetricSample {
+                                    service_name: service_name.clone(),
+                                    metric_name: count_metric.clone(),
+                                    labels: base_labels.clone(),
+                                    value: dp.count as f64,
+                                    recorded_at_utc: recorded_at_utc.clone(),
+                                },
+                            )?;
 
                             if let Some(sum_val) = dp.sum {
                                 if sum_val.is_finite() {
-                                    out.push(MetricSample {
-                                        service_name,
-                                        metric_name: sum_metric.clone(),
-                                        labels: base_labels,
-                                        value: sum_val,
-                                        recorded_at_utc,
-                                    });
+                                    push_bounded_metric_sample(
+                                        &mut out,
+                                        &mut total_attrs,
+                                        MetricSample {
+                                            service_name,
+                                            metric_name: sum_metric.clone(),
+                                            labels: base_labels,
+                                            value: sum_val,
+                                            recorded_at_utc,
+                                        },
+                                    )?;
                                 }
                             }
                         }
@@ -570,12 +715,13 @@ pub fn convert_metrics_export_request(
 
 fn append_number_data_points(
     out: &mut Vec<MetricSample>,
+    total_attrs: &mut usize,
     metric_name: &str,
     resource_attrs: &BTreeMap<String, String>,
     scope_attrs: &BTreeMap<String, String>,
     data_points: &[NumberDataPoint],
     now_default: &str,
-) {
+) -> Result<(), TelemetryError> {
     for dp in data_points {
         let Some(ref raw_val) = dp.value else {
             continue;
@@ -587,6 +733,12 @@ fn append_number_data_points(
         if !value.is_finite() {
             continue;
         }
+        let min_attrs = resource_attrs.len().max(scope_attrs.len());
+        if total_attrs.saturating_add(min_attrs) > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+            return Err(TelemetryError::PayloadTooLarge(format!(
+                "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+            )));
+        }
 
         let dp_attrs = convert_proto_kv_slice(&dp.attributes);
         let service_name = resolve_service_name(resource_attrs, Some(&dp_attrs));
@@ -595,14 +747,19 @@ fn append_number_data_points(
             .or_else(|| non_zero_nanos_to_rfc3339(dp.start_time_unix_nano))
             .unwrap_or_else(|| now_default.to_string());
 
-        out.push(MetricSample {
-            service_name,
-            metric_name: metric_name.to_string(),
-            labels,
-            value,
-            recorded_at_utc,
-        });
+        push_bounded_metric_sample(
+            out,
+            total_attrs,
+            MetricSample {
+                service_name,
+                metric_name: metric_name.to_string(),
+                labels,
+                value,
+                recorded_at_utc,
+            },
+        )?;
     }
+    Ok(())
 }
 
 /// Decodes a binary Protobuf `ExportLogsServiceRequest` into normalized [`LogRecord`]s.
@@ -621,6 +778,7 @@ pub fn convert_logs_export_request(
 ) -> Result<Vec<LogRecord>, TelemetryError> {
     let now_default = now_utc_rfc3339();
     let mut out = Vec::new();
+    let mut total_attrs = 0usize;
 
     for rl in &req.resource_logs {
         let resource_attrs = extract_proto_resource_attrs(rl.resource.as_ref());
@@ -634,6 +792,11 @@ pub fn convert_logs_export_request(
                 .unwrap_or_default();
 
             for rec in &scope_logs.log_records {
+                if out.len() >= MAX_OTLP_RECORDS_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP logs request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} log records"
+                    )));
+                }
                 let severity_text = {
                     let trimmed = rec.severity_text.trim();
                     if !trimmed.is_empty() {
@@ -667,12 +830,25 @@ pub fn convert_logs_export_request(
                     Some(hex::encode(&rec.trace_id))
                 };
 
+                let min_attrs = resource_attrs.len().max(scope_attrs.len());
+                if total_attrs.saturating_add(min_attrs) > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP logs request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
+                }
+
                 let mut attributes = resource_attrs.clone();
                 for (k, v) in &scope_attrs {
                     attributes.insert(k.clone(), v.clone());
                 }
                 for (k, v) in convert_proto_kv_slice(&rec.attributes) {
                     attributes.insert(k, v);
+                }
+                total_attrs = total_attrs.saturating_add(attributes.len());
+                if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP logs request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
                 }
 
                 let recorded_at_utc = non_zero_nanos_to_rfc3339(rec.time_unix_nano)
@@ -809,7 +985,7 @@ fn any_value_proto_to_json(any_val: &AnyValue) -> Option<Value> {
     }
 }
 
-fn format_le_bound(bound: f64) -> String {
+pub(crate) fn format_le_bound(bound: f64) -> String {
     if bound.is_infinite() {
         if bound.is_sign_positive() {
             "+Inf".to_string()

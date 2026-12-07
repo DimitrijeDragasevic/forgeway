@@ -108,6 +108,15 @@ pub struct ServiceSloSummary {
     pub top_failing_route: Option<String>,
 }
 
+/// Counts of telemetry records deleted by [`TelemetryStore::prune_before_epoch_ms`] or
+/// [`TelemetryStore::prune_older_than`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryPruneSummary {
+    pub spans_deleted: usize,
+    pub metrics_deleted: usize,
+    pub logs_deleted: usize,
+}
+
 /// Thread-safe SQLite WAL telemetry store mirroring the production ClickHouse schema.
 pub struct TelemetryStore {
     conn: Mutex<Connection>,
@@ -213,6 +222,69 @@ impl TelemetryStore {
     /// `otel_metrics`, and `otel_logs`.
     pub fn render_clickhouse_schema_sql() -> String {
         render_clickhouse_schema_sql()
+    }
+
+    /// Deletes spans, metrics, and logs whose `recorded_epoch_ms < cutoff_epoch_ms`
+    /// in a single transaction, returning the number of rows deleted per table.
+    pub fn prune_before_epoch_ms(
+        &self,
+        cutoff_epoch_ms: i64,
+    ) -> Result<TelemetryPruneSummary, TelemetryError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let spans_deleted = tx.execute(
+            "DELETE FROM otel_spans WHERE recorded_epoch_ms < ?1",
+            params![cutoff_epoch_ms],
+        )?;
+        let metrics_deleted = tx.execute(
+            "DELETE FROM otel_metrics WHERE recorded_epoch_ms < ?1",
+            params![cutoff_epoch_ms],
+        )?;
+        let logs_deleted = tx.execute(
+            "DELETE FROM otel_logs WHERE recorded_epoch_ms < ?1",
+            params![cutoff_epoch_ms],
+        )?;
+        tx.commit()?;
+        Ok(TelemetryPruneSummary {
+            spans_deleted,
+            metrics_deleted,
+            logs_deleted,
+        })
+    }
+
+    /// Deletes spans, metrics, and logs older than `retention` relative to current UTC time.
+    pub fn prune_older_than(
+        &self,
+        retention: Duration,
+    ) -> Result<TelemetryPruneSummary, TelemetryError> {
+        let retention_ms = i64::try_from(retention.as_millis()).unwrap_or(i64::MAX);
+        let cutoff_ms = Utc::now().timestamp_millis().saturating_sub(retention_ms);
+        self.prune_before_epoch_ms(cutoff_ms)
+    }
+
+    /// Executes `PRAGMA wal_checkpoint(TRUNCATE)` to bound WAL file growth on disk,
+    /// returning `(busy, log_frames, checkpointed_frames)`.
+    pub fn wal_checkpoint_truncate(&self) -> Result<(i64, i64, i64), TelemetryError> {
+        let conn = self.lock_conn()?;
+        let triple = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        Ok(triple)
+    }
+
+    /// Prunes telemetry records older than `retention` and immediately runs
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` to reclaim WAL disk space.
+    pub fn prune_and_checkpoint(
+        &self,
+        retention: Duration,
+    ) -> Result<TelemetryPruneSummary, TelemetryError> {
+        let summary = self.prune_older_than(retention)?;
+        let _ = self.wal_checkpoint_truncate()?;
+        Ok(summary)
     }
 
     /// Inserts a batch of [`SpanRecord`] items inside a single SQLite transaction.

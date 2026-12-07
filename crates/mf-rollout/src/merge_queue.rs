@@ -10,7 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use mf_protocol::{now_utc_rfc3339, MergeQueueEntryStatus, MergeQueueItem};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 
 use crate::error::RolloutError;
@@ -27,6 +27,9 @@ pub struct MergeQueueBisectionReport {
 /// Durable, forge-agnostic speculative merge queue with `O(log N)` binary-search bisection.
 pub struct SpeculativeMergeQueue {
     conn: Mutex<Connection>,
+    /// Serializes concurrent speculative batch evaluators so two evaluators cannot race
+    /// over the same `Speculating` PRs.
+    eval_lock: Mutex<()>,
 }
 
 impl std::fmt::Debug for SpeculativeMergeQueue {
@@ -79,6 +82,7 @@ impl SpeculativeMergeQueue {
 
         Ok(Self {
             conn: Mutex::new(conn),
+            eval_lock: Mutex::new(()),
         })
     }
 
@@ -96,6 +100,14 @@ impl SpeculativeMergeQueue {
     }
 
     /// Enqueues a pull request into the speculative merge queue with `Queued` status.
+    ///
+    /// Re-enqueue semantics:
+    /// - Already `ReadyToMerge` or `Speculating`: preserved untouched (never reset back to
+    ///   `Queued`, FIFO position preserved).
+    /// - Already `Queued`: updates `commit_sha`/`author`/`updated_at_utc` in place while
+    ///   preserving original FIFO ordering (`seq` and `enqueued_at_utc`).
+    /// - Previously `EvictedRegression`: moves the PR to the tail of the FIFO queue with a
+    ///   fresh `seq` and `enqueued_at_utc` so evicted PRs cannot jump ahead of queued PRs.
     pub fn enqueue(
         &self,
         pr_number: u64,
@@ -122,33 +134,100 @@ impl SpeculativeMergeQueue {
 
         let now = now_utc_rfc3339();
         let status_str = status_to_str(MergeQueueEntryStatus::Queued);
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO merge_queue_entries (
-                 pr_number, commit_sha, author, status, eviction_reason, enqueued_at_utc, updated_at_utc
-             ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5)
-             ON CONFLICT(pr_number) DO UPDATE SET
-                 commit_sha = excluded.commit_sha,
-                 author = excluded.author,
-                 status = excluded.status,
-                 eviction_reason = NULL,
-                 updated_at_utc = excluded.updated_at_utc",
-            params![
-                pr_number as i64,
-                sha_trimmed,
-                author_trimmed,
-                status_str,
-                now
-            ],
-        )?;
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        Ok(MergeQueueItem {
-            pr_number,
-            commit_sha: sha_trimmed.to_string(),
-            author: author_trimmed.to_string(),
-            status: MergeQueueEntryStatus::Queued,
-            eviction_reason: None,
-        })
+        let existing: Option<(String, String, String, Option<String>)> = tx
+            .query_row(
+                "SELECT commit_sha, author, status, eviction_reason
+                 FROM merge_queue_entries
+                 WHERE pr_number = ?1",
+                params![pr_number as i64],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+
+        let item = match existing {
+            Some((existing_sha, existing_author, existing_status_raw, existing_reason)) => {
+                let existing_status = str_to_status(&existing_status_raw)?;
+                match existing_status {
+                    MergeQueueEntryStatus::ReadyToMerge | MergeQueueEntryStatus::Speculating => {
+                        MergeQueueItem {
+                            pr_number,
+                            commit_sha: existing_sha,
+                            author: existing_author,
+                            status: existing_status,
+                            eviction_reason: existing_reason,
+                        }
+                    }
+                    MergeQueueEntryStatus::Queued => {
+                        tx.execute(
+                            "UPDATE merge_queue_entries
+                             SET commit_sha = ?1, author = ?2, updated_at_utc = ?3
+                             WHERE pr_number = ?4",
+                            params![sha_trimmed, author_trimmed, now, pr_number as i64],
+                        )?;
+                        MergeQueueItem {
+                            pr_number,
+                            commit_sha: sha_trimmed.to_string(),
+                            author: author_trimmed.to_string(),
+                            status: MergeQueueEntryStatus::Queued,
+                            eviction_reason: None,
+                        }
+                    }
+                    MergeQueueEntryStatus::EvictedRegression => {
+                        // Re-enqueuing an evicted PR places it at the tail of the FIFO queue.
+                        tx.execute(
+                            "DELETE FROM merge_queue_entries WHERE pr_number = ?1",
+                            params![pr_number as i64],
+                        )?;
+                        tx.execute(
+                            "INSERT INTO merge_queue_entries (
+                                 pr_number, commit_sha, author, status, eviction_reason, enqueued_at_utc, updated_at_utc
+                             ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5)",
+                            params![
+                                pr_number as i64,
+                                sha_trimmed,
+                                author_trimmed,
+                                status_str,
+                                now
+                            ],
+                        )?;
+                        MergeQueueItem {
+                            pr_number,
+                            commit_sha: sha_trimmed.to_string(),
+                            author: author_trimmed.to_string(),
+                            status: MergeQueueEntryStatus::Queued,
+                            eviction_reason: None,
+                        }
+                    }
+                }
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO merge_queue_entries (
+                         pr_number, commit_sha, author, status, eviction_reason, enqueued_at_utc, updated_at_utc
+                     ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?5)",
+                    params![
+                        pr_number as i64,
+                        sha_trimmed,
+                        author_trimmed,
+                        status_str,
+                        now
+                    ],
+                )?;
+                MergeQueueItem {
+                    pr_number,
+                    commit_sha: sha_trimmed.to_string(),
+                    author: author_trimmed.to_string(),
+                    status: MergeQueueEntryStatus::Queued,
+                    eviction_reason: None,
+                }
+            }
+        };
+
+        tx.commit()?;
+        Ok(item)
     }
 
     /// Lists all merge queue entries in FIFO enqueue order.
@@ -196,29 +275,69 @@ impl SpeculativeMergeQueue {
     where
         F: FnMut(&[MergeQueueItem]) -> bool,
     {
-        let mut active: Vec<MergeQueueItem> = self
-            .list()?
-            .into_iter()
-            .filter(|item| {
-                matches!(
-                    item.status,
-                    MergeQueueEntryStatus::Queued | MergeQueueEntryStatus::Speculating
-                )
-            })
-            .collect();
+        // Serialize batch evaluations so concurrent evaluators cannot race on `Speculating` PRs.
+        let _eval_guard = self
+            .eval_lock
+            .lock()
+            .map_err(|e| RolloutError::LockPoisoned(e.to_string()))?;
 
-        if active.is_empty() {
-            return self.list();
-        }
+        // Atomically claim all active (`Queued` / `Speculating`) PRs and transition them to
+        // `Speculating` inside a `BEGIN IMMEDIATE` transaction.
+        let mut active: Vec<MergeQueueItem> = {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+            let mut fetched = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT pr_number, commit_sha, author, status, eviction_reason
+                     FROM merge_queue_entries
+                     WHERE status IN ('queued', 'speculating')
+                     ORDER BY seq ASC",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    let pr_i64: i64 = row.get(0)?;
+                    let commit_sha: String = row.get(1)?;
+                    let author: String = row.get(2)?;
+                    let status_raw: String = row.get(3)?;
+                    let eviction_reason: Option<String> = row.get(4)?;
+                    Ok((pr_i64, commit_sha, author, status_raw, eviction_reason))
+                })?;
+
+                for row in rows {
+                    let (pr_i64, commit_sha, author, status_raw, eviction_reason) = row?;
+                    let _ = str_to_status(&status_raw)?;
+                    fetched.push(MergeQueueItem {
+                        pr_number: pr_i64 as u64,
+                        commit_sha,
+                        author,
+                        status: MergeQueueEntryStatus::Speculating,
+                        eviction_reason,
+                    });
+                }
+            }
+
+            if fetched.is_empty() {
+                tx.commit()?;
+                return Ok(Vec::new());
+            }
+
+            let now = now_utc_rfc3339();
+            let spec_str = status_to_str(MergeQueueEntryStatus::Speculating);
+            for item in &mut fetched {
+                item.eviction_reason = None;
+                tx.execute(
+                    "UPDATE merge_queue_entries
+                     SET status = ?1, eviction_reason = NULL, updated_at_utc = ?2
+                     WHERE pr_number = ?3",
+                    params![spec_str, now, item.pr_number as i64],
+                )?;
+            }
+            tx.commit()?;
+            fetched
+        };
 
         let original_order: Vec<u64> = active.iter().map(|i| i.pr_number).collect();
-
-        // Transition all active candidates to `Speculating` before running batch proofs.
-        for item in &mut active {
-            item.status = MergeQueueEntryStatus::Speculating;
-            item.eviction_reason = None;
-            self.update_entry_status(item.pr_number, item.status, None)?;
-        }
 
         let mut finalized: BTreeMap<u64, MergeQueueItem> = BTreeMap::new();
         // `healthy_prefix_len` tracks how many leading items in `active` are already proven good!

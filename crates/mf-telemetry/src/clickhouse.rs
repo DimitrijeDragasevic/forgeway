@@ -2,10 +2,11 @@
 //! `reqwest` + `rustls`, executing DDL schema bootstrapping, `JSONEachRow` batch ingestion,
 //! and `quantileTDigest` SLO percentile queries (`product-plan.md §3.8, §3.10`).
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use reqwest::Certificate;
+use reqwest::{Certificate, Url};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -15,6 +16,10 @@ use crate::store::{
 use crate::TelemetryError;
 
 const DEFAULT_CLICKHOUSE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum number of error response bytes read from ClickHouse HTTP error replies (64 KiB).
+pub const MAX_CLICKHOUSE_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// Maximum number of response bytes read from ClickHouse HTTP success replies (16 MiB).
+const MAX_CLICKHOUSE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Connection, TLS trust root, and authentication settings for [`ClickHouseClient`].
 #[derive(Clone)]
@@ -25,6 +30,8 @@ pub struct ClickHouseConfig {
     pub password: Option<String>,
     pub root_certificate_pem: Option<Vec<u8>>,
     pub timeout: Duration,
+    /// When `true`, batch insert requests append `async_insert=1&wait_for_async_insert=1`.
+    pub async_insert: bool,
 }
 
 impl std::fmt::Debug for ClickHouseConfig {
@@ -39,6 +46,7 @@ impl std::fmt::Debug for ClickHouseConfig {
                 &self.root_certificate_pem.is_some(),
             )
             .field("timeout", &self.timeout)
+            .field("async_insert", &self.async_insert)
             .finish()
     }
 }
@@ -53,6 +61,7 @@ impl ClickHouseConfig {
             password: None,
             root_certificate_pem: None,
             timeout: DEFAULT_CLICKHOUSE_TIMEOUT,
+            async_insert: false,
         }
     }
 
@@ -86,6 +95,12 @@ impl ClickHouseConfig {
         self.timeout = timeout;
         self
     }
+
+    /// Enables or disables ClickHouse `async_insert=1` for `insert_*` batch calls.
+    pub fn with_async_insert(mut self, enabled: bool) -> Self {
+        self.async_insert = enabled;
+        self
+    }
 }
 
 /// Async ClickHouse HTTP client (`rustls-tls`) for schema creation, `JSONEachRow` batch inserts,
@@ -97,6 +112,7 @@ pub struct ClickHouseClient {
     database: String,
     username: Option<String>,
     password: Option<String>,
+    async_insert: bool,
 }
 
 impl std::fmt::Debug for ClickHouseClient {
@@ -105,6 +121,7 @@ impl std::fmt::Debug for ClickHouseClient {
             .field("endpoint", &self.endpoint)
             .field("database", &self.database)
             .field("username", &self.username)
+            .field("async_insert", &self.async_insert)
             .finish_non_exhaustive()
     }
 }
@@ -146,12 +163,7 @@ impl ClickHouseClient {
     /// Builds a [`ClickHouseClient`] from `config`, initializing the `ring`-backed `rustls` TLS
     /// client and optional custom root CA certificate.
     pub fn new(config: ClickHouseConfig) -> Result<Self, TelemetryError> {
-        let endpoint = config.endpoint.trim().trim_end_matches('/').to_string();
-        if endpoint.is_empty() {
-            return Err(TelemetryError::InvalidInput(
-                "ClickHouse endpoint must not be empty".to_string(),
-            ));
-        }
+        let endpoint = validate_clickhouse_endpoint(&config.endpoint)?;
         let database = validate_clickhouse_identifier(config.database.trim())?;
 
         // Ensure ring CryptoProvider is installed for rustls 0.23 before building reqwest Client.
@@ -159,6 +171,7 @@ impl ClickHouseClient {
 
         let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(config.timeout);
 
         if let Some(ref pem) = config.root_certificate_pem {
@@ -180,6 +193,7 @@ impl ClickHouseClient {
             database,
             username: config.username.filter(|u| !u.trim().is_empty()),
             password: config.password,
+            async_insert: config.async_insert,
         })
     }
 
@@ -193,12 +207,35 @@ impl ClickHouseClient {
         &self.database
     }
 
+    /// Returns whether ClickHouse `async_insert=1` is enabled for insert batches.
+    pub fn async_insert(&self) -> bool {
+        self.async_insert
+    }
+
     fn query_url(&self) -> String {
         format!("{}/?database={}", self.endpoint, self.database)
     }
 
+    fn insert_url(&self) -> String {
+        if self.async_insert {
+            format!(
+                "{}/?database={}&async_insert=1&wait_for_async_insert=1",
+                self.endpoint, self.database
+            )
+        } else {
+            self.query_url()
+        }
+    }
+
     async fn post_sql(&self, payload: String) -> Result<String, TelemetryError> {
-        let url = self.query_url();
+        self.post_sql_to_url(self.query_url(), payload).await
+    }
+
+    async fn post_insert_sql(&self, payload: String) -> Result<String, TelemetryError> {
+        self.post_sql_to_url(self.insert_url(), payload).await
+    }
+
+    async fn post_sql_to_url(&self, url: String, payload: String) -> Result<String, TelemetryError> {
         let mut req = self
             .http
             .post(&url)
@@ -214,25 +251,37 @@ impl ClickHouseClient {
             }
         }
 
-        let resp = req.send().await.map_err(|e| TelemetryError::Upstream {
+        let mut resp = req.send().await.map_err(|e| TelemetryError::Upstream {
             target: url.clone(),
             reason: e.to_string(),
         })?;
 
         let status = resp.status();
-        let body = resp.text().await.map_err(|e| TelemetryError::Upstream {
-            target: url.clone(),
-            reason: e.to_string(),
-        })?;
-
         if !status.is_success() {
+            let (err_bytes, truncated) =
+                read_bounded_reqwest_body(&mut resp, MAX_CLICKHOUSE_ERROR_BODY_BYTES, &url).await?;
+            let err_text = String::from_utf8_lossy(&err_bytes);
+            let suffix = if truncated { " (truncated)" } else { "" };
             return Err(TelemetryError::Upstream {
                 target: url,
-                reason: format!("ClickHouse HTTP {}: {}", status.as_u16(), body.trim()),
+                reason: format!(
+                    "ClickHouse HTTP {}: {}{suffix}",
+                    status.as_u16(),
+                    err_text.trim()
+                ),
             });
         }
 
-        Ok(body)
+        let (ok_bytes, truncated) =
+            read_bounded_reqwest_body(&mut resp, MAX_CLICKHOUSE_RESPONSE_BYTES, &url).await?;
+        if truncated {
+            return Err(TelemetryError::PayloadTooLarge(format!(
+                "ClickHouse response exceeded {MAX_CLICKHOUSE_RESPONSE_BYTES} byte limit"
+            )));
+        }
+        String::from_utf8(ok_bytes).map_err(|e| {
+            TelemetryError::InvalidPayload(format!("ClickHouse response is not valid UTF-8: {e}"))
+        })
     }
 
     /// Executes every DDL statement in [`render_clickhouse_schema_sql`] (`otel_spans`,
@@ -290,7 +339,7 @@ impl ClickHouseClient {
             payload.push('\n');
         }
 
-        self.post_sql(payload).await?;
+        self.post_insert_sql(payload).await?;
         Ok(())
     }
 
@@ -331,7 +380,7 @@ impl ClickHouseClient {
             return Ok(());
         }
 
-        self.post_sql(payload).await?;
+        self.post_insert_sql(payload).await?;
         Ok(())
     }
 
@@ -376,7 +425,7 @@ impl ClickHouseClient {
             payload.push('\n');
         }
 
-        self.post_sql(payload).await?;
+        self.post_insert_sql(payload).await?;
         Ok(())
     }
 
@@ -484,6 +533,90 @@ impl ClickHouseClient {
             top_failing_route,
         })
     }
+}
+
+/// Validates a ClickHouse base endpoint URL:
+/// - Rejects empty URLs, query strings (`?`), fragments (`#`), and embedded credentials.
+/// - Requires `https://` for all non-loopback hosts (`http://` is permitted only for loopback).
+pub fn validate_clickhouse_endpoint(raw: &str) -> Result<String, TelemetryError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(TelemetryError::InvalidInput(
+            "ClickHouse endpoint must not be empty".to_string(),
+        ));
+    }
+    if trimmed.contains('?') || trimmed.contains('#') {
+        return Err(TelemetryError::InvalidInput(
+            "ClickHouse endpoint must not contain query (`?`) or fragment (`#`) components"
+                .to_string(),
+        ));
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| {
+        TelemetryError::InvalidInput(format!("invalid ClickHouse endpoint URL `{trimmed}`: {e}"))
+    })?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(TelemetryError::InvalidInput(
+            "ClickHouse endpoint must not contain query or fragment components".to_string(),
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(TelemetryError::InvalidInput(
+            "ClickHouse endpoint must not embed credentials in URL; use ClickHouseConfig::with_auth"
+                .to_string(),
+        ));
+    }
+    let host = parsed.host_str().ok_or_else(|| {
+        TelemetryError::InvalidInput(format!(
+            "ClickHouse endpoint `{trimmed}` is missing a host"
+        ))
+    })?;
+    let host_unbracketed = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    let is_loopback = host_unbracketed.eq_ignore_ascii_case("localhost")
+        || host_unbracketed
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback => {}
+        "http" => {
+            return Err(TelemetryError::InvalidInput(format!(
+                "ClickHouse non-loopback endpoint `{trimmed}` must use https://"
+            )));
+        }
+        other => {
+            return Err(TelemetryError::InvalidInput(format!(
+                "unsupported ClickHouse endpoint scheme `{other}` (expected https or loopback http)"
+            )));
+        }
+    }
+
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+async fn read_bounded_reqwest_body(
+    resp: &mut reqwest::Response,
+    max_bytes: usize,
+    url: &str,
+) -> Result<(Vec<u8>, bool), TelemetryError> {
+    let mut buf = Vec::new();
+    let mut truncated = false;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| TelemetryError::Upstream {
+        target: url.to_string(),
+        reason: e.to_string(),
+    })? {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if chunk.len() > remaining {
+            buf.extend_from_slice(&chunk[..remaining]);
+            truncated = true;
+            break;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok((buf, truncated))
 }
 
 /// Validates a strict ClickHouse SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`).

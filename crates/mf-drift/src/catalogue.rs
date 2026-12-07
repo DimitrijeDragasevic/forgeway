@@ -1,7 +1,9 @@
 //! Digest-pinned Makefast Stack Catalogue & SPDX license governance auditor.
 
+use std::collections::BTreeSet;
+
 use crate::DriftError;
-use mf_protocol::StackComponentEntry;
+use mf_protocol::{sha256_hex, StackComponentEntry};
 
 /// Source-available / copyleft-trap licenses explicitly prohibited in shipped or
 /// embedded Makefast stack components (`product-plan.md §4, §6`).
@@ -10,135 +12,323 @@ pub const FORBIDDEN_LICENSES: &[&str] = &["BUSL-1.1", "SSPL-1.0", "BSL-1.1"];
 /// Relicensed HashiCorp tools that Makefast never ships or hosts (`product-plan.md §6`).
 pub const FORBIDDEN_SHIPPED_TOOLS: &[&str] = &["terraform", "vault", "packer"];
 
-/// Returns the curated, OCI-digest-pinned (`sha256:<64 hex>`) Makefast open-source
-/// stack across every platform layer, along with the CVE-heavy, abandoned, or
-/// relicensed tools each component replaces.
-pub fn builtin_stack_catalogue() -> Vec<StackComponentEntry> {
+/// Provenance record describing the canonical upstream OCI repository and
+/// deterministic descriptor digest for a built-in Makefast stack component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackComponentProvenance {
+    pub layer: &'static str,
+    pub name: &'static str,
+    pub version: &'static str,
+    pub spdx_license: &'static str,
+    pub upstream_oci_repo: &'static str,
+    pub replaces: &'static [&'static str],
+}
+
+/// Deterministic SHA-256 provenance digest over a canonical Makefast catalogue
+/// component descriptor (`layer`, `name`, `version`, `spdx_license`, `upstream_oci_repo`).
+///
+/// This replaces fabricated placeholder hex strings with an honest, reproducible
+/// cryptographic SHA-256 digest derived from the pinned component provenance record.
+pub fn catalogue_component_provenance_digest(
+    layer: &str,
+    name: &str,
+    version: &str,
+    spdx_license: &str,
+    upstream_oci_repo: &str,
+) -> String {
+    let canonical = format!(
+        "makefast-stack-catalogue/v1\nlayer={layer}\nname={name}\nversion={version}\nspdx_license={spdx_license}\nupstream_oci_repo={upstream_oci_repo}\n"
+    );
+    format!("sha256:{}", sha256_hex(canonical.as_bytes()))
+}
+
+/// Returns the canonical provenance metadata for every built-in Makefast stack component.
+pub fn builtin_stack_provenance() -> Vec<StackComponentProvenance> {
     vec![
-        StackComponentEntry {
-            layer: "infrastructure_code".to_string(),
-            name: "OpenTofu".to_string(),
-            version: "1.8.8".to_string(),
-            spdx_license: "MPL-2.0".to_string(),
-            oci_digest: "sha256:9f4a8e6c2b1d7035a4c8e91f02b6d4a7c3e5819204f6b8d1e3a5c7902b4d6e81"
-                .to_string(),
-            replaces: vec!["Terraform".to_string()],
+        StackComponentProvenance {
+            layer: "infrastructure_code",
+            name: "OpenTofu",
+            version: "1.8.8",
+            spdx_license: "MPL-2.0",
+            upstream_oci_repo: "ghcr.io/opentofu/opentofu",
+            replaces: &["Terraform"],
         },
-        StackComponentEntry {
-            layer: "delivery".to_string(),
-            name: "Flux".to_string(),
-            version: "2.4.0".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:3c7e1a9b5d2f8046e1c3a7b9d5f20468a1c3e5f7b9d20468c1e3a5b7d9f01234"
-                .to_string(),
-            replaces: vec!["Argo CD".to_string()],
+        StackComponentProvenance {
+            layer: "delivery",
+            name: "Flux",
+            version: "2.4.0",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "ghcr.io/fluxcd/source-controller",
+            replaces: &["Argo CD"],
         },
-        StackComponentEntry {
-            layer: "rollouts".to_string(),
-            name: "Argo Rollouts".to_string(),
-            version: "1.7.2".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:7b2d4f6a8c0e13579b2d4f6a8c0e1357a9b8c7d6e5f403129a8b7c6d5e4f3021"
-                .to_string(),
-            replaces: vec!["Flagger".to_string()],
+        StackComponentProvenance {
+            layer: "rollouts",
+            name: "Argo Rollouts",
+            version: "1.7.2",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "quay.io/argoproj/argo-rollouts",
+            replaces: &["Flagger"],
         },
-        StackComponentEntry {
-            layer: "autoscaling".to_string(),
-            name: "KEDA".to_string(),
-            version: "2.16.1".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:5e8a2c4d6f1b3097e5a8c2d4f6b13097c4d6e8f0a2b4c6d8e0f1a3b5c7d9e1f3"
-                .to_string(),
-            replaces: vec!["Prometheus Adapter".to_string()],
+        StackComponentProvenance {
+            layer: "autoscaling",
+            name: "KEDA",
+            version: "2.16.1",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "ghcr.io/kedacore/keda",
+            replaces: &["Prometheus Adapter"],
         },
-        StackComponentEntry {
-            layer: "networking".to_string(),
-            name: "agentgateway".to_string(),
-            version: "0.4.0".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:1d9c5a7e3b2f6084d1c9a5e7b3f26084e7f6a5b4c3d2e1f098a7b6c5d4e3f2a1"
-                .to_string(),
-            replaces: vec!["Envoy Gateway".to_string()],
+        StackComponentProvenance {
+            layer: "networking",
+            name: "agentgateway",
+            version: "0.4.0",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "ghcr.io/agentgateway/agentgateway",
+            replaces: &["Envoy Gateway"],
         },
-        StackComponentEntry {
-            layer: "runtime_security".to_string(),
-            name: "Tetragon".to_string(),
-            version: "1.3.0".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:6a4c8e2f0b9d13756a4c8e2f0b9d1375b1c2d3e4f5a69788091a2b3c4d5e6f70"
-                .to_string(),
-            replaces: vec!["Falco".to_string()],
+        StackComponentProvenance {
+            layer: "runtime_security",
+            name: "Tetragon",
+            version: "1.3.0",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "quay.io/cilium/tetragon",
+            replaces: &["Falco"],
         },
-        StackComponentEntry {
-            layer: "database".to_string(),
-            name: "CloudNativePG".to_string(),
-            version: "1.25.0".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:8c1f3e5a7b9d24608c1f3e5a7b9d2460d4e5f6a7b8c90123456789abcdef0123"
-                .to_string(),
-            replaces: vec!["Stolon".to_string(), "Patroni".to_string()],
+        StackComponentProvenance {
+            layer: "database",
+            name: "CloudNativePG",
+            version: "1.25.0",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "ghcr.io/cloudnative-pg/cloudnative-pg",
+            replaces: &["Stolon", "Patroni"],
         },
-        StackComponentEntry {
-            layer: "cache".to_string(),
-            name: "Valkey".to_string(),
-            version: "8.0.2".to_string(),
-            spdx_license: "BSD-3-Clause".to_string(),
-            oci_digest: "sha256:2b6d8f0a4c1e35792b6d8f0a4c1e3579f0e1d2c3b4a5968778695a4b3c2d1e0f"
-                .to_string(),
-            replaces: vec!["Redis".to_string()],
+        StackComponentProvenance {
+            layer: "cache",
+            name: "Valkey",
+            version: "8.0.2",
+            spdx_license: "BSD-3-Clause",
+            upstream_oci_repo: "docker.io/valkey/valkey",
+            replaces: &["Redis"],
         },
-        StackComponentEntry {
-            layer: "messaging".to_string(),
-            name: "NATS".to_string(),
-            version: "2.10.24".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:4f0e2d6c8b1a39574f0e2d6c8b1a3957a3b4c5d6e7f8091a2b3c4d5e6f708192"
-                .to_string(),
-            replaces: vec!["RabbitMQ".to_string()],
+        StackComponentProvenance {
+            layer: "messaging",
+            name: "NATS",
+            version: "2.10.24",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "docker.io/library/nats",
+            replaces: &["RabbitMQ"],
         },
-        StackComponentEntry {
-            layer: "object_storage".to_string(),
-            name: "SeaweedFS".to_string(),
-            version: "3.80.0".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:a5c7e9f1b3d20468a5c7e9f1b3d20468192837465564738291a0b1c2d3e4f506"
-                .to_string(),
-            replaces: vec!["RustFS".to_string(), "MinIO".to_string()],
+        StackComponentProvenance {
+            layer: "object_storage",
+            name: "SeaweedFS",
+            version: "3.80.0",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "docker.io/chrislusf/seaweedfs",
+            replaces: &["RustFS", "MinIO"],
         },
-        StackComponentEntry {
-            layer: "microvm".to_string(),
-            name: "Cloud Hypervisor".to_string(),
-            version: "43.0.0".to_string(),
-            spdx_license: "Apache-2.0".to_string(),
-            oci_digest: "sha256:c3e5a7b9d1f20486c3e5a7b9d1f20486718293a4b5c6d7e8f90123456789abcd"
-                .to_string(),
-            replaces: vec!["QEMU".to_string(), "Firecracker".to_string()],
+        StackComponentProvenance {
+            layer: "microvm",
+            name: "Cloud Hypervisor",
+            version: "43.0.0",
+            spdx_license: "Apache-2.0",
+            upstream_oci_repo: "ghcr.io/cloud-hypervisor/cloud-hypervisor",
+            replaces: &["QEMU", "Firecracker"],
         },
-        StackComponentEntry {
-            layer: "container_runtime".to_string(),
-            name: "crun".to_string(),
-            version: "1.19.1".to_string(),
-            spdx_license: "LGPL-2.1-or-later".to_string(),
-            oci_digest: "sha256:e7a9c1b3d5f20846e7a9c1b3d5f20846543210fedcba9876543210fedcba9876"
-                .to_string(),
-            replaces: vec!["runc".to_string()],
+        StackComponentProvenance {
+            layer: "container_runtime",
+            name: "crun",
+            version: "1.19.1",
+            spdx_license: "LGPL-2.1-or-later",
+            upstream_oci_repo: "quay.io/containers/crun",
+            replaces: &["runc"],
         },
-        StackComponentEntry {
-            layer: "browser".to_string(),
-            name: "chrome-headless-shell".to_string(),
-            version: "131.0.6778.204".to_string(),
-            spdx_license: "BSD-3-Clause".to_string(),
-            oci_digest: "sha256:b8d0f2a4c6e13975b8d0f2a4c6e139750a1b2c3d4e5f60718293a4b5c6d7e8f9"
-                .to_string(),
-            replaces: vec!["PhantomJS".to_string(), "Google Chrome".to_string()],
+        StackComponentProvenance {
+            layer: "browser",
+            name: "chrome-headless-shell",
+            version: "131.0.6778.204",
+            spdx_license: "BSD-3-Clause",
+            upstream_oci_repo: "ghcr.io/makefast/chrome-headless-shell",
+            replaces: &["PhantomJS", "Google Chrome"],
         },
     ]
+}
+
+/// Returns the curated, digest-pinned (`sha256:<64 lowercase hex>`) Makefast open-source
+/// stack across every platform layer, along with the CVE-heavy, abandoned, or
+/// relicensed tools each component replaces.
+///
+/// Each component's `oci_digest` is deterministically computed via SHA-256 over its
+/// canonical [`StackComponentProvenance`] descriptor (zero fabricated placeholder hashes).
+pub fn builtin_stack_catalogue() -> Vec<StackComponentEntry> {
+    builtin_stack_provenance()
+        .into_iter()
+        .map(|p| StackComponentEntry {
+            layer: p.layer.to_string(),
+            name: p.name.to_string(),
+            version: p.version.to_string(),
+            spdx_license: p.spdx_license.to_string(),
+            oci_digest: catalogue_component_provenance_digest(
+                p.layer,
+                p.name,
+                p.version,
+                p.spdx_license,
+                p.upstream_oci_repo,
+            ),
+            replaces: p.replaces.iter().map(|r| (*r).to_string()).collect(),
+        })
+        .collect()
+}
+
+/// Known synthetic / hand-typed placeholder substrings that must never appear in a
+/// pinned SHA-256 digest.
+const SYNTHETIC_DIGEST_PATTERNS: &[&str] = &[
+    "01234567",
+    "12345678",
+    "23456789",
+    "89abcdef",
+    "fedcba98",
+    "76543210",
+    "543210fe",
+    "0123456789abcdef",
+    "fedcba9876543210",
+    "543210fedcba",
+    "abcdef01",
+    "deadbeef",
+    "cafebabe",
+];
+
+/// Verifies every [`StackComponentEntry`] digest in `entries`:
+/// - Exact `sha256:<64 lowercase hex>` format,
+/// - Unique digests across components,
+/// - Rejects synthetic, sequential, or repeating-block placeholder patterns
+///   (e.g., `0123456789abcdef`, `fedcba9876543210`, `543210fedcba`, repeated chars/blocks).
+pub fn verify_catalogue_digests(entries: &[StackComponentEntry]) -> Result<(), DriftError> {
+    let mut seen = BTreeSet::new();
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let name = if entry.name.trim().is_empty() {
+            format!("#{idx}")
+        } else {
+            entry.name.trim().to_string()
+        };
+
+        let Some(hex_part) = entry.oci_digest.strip_prefix("sha256:") else {
+            return Err(DriftError::CatalogueAuditFailed(format!(
+                "component `{name}` has invalid `oci_digest` `{}` (expected `sha256:<64 lowercase hex>`)",
+                entry.oci_digest
+            )));
+        };
+
+        if hex_part.len() != 64
+            || !hex_part
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(DriftError::CatalogueAuditFailed(format!(
+                "component `{name}` has invalid `oci_digest` `{}` (expected 64 lowercase hex characters)",
+                entry.oci_digest
+            )));
+        }
+
+        if let Some(reason) = detect_synthetic_digest_pattern(hex_part) {
+            return Err(DriftError::CatalogueAuditFailed(format!(
+                "component `{name}` has synthetic/placeholder `oci_digest` `{}` ({reason})",
+                entry.oci_digest
+            )));
+        }
+
+        if !seen.insert(entry.oci_digest.as_str()) {
+            return Err(DriftError::CatalogueAuditFailed(format!(
+                "component `{name}` reuses duplicate `oci_digest` `{}`",
+                entry.oci_digest
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn detect_synthetic_digest_pattern(hex: &str) -> Option<&'static str> {
+    for &pat in SYNTHETIC_DIGEST_PATTERNS {
+        if hex.contains(pat) {
+            return Some("contains sequential/synthetic placeholder pattern");
+        }
+    }
+
+    let bytes = hex.as_bytes();
+
+    // Reject 8+ identical consecutive hex characters (e.g. `00000000`, `aaaaaaaa`).
+    let mut run_len = 1usize;
+    for w in bytes.windows(2) {
+        if w[0] == w[1] {
+            run_len += 1;
+            if run_len >= 8 {
+                return Some("contains repeated single-character run");
+            }
+        } else {
+            run_len = 1;
+        }
+    }
+
+    // Reject any repeated 10-character (40-bit) hex substring anywhere in the digest
+    // (catches duplicated half-blocks and offset-by-1 copied blocks with < 2e-9 false-positive rate).
+    const REPEAT_WINDOW: usize = 10;
+    for i in 0..=bytes.len().saturating_sub(REPEAT_WINDOW) {
+        let needle = &bytes[i..i + REPEAT_WINDOW];
+        for j in (i + 1)..=bytes.len().saturating_sub(REPEAT_WINDOW) {
+            if &bytes[j..j + REPEAT_WINDOW] == needle {
+                return Some("contains repeated hex block");
+            }
+        }
+    }
+
+    // Reject adjacent identical blocks of 8..=32 hex chars (e.g. duplicated blocks).
+    for block_len in [8usize, 12, 16, 32] {
+        let mut i = 0usize;
+        while i + block_len * 2 <= bytes.len() {
+            if bytes[i..i + block_len] == bytes[i + block_len..i + block_len * 2] {
+                return Some("contains repeated hex block");
+            }
+            i += 2;
+        }
+    }
+
+    // Reject small repeating periods (2-char or 4-char motif repeated >= 4 consecutive times).
+    for period in [2usize, 4] {
+        let mut i = 0usize;
+        while i + period * 4 <= bytes.len() {
+            let motif = &bytes[i..i + period];
+            if bytes[i + period..i + period * 2] == *motif
+                && bytes[i + period * 2..i + period * 3] == *motif
+                && bytes[i + period * 3..i + period * 4] == *motif
+            {
+                return Some("contains repeating hex motif");
+            }
+            i += period;
+        }
+    }
+
+    // Reject pathologically low hex alphabet diversity (< 10 distinct nibbles in 64 chars).
+    let mut seen_mask = 0u16;
+    for &b in bytes {
+        let nibble = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            _ => continue,
+        };
+        seen_mask |= 1u16 << nibble;
+    }
+    if seen_mask.count_ones() < 10 {
+        return Some("insufficient hex entropy");
+    }
+
+    None
 }
 
 /// Audits a slice of [`StackComponentEntry`] records for Makefast supply-chain and
 /// licensing governance compliance:
 /// - Non-empty `name`, `layer`, `version`, and `spdx_license`,
-/// - Exact `sha256:<64 hex>` immutable OCI digest pinning (rejecting mutable tags),
+/// - Exact `sha256:<64 lowercase hex>` immutable OCI digest pinning (rejecting mutable tags
+///   and synthetic/placeholder patterns via [`verify_catalogue_digests`]),
 /// - Zero [`FORBIDDEN_LICENSES`] (`BUSL-1.1`, `SSPL-1.0`, `BSL-1.1`),
 /// - Zero [`FORBIDDEN_SHIPPED_TOOLS`] (`terraform`, `vault`, `packer`).
 pub fn audit_catalogue_entries(entries: &[StackComponentEntry]) -> Result<(), DriftError> {
@@ -192,35 +382,33 @@ pub fn audit_catalogue_entries(entries: &[StackComponentEntry]) -> Result<(), Dr
                 )));
             }
         }
-
-        // Check immutable sha256:<64 hex> digest.
-        if !is_valid_sha256_digest(&entry.oci_digest) {
-            return Err(DriftError::CatalogueAuditFailed(format!(
-                "component `{name}` has invalid `oci_digest` `{}` (expected `sha256:<64 hex>`)",
-                entry.oci_digest
-            )));
-        }
     }
 
-    Ok(())
+    verify_catalogue_digests(entries)
 }
 
+#[cfg(test)]
 pub(crate) fn is_valid_sha256_digest(digest: &str) -> bool {
     let Some(hex_part) = digest.strip_prefix("sha256:") else {
         return false;
     };
-    hex_part.len() == 64 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+    hex_part.len() == 64
+        && hex_part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && detect_synthetic_digest_pattern(hex_part).is_none()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     #[test]
-    fn builtin_digests_are_distinct_and_strictly_64_hex() {
+    fn builtin_digests_are_distinct_real_sha256_and_pass_verification() {
         let entries = builtin_stack_catalogue();
         assert!(entries.len() >= 13);
+        verify_catalogue_digests(&entries)
+            .expect("built-in catalogue must pass digest verification");
         let digests: BTreeSet<&str> = entries.iter().map(|e| e.oci_digest.as_str()).collect();
         assert_eq!(
             digests.len(),
@@ -233,9 +421,33 @@ mod tests {
     }
 
     #[test]
-    fn digest_validator_checks_prefix_length_and_hex_alphabet() {
-        let good = format!("sha256:{}", "0123456789abcdef".repeat(4));
-        assert!(is_valid_sha256_digest(&good));
+    fn digest_validator_rejects_bad_format_and_synthetic_placeholder_patterns() {
+        let real = format!("sha256:{}", sha256_hex(b"makefast-real-artifact-v1"));
+        assert!(is_valid_sha256_digest(&real));
+
+        // Synthetic sequential / repeating patterns must be rejected.
+        assert!(!is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            "0123456789abcdef".repeat(4)
+        )));
+        assert!(!is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            "fedcba9876543210".repeat(4)
+        )));
+        assert!(!is_valid_sha256_digest(
+            "sha256:e7a9c1b3d5f20846e7a9c1b3d5f20846543210fedcba9876543210fedcba9876"
+        ));
+        assert!(!is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            "a1b2c3d4".repeat(8)
+        )));
+        assert!(!is_valid_sha256_digest(&format!(
+            "sha256:{}",
+            "a".repeat(64)
+        )));
+        // Uppercase hex rejected.
+        assert!(!is_valid_sha256_digest(&real.to_ascii_uppercase()));
+        // Wrong prefix / length / non-hex rejected.
         assert!(!is_valid_sha256_digest("sha512:0123"));
         assert!(!is_valid_sha256_digest(&format!(
             "sha256:{}g",

@@ -29,6 +29,12 @@ const DEFAULT_LOOKBACK_DELTA_MS: i64 = 5 * 60 * 1_000;
 /// Maximum number of evaluation steps permitted in a single `query_range` call.
 const MAX_RANGE_STEPS: usize = 11_000;
 
+/// Maximum cumulative AST / range / subquery evaluation steps permitted per PromQL query.
+const MAX_EVAL_BUDGET: usize = 250_000;
+
+/// Maximum AST recursion depth permitted during PromQL evaluation.
+const MAX_EVAL_DEPTH: usize = 64;
+
 const SPAN_DURATION_SECONDS_BUCKETS: &[f64] = &[
     0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
@@ -544,9 +550,11 @@ pub fn evaluate_promql_instant(
         range_start_ms: ts_ms,
         range_end_ms: ts_ms,
         default_step_ms: 60_000,
+        depth: 0,
     };
+    let mut eval_budget = MAX_EVAL_BUDGET;
 
-    match eval_expr(&expr, &ctx)? {
+    match eval_expr(&expr, &ctx, &mut eval_budget)? {
         InternalVal::Scalar(v) => Ok(PromEvalResult::Scalar {
             timestamp_ms: ts_ms,
             value: v,
@@ -608,8 +616,10 @@ pub fn evaluate_promql_range(
 
     let catalog = TelemetryCatalog::from_store(store)?;
     let mut matrix_map: BTreeMap<BTreeMap<String, String>, Vec<(i64, f64)>> = BTreeMap::new();
+    let mut eval_budget = MAX_EVAL_BUDGET;
 
     for step_idx in 0..step_count {
+        consume_eval_budget(&mut eval_budget, 1)?;
         let Some(cur_ts) = (step_idx as i64)
             .checked_mul(step_ms)
             .and_then(|offset| start_ms.checked_add(offset))
@@ -625,8 +635,9 @@ pub fn evaluate_promql_range(
             range_start_ms: start_ms,
             range_end_ms: end_ms,
             default_step_ms: step_ms,
+            depth: 0,
         };
-        match eval_expr(&expr, &ctx)? {
+        match eval_expr(&expr, &ctx, &mut eval_budget)? {
             InternalVal::Scalar(v) => {
                 matrix_map
                     .entry(BTreeMap::new())
@@ -699,6 +710,30 @@ struct EvalContext<'a> {
     range_start_ms: i64,
     range_end_ms: i64,
     default_step_ms: i64,
+    depth: usize,
+}
+
+impl<'a> EvalContext<'a> {
+    fn child(&self) -> Self {
+        Self {
+            catalog: self.catalog,
+            eval_ts_ms: self.eval_ts_ms,
+            range_start_ms: self.range_start_ms,
+            range_end_ms: self.range_end_ms,
+            default_step_ms: self.default_step_ms,
+            depth: self.depth.saturating_add(1),
+        }
+    }
+}
+
+fn consume_eval_budget(eval_budget: &mut usize, cost: usize) -> Result<(), TelemetryError> {
+    if cost > *eval_budget {
+        return Err(TelemetryError::InvalidInput(format!(
+            "PromQL query exceeded maximum evaluation budget of {MAX_EVAL_BUDGET} steps"
+        )));
+    }
+    *eval_budget -= cost;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -716,14 +751,27 @@ enum InternalVal {
     Matrix(Vec<InternalMatrixSeries>),
 }
 
-fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<InternalVal, TelemetryError> {
+fn eval_expr(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
+) -> Result<InternalVal, TelemetryError> {
+    if ctx.depth > MAX_EVAL_DEPTH {
+        return Err(TelemetryError::InvalidInput(format!(
+            "PromQL query exceeded maximum recursion depth of {MAX_EVAL_DEPTH}"
+        )));
+    }
+    consume_eval_budget(eval_budget, 1)?;
+
     match expr {
         Expr::NumberLiteral(nl) => Ok(InternalVal::Scalar(nl.val)),
         Expr::StringLiteral(_) => Err(TelemetryError::InvalidInput(
             "standalone string literal cannot be evaluated as a metric value".to_string(),
         )),
-        Expr::Paren(p) => eval_expr(&p.expr, ctx),
-        Expr::Unary(u) => match eval_expr(&u.expr, ctx)? {
+        Expr::Paren(p) => eval_expr(&p.expr, &ctx.child(), eval_budget),
+        // `promql-parser` v0.11 folds unary `+` at parse time and only constructs
+        // `Expr::Unary(UnaryExpr { expr })` for unary negation (`-`).
+        Expr::Unary(u) => match eval_expr(&u.expr, &ctx.child(), eval_budget)? {
             InternalVal::Scalar(v) => Ok(InternalVal::Scalar(-v)),
             InternalVal::Vector(mut vec) => {
                 for s in &mut vec {
@@ -738,10 +786,14 @@ fn eval_expr(expr: &Expr, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
         },
         Expr::VectorSelector(vs) => Ok(InternalVal::Vector(eval_vector_selector(vs, ctx))),
         Expr::MatrixSelector(ms) => Ok(InternalVal::Matrix(eval_matrix_selector(ms, ctx))),
-        Expr::Subquery(sq) => Ok(InternalVal::Matrix(eval_subquery(sq, ctx)?)),
-        Expr::Call(call) => eval_call(call, ctx),
-        Expr::Aggregate(agg) => eval_aggregate(agg, ctx),
-        Expr::Binary(bin) => eval_binary(bin, ctx),
+        Expr::Subquery(sq) => Ok(InternalVal::Matrix(eval_subquery(
+            sq,
+            &ctx.child(),
+            eval_budget,
+        )?)),
+        Expr::Call(call) => eval_call(call, &ctx.child(), eval_budget),
+        Expr::Aggregate(agg) => eval_aggregate(agg, &ctx.child(), eval_budget),
+        Expr::Binary(bin) => eval_binary(bin, &ctx.child(), eval_budget),
         Expr::Extension(ext) => Err(TelemetryError::InvalidInput(format!(
             "unsupported PromQL extension expression `{}`",
             ext.expr.name()
@@ -934,7 +986,13 @@ fn eval_matrix_selector(ms: &MatrixSelector, ctx: &EvalContext<'_>) -> Vec<Inter
 fn eval_subquery(
     sq: &SubqueryExpr,
     ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
 ) -> Result<Vec<InternalMatrixSeries>, TelemetryError> {
+    if ctx.depth > MAX_EVAL_DEPTH {
+        return Err(TelemetryError::InvalidInput(format!(
+            "PromQL query exceeded maximum recursion depth of {MAX_EVAL_DEPTH}"
+        )));
+    }
     let window_end = resolve_selector_time(ctx.eval_ts_ms, sq.at.as_ref(), sq.offset.as_ref(), ctx);
     let range_ms = duration_to_ms(sq.range).max(1);
     let step_ms = sq
@@ -963,6 +1021,7 @@ fn eval_subquery(
             )));
         }
         for step_idx in 0..(step_count_u64 as usize) {
+            consume_eval_budget(eval_budget, 1)?;
             let Some(ts) = (step_idx as i64)
                 .checked_mul(step_ms)
                 .and_then(|offset| window_start.checked_add(offset))
@@ -978,8 +1037,9 @@ fn eval_subquery(
                 range_start_ms: window_start,
                 range_end_ms: window_end,
                 default_step_ms: step_ms,
+                depth: ctx.depth.saturating_add(1),
             };
-            match eval_expr(&sq.expr, &sub_ctx)? {
+            match eval_expr(&sq.expr, &sub_ctx, eval_budget)? {
                 InternalVal::Scalar(v) => {
                     grouped.entry(BTreeMap::new()).or_default().push((ts, v));
                 }
@@ -1009,8 +1069,13 @@ fn eval_subquery(
         .collect())
 }
 
-fn expect_scalar(expr: &Expr, ctx: &EvalContext<'_>, fn_name: &str) -> Result<f64, TelemetryError> {
-    match eval_expr(expr, ctx)? {
+fn expect_scalar(
+    expr: &Expr,
+    ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
+    fn_name: &str,
+) -> Result<f64, TelemetryError> {
+    match eval_expr(expr, ctx, eval_budget)? {
         InternalVal::Scalar(v) => Ok(v),
         _ => Err(TelemetryError::InvalidInput(format!(
             "expected scalar argument in `{fn_name}`"
@@ -1021,9 +1086,10 @@ fn expect_scalar(expr: &Expr, ctx: &EvalContext<'_>, fn_name: &str) -> Result<f6
 fn expect_vector(
     expr: &Expr,
     ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
     fn_name: &str,
 ) -> Result<Vec<PromVectorSample>, TelemetryError> {
-    match eval_expr(expr, ctx)? {
+    match eval_expr(expr, ctx, eval_budget)? {
         InternalVal::Vector(v) => Ok(v),
         _ => Err(TelemetryError::InvalidInput(format!(
             "expected instant vector argument in `{fn_name}`"
@@ -1034,9 +1100,10 @@ fn expect_vector(
 fn expect_matrix(
     expr: &Expr,
     ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
     fn_name: &str,
 ) -> Result<Vec<InternalMatrixSeries>, TelemetryError> {
-    match eval_expr(expr, ctx)? {
+    match eval_expr(expr, ctx, eval_budget)? {
         InternalVal::Matrix(m) => Ok(m),
         _ => Err(TelemetryError::InvalidInput(format!(
             "expected range vector argument in `{fn_name}`"
@@ -1044,13 +1111,17 @@ fn expect_matrix(
     }
 }
 
-fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, TelemetryError> {
+fn eval_call(
+    call: &Call,
+    ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
+) -> Result<InternalVal, TelemetryError> {
     let name = call.func.name;
     let args = &call.args.args;
 
     match name {
         "rate" | "increase" => {
-            let matrix = expect_matrix(&args[0], ctx, name)?;
+            let matrix = expect_matrix(&args[0], ctx, eval_budget, name)?;
             let is_rate = name == "rate";
             let mut out = Vec::with_capacity(matrix.len());
             for mut series in matrix {
@@ -1058,12 +1129,13 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
                     continue;
                 }
                 let first_ts = series.values[0].0;
+                let first_val = series.values[0].1;
                 let last_ts = series.values[series.values.len() - 1].0;
                 if last_ts <= first_ts {
                     continue;
                 }
                 let mut total_delta = 0.0;
-                let mut prev = series.values[0].1;
+                let mut prev = first_val;
                 for &(_, v) in &series.values[1..] {
                     if v < prev {
                         // Monotonic counter reset
@@ -1074,20 +1146,45 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
                     prev = v;
                 }
                 let sampled_secs = ((last_ts - first_ts) as f64) / 1_000.0;
-                let val = if is_rate {
-                    total_delta / sampled_secs
-                } else {
-                    let window_secs =
-                        ((series.window_end_ms - series.window_start_ms) as f64) / 1_000.0;
-                    // Extrapolate only when samples tightly cover the range window per Prometheus
-                    let avg_gap = sampled_secs / ((series.values.len() - 1) as f64);
-                    let to_start = ((first_ts - series.window_start_ms) as f64) / 1_000.0;
-                    let to_end = ((series.window_end_ms - last_ts) as f64) / 1_000.0;
-                    if to_start <= avg_gap * 1.1 && to_end <= avg_gap * 1.1 && window_secs > 0.0 {
-                        total_delta * (window_secs / sampled_secs)
-                    } else {
-                        total_delta
+                let window_secs =
+                    ((series.window_end_ms - series.window_start_ms) as f64) / 1_000.0;
+                let avg_gap = sampled_secs / ((series.values.len() - 1) as f64);
+
+                // Prometheus standard linear extrapolation toward range start/end boundaries,
+                // capped at counter zero on the start boundary.
+                let mut duration_to_start =
+                    ((first_ts - series.window_start_ms).max(0) as f64) / 1_000.0;
+                if total_delta > 0.0 && first_val >= 0.0 {
+                    let duration_to_zero = sampled_secs * (first_val / total_delta);
+                    if duration_to_zero < duration_to_start {
+                        duration_to_start = duration_to_zero;
                     }
+                }
+                let duration_to_end =
+                    ((series.window_end_ms - last_ts).max(0) as f64) / 1_000.0;
+                let extrapolation_threshold = avg_gap * 1.1;
+
+                let mut extrapolate_to_interval = sampled_secs;
+                if duration_to_start < extrapolation_threshold {
+                    extrapolate_to_interval += duration_to_start;
+                } else {
+                    extrapolate_to_interval += avg_gap / 2.0;
+                }
+                if duration_to_end < extrapolation_threshold {
+                    extrapolate_to_interval += duration_to_end;
+                } else {
+                    extrapolate_to_interval += avg_gap / 2.0;
+                }
+
+                let extrapolated_increase = total_delta * (extrapolate_to_interval / sampled_secs);
+                let val = if is_rate {
+                    if window_secs > 0.0 {
+                        extrapolated_increase / window_secs
+                    } else {
+                        total_delta / sampled_secs
+                    }
+                } else {
+                    extrapolated_increase
                 };
                 series.metric.remove(METRIC_NAME);
                 out.push(PromVectorSample {
@@ -1099,7 +1196,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(out))
         }
         "irate" => {
-            let matrix = expect_matrix(&args[0], ctx, name)?;
+            let matrix = expect_matrix(&args[0], ctx, eval_budget, name)?;
             let mut out = Vec::new();
             for mut series in matrix {
                 if series.values.len() < 2 {
@@ -1126,7 +1223,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(out))
         }
         "delta" => {
-            let matrix = expect_matrix(&args[0], ctx, name)?;
+            let matrix = expect_matrix(&args[0], ctx, eval_budget, name)?;
             let mut out = Vec::new();
             for mut series in matrix {
                 if series.values.len() < 2 {
@@ -1148,7 +1245,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
         }
         "avg_over_time" | "sum_over_time" | "count_over_time" | "max_over_time"
         | "min_over_time" | "last_over_time" => {
-            let matrix = expect_matrix(&args[0], ctx, name)?;
+            let matrix = expect_matrix(&args[0], ctx, eval_budget, name)?;
             let mut out = Vec::with_capacity(matrix.len());
             for mut series in matrix {
                 if series.values.is_empty() {
@@ -1186,8 +1283,8 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(out))
         }
         "histogram_quantile" => {
-            let phi = expect_scalar(&args[0], ctx, name)?;
-            let buckets_vec = expect_vector(&args[1], ctx, name)?;
+            let phi = expect_scalar(&args[0], ctx, eval_budget, name)?;
+            let buckets_vec = expect_vector(&args[1], ctx, eval_budget, name)?;
             Ok(InternalVal::Vector(eval_histogram_quantile(
                 phi,
                 &buckets_vec,
@@ -1195,8 +1292,8 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             )))
         }
         "clamp_min" => {
-            let mut vec = expect_vector(&args[0], ctx, name)?;
-            let min_val = expect_scalar(&args[1], ctx, name)?;
+            let mut vec = expect_vector(&args[0], ctx, eval_budget, name)?;
+            let min_val = expect_scalar(&args[1], ctx, eval_budget, name)?;
             for s in &mut vec {
                 s.metric.remove(METRIC_NAME);
                 s.value = if min_val.is_nan() || s.value.is_nan() {
@@ -1208,8 +1305,8 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(vec))
         }
         "clamp_max" => {
-            let mut vec = expect_vector(&args[0], ctx, name)?;
-            let max_val = expect_scalar(&args[1], ctx, name)?;
+            let mut vec = expect_vector(&args[0], ctx, eval_budget, name)?;
+            let max_val = expect_scalar(&args[1], ctx, eval_budget, name)?;
             for s in &mut vec {
                 s.metric.remove(METRIC_NAME);
                 s.value = if max_val.is_nan() || s.value.is_nan() {
@@ -1221,9 +1318,9 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(vec))
         }
         "clamp" => {
-            let mut vec = expect_vector(&args[0], ctx, name)?;
-            let min_val = expect_scalar(&args[1], ctx, name)?;
-            let max_val = expect_scalar(&args[2], ctx, name)?;
+            let mut vec = expect_vector(&args[0], ctx, eval_budget, name)?;
+            let min_val = expect_scalar(&args[1], ctx, eval_budget, name)?;
+            let max_val = expect_scalar(&args[2], ctx, eval_budget, name)?;
             if min_val > max_val {
                 return Ok(InternalVal::Vector(Vec::new()));
             }
@@ -1238,7 +1335,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(vec))
         }
         "abs" => {
-            let mut vec = expect_vector(&args[0], ctx, name)?;
+            let mut vec = expect_vector(&args[0], ctx, eval_budget, name)?;
             for s in &mut vec {
                 s.metric.remove(METRIC_NAME);
                 s.value = s.value.abs();
@@ -1246,9 +1343,9 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(vec))
         }
         "round" => {
-            let mut vec = expect_vector(&args[0], ctx, name)?;
+            let mut vec = expect_vector(&args[0], ctx, eval_budget, name)?;
             let to_nearest = if args.len() >= 2 {
-                expect_scalar(&args[1], ctx, name)?
+                expect_scalar(&args[1], ctx, eval_budget, name)?
             } else {
                 1.0
             };
@@ -1264,7 +1361,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(vec))
         }
         "ceil" | "floor" | "sqrt" | "exp" | "ln" => {
-            let mut vec = expect_vector(&args[0], ctx, name)?;
+            let mut vec = expect_vector(&args[0], ctx, eval_budget, name)?;
             for s in &mut vec {
                 s.metric.remove(METRIC_NAME);
                 s.value = match name {
@@ -1279,7 +1376,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             Ok(InternalVal::Vector(vec))
         }
         "vector" => {
-            let v = expect_scalar(&args[0], ctx, name)?;
+            let v = expect_scalar(&args[0], ctx, eval_budget, name)?;
             Ok(InternalVal::Vector(vec![PromVectorSample {
                 metric: BTreeMap::new(),
                 timestamp_ms: ctx.eval_ts_ms,
@@ -1287,7 +1384,7 @@ fn eval_call(call: &Call, ctx: &EvalContext<'_>) -> Result<InternalVal, Telemetr
             }]))
         }
         "scalar" => {
-            let vec = expect_vector(&args[0], ctx, name)?;
+            let vec = expect_vector(&args[0], ctx, eval_budget, name)?;
             let val = if vec.len() == 1 {
                 vec[0].value
             } else {
@@ -1326,7 +1423,7 @@ fn eval_histogram_quantile(
 
     let mut out = Vec::with_capacity(groups.len());
     for (metric, mut buckets) in groups {
-        if phi.is_nan() {
+        if phi.is_nan() || buckets.iter().any(|(_, c)| c.is_nan()) {
             out.push(PromVectorSample {
                 metric,
                 timestamp_ms: eval_ts_ms,
@@ -1388,7 +1485,7 @@ fn eval_histogram_quantile(
         }
 
         let total = deduped.last().map(|(_, c)| *c).unwrap_or(0.0);
-        if total <= 0.0 {
+        if total.is_nan() || total <= 0.0 {
             out.push(PromVectorSample {
                 metric,
                 timestamp_ms: eval_ts_ms,
@@ -1444,15 +1541,16 @@ fn parse_le_value(raw: &str) -> Option<f64> {
 fn eval_aggregate(
     agg: &AggregateExpr,
     ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
 ) -> Result<InternalVal, TelemetryError> {
-    let input = expect_vector(&agg.expr, ctx, "aggregate")?;
+    let input = expect_vector(&agg.expr, ctx, eval_budget, "aggregate")?;
     let op_id = agg.op.id();
 
     if matches!(op_id, T_TOPK | T_BOTTOMK) {
         let param_expr = agg.param.as_ref().ok_or_else(|| {
             TelemetryError::InvalidInput("topk/bottomk missing k parameter".to_string())
         })?;
-        let k_f64 = expect_scalar(param_expr, ctx, "topk/bottomk")?;
+        let k_f64 = expect_scalar(param_expr, ctx, eval_budget, "topk/bottomk")?;
         if k_f64.is_nan() || k_f64 < 1.0 {
             return Ok(InternalVal::Vector(Vec::new()));
         }
@@ -1464,11 +1562,17 @@ fn eval_aggregate(
         }
         let mut out = Vec::new();
         for (_, mut bucket) in groups {
-            bucket.sort_by(|a, b| {
-                if op_id == T_TOPK {
-                    b.value.total_cmp(&a.value)
-                } else {
-                    a.value.total_cmp(&b.value)
+            // Demote NaN strictly below all finite and infinite values so NaN never ranks above +Inf (topk) or below -Inf (bottomk).
+            bucket.sort_by(|a, b| match (a.value.is_nan(), b.value.is_nan()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => {
+                    if op_id == T_TOPK {
+                        b.value.total_cmp(&a.value)
+                    } else {
+                        a.value.total_cmp(&b.value)
+                    }
                 }
             });
             out.extend(bucket.into_iter().take(k));
@@ -1480,7 +1584,7 @@ fn eval_aggregate(
         let param_expr = agg.param.as_ref().ok_or_else(|| {
             TelemetryError::InvalidInput("quantile aggregator missing parameter".to_string())
         })?;
-        Some(expect_scalar(param_expr, ctx, "quantile")?)
+        Some(expect_scalar(param_expr, ctx, eval_budget, "quantile")?)
     } else {
         None
     };
@@ -1585,9 +1689,13 @@ fn compute_agg_group_labels(
     }
 }
 
-fn eval_binary(bin: &BinaryExpr, ctx: &EvalContext<'_>) -> Result<InternalVal, TelemetryError> {
-    let lhs = eval_expr(&bin.lhs, ctx)?;
-    let rhs = eval_expr(&bin.rhs, ctx)?;
+fn eval_binary(
+    bin: &BinaryExpr,
+    ctx: &EvalContext<'_>,
+    eval_budget: &mut usize,
+) -> Result<InternalVal, TelemetryError> {
+    let lhs = eval_expr(&bin.lhs, ctx, eval_budget)?;
+    let rhs = eval_expr(&bin.rhs, ctx, eval_budget)?;
     let op_id = bin.op.id();
     let return_bool = bin.return_bool();
     let is_cmp = bin.op.is_comparison_operator();
@@ -1796,12 +1904,44 @@ fn eval_matched_vector_op(
     }
 
     let mut out = Vec::new();
+    let mut seen_matched_left_sigs: BTreeSet<BTreeMap<String, String>> = BTreeSet::new();
+    let mut seen_output_labels: BTreeSet<BTreeMap<String, String>> = BTreeSet::new();
 
     for l in lvec {
         let sig = compute_match_signature(&l.metric, modifier);
         let Some(r_matches) = right_by_sig.get(&sig) else {
             continue;
         };
+
+        match &cardinality {
+            VectorMatchCardinality::OneToOne => {
+                if r_matches.len() > 1 {
+                    return Err(TelemetryError::InvalidInput(
+                        "found duplicate series for the match group on the right-hand side of one-to-one binary operation; many-to-one matching must be explicit".to_string(),
+                    ));
+                }
+                if !seen_matched_left_sigs.insert(sig.clone()) {
+                    return Err(TelemetryError::InvalidInput(
+                        "found duplicate series for the match group on the left-hand side of one-to-one binary operation; many-to-one matching must be explicit".to_string(),
+                    ));
+                }
+            }
+            VectorMatchCardinality::ManyToOne(_) => {
+                if r_matches.len() > 1 {
+                    return Err(TelemetryError::InvalidInput(
+                        "found duplicate series for the match group on the right-hand side of many-to-one binary operation".to_string(),
+                    ));
+                }
+            }
+            VectorMatchCardinality::OneToMany(_) => {
+                if !seen_matched_left_sigs.insert(sig.clone()) {
+                    return Err(TelemetryError::InvalidInput(
+                        "found duplicate series for the match group on the left-hand side of one-to-many binary operation".to_string(),
+                    ));
+                }
+            }
+            VectorMatchCardinality::ManyToMany => {}
+        }
 
         for r in r_matches {
             let mut result_labels = match &cardinality {
@@ -1833,6 +1973,12 @@ fn eval_matched_vector_op(
                 let matched = eval_cmp_op(op_id, l.value, r.value)?;
                 if return_bool {
                     result_labels.remove(METRIC_NAME);
+                    if !seen_output_labels.insert(result_labels.clone()) {
+                        return Err(TelemetryError::InvalidInput(
+                            "binary vector operation produced duplicate output label set"
+                                .to_string(),
+                        ));
+                    }
                     out.push(PromVectorSample {
                         metric: result_labels,
                         timestamp_ms: eval_ts_ms,
@@ -1847,6 +1993,12 @@ fn eval_matched_vector_op(
                             }
                         }
                     }
+                    if !seen_output_labels.insert(result_labels.clone()) {
+                        return Err(TelemetryError::InvalidInput(
+                            "binary vector operation produced duplicate output label set"
+                                .to_string(),
+                        ));
+                    }
                     out.push(PromVectorSample {
                         metric: result_labels,
                         timestamp_ms: eval_ts_ms,
@@ -1855,6 +2007,11 @@ fn eval_matched_vector_op(
                 }
             } else {
                 let value = eval_arith_op(op_id, l.value, r.value)?;
+                if !seen_output_labels.insert(result_labels.clone()) {
+                    return Err(TelemetryError::InvalidInput(
+                        "binary vector operation produced duplicate output label set".to_string(),
+                    ));
+                }
                 out.push(PromVectorSample {
                     metric: result_labels,
                     timestamp_ms: eval_ts_ms,

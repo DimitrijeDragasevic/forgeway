@@ -5,11 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use aes_gcm::aead::rand_core::RngCore;
 use aes_gcm::aead::{Aead, KeyInit, OsRng, Payload};
@@ -23,19 +25,37 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_protocol::{now_utc_rfc3339, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
-use crate::gateway::{parse_query_param, percent_decode};
+use crate::gateway::{parse_query_param, percent_decode, percent_decode_path};
 use crate::TelemetryError;
 
 /// Maximum permitted HTTP request body size on [`AwsEmulatorServer`] (16 MiB).
 pub const MAX_AWS_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum concurrent active connections accepted by [`AwsEmulatorServer`].
+const MAX_CONCURRENT_AWS_CONNS: usize = 256;
+
+/// Maximum time allowed for a client to finish sending HTTP/1.1 request headers.
+const AWS_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Maximum size permitted for `s3_manifest.json` when loading a snapshot (32 MiB).
+const MAX_PERSISTED_MANIFEST_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Maximum size permitted for a single persisted S3 blob when loading a snapshot (64 MiB).
+const MAX_PERSISTED_BLOB_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Maximum cumulative bytes permitted across all persisted S3 blobs in one snapshot load (256 MiB).
+const MAX_PERSISTED_TOTAL_BLOB_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Maximum plaintext size permitted by AWS KMS `Encrypt` API (4 KiB).
+const MAX_KMS_ENCRYPT_PLAINTEXT_BYTES: usize = 4_096;
 
 const AWS_LOCAL_ACCOUNT_ID: &str = "000000000000";
 const AWS_LOCAL_REGION: &str = "us-east-1";
@@ -144,7 +164,7 @@ struct PersistedDynamoTable {
     items: Vec<PersistedDynamoItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct KmsKeyRecord {
     key_id: String,
     arn: String,
@@ -153,6 +173,19 @@ struct KmsKeyRecord {
     enabled: bool,
     /// Hex-encoded 256-bit (32-byte) AES-256-GCM symmetric key material.
     raw_key_hex: String,
+}
+
+impl std::fmt::Debug for KmsKeyRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KmsKeyRecord")
+            .field("key_id", &self.key_id)
+            .field("arn", &self.arn)
+            .field("description", &self.description)
+            .field("created_epoch_secs", &self.created_epoch_secs)
+            .field("enabled", &self.enabled)
+            .field("raw_key_hex", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -347,8 +380,9 @@ impl AwsEmulatorServer {
             for (key, obj) in bucket_state.objects {
                 if written_blobs.insert(obj.sha256.clone()) {
                     let blob_path = blobs_dir.join(format!("{}.bin", obj.sha256));
+                    reject_symlink_path(&blob_path)?;
                     if !blob_path.exists() {
-                        fs::write(&blob_path, &obj.body)?;
+                        write_atomic_private_file(&blob_path, &obj.body)?;
                     }
                 }
                 obj_metas.push(PersistedS3ObjectMeta {
@@ -382,10 +416,8 @@ impl AwsEmulatorServer {
             sqs_queues,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
-        let tmp_manifest = root.join(".s3_manifest.json.tmp");
         let dst_manifest = root.join("s3_manifest.json");
-        fs::write(&tmp_manifest, manifest_bytes)?;
-        fs::rename(&tmp_manifest, &dst_manifest)?;
+        write_atomic_private_file(&dst_manifest, &manifest_bytes)?;
         Ok(())
     }
 
@@ -396,18 +428,21 @@ impl AwsEmulatorServer {
         reject_symlink_path(root)?;
 
         let manifest_path = root.join("s3_manifest.json");
+        reject_symlink_path(&manifest_path)?;
         if !manifest_path.exists() {
             return Err(TelemetryError::NotFound(format!(
                 "S3 snapshot manifest not found at `{}`",
                 manifest_path.display()
             )));
         }
-        reject_symlink_path(&manifest_path)?;
 
-        let raw_manifest = fs::read(&manifest_path)?;
+        let raw_manifest =
+            read_bounded_regular_file(&manifest_path, MAX_PERSISTED_MANIFEST_BYTES)?;
         let manifest: PersistedS3Manifest = serde_json::from_slice(&raw_manifest)?;
         let blobs_dir = root.join("blobs");
+        reject_symlink_path(&blobs_dir)?;
 
+        let mut total_blob_bytes: u64 = 0;
         let mut loaded_buckets = BTreeMap::new();
         for bucket_meta in manifest.buckets {
             let mut objects = BTreeMap::new();
@@ -419,8 +454,16 @@ impl AwsEmulatorServer {
                     )));
                 }
                 let blob_path = blobs_dir.join(format!("{}.bin", obj_meta.sha256));
-                reject_symlink_path(&blob_path)?;
-                let data = fs::read(&blob_path)?;
+                let remaining_total = MAX_PERSISTED_TOTAL_BLOB_BYTES
+                    .checked_sub(total_blob_bytes)
+                    .ok_or_else(|| {
+                        TelemetryError::PayloadTooLarge(format!(
+                            "S3 snapshot total blob bytes exceed {MAX_PERSISTED_TOTAL_BLOB_BYTES} byte limit"
+                        ))
+                    })?;
+                let blob_limit = MAX_PERSISTED_BLOB_BYTES.min(remaining_total);
+                let data = read_bounded_regular_file(&blob_path, blob_limit)?;
+                total_blob_bytes = total_blob_bytes.saturating_add(data.len() as u64);
                 let actual_sha = sha256_hex(&data);
                 if actual_sha != obj_meta.sha256 {
                     return Err(TelemetryError::InvalidPayload(format!(
@@ -496,18 +539,26 @@ impl AwsEmulatorServer {
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+        let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_AWS_CONNS));
 
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
 
             loop {
+                while conn_tasks.try_join_next().is_some() {}
+
                 tokio::select! {
                     _ = &mut shutdown_rx => {
                         let _ = conn_shutdown_tx.send(true);
                         break;
                     }
+                    Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                     accept_res = listener.accept() => {
                         let Ok((stream, _peer)) = accept_res else {
+                            continue;
+                        };
+                        let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                            drop(stream);
                             continue;
                         };
                         let _ = stream.set_nodelay(true);
@@ -516,6 +567,7 @@ impl AwsEmulatorServer {
                         let mut watch_rx = conn_shutdown_rx.clone();
 
                         conn_tasks.spawn(async move {
+                            let _permit = permit;
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let server = Arc::clone(&server);
                                 async move {
@@ -525,7 +577,10 @@ impl AwsEmulatorServer {
                                 }
                             });
 
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(AWS_HEADER_READ_TIMEOUT)
+                                .serve_connection(io, svc);
                             tokio::pin!(conn);
 
                             loop {
@@ -761,7 +816,7 @@ fn handle_s3_request(
         Some((b, _)) => (b, None),
         None => (trimmed, None),
     };
-    let bucket_name = percent_decode(raw_bucket);
+    let bucket_name = percent_decode_path(raw_bucket);
     if bucket_name.is_empty() {
         return s3_error_xml(
             StatusCode::BAD_REQUEST,
@@ -931,7 +986,7 @@ fn handle_s3_request(
             let Some(bucket) = guard.s3_buckets.get_mut(&bucket_name) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchBucket", &bucket_name);
             };
-            let key = percent_decode(raw_key);
+            let key = percent_decode_path(raw_key);
             let content_type = headers
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
@@ -966,7 +1021,7 @@ fn handle_s3_request(
             let Some(bucket) = guard.s3_buckets.get(&bucket_name) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchBucket", &bucket_name);
             };
-            let key = percent_decode(raw_key);
+            let key = percent_decode_path(raw_key);
             let Some(obj) = bucket.objects.get(&key) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchKey", &key);
             };
@@ -1013,7 +1068,7 @@ fn handle_s3_request(
             let Some(bucket) = guard.s3_buckets.get(&bucket_name) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchBucket", &bucket_name);
             };
-            let key = percent_decode(raw_key);
+            let key = percent_decode_path(raw_key);
             let Some(obj) = bucket.objects.get(&key) else {
                 return Response::builder()
                     .status(StatusCode::NOT_FOUND)
@@ -1035,7 +1090,7 @@ fn handle_s3_request(
             let Some(bucket) = guard.s3_buckets.get_mut(&bucket_name) else {
                 return s3_error_xml(StatusCode::NOT_FOUND, "NoSuchBucket", &bucket_name);
             };
-            let key = percent_decode(raw_key);
+            let key = percent_decode_path(raw_key);
             bucket.objects.remove(&key);
             Response::builder()
                 .status(StatusCode::NO_CONTENT)
@@ -1795,6 +1850,12 @@ fn handle_dynamodb_json(
                 }
             };
 
+            if let Err(resp) =
+                check_dynamo_condition_expression(obj, table.items.get(&key_tuple))
+            {
+                return *resp;
+            }
+
             let old = table.items.insert(key_tuple, item_map.clone());
             if obj.get("ReturnValues").and_then(Value::as_str) == Some("ALL_OLD") {
                 if let Some(prev) = old {
@@ -1802,6 +1863,83 @@ fn handle_dynamodb_json(
                 }
             }
             amz_json_response(StatusCode::OK, &json!({}))
+        }
+        "UpdateItem" => {
+            let Some(table_name) = obj.get("TableName").and_then(Value::as_str) else {
+                return amz_error_json(
+                    StatusCode::BAD_REQUEST,
+                    "com.amazonaws.dynamodb.v20120810#ValidationException",
+                    "missing TableName",
+                );
+            };
+            let Some(key_map) = obj.get("Key").and_then(Value::as_object) else {
+                return amz_error_json(
+                    StatusCode::BAD_REQUEST,
+                    "com.amazonaws.dynamodb.v20120810#ValidationException",
+                    "missing Key object",
+                );
+            };
+            let Some(table) = guard.dynamo_tables.get_mut(table_name) else {
+                return amz_error_json(
+                    StatusCode::BAD_REQUEST,
+                    "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException",
+                    &format!("Table `{table_name}` not found"),
+                );
+            };
+
+            let key_tuple = match extract_dynamo_primary_key(
+                key_map,
+                &table.partition_key,
+                table.sort_key.as_deref(),
+            ) {
+                Ok(k) => k,
+                Err(msg) => {
+                    return amz_error_json(
+                        StatusCode::BAD_REQUEST,
+                        "com.amazonaws.dynamodb.v20120810#ValidationException",
+                        &msg,
+                    )
+                }
+            };
+
+            if let Err(resp) =
+                check_dynamo_condition_expression(obj, table.items.get(&key_tuple))
+            {
+                return *resp;
+            }
+
+            let old_item = table.items.get(&key_tuple).cloned();
+            let mut updated_item = old_item.clone().unwrap_or_else(|| key_map.clone());
+
+            if let Some(update_expr) = obj.get("UpdateExpression").and_then(Value::as_str) {
+                if let Err(msg) = apply_dynamo_update_expression(obj, update_expr, &mut updated_item)
+                {
+                    return amz_error_json(
+                        StatusCode::BAD_REQUEST,
+                        "com.amazonaws.dynamodb.v20120810#ValidationException",
+                        &msg,
+                    );
+                }
+            }
+
+            // Ensure primary key attributes remain intact on the updated item
+            for (k, v) in key_map {
+                updated_item.insert(k.clone(), v.clone());
+            }
+
+            table.items.insert(key_tuple, updated_item.clone());
+            match obj.get("ReturnValues").and_then(Value::as_str) {
+                Some("ALL_OLD") => {
+                    if let Some(prev) = old_item {
+                        return amz_json_response(StatusCode::OK, &json!({ "Attributes": prev }));
+                    }
+                    amz_json_response(StatusCode::OK, &json!({}))
+                }
+                Some("ALL_NEW") => {
+                    amz_json_response(StatusCode::OK, &json!({ "Attributes": updated_item }))
+                }
+                _ => amz_json_response(StatusCode::OK, &json!({})),
+            }
         }
         "GetItem" => {
             let Some(table_name) = obj.get("TableName").and_then(Value::as_str) else {
@@ -1884,6 +2022,12 @@ fn handle_dynamodb_json(
                 }
             };
 
+            if let Err(resp) =
+                check_dynamo_condition_expression(obj, table.items.get(&key_tuple))
+            {
+                return *resp;
+            }
+
             let old = table.items.remove(&key_tuple);
             if obj.get("ReturnValues").and_then(Value::as_str) == Some("ALL_OLD") {
                 if let Some(prev) = old {
@@ -1964,6 +2108,491 @@ fn extract_dynamo_scalar(attr_val: &Value) -> Option<String> {
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DdbCondToken {
+    LParen,
+    RParen,
+    Eq,
+    Neq,
+    Lt,
+    Lte,
+    Gt,
+    Gte,
+    And,
+    Or,
+    Not,
+    Ident(String),
+    ValuePlaceholder(String),
+}
+
+fn tokenize_dynamo_condition(input: &str) -> Result<Vec<DdbCondToken>, String> {
+    let bytes = input.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => {
+                tokens.push(DdbCondToken::LParen);
+                i += 1;
+            }
+            b')' => {
+                tokens.push(DdbCondToken::RParen);
+                i += 1;
+            }
+            b'=' => {
+                tokens.push(DdbCondToken::Eq);
+                i += 1;
+            }
+            b'<' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'>' {
+                    tokens.push(DdbCondToken::Neq);
+                    i += 2;
+                } else if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
+                    tokens.push(DdbCondToken::Lte);
+                    i += 2;
+                } else {
+                    tokens.push(DdbCondToken::Lt);
+                    i += 1;
+                }
+            }
+            b'>' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'=' {
+                    tokens.push(DdbCondToken::Gte);
+                    i += 2;
+                } else {
+                    tokens.push(DdbCondToken::Gt);
+                    i += 1;
+                }
+            }
+            b':' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                {
+                    i += 1;
+                }
+                if i == start + 1 {
+                    return Err("invalid empty expression attribute value placeholder `:`".to_string());
+                }
+                tokens.push(DdbCondToken::ValuePlaceholder(input[start..i].to_string()));
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' || c == b'#' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric()
+                        || bytes[i] == b'_'
+                        || bytes[i] == b'#'
+                        || bytes[i] == b'.')
+                {
+                    i += 1;
+                }
+                let word = &input[start..i];
+                if word.eq_ignore_ascii_case("AND") {
+                    tokens.push(DdbCondToken::And);
+                } else if word.eq_ignore_ascii_case("OR") {
+                    tokens.push(DdbCondToken::Or);
+                } else if word.eq_ignore_ascii_case("NOT") {
+                    tokens.push(DdbCondToken::Not);
+                } else {
+                    tokens.push(DdbCondToken::Ident(word.to_string()));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unsupported character `{}` in ConditionExpression",
+                    other as char
+                ));
+            }
+        }
+    }
+
+    if tokens.is_empty() {
+        return Err("ConditionExpression must not be empty".to_string());
+    }
+    Ok(tokens)
+}
+
+struct DdbCondParser<'a> {
+    tokens: &'a [DdbCondToken],
+    pos: usize,
+    item: Option<&'a Map<String, Value>>,
+    expr_names: Option<&'a Map<String, Value>>,
+    expr_values: Option<&'a Map<String, Value>>,
+    depth: usize,
+}
+
+impl<'a> DdbCondParser<'a> {
+    fn peek(&self) -> Option<&'a DdbCondToken> {
+        self.tokens.get(self.pos)
+    }
+
+    fn next(&mut self) -> Option<&'a DdbCondToken> {
+        let tok = self.tokens.get(self.pos)?;
+        self.pos += 1;
+        Some(tok)
+    }
+
+    fn parse_or(&mut self) -> Result<bool, String> {
+        self.depth += 1;
+        if self.depth > 64 {
+            return Err("ConditionExpression nesting depth exceeded".to_string());
+        }
+        let mut lhs = self.parse_and()?;
+        while matches!(self.peek(), Some(DdbCondToken::Or)) {
+            self.next();
+            let rhs = self.parse_and()?;
+            lhs = lhs || rhs;
+        }
+        self.depth -= 1;
+        Ok(lhs)
+    }
+
+    fn parse_and(&mut self) -> Result<bool, String> {
+        let mut lhs = self.parse_not()?;
+        while matches!(self.peek(), Some(DdbCondToken::And)) {
+            self.next();
+            let rhs = self.parse_not()?;
+            lhs = lhs && rhs;
+        }
+        Ok(lhs)
+    }
+
+    fn parse_not(&mut self) -> Result<bool, String> {
+        if matches!(self.peek(), Some(DdbCondToken::Not)) {
+            self.next();
+            return Ok(!self.parse_not()?);
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Result<bool, String> {
+        if matches!(self.peek(), Some(DdbCondToken::LParen)) {
+            self.next();
+            let val = self.parse_or()?;
+            if !matches!(self.next(), Some(DdbCondToken::RParen)) {
+                return Err("missing closing `)` in ConditionExpression".to_string());
+            }
+            return Ok(val);
+        }
+
+        // Function calls: `attribute_not_exists(path)` or `attribute_exists(path)`
+        if let Some(DdbCondToken::Ident(name)) = self.peek() {
+            if matches!(self.tokens.get(self.pos + 1), Some(DdbCondToken::LParen)) {
+                let fn_name = name.clone();
+                self.next(); // consume fn_name
+                self.next(); // consume '('
+                let path_tok = match self.next() {
+                    Some(DdbCondToken::Ident(p)) => p.clone(),
+                    _ => {
+                        return Err(format!(
+                            "expected attribute path inside `{fn_name}(...)`"
+                        ))
+                    }
+                };
+                if !matches!(self.next(), Some(DdbCondToken::RParen)) {
+                    return Err(format!(
+                        "expected closing `)` after `{fn_name}({path_tok})`"
+                    ));
+                }
+                let attr_val = self.resolve_attribute_path(&path_tok)?;
+                return if fn_name.eq_ignore_ascii_case("attribute_not_exists") {
+                    Ok(attr_val.is_none())
+                } else if fn_name.eq_ignore_ascii_case("attribute_exists") {
+                    Ok(attr_val.is_some())
+                } else {
+                    Err(format!(
+                        "unsupported ConditionExpression function `{fn_name}`"
+                    ))
+                };
+            }
+        }
+
+        // Comparison expression: `operand (= | <> | < | <= | > | >=) operand`
+        let left_val = self.parse_operand()?;
+        let op = match self.next() {
+            Some(tok @ (DdbCondToken::Eq
+            | DdbCondToken::Neq
+            | DdbCondToken::Lt
+            | DdbCondToken::Lte
+            | DdbCondToken::Gt
+            | DdbCondToken::Gte)) => tok.clone(),
+            Some(other) => {
+                return Err(format!(
+                    "unsupported or unexpected token `{other:?}` in ConditionExpression comparison"
+                ))
+            }
+            None => {
+                return Err(
+                    "expected comparison operator in ConditionExpression".to_string(),
+                )
+            }
+        };
+        let right_val = self.parse_operand()?;
+        eval_dynamo_comparison(&op, left_val, right_val)
+    }
+
+    fn parse_operand(&mut self) -> Result<Option<&'a Value>, String> {
+        match self.next() {
+            Some(DdbCondToken::ValuePlaceholder(placeholder)) => {
+                let val = self
+                    .expr_values
+                    .and_then(|m| m.get(placeholder))
+                    .ok_or_else(|| {
+                        format!(
+                            "ExpressionAttributeValues missing placeholder `{placeholder}`"
+                        )
+                    })?;
+                Ok(Some(val))
+            }
+            Some(DdbCondToken::Ident(path)) => self.resolve_attribute_path(path),
+            Some(other) => Err(format!(
+                "unexpected token `{other:?}` where operand was expected in ConditionExpression"
+            )),
+            None => Err("unexpected end of ConditionExpression".to_string()),
+        }
+    }
+
+    fn resolve_attribute_path(&self, path: &str) -> Result<Option<&'a Value>, String> {
+        let mut resolved_segments = Vec::new();
+        for raw_seg in path.split('.') {
+            if raw_seg.is_empty() {
+                return Err(format!("invalid empty attribute path segment in `{path}`"));
+            }
+            if raw_seg.starts_with('#') {
+                let mapped = self
+                    .expr_names
+                    .and_then(|m| m.get(raw_seg))
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        format!("ExpressionAttributeNames missing placeholder `{raw_seg}`")
+                    })?;
+                resolved_segments.push(mapped);
+            } else {
+                resolved_segments.push(raw_seg);
+            }
+        }
+
+        let Some(mut cur_map) = self.item else {
+            return Ok(None);
+        };
+        for (idx, seg) in resolved_segments.iter().enumerate() {
+            let Some(val) = cur_map.get(*seg) else {
+                return Ok(None);
+            };
+            if idx + 1 == resolved_segments.len() {
+                return Ok(Some(val));
+            }
+            let Some(next_map) = val.as_object().and_then(|o| o.get("M")).and_then(Value::as_object)
+            else {
+                return Ok(None);
+            };
+            cur_map = next_map;
+        }
+        Ok(None)
+    }
+}
+
+fn eval_dynamo_comparison(
+    op: &DdbCondToken,
+    lhs: Option<&Value>,
+    rhs: Option<&Value>,
+) -> Result<bool, String> {
+    let (Some(l), Some(r)) = (lhs, rhs) else {
+        // Per DynamoDB semantics, comparison against a non-existent attribute evaluates to false.
+        return Ok(false);
+    };
+
+    match op {
+        DdbCondToken::Eq => Ok(dynamo_attr_values_equal(l, r)),
+        DdbCondToken::Neq => Ok(!dynamo_attr_values_equal(l, r)),
+        DdbCondToken::Lt | DdbCondToken::Lte | DdbCondToken::Gt | DdbCondToken::Gte => {
+            let ord = compare_dynamo_ordered_values(l, r)?;
+            Ok(match op {
+                DdbCondToken::Lt => ord == std::cmp::Ordering::Less,
+                DdbCondToken::Lte => ord != std::cmp::Ordering::Greater,
+                DdbCondToken::Gt => ord == std::cmp::Ordering::Greater,
+                DdbCondToken::Gte => ord != std::cmp::Ordering::Less,
+                _ => unreachable!(),
+            })
+        }
+        _ => Err("unsupported comparison operator in ConditionExpression".to_string()),
+    }
+}
+
+fn dynamo_attr_values_equal(l: &Value, r: &Value) -> bool {
+    if let (Some(ln), Some(rn)) = (
+        l.as_object()
+            .and_then(|o| o.get("N"))
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<f64>().ok()),
+        r.as_object()
+            .and_then(|o| o.get("N"))
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<f64>().ok()),
+    ) {
+        return ln == rn;
+    }
+    l == r
+}
+
+fn compare_dynamo_ordered_values(l: &Value, r: &Value) -> Result<std::cmp::Ordering, String> {
+    let Some(lo) = l.as_object() else {
+        return Err("DynamoDB AttributeValue must be an object".to_string());
+    };
+    let Some(ro) = r.as_object() else {
+        return Err("DynamoDB AttributeValue must be an object".to_string());
+    };
+    if let (Some(ls), Some(rs)) = (
+        lo.get("S").and_then(Value::as_str),
+        ro.get("S").and_then(Value::as_str),
+    ) {
+        return Ok(ls.cmp(rs));
+    }
+    if let (Some(ln), Some(rn)) = (
+        lo.get("N")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<f64>().ok()),
+        ro.get("N")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse::<f64>().ok()),
+    ) {
+        return Ok(ln.total_cmp(&rn));
+    }
+    Err("ordered comparison requires matching S or N DynamoDB attribute types".to_string())
+}
+
+fn check_dynamo_condition_expression(
+    req_obj: &Map<String, Value>,
+    existing_item: Option<&Map<String, Value>>,
+) -> Result<(), Box<Response<Full<Bytes>>>> {
+    let Some(cond_val) = req_obj.get("ConditionExpression") else {
+        return Ok(());
+    };
+    let Some(cond_str) = cond_val.as_str() else {
+        return Err(Box::new(amz_error_json(
+            StatusCode::BAD_REQUEST,
+            "com.amazonaws.dynamodb.v20120810#ValidationException",
+            "ConditionExpression must be a string",
+        )));
+    };
+    let tokens = tokenize_dynamo_condition(cond_str).map_err(|msg| {
+        Box::new(amz_error_json(
+            StatusCode::BAD_REQUEST,
+            "com.amazonaws.dynamodb.v20120810#ValidationException",
+            &msg,
+        ))
+    })?;
+    let expr_names = req_obj
+        .get("ExpressionAttributeNames")
+        .and_then(Value::as_object);
+    let expr_values = req_obj
+        .get("ExpressionAttributeValues")
+        .and_then(Value::as_object);
+
+    let mut parser = DdbCondParser {
+        tokens: &tokens,
+        pos: 0,
+        item: existing_item,
+        expr_names,
+        expr_values,
+        depth: 0,
+    };
+    let passed = parser.parse_or().map_err(|msg| {
+        Box::new(amz_error_json(
+            StatusCode::BAD_REQUEST,
+            "com.amazonaws.dynamodb.v20120810#ValidationException",
+            &msg,
+        ))
+    })?;
+    if parser.pos < tokens.len() {
+        return Err(Box::new(amz_error_json(
+            StatusCode::BAD_REQUEST,
+            "com.amazonaws.dynamodb.v20120810#ValidationException",
+            "unexpected trailing tokens in ConditionExpression",
+        )));
+    }
+    if !passed {
+        return Err(Box::new(amz_error_json(
+            StatusCode::BAD_REQUEST,
+            "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException",
+            "The conditional request failed",
+        )));
+    }
+    Ok(())
+}
+
+fn resolve_dynamo_attr_name<'a>(
+    raw: &'a str,
+    expr_names: Option<&'a Map<String, Value>>,
+) -> Result<&'a str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty attribute name in UpdateExpression".to_string());
+    }
+    if trimmed.starts_with('#') {
+        expr_names
+            .and_then(|m| m.get(trimmed))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("ExpressionAttributeNames missing placeholder `{trimmed}`"))
+    } else {
+        Ok(trimmed)
+    }
+}
+
+fn apply_dynamo_update_expression(
+    req_obj: &Map<String, Value>,
+    expr: &str,
+    item: &mut Map<String, Value>,
+) -> Result<(), String> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return Err("UpdateExpression must not be empty".to_string());
+    }
+    let expr_names = req_obj
+        .get("ExpressionAttributeNames")
+        .and_then(Value::as_object);
+    let expr_values = req_obj
+        .get("ExpressionAttributeValues")
+        .and_then(Value::as_object);
+
+    // Split top-level SET / REMOVE clauses
+    let upper = trimmed.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("SET ") {
+        let body = &trimmed[trimmed.len() - rest.len()..];
+        for assign in body.split(',') {
+            let (raw_lhs, raw_rhs) = assign
+                .split_once('=')
+                .ok_or_else(|| format!("invalid SET assignment `{assign}` in UpdateExpression"))?;
+            let attr_name = resolve_dynamo_attr_name(raw_lhs, expr_names)?;
+            let rhs_key = raw_rhs.trim();
+            let val = expr_values
+                .and_then(|m| m.get(rhs_key))
+                .ok_or_else(|| {
+                    format!("ExpressionAttributeValues missing placeholder `{rhs_key}`")
+                })?;
+            item.insert(attr_name.to_string(), val.clone());
+        }
+        Ok(())
+    } else if let Some(rest) = upper.strip_prefix("REMOVE ") {
+        let body = &trimmed[trimmed.len() - rest.len()..];
+        for raw_attr in body.split(',') {
+            let attr_name = resolve_dynamo_attr_name(raw_attr, expr_names)?;
+            item.remove(attr_name);
+        }
+        Ok(())
+    } else {
+        Err(format!("unsupported UpdateExpression clause `{trimmed}`"))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // STS Handler (`Action=GetCallerIdentity` & `Action=AssumeRoleWithWebIdentity`)
 // ---------------------------------------------------------------------------
@@ -1982,24 +2611,55 @@ fn handle_sts_action(action: &str, params: &BTreeMap<String, String>) -> Respons
             xml_response(StatusCode::OK, xml)
         }
         "AssumeRoleWithWebIdentity" | "AssumeRole" => {
-            if action == "AssumeRoleWithWebIdentity" {
+            let raw_role_arn = params
+                .get("RoleArn")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty());
+
+            let role_arn = if action == "AssumeRoleWithWebIdentity" {
+                let Some(arn) = raw_role_arn else {
+                    return sts_error_xml(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationError",
+                        "RoleArn is required",
+                    );
+                };
+                if !is_valid_iam_role_arn(arn) {
+                    return sts_error_xml(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationError",
+                        &format!("Invalid RoleArn format `{arn}`"),
+                    );
+                }
+                arn
+            } else if let Some(arn) = raw_role_arn {
+                if !is_valid_iam_role_arn(arn) {
+                    return sts_error_xml(
+                        StatusCode::BAD_REQUEST,
+                        "ValidationError",
+                        &format!("Invalid RoleArn format `{arn}`"),
+                    );
+                }
+                arn
+            } else {
+                "arn:aws:iam::000000000000:role/makefast-local"
+            };
+
+            let subject = if action == "AssumeRoleWithWebIdentity" {
                 let token = params
                     .get("WebIdentityToken")
                     .map(|s| s.trim())
                     .unwrap_or_default();
-                if token.is_empty() {
-                    return xml_response(
-                        StatusCode::BAD_REQUEST,
-                        r#"<?xml version="1.0" encoding="UTF-8"?><ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>InvalidIdentityToken</Code><Message>WebIdentityToken must not be empty</Message></Error></ErrorResponse>"#.to_string(),
-                    );
+                match validate_web_identity_jwt(token) {
+                    Ok(sub) => sub,
+                    Err((code, msg)) => {
+                        return sts_error_xml(StatusCode::BAD_REQUEST, code, &msg);
+                    }
                 }
-            }
+            } else {
+                "repo:makefast/local:ref:refs/heads/main".to_string()
+            };
 
-            let role_arn = params
-                .get("RoleArn")
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("arn:aws:iam::000000000000:role/makefast-local");
             let role_name = role_arn
                 .rsplit('/')
                 .next()
@@ -2021,15 +2681,17 @@ fn handle_sts_action(action: &str, params: &BTreeMap<String, String>) -> Respons
             let assumed_arn = format!(
                 "arn:aws:sts::{AWS_LOCAL_ACCOUNT_ID}:assumed-role/{role_name}/{session_name}"
             );
-            let token_digest = sha256_hex(format!("{assumed_arn}:{req_id}").as_bytes());
-            let access_key_id = format!("ASIA{}", &token_digest[..16].to_ascii_uppercase());
-            let secret_access_key = format!("mf-local-secret-{}", &token_digest[16..48]);
-            let session_token = format!("mf-local-sts-token-{token_digest}");
 
-            let subject = params
-                .get("WebIdentityToken")
-                .and_then(|jwt| extract_jwt_sub(jwt))
-                .unwrap_or_else(|| "repo:makefast/local:ref:refs/heads/main".to_string());
+            let mut ak_rand = [0u8; 8];
+            let mut sk_rand = [0u8; 24];
+            let mut tok_rand = [0u8; 32];
+            OsRng.fill_bytes(&mut ak_rand);
+            OsRng.fill_bytes(&mut sk_rand);
+            OsRng.fill_bytes(&mut tok_rand);
+
+            let access_key_id = format!("ASIA{}", hex::encode(ak_rand).to_ascii_uppercase());
+            let secret_access_key = URL_SAFE_NO_PAD.encode(sk_rand);
+            let session_token = format!("mf-local-sts-{}", URL_SAFE_NO_PAD.encode(tok_rand));
 
             if action == "AssumeRole" {
                 let xml = format!(
@@ -2063,16 +2725,161 @@ fn handle_sts_action(action: &str, params: &BTreeMap<String, String>) -> Respons
     }
 }
 
-fn extract_jwt_sub(jwt: &str) -> Option<String> {
-    let mut parts = jwt.trim().split('.');
-    let _header = parts.next()?;
-    let claims_b64 = parts.next()?;
-    let claims_bytes = URL_SAFE_NO_PAD.decode(claims_b64).ok()?;
-    let claims: Value = serde_json::from_slice(&claims_bytes).ok()?;
-    claims
+fn sts_error_xml(status: StatusCode, code: &str, message: &str) -> Response<Full<Bytes>> {
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>{}</Code><Message>{}</Message></Error></ErrorResponse>"#,
+        xml_escape(code),
+        xml_escape(message),
+    );
+    xml_response(status, xml)
+}
+
+fn is_valid_iam_role_arn(arn: &str) -> bool {
+    let parts: Vec<&str> = arn.split(':').collect();
+    if parts.len() != 6 {
+        return false;
+    }
+    if parts[0] != "arn" {
+        return false;
+    }
+    if !parts[1].starts_with("aws")
+        || !parts[1]
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return false;
+    }
+    if parts[2] != "iam" || !parts[3].is_empty() {
+        return false;
+    }
+    if parts[4].len() != 12 || !parts[4].bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(role_path) = parts[5].strip_prefix("role/") else {
+        return false;
+    };
+    !role_path.is_empty() && !role_path.ends_with('/')
+}
+
+fn validate_web_identity_jwt(jwt: &str) -> Result<String, (&'static str, String)> {
+    let trimmed = jwt.trim();
+    if trimmed.is_empty() {
+        return Err((
+            "InvalidIdentityToken",
+            "WebIdentityToken must not be empty".to_string(),
+        ));
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty()) {
+        return Err((
+            "InvalidIdentityToken",
+            "WebIdentityToken must be a 3-segment JWT (header.payload.signature)".to_string(),
+        ));
+    }
+
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(parts[0].trim_end_matches('='))
+        .map_err(|_| {
+            (
+                "InvalidIdentityToken",
+                "JWT header is not valid base64url".to_string(),
+            )
+        })?;
+    let header_json: Value = serde_json::from_slice(&header_bytes).map_err(|_| {
+        (
+            "InvalidIdentityToken",
+            "JWT header is not valid JSON".to_string(),
+        )
+    })?;
+    let Some(header_obj) = header_json.as_object() else {
+        return Err((
+            "InvalidIdentityToken",
+            "JWT header must be a JSON object".to_string(),
+        ));
+    };
+    if let Some(alg) = header_obj.get("alg").and_then(Value::as_str) {
+        if alg.trim().is_empty() || alg.eq_ignore_ascii_case("none") {
+            return Err((
+                "InvalidIdentityToken",
+                "JWT header `alg` must not be empty or `none`".to_string(),
+            ));
+        }
+    }
+
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(parts[1].trim_end_matches('='))
+        .map_err(|_| {
+            (
+                "InvalidIdentityToken",
+                "JWT payload is not valid base64url".to_string(),
+            )
+        })?;
+    let payload_json: Value = serde_json::from_slice(&payload_bytes).map_err(|_| {
+        (
+            "InvalidIdentityToken",
+            "JWT payload is not valid JSON".to_string(),
+        )
+    })?;
+    let Some(payload_obj) = payload_json.as_object() else {
+        return Err((
+            "InvalidIdentityToken",
+            "JWT payload must be a JSON object".to_string(),
+        ));
+    };
+
+    let Some(sub) = payload_obj
         .get("sub")
         .and_then(Value::as_str)
-        .map(str::to_string)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err((
+            "InvalidIdentityToken",
+            "JWT payload missing non-empty `sub` claim".to_string(),
+        ));
+    };
+
+    if let Some(iss_val) = payload_obj.get("iss") {
+        let valid_iss = iss_val
+            .as_str()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        if !valid_iss {
+            return Err((
+                "InvalidIdentityToken",
+                "JWT payload `iss` claim must be a non-empty string".to_string(),
+            ));
+        }
+    }
+
+    if let Some(exp_val) = payload_obj.get("exp") {
+        let Some(exp_secs) = exp_val.as_i64() else {
+            return Err((
+                "InvalidIdentityToken",
+                "JWT payload `exp` claim must be an integer Unix timestamp".to_string(),
+            ));
+        };
+        if exp_secs <= Utc::now().timestamp() {
+            return Err((
+                "ExpiredTokenException",
+                "WebIdentityToken JWT `exp` claim is expired".to_string(),
+            ));
+        }
+    }
+
+    let sig_part = parts[2].trim_end_matches('=');
+    if sig_part.is_empty()
+        || !sig_part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err((
+            "InvalidIdentityToken",
+            "JWT signature segment is not valid base64url".to_string(),
+        ));
+    }
+
+    Ok(sub.to_string())
 }
 
 fn parse_http_byte_range(range_header: &str, total_len: usize) -> Option<(usize, usize)> {
@@ -2444,6 +3251,7 @@ fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Respons
                     &format!("Key `{key_ref}` not found"),
                 );
             };
+            let key_state = if rec.enabled { "Enabled" } else { "Disabled" };
             amz_json_response_v1_1(
                 StatusCode::OK,
                 &json!({
@@ -2455,12 +3263,34 @@ fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Respons
                         "Enabled": rec.enabled,
                         "Description": rec.description,
                         "KeyUsage": "ENCRYPT_DECRYPT",
-                        "KeyState": "Enabled",
+                        "KeyState": key_state,
                         "KeySpec": "SYMMETRIC_DEFAULT",
                         "EncryptionAlgorithms": ["SYMMETRIC_DEFAULT"],
                     }
                 }),
             )
+        }
+        "DisableKey" | "EnableKey" => {
+            let Some(key_ref) = obj.get("KeyId").and_then(Value::as_str) else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    "missing KeyId",
+                );
+            };
+            let Some(key_id) =
+                resolve_kms_key_record(&guard, key_ref).map(|r| r.key_id.clone())
+            else {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "NotFoundException",
+                    &format!("Key `{key_ref}` not found"),
+                );
+            };
+            if let Some(rec) = guard.kms_keys.get_mut(&key_id) {
+                rec.enabled = op == "EnableKey";
+            }
+            amz_json_response_v1_1(StatusCode::OK, &json!({}))
         }
         "ListKeys" => {
             let keys: Vec<Value> = guard
@@ -2498,6 +3328,16 @@ fn handle_kms_json(server: &AwsEmulatorServer, op: &str, body: &[u8]) -> Respons
                     "Plaintext must be valid standard Base64",
                 );
             };
+            if plaintext.len() > MAX_KMS_ENCRYPT_PLAINTEXT_BYTES {
+                return amz_error_json_v1_1(
+                    StatusCode::BAD_REQUEST,
+                    "ValidationException",
+                    &format!(
+                        "Plaintext size {} exceeds maximum of {MAX_KMS_ENCRYPT_PLAINTEXT_BYTES} bytes",
+                        plaintext.len()
+                    ),
+                );
+            }
             let aad = match canonical_encryption_context_aad(obj.get("EncryptionContext")) {
                 Ok(a) => a,
                 Err(msg) => {
@@ -3879,16 +4719,109 @@ fn xml_escape(raw: &str) -> String {
     out
 }
 
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn reject_symlink_path(path: &Path) -> Result<(), TelemetryError> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() {
-            return Err(TelemetryError::UnsafePath {
-                path: path.display().to_string(),
-                reason: "refusing to read or write through symlink".to_string(),
-            });
+    let mut cur = PathBuf::new();
+    for comp in path.components() {
+        cur.push(comp);
+        if is_macos_system_root_symlink(&cur) {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(TelemetryError::UnsafePath {
+                    path: cur.display().to_string(),
+                    reason: "refusing to read or write through symlink".to_string(),
+                });
+            }
         }
     }
     Ok(())
+}
+
+fn write_atomic_private_file(dst: &Path, data: &[u8]) -> Result<(), TelemetryError> {
+    reject_symlink_path(dst)?;
+    let parent = dst.parent().ok_or_else(|| TelemetryError::UnsafePath {
+        path: dst.display().to_string(),
+        reason: "destination path has no parent directory".to_string(),
+    })?;
+    let file_name = dst
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("snapshot");
+    let mut rnd = [0u8; 8];
+    OsRng.fill_bytes(&mut rnd);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", hex::encode(rnd)));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp_path)?;
+    file.write_all(data)?;
+    file.flush()?;
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+    }
+
+    if let Err(err) = reject_symlink_path(dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, dst) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn read_bounded_regular_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>, TelemetryError> {
+    reject_symlink_path(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(TelemetryError::UnsafePath {
+            path: path.display().to_string(),
+            reason: "refusing to read non-regular file or symlink".to_string(),
+        });
+    }
+    if meta.len() > max_bytes {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "persisted file `{}` size {} exceeds {} byte limit",
+            path.display(),
+            meta.len(),
+            max_bytes
+        )));
+    }
+    let file = File::open(path)?;
+    let mut out = Vec::with_capacity((meta.len() as usize).min(64 * 1024));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut out)?;
+    if (out.len() as u64) > max_bytes {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "persisted file `{}` exceeded {} byte limit while reading",
+            path.display(),
+            max_bytes
+        )));
+    }
+    Ok(out)
 }
 
 fn is_hex_sha256(s: &str) -> bool {
@@ -3974,7 +4907,7 @@ pub(crate) fn md5_hex_digest(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::md5_hex_digest;
+    use super::{md5_hex_digest, KmsKeyRecord};
 
     #[test]
     fn rfc1321_md5_test_vectors_match() {
@@ -3984,5 +4917,21 @@ mod tests {
             md5_hex_digest(b"The quick brown fox jumps over the lazy dog"),
             "9e107d9d372bb6826bd81d3542a419d6"
         );
+    }
+
+    #[test]
+    fn kms_key_record_debug_redacts_raw_key_hex() {
+        let secret_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let rec = KmsKeyRecord {
+            key_id: "key-123".to_string(),
+            arn: "arn:aws:kms:us-east-1:000000000000:key/key-123".to_string(),
+            description: "test".to_string(),
+            created_epoch_secs: 1_700_000_000,
+            enabled: true,
+            raw_key_hex: secret_hex.to_string(),
+        };
+        let debug_str = format!("{rec:?}");
+        assert!(!debug_str.contains(secret_hex));
+        assert!(debug_str.contains("[REDACTED]"));
     }
 }

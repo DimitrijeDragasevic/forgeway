@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
@@ -12,17 +13,19 @@ use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_protocol::{CanaryDecisionKind, CanarySloEvaluation};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::error::RolloutError;
 
 const FLOAT_EPSILON: f64 = 1e-12;
+const MAX_SLO_CONCURRENT_CONNS: usize = 256;
+const SLO_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Observed telemetry window comparing baseline and canary pods at a progressive rollout step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,13 +54,38 @@ pub struct SloQueryResponse {
 
 /// Evaluates a [`CanaryTelemetryWindow`] into a deterministic [`CanarySloEvaluation`].
 ///
-/// Decision rules:
-/// 1. If `sample_count < min_required_samples` -> [`CanaryDecisionKind::Hold`].
-/// 2. If `canary_error_rate - baseline_error_rate > max_error_rate_delta` or
-///    `(baseline_p99_ms > 0.0 && canary_p99_ms / baseline_p99_ms > max_p99_ratio)` ->
+/// Decision rules (fail-closed):
+/// 1. If `max_error_rate_delta` is non-finite or `< 0.0`, or `max_p99_ratio` is non-finite or
+///    `<= 0.0` -> [`CanaryDecisionKind::Rollback`] (invalid thresholds never promote).
+/// 2. If `sample_count < min_required_samples` -> [`CanaryDecisionKind::Hold`].
+/// 3. If any observed metric is non-finite or `< 0.0`, or
+///    `canary_error_rate - baseline_error_rate > max_error_rate_delta` ->
 ///    [`CanaryDecisionKind::Rollback`].
-/// 3. Otherwise -> [`CanaryDecisionKind::Promote`].
+/// 4. If `baseline_p99_ms <= 0.0` -> [`CanaryDecisionKind::Hold`] (cannot safely compute p99
+///    latency ratio; fails closed instead of promoting).
+/// 5. If `canary_p99_ms / baseline_p99_ms > max_p99_ratio` -> [`CanaryDecisionKind::Rollback`].
+/// 6. Otherwise -> [`CanaryDecisionKind::Promote`].
 pub fn evaluate_canary_slo(window: &CanaryTelemetryWindow) -> CanarySloEvaluation {
+    if !window.max_error_rate_delta.is_finite()
+        || window.max_error_rate_delta < 0.0
+        || !window.max_p99_ratio.is_finite()
+        || window.max_p99_ratio <= 0.0
+    {
+        return CanarySloEvaluation {
+            service: window.service.clone(),
+            step_weight_pct: window.step_weight_pct,
+            baseline_error_rate: window.baseline_error_rate,
+            canary_error_rate: window.canary_error_rate,
+            baseline_p99_ms: window.baseline_p99_ms,
+            canary_p99_ms: window.canary_p99_ms,
+            decision: CanaryDecisionKind::Rollback,
+            reason: format!(
+                "invalid SLO thresholds at {}% canary weight (max_error_rate_delta={}, max_p99_ratio={}); failing closed",
+                window.step_weight_pct, window.max_error_rate_delta, window.max_p99_ratio
+            ),
+        };
+    }
+
     if window.sample_count < window.min_required_samples {
         return CanarySloEvaluation {
             service: window.service.clone(),
@@ -77,16 +105,22 @@ pub fn evaluate_canary_slo(window: &CanaryTelemetryWindow) -> CanarySloEvaluatio
     let error_delta = window.canary_error_rate - window.baseline_error_rate;
     let error_breached = !window.canary_error_rate.is_finite()
         || !window.baseline_error_rate.is_finite()
+        || window.canary_error_rate < 0.0
+        || window.baseline_error_rate < 0.0
         || (error_delta - window.max_error_rate_delta) > FLOAT_EPSILON;
 
-    let p99_ratio = if window.baseline_p99_ms > 0.0 {
+    let p99_invalid = !window.canary_p99_ms.is_finite()
+        || !window.baseline_p99_ms.is_finite()
+        || window.canary_p99_ms < 0.0
+        || window.baseline_p99_ms < 0.0;
+
+    let p99_ratio = if !p99_invalid && window.baseline_p99_ms > 0.0 {
         Some(window.canary_p99_ms / window.baseline_p99_ms)
     } else {
         None
     };
-    let p99_breached = !window.canary_p99_ms.is_finite()
-        || !window.baseline_p99_ms.is_finite()
-        || p99_ratio.is_some_and(|ratio| (ratio - window.max_p99_ratio) > FLOAT_EPSILON);
+    let p99_breached =
+        p99_invalid || p99_ratio.is_some_and(|ratio| (ratio - window.max_p99_ratio) > FLOAT_EPSILON);
 
     if error_breached || p99_breached {
         let mut breaches = Vec::new();
@@ -118,6 +152,22 @@ pub fn evaluate_canary_slo(window: &CanaryTelemetryWindow) -> CanarySloEvaluatio
                 "SLO breach at {}% canary weight: {}",
                 window.step_weight_pct,
                 breaches.join("; ")
+            ),
+        };
+    }
+
+    if window.baseline_p99_ms <= 0.0 {
+        return CanarySloEvaluation {
+            service: window.service.clone(),
+            step_weight_pct: window.step_weight_pct,
+            baseline_error_rate: window.baseline_error_rate,
+            canary_error_rate: window.canary_error_rate,
+            baseline_p99_ms: window.baseline_p99_ms,
+            canary_p99_ms: window.canary_p99_ms,
+            decision: CanaryDecisionKind::Hold,
+            reason: format!(
+                "missing or non-positive baseline p99 latency ({:.2}ms) at {}% canary weight; holding promotion",
+                window.baseline_p99_ms, window.step_weight_pct
             ),
         };
     }
@@ -264,17 +314,27 @@ impl SloTelemetryProvider for LayeredSloTelemetryProvider {
 /// window snapshots.
 pub struct SloWebhookServer {
     provider: Arc<dyn SloTelemetryProvider>,
+    max_concurrent_connections: usize,
+    header_read_timeout: Duration,
 }
 
 impl SloWebhookServer {
     /// Creates an SLO webhook server backed by a static/mutable window map.
     pub fn from_static_store(store: Arc<Mutex<BTreeMap<String, CanaryTelemetryWindow>>>) -> Self {
-        Self { provider: store }
+        Self {
+            provider: store,
+            max_concurrent_connections: MAX_SLO_CONCURRENT_CONNS,
+            header_read_timeout: SLO_HEADER_READ_TIMEOUT,
+        }
     }
 
     /// Creates an SLO webhook server backed by any [`SloTelemetryProvider`].
     pub fn from_provider(provider: Arc<dyn SloTelemetryProvider>) -> Self {
-        Self { provider }
+        Self {
+            provider,
+            max_concurrent_connections: MAX_SLO_CONCURRENT_CONNS,
+            header_read_timeout: SLO_HEADER_READ_TIMEOUT,
+        }
     }
 
     /// Creates an SLO webhook server backed by a live telemetry callback closure.
@@ -284,6 +344,8 @@ impl SloWebhookServer {
     {
         Self {
             provider: Arc::new(CallbackSloTelemetryProvider::new(callback)),
+            max_concurrent_connections: MAX_SLO_CONCURRENT_CONNS,
+            header_read_timeout: SLO_HEADER_READ_TIMEOUT,
         }
     }
 
@@ -294,12 +356,32 @@ impl SloWebhookServer {
     ) -> Self {
         Self {
             provider: Arc::new(LayeredSloTelemetryProvider::new(self.provider, fallback)),
+            max_concurrent_connections: self.max_concurrent_connections,
+            header_read_timeout: self.header_read_timeout,
         }
+    }
+
+    /// Overrides the maximum concurrent connection limit (default: 256).
+    pub fn with_max_concurrent_connections(mut self, max_conns: usize) -> Self {
+        self.max_concurrent_connections = max_conns;
+        self
+    }
+
+    /// Overrides the HTTP/1 header read timeout (default: 15s).
+    pub fn with_header_read_timeout(mut self, timeout: Duration) -> Self {
+        self.header_read_timeout = timeout;
+        self
     }
 
     /// Binds `bind_addr` and starts serving `GET /api/v1/slo-query?service=<svc>`.
     pub async fn start(self, bind_addr: SocketAddr) -> Result<SloServerHandle, RolloutError> {
-        start_slo_webhook_server_with_telemetry(bind_addr, self.provider).await
+        start_slo_webhook_server_inner(
+            bind_addr,
+            self.provider,
+            self.max_concurrent_connections,
+            self.header_read_timeout,
+        )
+        .await
     }
 }
 
@@ -319,8 +401,30 @@ pub async fn start_slo_webhook_server_with_telemetry(
     bind_addr: SocketAddr,
     provider: Arc<dyn SloTelemetryProvider>,
 ) -> Result<SloServerHandle, RolloutError> {
+    start_slo_webhook_server_inner(
+        bind_addr,
+        provider,
+        MAX_SLO_CONCURRENT_CONNS,
+        SLO_HEADER_READ_TIMEOUT,
+    )
+    .await
+}
+
+async fn start_slo_webhook_server_inner(
+    bind_addr: SocketAddr,
+    provider: Arc<dyn SloTelemetryProvider>,
+    max_concurrent_connections: usize,
+    header_read_timeout: Duration,
+) -> Result<SloServerHandle, RolloutError> {
+    if max_concurrent_connections == 0 {
+        return Err(RolloutError::InvalidInput(
+            "SLO webhook max_concurrent_connections must be at least 1".to_string(),
+        ));
+    }
+
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
+    let conn_semaphore = Arc::new(Semaphore::new(max_concurrent_connections));
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
@@ -329,49 +433,76 @@ pub async fn start_slo_webhook_server_with_telemetry(
         let mut conn_tasks = JoinSet::new();
 
         loop {
-            tokio::select! {
+            // Reap completed connection tasks so `conn_tasks` never grows unboundedly.
+            while conn_tasks.try_join_next().is_some() {}
+
+            let permit = tokio::select! {
                 _ = &mut shutdown_rx => {
                     let _ = conn_shutdown_tx.send(true);
                     break;
                 }
-                accept_res = listener.accept() => {
-                    let Ok((stream, _peer)) = accept_res else {
-                        continue;
-                    };
-                    let _ = stream.set_nodelay(true);
-                    let io = TokioIo::new(stream);
-                    let provider_ref = Arc::clone(&provider);
-                    let mut watch_rx = conn_shutdown_rx.clone();
+                _ = conn_tasks.join_next(), if !conn_tasks.is_empty() => {
+                    continue;
+                }
+                permit_res = Arc::clone(&conn_semaphore).acquire_owned() => {
+                    match permit_res {
+                        Ok(p) => p,
+                        Err(_) => break,
+                    }
+                }
+            };
 
-                    conn_tasks.spawn(async move {
-                        let svc = service_fn(move |req: Request<Incoming>| {
-                            let provider_ref = Arc::clone(&provider_ref);
-                            async move {
-                                Ok::<_, Infallible>(handle_slo_request(provider_ref, req))
-                            }
-                        });
+            let accept_res = tokio::select! {
+                _ = &mut shutdown_rx => {
+                    drop(permit);
+                    let _ = conn_shutdown_tx.send(true);
+                    break;
+                }
+                _ = conn_tasks.join_next(), if !conn_tasks.is_empty() => {
+                    drop(permit);
+                    continue;
+                }
+                res = listener.accept() => res,
+            };
 
-                        let conn = http1::Builder::new().serve_connection(io, svc);
-                        tokio::pin!(conn);
+            let Ok((stream, _peer)) = accept_res else {
+                drop(permit);
+                continue;
+            };
+            let _ = stream.set_nodelay(true);
+            let io = TokioIo::new(stream);
+            let provider_ref = Arc::clone(&provider);
+            let mut watch_rx = conn_shutdown_rx.clone();
 
-                        loop {
-                            tokio::select! {
-                                res = conn.as_mut() => {
-                                    let _ = res;
-                                    break;
-                                }
-                                changed = watch_rx.changed() => {
-                                    if changed.is_err() || *watch_rx.borrow() {
-                                        conn.as_mut().graceful_shutdown();
-                                        let _ = conn.as_mut().await;
-                                        break;
-                                    }
-                                }
+            conn_tasks.spawn(async move {
+                let _conn_permit = permit;
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let provider_ref = Arc::clone(&provider_ref);
+                    async move { Ok::<_, Infallible>(handle_slo_request(provider_ref, req)) }
+                });
+
+                let conn = http1::Builder::new()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(header_read_timeout)
+                    .serve_connection(io, svc);
+                tokio::pin!(conn);
+
+                loop {
+                    tokio::select! {
+                        res = conn.as_mut() => {
+                            let _ = res;
+                            break;
+                        }
+                        changed = watch_rx.changed() => {
+                            if changed.is_err() || *watch_rx.borrow() {
+                                conn.as_mut().graceful_shutdown();
+                                let _ = conn.as_mut().await;
+                                break;
                             }
                         }
-                    });
+                    }
                 }
-            }
+            });
         }
 
         while conn_tasks.join_next().await.is_some() {}

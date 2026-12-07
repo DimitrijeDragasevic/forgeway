@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -14,13 +15,13 @@ use http::{header, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto as hyper_auto;
 use mf_protocol::now_utc_rfc3339;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::alarms::AlarmEngine;
@@ -28,8 +29,9 @@ use crate::clickhouse::ClickHouseClient;
 use crate::otlp_proto::{
     decode_grpc_frames, decode_otlp_logs_proto, decode_otlp_metrics_proto,
     decode_otlp_traces_proto, decompress_otlp_body, encode_grpc_frame, encode_logs_export_response,
-    encode_metrics_export_response, encode_trace_export_response, GRPC_LOGS_EXPORT_PATH,
-    GRPC_METRICS_EXPORT_PATH, GRPC_TRACE_EXPORT_PATH,
+    encode_metrics_export_response, encode_trace_export_response, format_le_bound,
+    GRPC_LOGS_EXPORT_PATH, GRPC_METRICS_EXPORT_PATH, GRPC_TRACE_EXPORT_PATH,
+    MAX_OTLP_ATTRIBUTES_PER_REQUEST, MAX_OTLP_HISTOGRAM_BUCKETS, MAX_OTLP_RECORDS_PER_REQUEST,
 };
 use crate::prometheus::parse_prometheus_text;
 use crate::promql::{
@@ -41,6 +43,12 @@ use crate::TelemetryError;
 
 /// Maximum permitted HTTP POST body size on [`TelemetryGatewayServer`] (16 MiB).
 pub const MAX_GATEWAY_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum concurrent active connections accepted by [`TelemetryGatewayServer`].
+const MAX_CONCURRENT_GATEWAY_CONNS: usize = 256;
+
+/// Maximum time allowed for a client to finish sending HTTP/1.1 request headers.
+const GATEWAY_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
 const DEFAULT_QUERY_WINDOW_LIMIT: usize = 1_000;
 const MAX_QUERY_WINDOW_LIMIT: usize = 10_000;
@@ -65,6 +73,7 @@ pub struct TelemetryGatewayServer {
     store: Arc<TelemetryStore>,
     alarm_engine: Option<Arc<AlarmEngine>>,
     clickhouse_client: Option<Arc<ClickHouseClient>>,
+    skip_sqlite_when_clickhouse: bool,
 }
 
 impl std::fmt::Debug for TelemetryGatewayServer {
@@ -72,6 +81,10 @@ impl std::fmt::Debug for TelemetryGatewayServer {
         f.debug_struct("TelemetryGatewayServer")
             .field("has_alarm_engine", &self.alarm_engine.is_some())
             .field("has_clickhouse_client", &self.clickhouse_client.is_some())
+            .field(
+                "skip_sqlite_when_clickhouse",
+                &self.skip_sqlite_when_clickhouse,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -83,6 +96,7 @@ impl TelemetryGatewayServer {
             store,
             alarm_engine: None,
             clickhouse_client: None,
+            skip_sqlite_when_clickhouse: false,
         }
     }
 
@@ -93,14 +107,28 @@ impl TelemetryGatewayServer {
             store,
             alarm_engine: Some(alarm_engine),
             clickhouse_client: None,
+            skip_sqlite_when_clickhouse: false,
         }
     }
 
     /// Attaches a live [`ClickHouseClient`] so every ingested OTLP JSON/Protobuf/gRPC and
-    /// Prometheus batch is forwarded to both the local SQLite WAL store and ClickHouse.
+    /// Prometheus batch is forwarded to ClickHouse (and, unless
+    /// [`Self::with_skip_sqlite_when_clickhouse`] is enabled, also stored in local SQLite).
     pub fn with_clickhouse_client(mut self, client: Arc<ClickHouseClient>) -> Self {
         self.clickhouse_client = Some(client);
         self
+    }
+
+    /// When `skip` is `true` and a [`ClickHouseClient`] is attached, ingestion pipelines write
+    /// directly to ClickHouse and skip dual-writing into the local SQLite WAL store.
+    pub fn with_skip_sqlite_when_clickhouse(mut self, skip: bool) -> Self {
+        self.skip_sqlite_when_clickhouse = skip;
+        self
+    }
+
+    /// Returns whether SQLite dual-writes are skipped when ClickHouse is configured.
+    pub fn skip_sqlite_when_clickhouse(&self) -> bool {
+        self.skip_sqlite_when_clickhouse
     }
 
     /// Borrows the backing [`TelemetryStore`].
@@ -128,18 +156,26 @@ impl TelemetryGatewayServer {
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+        let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_GATEWAY_CONNS));
 
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
 
             loop {
+                while conn_tasks.try_join_next().is_some() {}
+
                 tokio::select! {
                     _ = &mut shutdown_rx => {
                         let _ = conn_shutdown_tx.send(true);
                         break;
                     }
+                    Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                     accept_res = listener.accept() => {
                         let Ok((stream, _peer)) = accept_res else {
+                            continue;
+                        };
+                        let Ok(permit) = Arc::clone(&conn_sem).try_acquire_owned() else {
+                            drop(stream);
                             continue;
                         };
                         let _ = stream.set_nodelay(true);
@@ -148,6 +184,7 @@ impl TelemetryGatewayServer {
                         let mut watch_rx = conn_shutdown_rx.clone();
 
                         conn_tasks.spawn(async move {
+                            let _permit = permit;
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let server = Arc::clone(&server);
                                 async move {
@@ -155,7 +192,11 @@ impl TelemetryGatewayServer {
                                 }
                             });
 
-                            let builder = hyper_auto::Builder::new(TokioExecutor::new());
+                            let mut builder = hyper_auto::Builder::new(TokioExecutor::new());
+                            builder
+                                .http1()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(GATEWAY_HEADER_READ_TIMEOUT);
                             let conn = builder.serve_connection(io, svc);
                             tokio::pin!(conn);
 
@@ -274,24 +315,28 @@ async fn handle_gateway_request(
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
-                Ok(b) => b,
-                Err(TelemetryError::PayloadTooLarge(msg)) => {
+            let is_proto = is_protobuf_content_type(content_type.as_deref());
+            let decoded = tokio::task::spawn_blocking(move || {
+                let body = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                if is_proto {
+                    decode_otlp_traces_proto(&body)
+                } else {
+                    parse_otlp_traces_json(&body)
+                }
+            })
+            .await;
+
+            let spans = match decoded {
+                Ok(Ok(s)) => s,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
                     return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
                 }
-                Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-            };
-
-            let is_proto = is_protobuf_content_type(content_type.as_deref());
-            let spans = if is_proto {
-                match decode_otlp_traces_proto(&body) {
-                    Ok(s) => s,
-                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-                }
-            } else {
-                match parse_otlp_traces_json(&body) {
-                    Ok(s) => s,
-                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Ok(Err(err)) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("decode task join error: {join_err}"),
+                    )
                 }
             };
 
@@ -318,24 +363,28 @@ async fn handle_gateway_request(
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
-                Ok(b) => b,
-                Err(TelemetryError::PayloadTooLarge(msg)) => {
+            let is_proto = is_protobuf_content_type(content_type.as_deref());
+            let decoded = tokio::task::spawn_blocking(move || {
+                let body = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                if is_proto {
+                    decode_otlp_metrics_proto(&body)
+                } else {
+                    parse_otlp_metrics_json(&body)
+                }
+            })
+            .await;
+
+            let metrics = match decoded {
+                Ok(Ok(m)) => m,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
                     return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
                 }
-                Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-            };
-
-            let is_proto = is_protobuf_content_type(content_type.as_deref());
-            let metrics = if is_proto {
-                match decode_otlp_metrics_proto(&body) {
-                    Ok(m) => m,
-                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-                }
-            } else {
-                match parse_otlp_metrics_json(&body) {
-                    Ok(m) => m,
-                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Ok(Err(err)) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("decode task join error: {join_err}"),
+                    )
                 }
             };
 
@@ -361,24 +410,28 @@ async fn handle_gateway_request(
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
-                Ok(b) => b,
-                Err(TelemetryError::PayloadTooLarge(msg)) => {
+            let is_proto = is_protobuf_content_type(content_type.as_deref());
+            let decoded = tokio::task::spawn_blocking(move || {
+                let body = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                if is_proto {
+                    decode_otlp_logs_proto(&body)
+                } else {
+                    parse_otlp_logs_json(&body)
+                }
+            })
+            .await;
+
+            let logs = match decoded {
+                Ok(Ok(l)) => l,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
                     return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
                 }
-                Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-            };
-
-            let is_proto = is_protobuf_content_type(content_type.as_deref());
-            let logs = if is_proto {
-                match decode_otlp_logs_proto(&body) {
-                    Ok(l) => l,
-                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-                }
-            } else {
-                match parse_otlp_logs_json(&body) {
-                    Ok(l) => l,
-                    Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Ok(Err(err)) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("decode task join error: {join_err}"),
+                    )
                 }
             };
 
@@ -401,25 +454,52 @@ async fn handle_gateway_request(
 
         // gRPC-framed OTLP collector service endpoints
         (Method::POST, GRPC_TRACE_EXPORT_PATH) => {
-            let frames = match read_and_unframe_grpc(
-                req.into_body(),
-                content_encoding.as_deref(),
-                grpc_encoding.as_deref(),
-            )
-            .await
-            {
-                Ok(f) => f,
+            let raw_body = match read_limited_body(req.into_body()).await {
+                Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let mut all_spans = Vec::new();
-            for frame in &frames {
-                match decode_otlp_traces_proto(frame) {
-                    Ok(s) => all_spans.extend(s),
-                    Err(err) => {
-                        return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+            let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<SpanRecord>, TelemetryError> {
+                let outer = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                let frames = decode_grpc_frames(&outer, grpc_encoding.as_deref())?;
+                let mut all_spans = Vec::new();
+                let mut total_attrs = 0usize;
+                for frame in &frames {
+                    let batch = decode_otlp_traces_proto(frame)?;
+                    if all_spans.len().saturating_add(batch.len()) > MAX_OTLP_RECORDS_PER_REQUEST {
+                        return Err(TelemetryError::PayloadTooLarge(format!(
+                            "OTLP gRPC trace request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} spans"
+                        )));
                     }
+                    for s in &batch {
+                        total_attrs = total_attrs.saturating_add(s.attributes.len());
+                    }
+                    if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                        return Err(TelemetryError::PayloadTooLarge(format!(
+                            "OTLP gRPC trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                        )));
+                    }
+                    all_spans.extend(batch);
                 }
-            }
+                Ok(all_spans)
+            })
+            .await;
+
+            let all_spans = match decoded {
+                Ok(Ok(s)) => s,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
+                    return grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg)
+                }
+                Ok(Err(err)) => {
+                    return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+                }
+                Err(join_err) => {
+                    return grpc_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        13,
+                        format!("decode task join error: {join_err}"),
+                    )
+                }
+            };
             match ingest_spans_pipeline(&server, all_spans).await {
                 Ok(_) => grpc_ok_response(&encode_trace_export_response()),
                 Err(resp) => resp,
@@ -427,25 +507,52 @@ async fn handle_gateway_request(
         }
 
         (Method::POST, GRPC_METRICS_EXPORT_PATH) => {
-            let frames = match read_and_unframe_grpc(
-                req.into_body(),
-                content_encoding.as_deref(),
-                grpc_encoding.as_deref(),
-            )
-            .await
-            {
-                Ok(f) => f,
+            let raw_body = match read_limited_body(req.into_body()).await {
+                Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let mut all_metrics = Vec::new();
-            for frame in &frames {
-                match decode_otlp_metrics_proto(frame) {
-                    Ok(m) => all_metrics.extend(m),
-                    Err(err) => {
-                        return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+            let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<MetricPoint>, TelemetryError> {
+                let outer = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                let frames = decode_grpc_frames(&outer, grpc_encoding.as_deref())?;
+                let mut all_metrics = Vec::new();
+                let mut total_attrs = 0usize;
+                for frame in &frames {
+                    let batch = decode_otlp_metrics_proto(frame)?;
+                    if all_metrics.len().saturating_add(batch.len()) > MAX_OTLP_RECORDS_PER_REQUEST {
+                        return Err(TelemetryError::PayloadTooLarge(format!(
+                            "OTLP gRPC metrics request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} metric samples"
+                        )));
                     }
+                    for m in &batch {
+                        total_attrs = total_attrs.saturating_add(m.labels.len());
+                    }
+                    if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                        return Err(TelemetryError::PayloadTooLarge(format!(
+                            "OTLP gRPC metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                        )));
+                    }
+                    all_metrics.extend(batch);
                 }
-            }
+                Ok(all_metrics)
+            })
+            .await;
+
+            let all_metrics = match decoded {
+                Ok(Ok(m)) => m,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
+                    return grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg)
+                }
+                Ok(Err(err)) => {
+                    return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+                }
+                Err(join_err) => {
+                    return grpc_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        13,
+                        format!("decode task join error: {join_err}"),
+                    )
+                }
+            };
             match ingest_metrics_pipeline(&server, all_metrics).await {
                 Ok(_) => grpc_ok_response(&encode_metrics_export_response()),
                 Err(resp) => resp,
@@ -453,25 +560,52 @@ async fn handle_gateway_request(
         }
 
         (Method::POST, GRPC_LOGS_EXPORT_PATH) => {
-            let frames = match read_and_unframe_grpc(
-                req.into_body(),
-                content_encoding.as_deref(),
-                grpc_encoding.as_deref(),
-            )
-            .await
-            {
-                Ok(f) => f,
+            let raw_body = match read_limited_body(req.into_body()).await {
+                Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let mut all_logs = Vec::new();
-            for frame in &frames {
-                match decode_otlp_logs_proto(frame) {
-                    Ok(l) => all_logs.extend(l),
-                    Err(err) => {
-                        return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+            let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<LogRecord>, TelemetryError> {
+                let outer = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                let frames = decode_grpc_frames(&outer, grpc_encoding.as_deref())?;
+                let mut all_logs = Vec::new();
+                let mut total_attrs = 0usize;
+                for frame in &frames {
+                    let batch = decode_otlp_logs_proto(frame)?;
+                    if all_logs.len().saturating_add(batch.len()) > MAX_OTLP_RECORDS_PER_REQUEST {
+                        return Err(TelemetryError::PayloadTooLarge(format!(
+                            "OTLP gRPC logs request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} log records"
+                        )));
                     }
+                    for l in &batch {
+                        total_attrs = total_attrs.saturating_add(l.attributes.len());
+                    }
+                    if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                        return Err(TelemetryError::PayloadTooLarge(format!(
+                            "OTLP gRPC logs request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                        )));
+                    }
+                    all_logs.extend(batch);
                 }
-            }
+                Ok(all_logs)
+            })
+            .await;
+
+            let all_logs = match decoded {
+                Ok(Ok(l)) => l,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
+                    return grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg)
+                }
+                Ok(Err(err)) => {
+                    return grpc_error_response(StatusCode::BAD_REQUEST, 3, err.to_string())
+                }
+                Err(join_err) => {
+                    return grpc_error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        13,
+                        format!("decode task join error: {join_err}"),
+                    )
+                }
+            };
             match ingest_logs_pipeline(&server, all_logs).await {
                 Ok(_) => grpc_ok_response(&encode_logs_export_response()),
                 Err(resp) => resp,
@@ -483,29 +617,32 @@ async fn handle_gateway_request(
                 Ok(b) => b,
                 Err(resp) => return resp,
             };
-            let body = match decompress_otlp_body(&raw_body, content_encoding.as_deref()) {
-                Ok(b) => b,
-                Err(TelemetryError::PayloadTooLarge(msg)) => {
-                    return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
-                }
-                Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
-            };
-            let raw_text = match std::str::from_utf8(&body) {
-                Ok(s) => s,
-                Err(err) => {
-                    return error_response(
-                        StatusCode::BAD_REQUEST,
-                        format!("Prometheus exposition must be UTF-8: {err}"),
-                    )
-                }
-            };
             let service = parse_query_param(query.as_deref(), "service")
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "default".to_string());
-            let points = match parse_prometheus_text(raw_text, &service) {
-                Ok(p) => p,
-                Err(err) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+            let svc_clone = service.clone();
+            let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<MetricPoint>, TelemetryError> {
+                let body = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
+                let raw_text = std::str::from_utf8(&body).map_err(|err| {
+                    TelemetryError::InvalidPayload(format!("Prometheus exposition must be UTF-8: {err}"))
+                })?;
+                parse_prometheus_text(raw_text, &svc_clone)
+            })
+            .await;
+
+            let points = match decoded {
+                Ok(Ok(p)) => p,
+                Ok(Err(TelemetryError::PayloadTooLarge(msg))) => {
+                    return error_response(StatusCode::PAYLOAD_TOO_LARGE, msg)
+                }
+                Ok(Err(err)) => return error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("decode task join error: {join_err}"),
+                    )
+                }
             };
             match ingest_metrics_pipeline(&server, points).await {
                 Ok(ingested) => json_response(
@@ -747,6 +884,21 @@ async fn ingest_spans_pipeline(
     spans: Vec<SpanRecord>,
 ) -> Result<(usize, usize), Response<Full<Bytes>>> {
     let ch_opt = server.clickhouse_client.clone();
+    if server.skip_sqlite_when_clickhouse {
+        if let Some(ch) = ch_opt {
+            let count = spans.len();
+            if let Err(err) = ch.insert_spans(&spans).await {
+                return match err {
+                    TelemetryError::InvalidInput(msg) => {
+                        Err(error_response(StatusCode::BAD_REQUEST, msg))
+                    }
+                    other => Err(error_response(StatusCode::BAD_GATEWAY, other.to_string())),
+                };
+            }
+            return Ok((count, 0));
+        }
+    }
+
     let spans_for_ch = if ch_opt.is_some() {
         Some(spans.clone())
     } else {
@@ -799,6 +951,21 @@ async fn ingest_metrics_pipeline(
     metrics: Vec<MetricPoint>,
 ) -> Result<usize, Response<Full<Bytes>>> {
     let ch_opt = server.clickhouse_client.clone();
+    if server.skip_sqlite_when_clickhouse {
+        if let Some(ch) = ch_opt {
+            let finite_count = metrics.iter().filter(|m| m.value.is_finite()).count();
+            if let Err(err) = ch.insert_metrics(&metrics).await {
+                return match err {
+                    TelemetryError::InvalidInput(msg) => {
+                        Err(error_response(StatusCode::BAD_REQUEST, msg))
+                    }
+                    other => Err(error_response(StatusCode::BAD_GATEWAY, other.to_string())),
+                };
+            }
+            return Ok(finite_count);
+        }
+    }
+
     let metrics_for_ch = if ch_opt.is_some() {
         Some(metrics.clone())
     } else {
@@ -840,6 +1007,21 @@ async fn ingest_logs_pipeline(
     logs: Vec<LogRecord>,
 ) -> Result<usize, Response<Full<Bytes>>> {
     let ch_opt = server.clickhouse_client.clone();
+    if server.skip_sqlite_when_clickhouse {
+        if let Some(ch) = ch_opt {
+            let count = logs.len();
+            if let Err(err) = ch.insert_logs(&logs).await {
+                return match err {
+                    TelemetryError::InvalidInput(msg) => {
+                        Err(error_response(StatusCode::BAD_REQUEST, msg))
+                    }
+                    other => Err(error_response(StatusCode::BAD_GATEWAY, other.to_string())),
+                };
+            }
+            return Ok(count);
+        }
+    }
+
     let logs_for_ch = if ch_opt.is_some() {
         Some(logs.clone())
     } else {
@@ -874,38 +1056,6 @@ async fn ingest_logs_pipeline(
     }
 
     Ok(ingested)
-}
-
-async fn read_and_unframe_grpc(
-    body: Incoming,
-    content_encoding: Option<&str>,
-    grpc_encoding: Option<&str>,
-) -> Result<Vec<Vec<u8>>, Response<Full<Bytes>>> {
-    let raw_body = read_limited_body(body).await?;
-    let outer = match decompress_otlp_body(&raw_body, content_encoding) {
-        Ok(b) => b,
-        Err(TelemetryError::PayloadTooLarge(msg)) => {
-            return Err(grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg))
-        }
-        Err(err) => {
-            return Err(grpc_error_response(
-                StatusCode::BAD_REQUEST,
-                3,
-                err.to_string(),
-            ))
-        }
-    };
-    match decode_grpc_frames(&outer, grpc_encoding) {
-        Ok(frames) => Ok(frames),
-        Err(TelemetryError::PayloadTooLarge(msg)) => {
-            Err(grpc_error_response(StatusCode::PAYLOAD_TOO_LARGE, 8, msg))
-        }
-        Err(err) => Err(grpc_error_response(
-            StatusCode::BAD_REQUEST,
-            3,
-            err.to_string(),
-        )),
-    }
 }
 
 async fn collect_prom_api_params(
@@ -1012,6 +1162,80 @@ fn prom_error_response(status: StatusCode, message: impl Into<String>) -> Respon
     )
 }
 
+fn validate_spans_batch_bounds(spans: &[SpanRecord]) -> Result<(), TelemetryError> {
+    if spans.len() > MAX_OTLP_RECORDS_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP trace request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} spans"
+        )));
+    }
+    let mut total_attrs = 0usize;
+    for s in spans {
+        total_attrs = total_attrs.saturating_add(s.attributes.len());
+        if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+            return Err(TelemetryError::PayloadTooLarge(format!(
+                "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_metrics_batch_bounds(metrics: &[MetricPoint]) -> Result<(), TelemetryError> {
+    if metrics.len() > MAX_OTLP_RECORDS_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP metrics request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} metric samples"
+        )));
+    }
+    let mut total_attrs = 0usize;
+    for m in metrics {
+        total_attrs = total_attrs.saturating_add(m.labels.len());
+        if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+            return Err(TelemetryError::PayloadTooLarge(format!(
+                "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_logs_batch_bounds(logs: &[LogRecord]) -> Result<(), TelemetryError> {
+    if logs.len() > MAX_OTLP_RECORDS_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP logs request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} log records"
+        )));
+    }
+    let mut total_attrs = 0usize;
+    for l in logs {
+        total_attrs = total_attrs.saturating_add(l.attributes.len());
+        if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+            return Err(TelemetryError::PayloadTooLarge(format!(
+                "OTLP logs request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn push_json_metric_point(
+    out: &mut Vec<MetricPoint>,
+    total_attrs: &mut usize,
+    point: MetricPoint,
+) -> Result<(), TelemetryError> {
+    if out.len() >= MAX_OTLP_RECORDS_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP metrics request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} metric samples"
+        )));
+    }
+    *total_attrs = total_attrs.saturating_add(point.labels.len());
+    if *total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+        return Err(TelemetryError::PayloadTooLarge(format!(
+            "OTLP metrics request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+        )));
+    }
+    out.push(point);
+    Ok(())
+}
+
 /// Parses an OTLP/JSON `ExportTraceServiceRequest` (`resourceSpans -> scopeSpans -> spans`)
 /// or simplified `Vec<SpanRecord>` / `{"spans": [...]}` payload.
 pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryError> {
@@ -1019,8 +1243,10 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
         .map_err(|e| TelemetryError::InvalidPayload(format!("invalid traces JSON: {e}")))?;
 
     if root.is_array() {
-        return serde_json::from_value::<Vec<SpanRecord>>(root)
-            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid SpanRecord array: {e}")));
+        let spans = serde_json::from_value::<Vec<SpanRecord>>(root)
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid SpanRecord array: {e}")))?;
+        validate_spans_batch_bounds(&spans)?;
+        return Ok(spans);
     }
 
     let Some(obj) = root.as_object() else {
@@ -1030,8 +1256,10 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
     };
 
     if let Some(spans_val) = obj.get("spans") {
-        return serde_json::from_value::<Vec<SpanRecord>>(spans_val.clone())
-            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `spans` array: {e}")));
+        let spans = serde_json::from_value::<Vec<SpanRecord>>(spans_val.clone())
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `spans` array: {e}")))?;
+        validate_spans_batch_bounds(&spans)?;
+        return Ok(spans);
     }
 
     let Some(resource_spans) = obj
@@ -1046,6 +1274,7 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
 
     let now_default = now_utc_rfc3339();
     let mut out = Vec::new();
+    let mut total_attrs = 0usize;
 
     for rs in resource_spans {
         let Some(rs_obj) = rs.as_object() else {
@@ -1080,6 +1309,11 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                 let Some(span_obj) = span_val.as_object() else {
                     continue;
                 };
+                if out.len() >= MAX_OTLP_RECORDS_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP trace request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} spans"
+                    )));
+                }
                 let trace_id = extract_str(span_obj, &["traceId", "trace_id"]).unwrap_or_default();
                 let span_id = extract_str(span_obj, &["spanId", "span_id"]).unwrap_or_default();
                 if trace_id.is_empty() || span_id.is_empty() {
@@ -1091,9 +1325,22 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                 let operation_name = extract_str(span_obj, &["name", "operation_name"])
                     .unwrap_or_else(|| "span".to_string());
 
+                // Pre-check budget before cloning resource_attrs to block quadratic RAM amplification.
+                if total_attrs.saturating_add(resource_attrs.len()) > MAX_OTLP_ATTRIBUTES_PER_REQUEST
+                {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
+                }
                 let mut attributes = resource_attrs.clone();
                 for (k, v) in parse_otel_attributes(span_obj.get("attributes")) {
                     attributes.insert(k, v);
+                }
+                total_attrs = total_attrs.saturating_add(attributes.len());
+                if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
                 }
 
                 let http_route =
@@ -1174,9 +1421,11 @@ pub fn parse_otlp_metrics_json(raw: &[u8]) -> Result<Vec<MetricPoint>, Telemetry
         .map_err(|e| TelemetryError::InvalidPayload(format!("invalid metrics JSON: {e}")))?;
 
     if root.is_array() {
-        return serde_json::from_value::<Vec<MetricPoint>>(root).map_err(|e| {
+        let metrics = serde_json::from_value::<Vec<MetricPoint>>(root).map_err(|e| {
             TelemetryError::InvalidPayload(format!("invalid MetricPoint array: {e}"))
-        });
+        })?;
+        validate_metrics_batch_bounds(&metrics)?;
+        return Ok(metrics);
     }
 
     let Some(obj) = root.as_object() else {
@@ -1186,8 +1435,10 @@ pub fn parse_otlp_metrics_json(raw: &[u8]) -> Result<Vec<MetricPoint>, Telemetry
     };
 
     if let Some(metrics_val) = obj.get("metrics") {
-        return serde_json::from_value::<Vec<MetricPoint>>(metrics_val.clone())
-            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `metrics` array: {e}")));
+        let metrics = serde_json::from_value::<Vec<MetricPoint>>(metrics_val.clone())
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `metrics` array: {e}")))?;
+        validate_metrics_batch_bounds(&metrics)?;
+        return Ok(metrics);
     }
 
     let Some(resource_metrics) = obj
@@ -1202,6 +1453,7 @@ pub fn parse_otlp_metrics_json(raw: &[u8]) -> Result<Vec<MetricPoint>, Telemetry
 
     let now_default = now_utc_rfc3339();
     let mut out = Vec::new();
+    let mut total_attrs = 0usize;
 
     for rm in resource_metrics {
         let Some(rm_obj) = rm.as_object() else {
@@ -1266,13 +1518,320 @@ pub fn parse_otlp_metrics_json(raw: &[u8]) -> Result<Vec<MetricPoint>, Telemetry
                                     .and_then(nanos_to_rfc3339)
                                     .unwrap_or_else(|| now_default.clone());
 
-                            out.push(MetricPoint {
+                            push_json_metric_point(
+                                &mut out,
+                                &mut total_attrs,
+                                MetricPoint {
+                                    service_name: service_name.clone(),
+                                    metric_name: metric_name.clone(),
+                                    labels,
+                                    value,
+                                    recorded_at_utc,
+                                },
+                            )?;
+                        }
+                    }
+                }
+
+                // OTLP/JSON explicit Histogram
+                if let Some(dps) = metric_obj
+                    .get("histogram")
+                    .and_then(Value::as_object)
+                    .and_then(|c| c.get("dataPoints").or_else(|| c.get("data_points")))
+                    .and_then(Value::as_array)
+                {
+                    let base_name = metric_name.strip_suffix("_bucket").unwrap_or(&metric_name);
+                    let bucket_metric = format!("{base_name}_bucket");
+                    let count_metric = format!("{base_name}_count");
+                    let sum_metric = format!("{base_name}_sum");
+
+                    for dp in dps {
+                        let Some(dp_obj) = dp.as_object() else {
+                            continue;
+                        };
+                        let explicit_bounds = extract_f64_vec(
+                            dp_obj,
+                            &["explicitBounds", "explicit_bounds"],
+                        );
+                        let bucket_counts = extract_u64_vec(
+                            dp_obj,
+                            &["bucketCounts", "bucket_counts"],
+                        );
+                        if explicit_bounds.len() > MAX_OTLP_HISTOGRAM_BUCKETS
+                            || bucket_counts.len() > MAX_OTLP_HISTOGRAM_BUCKETS + 1
+                        {
+                            return Err(TelemetryError::PayloadTooLarge(format!(
+                                "OTLP JSON histogram data point exceeds maximum of {MAX_OTLP_HISTOGRAM_BUCKETS} buckets"
+                            )));
+                        }
+
+                        let base_labels = parse_otel_attributes(dp_obj.get("attributes"));
+                        let recorded_at_utc = extract_u64(
+                            dp_obj,
+                            &[
+                                "timeUnixNano",
+                                "time_unix_nano",
+                                "startTimeUnixNano",
+                                "start_time_unix_nano",
+                            ],
+                        )
+                        .and_then(nanos_to_rfc3339)
+                        .unwrap_or_else(|| now_default.clone());
+                        let dp_count = extract_u64(dp_obj, &["count"]).unwrap_or_else(|| {
+                            bucket_counts
+                                .iter()
+                                .copied()
+                                .fold(0u64, u64::saturating_add)
+                        });
+
+                        if !bucket_counts.is_empty() {
+                            let mut cumulative_count: u64 = 0;
+                            for (idx, &bound) in explicit_bounds.iter().enumerate() {
+                                let delta = bucket_counts.get(idx).copied().unwrap_or(0);
+                                cumulative_count = cumulative_count.saturating_add(delta);
+
+                                let mut bucket_labels = base_labels.clone();
+                                bucket_labels.insert("le".to_string(), format_le_bound(bound));
+                                push_json_metric_point(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricPoint {
+                                        service_name: service_name.clone(),
+                                        metric_name: bucket_metric.clone(),
+                                        labels: bucket_labels,
+                                        value: cumulative_count as f64,
+                                        recorded_at_utc: recorded_at_utc.clone(),
+                                    },
+                                )?;
+                            }
+
+                            let inf_delta = bucket_counts
+                                .get(explicit_bounds.len())
+                                .copied()
+                                .unwrap_or(0);
+                            cumulative_count =
+                                cumulative_count.saturating_add(inf_delta).max(dp_count);
+
+                            let mut inf_labels = base_labels.clone();
+                            inf_labels.insert("le".to_string(), "+Inf".to_string());
+                            push_json_metric_point(
+                                &mut out,
+                                &mut total_attrs,
+                                MetricPoint {
+                                    service_name: service_name.clone(),
+                                    metric_name: bucket_metric.clone(),
+                                    labels: inf_labels,
+                                    value: cumulative_count as f64,
+                                    recorded_at_utc: recorded_at_utc.clone(),
+                                },
+                            )?;
+                        }
+
+                        push_json_metric_point(
+                            &mut out,
+                            &mut total_attrs,
+                            MetricPoint {
                                 service_name: service_name.clone(),
-                                metric_name: metric_name.clone(),
-                                labels,
-                                value,
-                                recorded_at_utc,
-                            });
+                                metric_name: count_metric.clone(),
+                                labels: base_labels.clone(),
+                                value: dp_count as f64,
+                                recorded_at_utc: recorded_at_utc.clone(),
+                            },
+                        )?;
+
+                        if let Some(sum_val) = extract_f64(dp_obj, &["sum"]) {
+                            if sum_val.is_finite() {
+                                push_json_metric_point(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricPoint {
+                                        service_name: service_name.clone(),
+                                        metric_name: sum_metric.clone(),
+                                        labels: base_labels,
+                                        value: sum_val,
+                                        recorded_at_utc,
+                                    },
+                                )?;
+                            }
+                        }
+                    }
+                }
+
+                // OTLP/JSON ExponentialHistogram
+                if let Some(dps) = metric_obj
+                    .get("exponentialHistogram")
+                    .or_else(|| metric_obj.get("exponential_histogram"))
+                    .and_then(Value::as_object)
+                    .and_then(|c| c.get("dataPoints").or_else(|| c.get("data_points")))
+                    .and_then(Value::as_array)
+                {
+                    let count_metric = format!("{metric_name}_count");
+                    let sum_metric = format!("{metric_name}_sum");
+
+                    for dp in dps {
+                        let Some(dp_obj) = dp.as_object() else {
+                            continue;
+                        };
+                        let pos_len = dp_obj
+                            .get("positive")
+                            .and_then(Value::as_object)
+                            .and_then(|b| b.get("bucketCounts").or_else(|| b.get("bucket_counts")))
+                            .and_then(Value::as_array)
+                            .map(Vec::len)
+                            .unwrap_or(0);
+                        let neg_len = dp_obj
+                            .get("negative")
+                            .and_then(Value::as_object)
+                            .and_then(|b| b.get("bucketCounts").or_else(|| b.get("bucket_counts")))
+                            .and_then(Value::as_array)
+                            .map(Vec::len)
+                            .unwrap_or(0);
+                        if pos_len > MAX_OTLP_HISTOGRAM_BUCKETS
+                            || neg_len > MAX_OTLP_HISTOGRAM_BUCKETS
+                        {
+                            return Err(TelemetryError::PayloadTooLarge(format!(
+                                "OTLP JSON exponentialHistogram exceeds maximum of {MAX_OTLP_HISTOGRAM_BUCKETS} buckets"
+                            )));
+                        }
+
+                        let base_labels = parse_otel_attributes(dp_obj.get("attributes"));
+                        let recorded_at_utc = extract_u64(
+                            dp_obj,
+                            &[
+                                "timeUnixNano",
+                                "time_unix_nano",
+                                "startTimeUnixNano",
+                                "start_time_unix_nano",
+                            ],
+                        )
+                        .and_then(nanos_to_rfc3339)
+                        .unwrap_or_else(|| now_default.clone());
+                        let dp_count = extract_u64(dp_obj, &["count"]).unwrap_or(0);
+
+                        push_json_metric_point(
+                            &mut out,
+                            &mut total_attrs,
+                            MetricPoint {
+                                service_name: service_name.clone(),
+                                metric_name: count_metric.clone(),
+                                labels: base_labels.clone(),
+                                value: dp_count as f64,
+                                recorded_at_utc: recorded_at_utc.clone(),
+                            },
+                        )?;
+
+                        if let Some(sum_val) = extract_f64(dp_obj, &["sum"]) {
+                            if sum_val.is_finite() {
+                                push_json_metric_point(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricPoint {
+                                        service_name: service_name.clone(),
+                                        metric_name: sum_metric.clone(),
+                                        labels: base_labels,
+                                        value: sum_val,
+                                        recorded_at_utc,
+                                    },
+                                )?;
+                            }
+                        }
+                    }
+                }
+
+                // OTLP/JSON Summary
+                if let Some(dps) = metric_obj
+                    .get("summary")
+                    .and_then(Value::as_object)
+                    .and_then(|c| c.get("dataPoints").or_else(|| c.get("data_points")))
+                    .and_then(Value::as_array)
+                {
+                    let count_metric = format!("{metric_name}_count");
+                    let sum_metric = format!("{metric_name}_sum");
+
+                    for dp in dps {
+                        let Some(dp_obj) = dp.as_object() else {
+                            continue;
+                        };
+                        let quantiles = dp_obj
+                            .get("quantileValues")
+                            .or_else(|| dp_obj.get("quantile_values"))
+                            .and_then(Value::as_array);
+                        if quantiles.is_some_and(|q| q.len() > MAX_OTLP_HISTOGRAM_BUCKETS) {
+                            return Err(TelemetryError::PayloadTooLarge(format!(
+                                "OTLP JSON summary exceeds maximum of {MAX_OTLP_HISTOGRAM_BUCKETS} quantiles"
+                            )));
+                        }
+
+                        let base_labels = parse_otel_attributes(dp_obj.get("attributes"));
+                        let recorded_at_utc = extract_u64(
+                            dp_obj,
+                            &[
+                                "timeUnixNano",
+                                "time_unix_nano",
+                                "startTimeUnixNano",
+                                "start_time_unix_nano",
+                            ],
+                        )
+                        .and_then(nanos_to_rfc3339)
+                        .unwrap_or_else(|| now_default.clone());
+
+                        if let Some(q_arr) = quantiles {
+                            for q_item in q_arr {
+                                let Some(q_obj) = q_item.as_object() else {
+                                    continue;
+                                };
+                                let Some(q_val) = extract_f64(q_obj, &["value"]) else {
+                                    continue;
+                                };
+                                let Some(q_num) = extract_f64(q_obj, &["quantile"]) else {
+                                    continue;
+                                };
+                                if !q_val.is_finite() || !q_num.is_finite() {
+                                    continue;
+                                }
+                                let mut q_labels = base_labels.clone();
+                                q_labels.insert("quantile".to_string(), format_le_bound(q_num));
+                                push_json_metric_point(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricPoint {
+                                        service_name: service_name.clone(),
+                                        metric_name: metric_name.clone(),
+                                        labels: q_labels,
+                                        value: q_val,
+                                        recorded_at_utc: recorded_at_utc.clone(),
+                                    },
+                                )?;
+                            }
+                        }
+
+                        let dp_count = extract_u64(dp_obj, &["count"]).unwrap_or(0);
+                        push_json_metric_point(
+                            &mut out,
+                            &mut total_attrs,
+                            MetricPoint {
+                                service_name: service_name.clone(),
+                                metric_name: count_metric.clone(),
+                                labels: base_labels.clone(),
+                                value: dp_count as f64,
+                                recorded_at_utc: recorded_at_utc.clone(),
+                            },
+                        )?;
+
+                        if let Some(sum_val) = extract_f64(dp_obj, &["sum"]) {
+                            if sum_val.is_finite() {
+                                push_json_metric_point(
+                                    &mut out,
+                                    &mut total_attrs,
+                                    MetricPoint {
+                                        service_name: service_name.clone(),
+                                        metric_name: sum_metric.clone(),
+                                        labels: base_labels,
+                                        value: sum_val,
+                                        recorded_at_utc,
+                                    },
+                                )?;
+                            }
                         }
                     }
                 }
@@ -1290,8 +1849,10 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
         .map_err(|e| TelemetryError::InvalidPayload(format!("invalid logs JSON: {e}")))?;
 
     if root.is_array() {
-        return serde_json::from_value::<Vec<LogRecord>>(root)
-            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid LogRecord array: {e}")));
+        let logs = serde_json::from_value::<Vec<LogRecord>>(root)
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid LogRecord array: {e}")))?;
+        validate_logs_batch_bounds(&logs)?;
+        return Ok(logs);
     }
 
     let Some(obj) = root.as_object() else {
@@ -1301,8 +1862,10 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
     };
 
     if let Some(logs_val) = obj.get("logs") {
-        return serde_json::from_value::<Vec<LogRecord>>(logs_val.clone())
-            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `logs` array: {e}")));
+        let logs = serde_json::from_value::<Vec<LogRecord>>(logs_val.clone())
+            .map_err(|e| TelemetryError::InvalidPayload(format!("invalid `logs` array: {e}")))?;
+        validate_logs_batch_bounds(&logs)?;
+        return Ok(logs);
     }
 
     let Some(resource_logs) = obj
@@ -1317,6 +1880,7 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
 
     let now_default = now_utc_rfc3339();
     let mut out = Vec::new();
+    let mut total_attrs = 0usize;
 
     for rl in resource_logs {
         let Some(rl_obj) = rl.as_object() else {
@@ -1351,6 +1915,11 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
                 let Some(rec_obj) = rec_val.as_object() else {
                     continue;
                 };
+                if out.len() >= MAX_OTLP_RECORDS_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP logs request exceeds maximum of {MAX_OTLP_RECORDS_PER_REQUEST} log records"
+                    )));
+                }
                 let severity_text = extract_str(rec_obj, &["severityText", "severity_text"])
                     .or_else(|| {
                         extract_u64(rec_obj, &["severityNumber", "severity_number"]).map(|n| {
@@ -1374,6 +1943,12 @@ pub fn parse_otlp_logs_json(raw: &[u8]) -> Result<Vec<LogRecord>, TelemetryError
 
                 let trace_id = extract_str(rec_obj, &["traceId", "trace_id"]);
                 let attributes = parse_otel_attributes(rec_obj.get("attributes"));
+                total_attrs = total_attrs.saturating_add(attributes.len());
+                if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
+                    return Err(TelemetryError::PayloadTooLarge(format!(
+                        "OTLP logs request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
+                    )));
+                }
                 let recorded_at_utc = extract_u64(
                     rec_obj,
                     &[
@@ -1536,6 +2111,42 @@ fn extract_f64(obj: &Map<String, Value>, keys: &[&str]) -> Option<f64> {
     None
 }
 
+fn extract_f64_vec(obj: &Map<String, Value>, keys: &[&str]) -> Vec<f64> {
+    for key in keys {
+        if let Some(arr) = obj.get(*key).and_then(Value::as_array) {
+            let mut out = Vec::with_capacity(arr.len());
+            for v in arr {
+                if let Some(f) = v.as_f64() {
+                    out.push(f);
+                } else if let Some(i) = v.as_i64() {
+                    out.push(i as f64);
+                } else if let Some(s) = v.as_str().and_then(|s| s.trim().parse::<f64>().ok()) {
+                    out.push(s);
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+fn extract_u64_vec(obj: &Map<String, Value>, keys: &[&str]) -> Vec<u64> {
+    for key in keys {
+        if let Some(arr) = obj.get(*key).and_then(Value::as_array) {
+            let mut out = Vec::with_capacity(arr.len());
+            for v in arr {
+                if let Some(n) = v.as_u64() {
+                    out.push(n);
+                } else if let Some(s) = v.as_str().and_then(|s| s.trim().parse::<u64>().ok()) {
+                    out.push(s);
+                }
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
 fn nanos_to_rfc3339(nanos: u64) -> Option<String> {
     let i_nanos = i64::try_from(nanos).ok()?;
     let dt = DateTime::<Utc>::from_timestamp_nanos(i_nanos);
@@ -1590,6 +2201,26 @@ pub(crate) fn percent_decode(raw: &str) -> String {
             out.push(b' ');
             i += 1;
             continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Decodes RFC 3986 percent-encoding (`%XX`) in URL path segments while preserving literal `+`
+/// characters (unlike `application/x-www-form-urlencoded` query decoding).
+pub(crate) fn percent_decode_path(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
         }
         out.push(bytes[i]);
         i += 1;

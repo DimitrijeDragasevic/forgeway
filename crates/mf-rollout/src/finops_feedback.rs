@@ -1,7 +1,7 @@
 //! Incident/Rollback-to-PR Attribution (`ReleaseFeedbackStore`) & FinOps FOCUS 1.2
 //! Cross-Cloud Cost Layer (`ingest_focus_1_2_csv`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -325,11 +325,67 @@ fn normalize_file_path(raw: &str) -> String {
         .join("/")
 }
 
+/// Single parsed FinOps FOCUS 1.2 billing row preserving currency, charge category,
+/// resource, and region attribution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FocusRecord {
+    pub provider_name: String,
+    pub service_name: String,
+    pub billed_cost: f64,
+    pub effective_cost: f64,
+    pub billing_currency: String,
+    pub charge_category: Option<String>,
+    pub resource_id: String,
+    pub region_id: String,
+}
+
+/// Aggregated FOCUS 1.2 totals for a single `BillingCurrency` (e.g. `"USD"`, `"EUR"`, `"GBP"`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CurrencyCostTotals {
+    pub total_billed: f64,
+    pub total_effective: f64,
+    pub by_provider: BTreeMap<String, f64>,
+    pub by_service: BTreeMap<String, f64>,
+    pub record_count: usize,
+}
+
+/// Detailed FinOps FOCUS 1.2 ingestion report preserving per-currency totals (without mixing
+/// non-USD spend into USD totals), `ChargeCategory`, `ResourceId`, `RegionId`, and warnings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FocusDetailedCostReport {
+    /// Backward-compatible USD-only [`FocusCostSummary`]; non-USD rows are never summed here.
+    pub usd_summary: FocusCostSummary,
+    /// Per-currency breakdown keyed by uppercase ISO 4217 code (e.g. `"USD"`, `"EUR"`).
+    pub by_currency: BTreeMap<String, CurrencyCostTotals>,
+    /// USD effective spend grouped by `ChargeCategory`.
+    pub by_charge_category_usd: BTreeMap<String, f64>,
+    /// USD effective spend grouped by non-empty `ResourceId`.
+    pub by_resource_usd: BTreeMap<String, f64>,
+    /// USD effective spend grouped by non-empty `RegionId`.
+    pub by_region_usd: BTreeMap<String, f64>,
+    /// Parsed FOCUS 1.2 rows across all currencies.
+    pub records: Vec<FocusRecord>,
+    /// Non-fatal ingestion warnings (such as non-USD rows excluded from USD totals).
+    pub warnings: Vec<String>,
+}
+
 /// Parses a **FinOps FOCUS 1.2** CSV billing export (RFC 4180 quoted fields supported;
 /// columns `ProviderName`, `ServiceName`, `BilledCost`, `EffectiveCost`, `ResourceId`,
-/// `RegionId`) across AWS, GCP, and Microsoft Azure (`"Microsoft"` / `"Azure"`) into a
-/// unified [`FocusCostSummary`].
+/// `RegionId`, and optional `BillingCurrency`, `ChargeCategory`) across AWS, GCP, and
+/// Microsoft Azure (`"Microsoft"` / `"Azure"`) into a unified USD [`FocusCostSummary`].
+///
+/// Non-USD rows are separated and never summed into USD totals; use
+/// [`ingest_focus_1_2_csv_detailed`] to inspect non-USD currency totals, warnings,
+/// `ChargeCategory`, `ResourceId`, and `RegionId` breakdowns.
 pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutError> {
+    Ok(ingest_focus_1_2_csv_detailed(csv_text)?.usd_summary)
+}
+
+/// Parses a **FinOps FOCUS 1.2** CSV billing export into a full [`FocusDetailedCostReport`],
+/// preserving `BillingCurrency`, `ChargeCategory`, `ResourceId`, and `RegionId`.
+pub fn ingest_focus_1_2_csv_detailed(
+    csv_text: &str,
+) -> Result<FocusDetailedCostReport, RolloutError> {
     let trimmed_bom = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
     let rows = parse_rfc4180_csv(trimmed_bom)?;
     if rows.is_empty() {
@@ -345,7 +401,10 @@ pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutE
     let effective_idx = find_column_idx(header, "EffectiveCost")?;
     let resource_idx = find_column_idx(header, "ResourceId")?;
     let region_idx = find_column_idx(header, "RegionId")?;
-    let max_required_idx = *[
+    let currency_idx = find_optional_column_idx(header, "BillingCurrency");
+    let charge_category_idx = find_optional_column_idx(header, "ChargeCategory");
+
+    let mut max_required_idx = *[
         provider_idx,
         service_idx,
         billed_idx,
@@ -356,8 +415,14 @@ pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutE
     .iter()
     .max()
     .unwrap_or(&0);
+    if let Some(idx) = currency_idx {
+        max_required_idx = max_required_idx.max(idx);
+    }
+    if let Some(idx) = charge_category_idx {
+        max_required_idx = max_required_idx.max(idx);
+    }
 
-    let mut summary = FocusCostSummary::default();
+    let mut report = FocusDetailedCostReport::default();
 
     for (line_idx, row) in rows.iter().enumerate().skip(1) {
         if row.iter().all(|cell| cell.trim().is_empty()) {
@@ -374,8 +439,22 @@ pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutE
 
         let provider = row[provider_idx].trim();
         let service = row[service_idx].trim();
-        let _resource_id = row[resource_idx].trim();
-        let _region_id = row[region_idx].trim();
+        let resource_id = row[resource_idx].trim();
+        let region_id = row[region_idx].trim();
+        let charge_category = charge_category_idx
+            .map(|idx| row[idx].trim())
+            .filter(|s| !s.is_empty());
+        let billing_currency = match currency_idx.map(|idx| row[idx].trim()) {
+            Some(c) if !c.is_empty() => c.to_ascii_uppercase(),
+            Some(_) => {
+                report.warnings.push(format!(
+                    "row {} has empty BillingCurrency; defaulting to USD",
+                    line_idx + 1
+                ));
+                "USD".to_string()
+            }
+            None => "USD".to_string(),
+        };
 
         if provider.is_empty() {
             return Err(RolloutError::CsvParse(format!(
@@ -383,12 +462,19 @@ pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutE
                 line_idx + 1
             )));
         }
-        if service.is_empty() {
-            return Err(RolloutError::CsvParse(format!(
-                "row {} has empty ServiceName",
-                line_idx + 1
-            )));
-        }
+
+        let service_bucket_key = if service.is_empty() {
+            if let Some(cat) = charge_category.filter(|c| is_empty_service_allowed_category(c)) {
+                format!("<{cat}>")
+            } else {
+                return Err(RolloutError::CsvParse(format!(
+                    "row {} has empty ServiceName",
+                    line_idx + 1
+                )));
+            }
+        } else {
+            service.to_string()
+        };
 
         let billed: f64 = row[billed_idx].trim().parse().map_err(|e| {
             RolloutError::CsvParse(format!(
@@ -412,20 +498,92 @@ pub fn ingest_focus_1_2_csv(csv_text: &str) -> Result<FocusCostSummary, RolloutE
             )));
         }
 
-        summary.total_billed_usd += billed;
-        summary.total_effective_usd += effective;
-        *summary
-            .by_provider_usd
+        // Record into per-currency breakdown regardless of currency.
+        let currency_totals = report
+            .by_currency
+            .entry(billing_currency.clone())
+            .or_default();
+        currency_totals.total_billed += billed;
+        currency_totals.total_effective += effective;
+        *currency_totals
+            .by_provider
             .entry(provider.to_string())
             .or_insert(0.0) += effective;
-        *summary
-            .by_service_usd
-            .entry(service.to_string())
+        *currency_totals
+            .by_service
+            .entry(service_bucket_key.clone())
             .or_insert(0.0) += effective;
-        summary.records_ingested += 1;
+        currency_totals.record_count += 1;
+
+        if billing_currency == "USD" {
+            report.usd_summary.total_billed_usd += billed;
+            report.usd_summary.total_effective_usd += effective;
+            *report
+                .usd_summary
+                .by_provider_usd
+                .entry(provider.to_string())
+                .or_insert(0.0) += effective;
+            *report
+                .usd_summary
+                .by_service_usd
+                .entry(service_bucket_key)
+                .or_insert(0.0) += effective;
+            report.usd_summary.records_ingested += 1;
+
+            if let Some(cat) = charge_category {
+                *report
+                    .by_charge_category_usd
+                    .entry(cat.to_string())
+                    .or_insert(0.0) += effective;
+            }
+            if !resource_id.is_empty() {
+                *report
+                    .by_resource_usd
+                    .entry(resource_id.to_string())
+                    .or_insert(0.0) += effective;
+            }
+            if !region_id.is_empty() {
+                *report
+                    .by_region_usd
+                    .entry(region_id.to_string())
+                    .or_insert(0.0) += effective;
+            }
+        } else {
+            report.warnings.push(format!(
+                "row {}: non-USD BillingCurrency '{}' (billed={:.2}, effective={:.2}) separated from USD totals",
+                line_idx + 1,
+                billing_currency,
+                billed,
+                effective
+            ));
+        }
+
+        report.records.push(FocusRecord {
+            provider_name: provider.to_string(),
+            service_name: service.to_string(),
+            billed_cost: billed,
+            effective_cost: effective,
+            billing_currency,
+            charge_category: charge_category.map(ToString::to_string),
+            resource_id: resource_id.to_string(),
+            region_id: region_id.to_string(),
+        });
     }
 
-    Ok(summary)
+    Ok(report)
+}
+
+fn is_empty_service_allowed_category(category: &str) -> bool {
+    matches!(
+        category.trim().to_ascii_lowercase().as_str(),
+        "credit" | "adjustment" | "tax" | "rounding" | "discount"
+    )
+}
+
+fn find_optional_column_idx(header: &[String], col_name: &str) -> Option<usize> {
+    header
+        .iter()
+        .position(|h| h.trim().eq_ignore_ascii_case(col_name))
 }
 
 /// Maps a FinOps FOCUS 1.2 `ProviderName` string (including `"Microsoft"`, `"Azure"`,
@@ -468,6 +626,7 @@ fn parse_rfc4180_csv(text: &str) -> Result<Vec<Vec<String>>, RolloutError> {
     let mut current_field = String::new();
     let mut in_quotes = false;
     let mut field_had_quotes = false;
+    let mut after_closing_quote = false;
 
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -478,9 +637,46 @@ fn parse_rfc4180_csv(text: &str) -> Result<Vec<Vec<String>>, RolloutError> {
                     current_field.push('"');
                 } else {
                     in_quotes = false;
+                    after_closing_quote = true;
                 }
             } else {
                 current_field.push(ch);
+            }
+        } else if after_closing_quote {
+            match ch {
+                ',' => {
+                    current_row.push(std::mem::take(&mut current_field));
+                    field_had_quotes = false;
+                    after_closing_quote = false;
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                    }
+                    current_row.push(std::mem::take(&mut current_field));
+                    field_had_quotes = false;
+                    after_closing_quote = false;
+                    if !(current_row.len() == 1 && current_row[0].is_empty() && rows.is_empty()) {
+                        rows.push(std::mem::take(&mut current_row));
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                '\n' => {
+                    current_row.push(std::mem::take(&mut current_field));
+                    field_had_quotes = false;
+                    after_closing_quote = false;
+                    if !(current_row.len() == 1 && current_row[0].is_empty() && rows.is_empty()) {
+                        rows.push(std::mem::take(&mut current_row));
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                other => {
+                    return Err(RolloutError::CsvParse(format!(
+                        "unexpected trailing character '{other}' after closing quote in CSV field"
+                    )));
+                }
             }
         } else {
             match ch {
