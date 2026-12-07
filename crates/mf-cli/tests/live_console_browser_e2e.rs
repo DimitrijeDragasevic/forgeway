@@ -395,7 +395,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             &format!(
                 r#"(() => {{
                     const tabs = Array.from(document.querySelectorAll('button[role="tab"]'));
-                    const target = tabs.find((b) => (b.textContent || '').trim() === {label});
+                    const target = tabs.find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === {label});
                     if (!target) return false;
                     target.click();
                     return true;
@@ -418,7 +418,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
                     const panel = document.querySelector('[role="tabpanel"]');
                     return Boolean(
                         selected &&
-                        (selected.textContent || '').trim() === {label} &&
+                        (selected.getAttribute('aria-label') || selected.textContent || '').trim() === {label} &&
                         panel &&
                         (panel.innerText || '').includes({needle})
                     );
@@ -507,7 +507,7 @@ async fn live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e() {
         &cdp,
         r#"(() => {
             const btn = Array.from(document.querySelectorAll('button[role="tab"]'))
-                .find((b) => (b.textContent || '').trim() === 'Alarms & On-Call');
+                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'Alarms & On-Call');
             if (!btn) return false;
             btn.click();
             return true;
