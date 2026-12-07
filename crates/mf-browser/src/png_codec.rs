@@ -1,6 +1,8 @@
 //! Pure-Rust, zero-`unsafe` RFC 1950 (zlib) + RFC 1951 (DEFLATE) + RFC 2083 (PNG)
 //! decoder, encoder, and visual pixel-diff heatmap renderer.
 
+use std::sync::OnceLock;
+
 use crate::BrowserError;
 
 /// Standard 8-byte PNG file signature (`\x89PNG\r\n\x1a\n`).
@@ -8,6 +10,12 @@ pub const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 
 /// Maximum decompressed output buffer size (64 MiB) guarding against zip-bombs.
 pub const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum number of RFC 1951 DEFLATE blocks allowed in a single compressed stream.
+pub const MAX_DEFLATE_BLOCKS: usize = 100_000;
+
+/// Maximum RFC 2083 `tRNS` chunk payload length (at most 256 palette alpha entries).
+pub const MAX_TRNS_CHUNK_LEN: usize = 256;
 
 /// Highlight RGBA color (`[255, 0, 85, 255]`) painted on differing pixels in visual diff heatmaps.
 pub const DIFF_HIGHLIGHT_RGBA: [u8; 4] = [255, 0, 85, 255];
@@ -146,6 +154,12 @@ pub fn decode_png_to_rgba(png_bytes: &[u8]) -> Result<DecodedPng, BrowserError> 
                 palette = Some(entries);
             }
             b"tRNS" => {
+                if chunk_data.len() > MAX_TRNS_CHUNK_LEN {
+                    return Err(BrowserError::PngCodec(format!(
+                        "tRNS chunk length {} exceeds maximum {MAX_TRNS_CHUNK_LEN}",
+                        chunk_data.len()
+                    )));
+                }
                 trns = Some(chunk_data.to_vec());
             }
             b"IDAT" => {
@@ -874,11 +888,35 @@ fn reverse_bits(mut code: u32, len: usize) -> u32 {
     rev
 }
 
+struct FixedHuffmanTables {
+    lit_len: HuffmanTable,
+    dist: HuffmanTable,
+}
+
+fn fixed_huffman_tables() -> &'static FixedHuffmanTables {
+    static FIXED_TABLES: OnceLock<FixedHuffmanTables> = OnceLock::new();
+    FIXED_TABLES.get_or_init(|| {
+        let lit_len = HuffmanTable::fixed_literal_length()
+            .expect("RFC 1951 fixed literal/length Huffman table is valid");
+        let dist = HuffmanTable::fixed_distance()
+            .expect("RFC 1951 fixed distance Huffman table is valid");
+        FixedHuffmanTables { lit_len, dist }
+    })
+}
+
 fn inflate_deflate(input: &[u8], max_output: usize) -> Result<(Vec<u8>, usize), BrowserError> {
     let mut reader = BitReader::new(input);
     let mut out = Vec::with_capacity(max_output.min(64 * 1024));
+    let mut block_count = 0usize;
 
     loop {
+        block_count += 1;
+        if block_count > MAX_DEFLATE_BLOCKS {
+            return Err(BrowserError::PngCodec(format!(
+                "DEFLATE block count exceeds safety limit ({MAX_DEFLATE_BLOCKS})"
+            )));
+        }
+
         let bfinal = reader.read_bits(1)?;
         let btype = reader.read_bits(2)?;
 
@@ -907,9 +945,14 @@ fn inflate_deflate(input: &[u8], max_output: usize) -> Result<(Vec<u8>, usize), 
                 out.extend_from_slice(slice);
             }
             1 => {
-                let lit_table = HuffmanTable::fixed_literal_length()?;
-                let dist_table = HuffmanTable::fixed_distance()?;
-                decode_huffman_block(&mut reader, &lit_table, &dist_table, &mut out, max_output)?;
+                let fixed = fixed_huffman_tables();
+                decode_huffman_block(
+                    &mut reader,
+                    &fixed.lit_len,
+                    &fixed.dist,
+                    &mut out,
+                    max_output,
+                )?;
             }
             2 => {
                 let (lit_table, dist_table) = read_dynamic_tables(&mut reader)?;
@@ -1213,5 +1256,97 @@ mod tests {
         // Unchanged pixel (0, 0) is dimmed grayscale
         assert_eq!(decoded_heatmap.rgba[0], decoded_heatmap.rgba[1]);
         assert_eq!(decoded_heatmap.rgba[1], decoded_heatmap.rgba[2]);
+    }
+
+    #[test]
+    fn fixed_huffman_tables_are_cached_in_oncelock() {
+        let first = fixed_huffman_tables();
+        let second = fixed_huffman_tables();
+        assert!(
+            std::ptr::eq(first, second),
+            "fixed Huffman tables must be initialized once and reused via OnceLock"
+        );
+    }
+
+    #[test]
+    fn deflate_rejects_excessive_block_count() {
+        // Pack `MAX_DEFLATE_BLOCKS + 1` empty Fixed Huffman blocks (`BFINAL=0, BTYPE=01, EOB=0000000`
+        // = 10 bits per block = 0b0000000_01_0 = 0x002 in LSB-first order).
+        let total_blocks = MAX_DEFLATE_BLOCKS + 1;
+        let mut zlib = Vec::with_capacity(2 + (total_blocks * 10).div_ceil(8) + 4);
+        zlib.push(0x78);
+        zlib.push(0x01);
+
+        let mut bit_buf = 0u64;
+        let mut bit_len = 0u32;
+        for idx in 0..total_blocks {
+            let bfinal = u64::from(idx + 1 == total_blocks);
+            // 1 bit BFINAL, 2 bits BTYPE=01, 7 bits EOB=0 -> value = bfinal | (1 << 1)
+            let block_bits = bfinal | (1u64 << 1);
+            bit_buf |= block_bits << bit_len;
+            bit_len += 10;
+            while bit_len >= 8 {
+                zlib.push((bit_buf & 0xFF) as u8);
+                bit_buf >>= 8;
+                bit_len -= 8;
+            }
+        }
+        if bit_len > 0 {
+            zlib.push((bit_buf & 0xFF) as u8);
+        }
+        zlib.extend_from_slice(&adler32(&[]).to_be_bytes());
+
+        let err = zlib_decompress(&zlib, 1024)
+            .expect_err("DEFLATE stream with > MAX_DEFLATE_BLOCKS must be rejected");
+        match err {
+            BrowserError::PngCodec(msg) => assert!(
+                msg.contains("block count"),
+                "expected block count error message, got: {msg}"
+            ),
+            other => panic!("expected BrowserError::PngCodec, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn png_decoder_caps_trns_chunk_length_at_256_bytes() {
+        fn build_indexed_png_with_trns(trns_len: usize) -> Vec<u8> {
+            let mut png = Vec::new();
+            png.extend_from_slice(&PNG_SIGNATURE);
+
+            let mut ihdr = [0u8; 13];
+            ihdr[0..4].copy_from_slice(&1u32.to_be_bytes());
+            ihdr[4..8].copy_from_slice(&1u32.to_be_bytes());
+            ihdr[8] = 8; // 8-bit
+            ihdr[9] = 3; // indexed color
+            write_png_chunk(&mut png, b"IHDR", &ihdr);
+
+            let plte = vec![120u8, 130, 140]; // 1-entry palette
+            write_png_chunk(&mut png, b"PLTE", &plte);
+
+            let trns = vec![200u8; trns_len];
+            write_png_chunk(&mut png, b"tRNS", &trns);
+
+            let idat = zlib_compress_stored(&[0u8, 0u8]); // filter=0, pixel index=0
+            write_png_chunk(&mut png, b"IDAT", &idat);
+            write_png_chunk(&mut png, b"IEND", &[]);
+            png
+        }
+
+        // Exactly 256 bytes is allowed by RFC 2083.
+        let valid_256 = build_indexed_png_with_trns(MAX_TRNS_CHUNK_LEN);
+        let decoded = decode_png_to_rgba(&valid_256).expect("256-byte tRNS chunk must decode");
+        assert_eq!(decoded.rgba, vec![120, 130, 140, 200]);
+
+        // 257 bytes exceeds MAX_TRNS_CHUNK_LEN and must be rejected cleanly.
+        let oversized_257 = build_indexed_png_with_trns(MAX_TRNS_CHUNK_LEN + 1);
+        let err = decode_png_to_rgba(&oversized_257)
+            .expect_err("257-byte tRNS chunk must be rejected");
+        match err {
+            BrowserError::PngCodec(msg) => assert!(
+                msg.contains("tRNS"),
+                "expected tRNS length error message, got: {msg}"
+            ),
+            other => panic!("expected BrowserError::PngCodec, got {other:?}"),
+        }
     }
 }

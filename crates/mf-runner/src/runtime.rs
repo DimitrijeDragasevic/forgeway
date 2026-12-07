@@ -21,7 +21,8 @@ use serde_json::Value;
 use crate::executor::{execute_workflow_job_with_context, JobExecutionOverrides};
 use crate::reapi_cache::{RecordedProxyExchange, RecordingHttpProxy};
 use crate::slsa::{
-    compute_directory_manifest_sha256, SlsaInTotoStatement, SLSA_PROVENANCE_V1_TYPE,
+    compute_directory_manifest_sha256, verify_slsa_provenance, SlsaInTotoStatement,
+    SLSA_PROVENANCE_V1_TYPE,
 };
 use crate::standin::start_actions_standin_server;
 use crate::workflow::parse_workflow_str;
@@ -244,14 +245,9 @@ pub fn is_runtime_host_supported(kind: IsolationRuntimeKind) -> bool {
         IsolationRuntimeKind::AppleVzLima => {
             cfg!(target_os = "macos") && detect_running_lima_vm().is_some()
         }
-        IsolationRuntimeKind::CloudHypervisor => {
-            cfg!(target_os = "linux")
-                && binary_exists_in_path("cloud-hypervisor")
-                && Path::new("/dev/kvm").exists()
-        }
-        IsolationRuntimeKind::CrunContainer => {
-            cfg!(target_os = "linux") && binary_exists_in_path("crun")
-        }
+        // CloudHypervisor and CrunContainer local execution drivers are not yet implemented
+        // and fail closed in the executor rather than falling back to an unsandboxed host shell.
+        IsolationRuntimeKind::CloudHypervisor | IsolationRuntimeKind::CrunContainer => false,
     }
 }
 
@@ -262,14 +258,6 @@ pub fn detect_preferred_local_runtime() -> IsolationRuntimeKind {
             IsolationRuntimeKind::MacosSeatbelt
         } else if detect_running_lima_vm().is_some() {
             IsolationRuntimeKind::AppleVzLima
-        } else {
-            IsolationRuntimeKind::HostCow
-        }
-    } else if cfg!(target_os = "linux") {
-        if binary_exists_in_path("cloud-hypervisor") && Path::new("/dev/kvm").exists() {
-            IsolationRuntimeKind::CloudHypervisor
-        } else if binary_exists_in_path("crun") {
-            IsolationRuntimeKind::CrunContainer
         } else {
             IsolationRuntimeKind::HostCow
         }
@@ -569,9 +557,9 @@ pub async fn record_workflow_job_run(
     let cache_dir = materialize_cache_entries(&req.snapshot_root, &req.cache_entries)?;
 
     let commit_sha = req.commit_sha.trim().to_string();
-    let oidc_signer = signer.cloned().unwrap_or_else(|| {
-        derive_deterministic_standin_signer(&spec.name, &req.job_id, &commit_sha)
-    });
+    // Always use an ephemeral CSPRNG Ed25519 signing key when no explicit signer is provided;
+    // never derive signing keys from public workflow metadata.
+    let oidc_signer = signer.cloned().unwrap_or_else(ReceiptSigner::generate);
     let repo = safe_env
         .get("GITHUB_REPOSITORY")
         .cloned()
@@ -591,8 +579,9 @@ pub async fn record_workflow_job_run(
     )
     .await?;
 
-    let recording_proxy =
-        RecordingHttpProxy::new(false).with_passthrough_addr(standin_handle.local_addr());
+    let recording_proxy = RecordingHttpProxy::new(false)
+        .with_passthrough_addr(standin_handle.local_addr())
+        .with_allow_loopback_upstream(true);
     let proxy_handle = match recording_proxy
         .start(SocketAddr::from(([127, 0, 0, 1], 0)))
         .await
@@ -607,6 +596,8 @@ pub async fn record_workflow_job_run(
     let mut exec_env = safe_env.clone();
     inject_runtime_service_env(&mut exec_env, &standin_handle, &proxy_handle.base_url());
     let step_with = extract_step_with_maps(&req.workflow_yaml, &req.job_id);
+    let trusted_loopback_urls = vec![standin_handle.base_url(), proxy_handle.base_url()];
+    let standin_cache_url = standin_handle.cache_url();
 
     let exec_runtime = resolve_effective_exec_runtime(&req.runtime);
     let exec_res = execute_workflow_job_with_context(
@@ -622,6 +613,9 @@ pub async fn record_workflow_job_run(
             safe_env: &exec_env,
             runtime: Some(&exec_runtime),
             cache_dir: Some(&cache_dir),
+            cache_url: Some(&standin_cache_url),
+            cache_auth_token: Some(standin_handle.runtime_token()),
+            trusted_loopback_urls: &trusted_loopback_urls,
             step_with: Some(&step_with),
         },
     )
@@ -693,9 +687,7 @@ pub async fn replay_recorded_workflow_job(
     }
     let cache_dir = materialize_cache_entries(snapshot_root, &bundle.cache_entries)?;
 
-    let oidc_signer = signer.cloned().unwrap_or_else(|| {
-        derive_deterministic_standin_signer(&spec.name, &bundle.job_id, &bundle.commit_sha)
-    });
+    let oidc_signer = signer.cloned().unwrap_or_else(ReceiptSigner::generate);
     let repo = bundle
         .safe_env
         .get("GITHUB_REPOSITORY")
@@ -736,6 +728,8 @@ pub async fn replay_recorded_workflow_job(
     let mut exec_env = bundle.safe_env.clone();
     inject_runtime_service_env(&mut exec_env, &standin_handle, &proxy_handle.base_url());
     let step_with = extract_step_with_maps(&bundle.workflow_yaml, &bundle.job_id);
+    let trusted_loopback_urls = vec![standin_handle.base_url(), proxy_handle.base_url()];
+    let standin_cache_url = standin_handle.cache_url();
 
     let local_kind = detect_preferred_local_runtime();
     let replay_runtime_spec = IsolationRuntimeSpec {
@@ -759,6 +753,9 @@ pub async fn replay_recorded_workflow_job(
             safe_env: &exec_env,
             runtime: Some(&replay_runtime_spec),
             cache_dir: Some(&cache_dir),
+            cache_url: Some(&standin_cache_url),
+            cache_auth_token: Some(standin_handle.runtime_token()),
+            trusted_loopback_urls: &trusted_loopback_urls,
             step_with: Some(&step_with),
         },
     )
@@ -807,6 +804,8 @@ pub async fn replay_recorded_workflow_job(
         &expected_workspace_sha256,
         &replay_workspace_sha256,
         &bundle.commit_sha,
+        resume_step,
+        signer,
     )?;
 
     let deterministic_match = replay_report.passed == bundle.initial_report.passed
@@ -864,22 +863,6 @@ fn inject_runtime_service_env(
     let standin_addr = standin.local_addr().to_string();
     exec_env.insert("NO_PROXY".to_string(), standin_addr.clone());
     exec_env.insert("no_proxy".to_string(), standin_addr);
-}
-
-fn derive_deterministic_standin_signer(
-    workflow_name: &str,
-    job_id: &str,
-    commit_sha: &str,
-) -> ReceiptSigner {
-    let digest_hex =
-        sha256_hex(format!("mf-standin:{workflow_name}:{job_id}:{commit_sha}").as_bytes());
-    let mut seed = [0u8; 32];
-    if let Ok(decoded) = hex::decode(digest_hex) {
-        if decoded.len() == 32 {
-            seed.copy_from_slice(&decoded);
-        }
-    }
-    ReceiptSigner::from_seed_bytes(seed)
 }
 
 fn sanitize_repo_slug(name: &str) -> String {
@@ -1098,10 +1081,27 @@ fn materialize_cache_entries(
     cache_entries: &BTreeMap<String, String>,
 ) -> Result<PathBuf, RunnerError> {
     let cache_dir = snapshot_root.join(".recorded-cache");
+    if let Ok(meta) = fs::symlink_metadata(&cache_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(RunnerError::InvalidRecordingBundle(format!(
+                "refusing symlinked cache directory `{}`",
+                cache_dir.display()
+            )));
+        }
+    }
     fs::create_dir_all(&cache_dir)?;
     for (key, value) in cache_entries {
         validate_cache_entry_key(key)?;
-        fs::write(cache_dir.join(key), value.as_bytes())?;
+        let entry_path = cache_dir.join(key);
+        if let Ok(meta) = fs::symlink_metadata(&entry_path) {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(RunnerError::InvalidRecordingBundle(format!(
+                    "refusing symlinked cache entry path `{}`",
+                    entry_path.display()
+                )));
+            }
+        }
+        fs::write(entry_path, value.as_bytes())?;
     }
     Ok(cache_dir)
 }
@@ -1174,11 +1174,52 @@ fn verify_slsa_parity(
     expected_ws_sha256: &str,
     replay_ws_sha256: &str,
     commit_sha: &str,
+    resumed_from_step: Option<usize>,
+    signer: Option<&ReceiptSigner>,
 ) -> Result<bool, RunnerError> {
+    if recorded_dsse.is_none() && replay_dsse.is_none() {
+        return Ok(true);
+    }
+
+    // Cryptographically verify every present DSSE envelope with Ed25519; fail closed when
+    // no trusted verifying key is supplied or signature verification fails.
+    let Some(trusted_signer) = signer else {
+        return Ok(false);
+    };
+    let pubkey_hex = trusted_signer.public_key_hex();
+    if let Some(rec_env) = recorded_dsse {
+        if !verify_slsa_provenance(rec_env, &pubkey_hex)? {
+            return Ok(false);
+        }
+    }
+    if let Some(rep_env) = replay_dsse {
+        if !verify_slsa_provenance(rep_env, &pubkey_hex)? {
+            return Ok(false);
+        }
+    }
+
     match (recorded_dsse, replay_dsse) {
         (Some(rec_env), Some(rep_env)) => {
             let rec_stmt = decode_slsa_statement(rec_env)?;
             let rep_stmt = decode_slsa_statement(rep_env)?;
+
+            let rec_deps = &rec_stmt.predicate.build_definition.resolved_dependencies;
+            let rep_deps = &rep_stmt.predicate.build_definition.resolved_dependencies;
+            let deps_match = rec_deps.len() == rep_deps.len()
+                && rec_deps.iter().zip(rep_deps.iter()).enumerate().all(|(idx, (a, b))| {
+                    if a.name != b.name {
+                        return false;
+                    }
+                    if idx == 0 && resumed_from_step.is_some() {
+                        // When resuming mid-job from step k > 0, the pre-execution workspace
+                        // input digest reflects the restored step-(k-1) snapshot rather than the
+                        // initial step-0 workspace; still require gitCommit parity.
+                        a.digest.get("gitCommit") == b.digest.get("gitCommit")
+                            && b.digest.get("sha256").is_some_and(|s| !s.is_empty())
+                    } else {
+                        a.digest == b.digest
+                    }
+                });
 
             let subjects_match = rec_stmt.predicate_type == SLSA_PROVENANCE_V1_TYPE
                 && rep_stmt.predicate_type == SLSA_PROVENANCE_V1_TYPE
@@ -1190,29 +1231,7 @@ fn verify_slsa_parity(
                     .all(|(a, b)| a.name == b.name && a.digest == b.digest)
                 && rec_stmt.predicate.build_definition.build_type
                     == rep_stmt.predicate.build_definition.build_type
-                && rec_stmt
-                    .predicate
-                    .build_definition
-                    .resolved_dependencies
-                    .len()
-                    == rep_stmt
-                        .predicate
-                        .build_definition
-                        .resolved_dependencies
-                        .len()
-                && rec_stmt
-                    .predicate
-                    .build_definition
-                    .resolved_dependencies
-                    .iter()
-                    .zip(
-                        rep_stmt
-                            .predicate
-                            .build_definition
-                            .resolved_dependencies
-                            .iter(),
-                    )
-                    .all(|(a, b)| a.name == b.name && a.digest == b.digest);
+                && deps_match;
 
             Ok(subjects_match)
         }

@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -19,13 +20,14 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::ReceiptSigner;
 use mf_protocol::sha256_hex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::crypto::{constant_time_str_eq, decode_public_key_hex_bytes, sign_ed25519};
@@ -33,6 +35,12 @@ use crate::RunnerError;
 
 /// Maximum permitted `PUT /cache/{key}` request body size (16 MiB).
 pub const MAX_CACHE_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum concurrent client connections accepted by the local stand-in server.
+const MAX_STANDIN_CONNECTIONS: usize = 128;
+
+/// Maximum time allowed for a client to transmit HTTP/1.1 request headers.
+const STANDIN_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 static CACHE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -171,6 +179,7 @@ pub async fn start_actions_standin_server(
     git_ref: String,
     commit_sha: String,
 ) -> Result<ActionsStandinHandle, RunnerError> {
+    verify_non_symlink_cache_root(&cache_root)?;
     tokio::fs::create_dir_all(&cache_root).await?;
 
     let pk_bytes = decode_public_key_hex_bytes(&oidc_signer.public_key_hex())?;
@@ -185,9 +194,10 @@ pub async fn start_actions_standin_server(
         }],
     };
 
-    // Derive an unpredictable bearer runtime token using OS CSPRNG entropy via `ReceiptSigner::generate()`.
+    // Generate an unpredictable 256-bit bearer runtime token from fresh OS CSPRNG entropy.
     let entropy = ReceiptSigner::generate();
-    let runtime_token = format!("mf-rt-{}", sha256_hex(entropy.public_key_hex().as_bytes()));
+    let token_material = entropy.sign_bytes(b"mf-standin-runtime-token-v1");
+    let runtime_token = format!("mf-rt-{}", sha256_hex(&token_material));
 
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
@@ -205,6 +215,7 @@ pub async fn start_actions_standin_server(
 
     let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+    let conn_semaphore = Arc::new(Semaphore::new(MAX_STANDIN_CONNECTIONS));
 
     let join_handle = tokio::spawn(async move {
         let mut conn_tasks = JoinSet::new();
@@ -215,8 +226,13 @@ pub async fn start_actions_standin_server(
                     let _ = conn_shutdown_tx.send(true);
                     break;
                 }
+                Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                 accept_res = listener.accept() => {
                     let Ok((stream, _peer)) = accept_res else {
+                        continue;
+                    };
+                    let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                        drop(stream);
                         continue;
                     };
                     let _ = stream.set_nodelay(true);
@@ -225,6 +241,7 @@ pub async fn start_actions_standin_server(
                     let mut watch_rx = conn_shutdown_rx.clone();
 
                     conn_tasks.spawn(async move {
+                        let _permit = permit;
                         let svc = service_fn(move |req: Request<Incoming>| {
                             let state = Arc::clone(&state);
                             async move {
@@ -232,7 +249,10 @@ pub async fn start_actions_standin_server(
                             }
                         });
 
-                        let conn = http1::Builder::new().serve_connection(io, svc);
+                        let conn = http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(STANDIN_HEADER_READ_TIMEOUT)
+                            .serve_connection(io, svc);
                         tokio::pin!(conn);
 
                         loop {
@@ -415,7 +435,16 @@ async fn handle_standin_request(
                 ),
             }
         }
-        (Method::PUT, p) if p.starts_with("/cache/") => {
+        (Method::PUT | Method::POST, p) if p.starts_with("/cache/") => {
+            if !verify_bearer_header(
+                &state.runtime_token,
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization: Bearer token for cache write",
+                );
+            }
             let key = &p["/cache/".len()..];
             if !is_safe_cache_key(key) {
                 return error_response(
@@ -436,6 +465,10 @@ async fn handle_standin_request(
                         "sha256": sha256_hex(&body_bytes),
                     }),
                 ),
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => error_response(
+                    StatusCode::FORBIDDEN,
+                    format!("refused cache write: {err}"),
+                ),
                 Err(err) => error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed to persist cache blob: {err}"),
@@ -443,6 +476,15 @@ async fn handle_standin_request(
             }
         }
         (Method::GET, p) if p.starts_with("/cache/") => {
+            if !verify_bearer_header(
+                &state.runtime_token,
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization: Bearer token for cache read",
+                );
+            }
             let key = &p["/cache/".len()..];
             if !is_safe_cache_key(key) {
                 return error_response(
@@ -450,7 +492,34 @@ async fn handle_standin_request(
                     "invalid cache key: must be non-empty [A-Za-z0-9._-] without traversal",
                 );
             }
+            if verify_non_symlink_cache_root(&state.cache_root).is_err() {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "refusing symlinked cache storage root",
+                );
+            }
             let blob_path = state.cache_root.join(key);
+            let meta = match tokio::fs::symlink_metadata(&blob_path).await {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return error_response(
+                        StatusCode::NOT_FOUND,
+                        format!("cache key `{key}` not found"),
+                    );
+                }
+                Err(e) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("failed to inspect cache key `{key}`: {e}"),
+                    );
+                }
+            };
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    format!("refusing to serve symlinked or non-regular cache key `{key}`"),
+                );
+            }
             match tokio::fs::read(&blob_path).await {
                 Ok(bytes) => Response::builder()
                     .status(StatusCode::OK)
@@ -551,8 +620,53 @@ async fn read_limited_cache_body(body: Incoming) -> Result<Bytes, Response<Full<
     }
 }
 
+fn verify_non_symlink_cache_root(root: &Path) -> Result<(), RunnerError> {
+    if root.as_os_str().is_empty() {
+        return Err(RunnerError::StandinServer(
+            "cache_root must not be empty".to_string(),
+        ));
+    }
+    for ancestor in root.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(RunnerError::StandinServer(format!(
+                        "refusing symlinked stand-in cache root `{}`",
+                        ancestor.display()
+                    )));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(RunnerError::Io(e)),
+        }
+    }
+    Ok(())
+}
+
 async fn write_cache_blob_atomic(cache_root: &Path, key: &str, data: &[u8]) -> std::io::Result<()> {
+    if let Ok(meta) = tokio::fs::symlink_metadata(cache_root).await {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to write into symlinked cache directory",
+            ));
+        }
+    }
     tokio::fs::create_dir_all(cache_root).await?;
+    let dst_path = cache_root.join(key);
+    if let Ok(meta) = tokio::fs::symlink_metadata(&dst_path).await {
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to overwrite symlinked or non-regular cache entry",
+            ));
+        }
+    }
+
     let seq = CACHE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = cache_root.join(format!(
         ".mf_cache_tmp_{}_{}_{}",
@@ -560,9 +674,20 @@ async fn write_cache_blob_atomic(cache_root: &Path, key: &str, data: &[u8]) -> s
         seq,
         key
     ));
-    let dst_path = cache_root.join(key);
 
-    if let Err(err) = tokio::fs::write(&tmp_path, data).await {
+    let write_res = async {
+        let mut f = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .await?;
+        f.write_all(data).await?;
+        f.flush().await?;
+        Ok::<(), std::io::Error>(())
+    }
+    .await;
+
+    if let Err(err) = write_res {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(err);
     }

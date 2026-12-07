@@ -118,6 +118,10 @@ pub struct SlsaProvenanceInput<'a> {
     pub finished_at_utc: &'a str,
     pub workspace_dir: &'a Path,
     pub steps: &'a [WorkflowStepResult],
+    /// Pre-execution workspace manifest SHA-256 computed BEFORE steps ran.
+    pub input_workspace_sha256: Option<&'a str>,
+    /// Canonical SHA-256 digest of the executed workflow specification.
+    pub workflow_sha256: Option<&'a str>,
 }
 
 /// Generates an authentic SLSA v1.0 (`https://slsa.dev/provenance/v1`) `in-toto` Statement
@@ -126,15 +130,56 @@ pub fn sign_slsa_provenance(
     signer: &ReceiptSigner,
     input: &SlsaProvenanceInput<'_>,
 ) -> Result<DsseEnvelope, RunnerError> {
-    let workspace_digest = compute_directory_manifest_sha256(input.workspace_dir)?;
+    let output_workspace_digest = compute_directory_manifest_sha256(input.workspace_dir)?;
+    let input_workspace_digest = input
+        .input_workspace_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| output_workspace_digest.clone());
 
     let mut subject_digest = BTreeMap::new();
-    subject_digest.insert("sha256".to_string(), workspace_digest.clone());
+    subject_digest.insert("sha256".to_string(), output_workspace_digest);
     subject_digest.insert("gitCommit".to_string(), input.commit_sha.to_string());
 
     let mut source_dep_digest = BTreeMap::new();
     source_dep_digest.insert("gitCommit".to_string(), input.commit_sha.to_string());
-    source_dep_digest.insert("sha256".to_string(), workspace_digest);
+    source_dep_digest.insert("sha256".to_string(), input_workspace_digest);
+
+    let mut resolved_dependencies = vec![SlsaResourceDescriptor {
+        uri: Some("git+https://makefast.local/workspace".to_string()),
+        name: Some(input.workflow_name.to_string()),
+        digest: source_dep_digest,
+    }];
+    if let Some(wf_sha) = input
+        .workflow_sha256
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let mut wf_digest = BTreeMap::new();
+        wf_digest.insert("sha256".to_string(), wf_sha.to_string());
+        resolved_dependencies.push(SlsaResourceDescriptor {
+            uri: Some("workflow://makefast/spec".to_string()),
+            name: Some(format!("{}.workflow", input.workflow_name)),
+            digest: wf_digest,
+        });
+    }
+
+    let mut external_parameters = json!({
+        "workflow": input.workflow_name,
+        "job_id": input.job_id,
+        "commit_sha": input.commit_sha,
+        "resumed_from_step": input.resumed_from_step,
+    });
+    if let (Some(wf_sha), Some(obj)) = (
+        input
+            .workflow_sha256
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        external_parameters.as_object_mut(),
+    ) {
+        obj.insert("workflow_sha256".to_string(), json!(wf_sha));
+    }
 
     let byproducts: Vec<SlsaResourceDescriptor> = input
         .steps
@@ -172,22 +217,13 @@ pub fn sign_slsa_provenance(
         predicate: SlsaProvenancePredicate {
             build_definition: SlsaBuildDefinition {
                 build_type: SLSA_BUILD_TYPE_V1.to_string(),
-                external_parameters: json!({
-                    "workflow": input.workflow_name,
-                    "job_id": input.job_id,
-                    "commit_sha": input.commit_sha,
-                    "resumed_from_step": input.resumed_from_step,
-                }),
+                external_parameters,
                 internal_parameters: Some(json!({
                     "runner": "mf-runner",
                     "passed": input.passed,
                     "step_count": input.steps.len(),
                 })),
-                resolved_dependencies: vec![SlsaResourceDescriptor {
-                    uri: Some("git+https://makefast.local/workspace".to_string()),
-                    name: Some(input.workflow_name.to_string()),
-                    digest: source_dep_digest,
-                }],
+                resolved_dependencies,
             },
             run_details: SlsaRunDetails {
                 builder: SlsaBuilder {

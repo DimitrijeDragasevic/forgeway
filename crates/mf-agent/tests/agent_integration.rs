@@ -366,7 +366,18 @@ fn builds_network_denied_seatbelt_bubblewrap_and_microvm_plans_and_rejects_symli
     assert!(profile.contains("(deny default)"));
     assert!(profile.contains("(deny network*)"));
     assert!(profile.contains(&format!("(subpath \"{canonical_wt}\")")));
-    assert!(profile.contains("(subpath \"/private/tmp\")"));
+    assert!(
+        !profile.contains("(subpath \"/private/tmp\")"),
+        "Seatbelt profile must use per-execution private temp dir, never shared /private/tmp"
+    );
+    assert!(
+        !profile.contains("(allow file-read*)\n"),
+        "Seatbelt profile must use explicit read allowlists, never blanket (allow file-read*)"
+    );
+    assert!(profile.contains(&format!("(subpath \"{canonical_wt}/.git\")")));
+    let private_tmp = seatbelt.env.get("TMPDIR").expect("Seatbelt private TMPDIR");
+    assert!(private_tmp.contains("/mf-sandbox-"));
+    assert!(profile.contains(&format!("(subpath \"{private_tmp}\")")));
     assert_eq!(seatbelt.args[0], "-p");
     assert_eq!(&seatbelt.args[1], profile);
     assert_eq!(seatbelt.args[2], "--");
@@ -384,11 +395,19 @@ fn builds_network_denied_seatbelt_bubblewrap_and_microvm_plans_and_rejects_symli
     assert!(bwrap.network_denied);
     assert!(bwrap.seatbelt_profile.is_none());
     assert!(bwrap.args.contains(&"--unshare-all".to_string()));
+    assert!(bwrap.args.contains(&"--unshare-net".to_string()));
+    assert!(bwrap.args.contains(&"--new-session".to_string()));
+    assert!(bwrap.args.contains(&"--clearenv".to_string()));
     assert!(bwrap.args.contains(&"--die-with-parent".to_string()));
+    assert_eq!(bwrap.env.get("HOME").map(String::as_str), Some("/tmp"));
     assert!(
-        !bwrap.args.iter().any(|a| a.contains("share-net")),
+        !bwrap.args.iter().any(|a| a == "--share-net"),
         "bubblewrap must never enable --share-net"
     );
+    assert!(bwrap
+        .args
+        .windows(3)
+        .any(|w| w == ["--setenv", "HOME", "/tmp"]));
     assert!(bwrap
         .args
         .windows(3)
@@ -398,16 +417,15 @@ fn builds_network_denied_seatbelt_bubblewrap_and_microvm_plans_and_rejects_symli
         .windows(2)
         .any(|w| w == ["--chdir", "/workspace"]));
 
-    // 3. MicroVM (--net=none)
-    let vm = build_sandbox_command(
+    // 3. MicroVM fails closed with UnsupportedRuntime
+    let vm_err = build_sandbox_command(
         AgentSandboxBackend::MicroVm,
         &worktree,
         &inner_cmd,
         &raw_env,
     )
-    .expect("microvm plan");
-    assert!(vm.network_denied);
-    assert!(vm.args.contains(&"--net=none".to_string()));
+    .expect_err("MicroVm must fail closed");
+    assert!(matches!(vm_err, AgentError::UnsupportedRuntime(_)));
 
     // 4. Reject non-existent worktree
     let missing = tmp.path().join("does-not-exist");
@@ -729,7 +747,7 @@ async fn gateway_executes_live_http_calls_for_all_four_providers_and_emits_clean
     );
     assert_eq!(
         requests[2].path,
-        "/model/anthropic.claude-3-5-sonnet-20241022-v2:0/converse"
+        "/model/anthropic.claude-3-5-sonnet-20241022-v2%3A0/converse"
     );
     assert_eq!(
         requests[3].path,

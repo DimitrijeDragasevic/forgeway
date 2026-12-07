@@ -360,6 +360,9 @@ fn scalar_to_opt_string(v: &Value) -> Option<String> {
 // Indent-Aware GitHub Actions YAML Subset Parser
 // ---------------------------------------------------------------------------
 
+/// Maximum permitted nesting depth for YAML block structures and inline flow collections.
+pub const MAX_YAML_NESTING_DEPTH: usize = 64;
+
 #[derive(Debug, Clone)]
 struct RawLine<'a> {
     line_no: usize,
@@ -417,7 +420,7 @@ fn parse_yaml_to_value(raw: &str) -> Result<Value, RunnerError> {
     }
 
     let root_indent = lines[pos].indent;
-    let val = parse_block_node(&lines, &mut pos, root_indent)?;
+    let val = parse_block_node(&lines, &mut pos, root_indent, 0)?;
     skip_ignorable(&lines, &mut pos);
     if pos < lines.len() {
         return Err(RunnerError::WorkflowParse(format!(
@@ -438,17 +441,24 @@ fn parse_block_node(
     lines: &[RawLine<'_>],
     pos: &mut usize,
     expected_indent: usize,
+    depth: usize,
 ) -> Result<Value, RunnerError> {
     skip_ignorable(lines, pos);
     if *pos >= lines.len() {
         return Ok(Value::Null);
     }
+    if depth >= MAX_YAML_NESTING_DEPTH {
+        return Err(RunnerError::WorkflowParse(format!(
+            "YAML exceeded maximum nesting depth ({MAX_YAML_NESTING_DEPTH}) on line {}",
+            lines[*pos].line_no
+        )));
+    }
 
     let cleaned = strip_inline_comment(lines[*pos].raw_after_indent).trim_end();
     if is_sequence_item_prefix(cleaned) {
-        parse_sequence(lines, pos, expected_indent)
+        parse_sequence(lines, pos, expected_indent, depth + 1)
     } else {
-        parse_mapping(lines, pos, expected_indent)
+        parse_mapping(lines, pos, expected_indent, depth + 1)
     }
 }
 
@@ -460,6 +470,7 @@ fn parse_sequence(
     lines: &[RawLine<'_>],
     pos: &mut usize,
     seq_indent: usize,
+    depth: usize,
 ) -> Result<Value, RunnerError> {
     let mut items = Vec::new();
 
@@ -501,24 +512,24 @@ fn parse_sequence(
                 items.push(Value::Null);
             } else {
                 let child_indent = lines[*pos].indent;
-                items.push(parse_block_node(lines, pos, child_indent)?);
+                items.push(parse_block_node(lines, pos, child_indent, depth + 1)?);
             }
             continue;
         }
 
         if let Some((key, rest)) = split_mapping_key_value(inline_content, current_line_no)? {
             let mut map = Map::new();
-            let first_val = parse_key_rhs(lines, pos, item_col, rest, current_line_no)?;
+            let first_val = parse_key_rhs(lines, pos, item_col, rest, current_line_no, depth + 1)?;
             map.insert(key, first_val);
 
             skip_ignorable(lines, pos);
             if *pos < lines.len() && lines[*pos].indent > seq_indent {
                 let map_indent = lines[*pos].indent;
-                parse_mapping_entries_into(lines, pos, map_indent, &mut map)?;
+                parse_mapping_entries_into(lines, pos, map_indent, &mut map, depth + 1)?;
             }
             items.push(Value::Object(map));
         } else {
-            items.push(parse_inline_value(inline_content, current_line_no)?);
+            items.push(parse_inline_value(inline_content, current_line_no, depth)?);
         }
     }
 
@@ -529,9 +540,10 @@ fn parse_mapping(
     lines: &[RawLine<'_>],
     pos: &mut usize,
     map_indent: usize,
+    depth: usize,
 ) -> Result<Value, RunnerError> {
     let mut map = Map::new();
-    parse_mapping_entries_into(lines, pos, map_indent, &mut map)?;
+    parse_mapping_entries_into(lines, pos, map_indent, &mut map, depth)?;
     Ok(Value::Object(map))
 }
 
@@ -540,7 +552,14 @@ fn parse_mapping_entries_into(
     pos: &mut usize,
     map_indent: usize,
     map: &mut Map<String, Value>,
+    depth: usize,
 ) -> Result<(), RunnerError> {
+    if depth >= MAX_YAML_NESTING_DEPTH {
+        let line_no = lines.get(*pos).map(|l| l.line_no).unwrap_or(0);
+        return Err(RunnerError::WorkflowParse(format!(
+            "YAML exceeded maximum nesting depth ({MAX_YAML_NESTING_DEPTH}) on line {line_no}"
+        )));
+    }
     loop {
         skip_ignorable(lines, pos);
         if *pos >= lines.len() {
@@ -571,7 +590,7 @@ fn parse_mapping_entries_into(
 
         let line_no = line.line_no;
         *pos += 1;
-        let val = parse_key_rhs(lines, pos, map_indent, rest, line_no)?;
+        let val = parse_key_rhs(lines, pos, map_indent, rest, line_no, depth + 1)?;
         map.insert(key, val);
     }
     Ok(())
@@ -583,7 +602,13 @@ fn parse_key_rhs(
     parent_indent: usize,
     rest: &str,
     line_no: usize,
+    depth: usize,
 ) -> Result<Value, RunnerError> {
+    if depth >= MAX_YAML_NESTING_DEPTH {
+        return Err(RunnerError::WorkflowParse(format!(
+            "YAML exceeded maximum nesting depth ({MAX_YAML_NESTING_DEPTH}) on line {line_no}"
+        )));
+    }
     let trimmed = rest.trim();
     if let Some(block_style) = parse_block_scalar_header(trimmed) {
         return Ok(Value::String(collect_block_scalar(
@@ -595,7 +620,7 @@ fn parse_key_rhs(
     }
 
     if !trimmed.is_empty() {
-        return parse_inline_value(trimmed, line_no);
+        return parse_inline_value(trimmed, line_no, depth);
     }
 
     skip_ignorable(lines, pos);
@@ -606,10 +631,10 @@ fn parse_key_rhs(
     let next = &lines[*pos];
     let next_cleaned = strip_inline_comment(next.raw_after_indent).trim_end();
     if next.indent > parent_indent {
-        return parse_block_node(lines, pos, next.indent);
+        return parse_block_node(lines, pos, next.indent, depth + 1);
     }
     if next.indent == parent_indent && is_sequence_item_prefix(next_cleaned) {
-        return parse_sequence(lines, pos, next.indent);
+        return parse_sequence(lines, pos, next.indent, depth + 1);
     }
 
     Ok(Value::Null)
@@ -786,7 +811,12 @@ fn split_mapping_key_value(s: &str, line_no: usize) -> Result<Option<(String, &s
     Ok(None)
 }
 
-fn parse_inline_value(s: &str, line_no: usize) -> Result<Value, RunnerError> {
+fn parse_inline_value(s: &str, line_no: usize, depth: usize) -> Result<Value, RunnerError> {
+    if depth >= MAX_YAML_NESTING_DEPTH {
+        return Err(RunnerError::WorkflowParse(format!(
+            "YAML inline value exceeded maximum nesting depth ({MAX_YAML_NESTING_DEPTH}) on line {line_no}"
+        )));
+    }
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed == "~" || trimmed == "null" {
         return Ok(Value::Null);
@@ -825,7 +855,7 @@ fn parse_inline_value(s: &str, line_no: usize) -> Result<Value, RunnerError> {
         let parts = split_flow_items(inside, line_no)?;
         let mut arr = Vec::with_capacity(parts.len());
         for part in parts {
-            arr.push(parse_inline_value(part, line_no)?);
+            arr.push(parse_inline_value(part, line_no, depth + 1)?);
         }
         return Ok(Value::Array(arr));
     }
@@ -843,7 +873,7 @@ fn parse_inline_value(s: &str, line_no: usize) -> Result<Value, RunnerError> {
                         "invalid flow mapping entry `{part}` on line {line_no}"
                     )));
                 };
-                map.insert(k, parse_inline_value(v_raw, line_no)?);
+                map.insert(k, parse_inline_value(v_raw, line_no, depth + 1)?);
             }
             return Ok(Value::Object(map));
         }

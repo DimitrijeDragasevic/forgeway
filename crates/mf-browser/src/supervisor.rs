@@ -2,9 +2,10 @@
 //! DevTools HTTP target resolver, and live Twin-Fork `DeFlaker` runner.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
@@ -27,6 +28,50 @@ use crate::BrowserError;
 
 const STARTUP_STDERR_TIMEOUT: Duration = Duration::from_secs(15);
 const DEVTOOLS_HTTP_TIMEOUT: Duration = Duration::from_secs(5);
+const DROP_REAP_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// Environment variable that explicitly opts into passing `--no-sandbox` to Chromium when set to `"1"`.
+pub const MAKEFAST_BROWSER_NO_SANDBOX_ENV: &str = "MAKEFAST_BROWSER_NO_SANDBOX";
+
+/// Minimal safe environment allowlist inherited by supervised Chromium child processes after `env_clear()`.
+/// Prevents leaking secrets (`AWS_*`, `GITHUB_TOKEN`, `OPENAI_API_KEY`, etc.) into browser processes.
+pub const SAFE_BROWSER_ENV_ALLOWLIST: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "LANG",
+];
+
+/// Configuration for spawning a [`BrowserSupervisor`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserSupervisorConfig {
+    pub binary_path: Option<PathBuf>,
+    pub viewport: (u32, u32),
+    /// Explicitly pass `--no-sandbox` to Chromium (disabled by default on all platforms unless
+    /// enabled here or via `MAKEFAST_BROWSER_NO_SANDBOX=1`).
+    pub no_sandbox: bool,
+}
+
+impl Default for BrowserSupervisorConfig {
+    fn default() -> Self {
+        Self {
+            binary_path: None,
+            viewport: (1280, 720),
+            no_sandbox: false,
+        }
+    }
+}
+
+/// Handle for a page target created inside an isolated CDP `BrowserContext`
+/// (`Target.createBrowserContext`), preventing cookie, `localStorage`, and cache bleed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IsolatedPageTarget {
+    pub ws_url: String,
+    pub target_id: String,
+    pub browser_context_id: String,
+}
 
 /// Discovers a runnable headless Chromium or Chrome binary on the current host.
 ///
@@ -89,13 +134,15 @@ pub fn discover_chromium_binary(explicit: Option<&str>) -> Option<PathBuf> {
 }
 
 /// Supervised headless Chromium / Google Chrome child process with isolated temporary
-/// `--user-data-dir`, automatic DevTools WebSocket discovery, and RAII cleanup on drop.
+/// `--user-data-dir`, sanitized environment, dedicated Unix process group, automatic DevTools
+/// WebSocket discovery, and RAII kill + reap cleanup on drop.
 pub struct BrowserSupervisor {
     binary_path: PathBuf,
     is_headless_shell: bool,
     debug_port: u16,
     browser_ws_url: String,
     initial_page_ws_url: String,
+    child_pgid: Option<u32>,
     child: Option<Child>,
     stderr_drain_task: Option<JoinHandle<()>>,
     _user_data_dir: TempDir,
@@ -109,7 +156,20 @@ impl BrowserSupervisor {
         binary_path: Option<&Path>,
         viewport: (u32, u32),
     ) -> Result<Self, BrowserError> {
-        let resolved_binary = match binary_path {
+        let config = BrowserSupervisorConfig {
+            binary_path: binary_path.map(Path::to_path_buf),
+            viewport,
+            no_sandbox: false,
+        };
+        Self::spawn_with_config(&config).await
+    }
+
+    /// Spawns an isolated headless Chrome or `chrome-headless-shell` instance using an explicit
+    /// [`BrowserSupervisorConfig`].
+    pub async fn spawn_with_config(
+        config: &BrowserSupervisorConfig,
+    ) -> Result<Self, BrowserError> {
+        let resolved_binary = match config.binary_path.as_deref() {
             Some(p) => {
                 if is_executable_file(p) {
                     p.to_path_buf()
@@ -136,14 +196,25 @@ impl BrowserSupervisor {
 
         let user_data_dir = TempDir::new().map_err(BrowserError::Io)?;
         let is_headless_shell = detect_headless_shell_binary(&resolved_binary);
-        let args = build_supervisor_args(is_headless_shell, user_data_dir.path(), viewport);
+        let no_sandbox = should_disable_sandbox(config.no_sandbox);
+        let args = build_supervisor_args(
+            is_headless_shell,
+            user_data_dir.path(),
+            config.viewport,
+            no_sandbox,
+        );
+        let sanitized_env = collect_sanitized_browser_env(std::env::vars_os());
 
         let mut cmd = Command::new(&resolved_binary);
         cmd.args(&args)
+            .env_clear()
+            .envs(sanitized_env)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         let mut child = cmd.spawn().map_err(|e| {
             BrowserError::ProcessSpawn(format!(
@@ -151,10 +222,17 @@ impl BrowserSupervisor {
                 resolved_binary.display()
             ))
         })?;
+        let child_pgid = child.id();
 
-        let stderr = child.stderr.take().ok_or_else(|| {
-            BrowserError::ProcessSpawn("failed to capture browser child stderr".to_string())
-        })?;
+        let stderr = match child.stderr.take() {
+            Some(s) => s,
+            None => {
+                terminate_and_reap_async(child_pgid, &mut child).await;
+                return Err(BrowserError::ProcessSpawn(
+                    "failed to capture browser child stderr".to_string(),
+                ));
+            }
+        };
 
         let mut lines = BufReader::new(stderr).lines();
         let mut recent_stderr = Vec::new();
@@ -177,13 +255,11 @@ impl BrowserSupervisor {
         {
             Ok(Ok(ws)) => ws,
             Ok(Err(err)) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
+                terminate_and_reap_async(child_pgid, &mut child).await;
                 return Err(err);
             }
             Err(_) => {
-                let _ = child.start_kill();
-                let _ = child.wait().await;
+                terminate_and_reap_async(child_pgid, &mut child).await;
                 return Err(BrowserError::Timeout(format!(
                     "timed out after {:?} waiting for DevTools listening URL from '{}'",
                     STARTUP_STDERR_TIMEOUT,
@@ -196,19 +272,22 @@ impl BrowserSupervisor {
         let stderr_drain_task =
             tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
 
-        let debug_port = parse_ws_port(&browser_ws_url).ok_or_else(|| {
-            let _ = child.start_kill();
-            BrowserError::ProcessSpawn(format!(
-                "unable to parse port from DevTools WebSocket URL '{browser_ws_url}'"
-            ))
-        })?;
+        let debug_port = match parse_ws_port(&browser_ws_url) {
+            Some(port) => port,
+            None => {
+                terminate_and_reap_async(child_pgid, &mut child).await;
+                stderr_drain_task.abort();
+                return Err(BrowserError::ProcessSpawn(format!(
+                    "unable to parse port from DevTools WebSocket URL '{browser_ws_url}'"
+                )));
+            }
+        };
 
         let initial_page_ws_url =
             match resolve_or_create_page_target(debug_port, &browser_ws_url).await {
                 Ok(ws) => ws,
                 Err(err) => {
-                    let _ = child.start_kill();
-                    let _ = child.wait().await;
+                    terminate_and_reap_async(child_pgid, &mut child).await;
                     stderr_drain_task.abort();
                     return Err(err);
                 }
@@ -220,6 +299,7 @@ impl BrowserSupervisor {
             debug_port,
             browser_ws_url,
             initial_page_ws_url,
+            child_pgid,
             child: Some(child),
             stderr_drain_task: Some(stderr_drain_task),
             _user_data_dir: user_data_dir,
@@ -262,8 +342,23 @@ impl BrowserSupervisor {
         create_new_page_target(self.debug_port, &self.browser_ws_url).await
     }
 
-    /// Cleanly closes the browser and awaits child process termination so zero zombie or
-    /// helper processes remain.
+    /// Opens a fresh `about:blank` page target inside a newly created, isolated CDP
+    /// `BrowserContext` (`Target.createBrowserContext` + `Target.createTarget`), ensuring
+    /// zero cookie, `localStorage`, `sessionStorage`, IndexedDB, or HTTP cache bleed across runs.
+    pub async fn new_isolated_page(&self) -> Result<IsolatedPageTarget, BrowserError> {
+        create_isolated_page_target(self.debug_port, &self.browser_ws_url).await
+    }
+
+    /// Disposes a previously created isolated CDP `BrowserContext` (`Target.disposeBrowserContext`).
+    pub async fn dispose_browser_context(
+        &self,
+        browser_context_id: &str,
+    ) -> Result<(), BrowserError> {
+        dispose_browser_context_target(&self.browser_ws_url, browser_context_id).await
+    }
+
+    /// Cleanly closes the browser, kills its entire process group, and awaits child process
+    /// termination so zero zombie or helper processes remain.
     pub async fn shutdown(&mut self) {
         let _ = tokio::time::timeout(
             Duration::from_millis(800),
@@ -271,9 +366,21 @@ impl BrowserSupervisor {
         )
         .await;
 
+        let pgid = self.child_pgid.take();
         if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+            // Give Chrome a brief window to exit cleanly after `Browser.close` before SIGKILLing
+            // the entire process group.
+            if tokio::time::timeout(Duration::from_millis(300), child.wait())
+                .await
+                .is_err()
+            {
+                terminate_and_reap_async(pgid, &mut child).await;
+            } else if let Some(pgid) = pgid {
+                // Ensure no orphaned renderer/GPU helper remains in the process group.
+                kill_process_group(pgid);
+            }
+        } else if let Some(pgid) = pgid {
+            kill_process_group(pgid);
         }
 
         if let Some(drain) = self.stderr_drain_task.take() {
@@ -285,8 +392,25 @@ impl BrowserSupervisor {
 
 impl Drop for BrowserSupervisor {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
+        if let Some(pgid) = self.child_pgid.take() {
+            kill_process_group(pgid);
+        }
+        if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
+            // Synchronously reap the child with a short bounded poll so no zombie remains
+            // even if the caller dropped `BrowserSupervisor` without calling `shutdown().await`.
+            let deadline = Instant::now() + DROP_REAP_TIMEOUT;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
         }
         if let Some(drain) = self.stderr_drain_task.take() {
             drain.abort();
@@ -295,8 +419,9 @@ impl Drop for BrowserSupervisor {
 }
 
 /// Spawns a live supervised headless Chromium / Chrome instance, opens isolated Twin-Fork
-/// (`Base-1`, `Base-2`) and `Candidate` page targets, captures every route in `policy.routes`
-/// with pixel-decoded PNG screenshots, and evaluates the `BrowserProofReport`.
+/// (`Base-1`, `Base-2`) and `Candidate` page targets in separate CDP `BrowserContext`s
+/// (`Target.createBrowserContext`), captures every route in `policy.routes` with
+/// pixel-decoded PNG screenshots, and evaluates the `BrowserProofReport`.
 pub async fn prove_routes_with_live_browser(
     policy: &BrowserPolicyConfig,
     base_origin: &str,
@@ -312,33 +437,44 @@ pub async fn prove_routes_with_live_browser(
     .await?;
 
     let run_result = async {
-        let base_ws_1 = supervisor.page_ws_url().to_string();
-        let base_ws_2 = supervisor.new_page_ws_url().await?;
-        let cand_ws = supervisor.new_page_ws_url().await?;
-
+        let base_1_ctx = supervisor.new_isolated_page().await?;
         let base_1_runs = {
-            let client = CdpClient::connect_with_stubs(&base_ws_1, stubs.clone()).await?;
+            let client = CdpClient::connect_with_stubs(&base_1_ctx.ws_url, stubs.clone()).await?;
             let _ = client.send_command("Page.bringToFront", json!({})).await;
             client
                 .capture_all_routes(base_origin, policy, fixed_epoch_ms)
-                .await?
+                .await
         };
+        let _ = supervisor
+            .dispose_browser_context(&base_1_ctx.browser_context_id)
+            .await;
+        let base_1_runs = base_1_runs?;
 
+        let base_2_ctx = supervisor.new_isolated_page().await?;
         let base_2_runs = {
-            let client = CdpClient::connect_with_stubs(&base_ws_2, stubs.clone()).await?;
+            let client = CdpClient::connect_with_stubs(&base_2_ctx.ws_url, stubs.clone()).await?;
             let _ = client.send_command("Page.bringToFront", json!({})).await;
             client
                 .capture_all_routes(base_origin, policy, fixed_epoch_ms)
-                .await?
+                .await
         };
+        let _ = supervisor
+            .dispose_browser_context(&base_2_ctx.browser_context_id)
+            .await;
+        let base_2_runs = base_2_runs?;
 
+        let cand_ctx = supervisor.new_isolated_page().await?;
         let cand_runs = {
-            let client = CdpClient::connect_with_stubs(&cand_ws, stubs).await?;
+            let client = CdpClient::connect_with_stubs(&cand_ctx.ws_url, stubs).await?;
             let _ = client.send_command("Page.bringToFront", json!({})).await;
             client
                 .capture_all_routes(cand_origin, policy, fixed_epoch_ms)
-                .await?
+                .await
         };
+        let _ = supervisor
+            .dispose_browser_context(&cand_ctx.browser_context_id)
+            .await;
+        let cand_runs = cand_runs?;
 
         evaluate_twin_fork_browser_proof(policy, &base_1_runs, Some(&base_2_runs), &cand_runs)
     }
@@ -358,10 +494,63 @@ fn detect_headless_shell_binary(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+fn should_disable_sandbox(explicit_no_sandbox: bool) -> bool {
+    let env_val = std::env::var(MAKEFAST_BROWSER_NO_SANDBOX_ENV).ok();
+    should_disable_sandbox_with_env(explicit_no_sandbox, env_val.as_deref())
+}
+
+fn should_disable_sandbox_with_env(explicit_no_sandbox: bool, env_val: Option<&str>) -> bool {
+    explicit_no_sandbox || env_val.map(str::trim) == Some("1")
+}
+
+/// Filters an iterator of environment variables down to [`SAFE_BROWSER_ENV_ALLOWLIST`].
+pub fn collect_sanitized_browser_env<I>(vars: I) -> Vec<(OsString, OsString)>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    vars.into_iter()
+        .filter(|(k, _)| {
+            k.to_str()
+                .is_some_and(|name| SAFE_BROWSER_ENV_ALLOWLIST.contains(&name))
+        })
+        .collect()
+}
+
+fn kill_process_group(pgid: u32) {
+    if pgid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let neg_pgid = format!("-{pgid}");
+        for kill_bin in ["/bin/kill", "/usr/bin/kill", "kill"] {
+            if std::process::Command::new(kill_bin)
+                .args(["-s", "KILL", "--", &neg_pgid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok()
+            {
+                break;
+            }
+        }
+    }
+}
+
+async fn terminate_and_reap_async(pgid: Option<u32>, child: &mut Child) {
+    if let Some(pgid) = pgid {
+        kill_process_group(pgid);
+    }
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+}
+
 fn build_supervisor_args(
     is_headless_shell: bool,
     user_data_dir: &Path,
     viewport: (u32, u32),
+    no_sandbox: bool,
 ) -> Vec<String> {
     let mut args = Vec::with_capacity(24);
     if is_headless_shell {
@@ -397,7 +586,7 @@ fn build_supervisor_args(
     args.push("--disable-background-networking".to_string());
     args.push("--disable-sync".to_string());
     args.push("--metrics-recording-only".to_string());
-    if cfg!(target_os = "linux") {
+    if no_sandbox {
         args.push("--no-sandbox".to_string());
     }
     args.push(format!("--window-size={},{}", viewport.0, viewport.1));
@@ -484,6 +673,128 @@ async fn create_new_page_target(port: u16, browser_ws_url: &str) -> Result<Strin
     Err(BrowserError::ProcessSpawn(
         "failed to create page target via /json/new or Target.createTarget".to_string(),
     ))
+}
+
+async fn send_browser_cdp_command(
+    ws: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    id: u64,
+    method: &str,
+    params: Value,
+) -> Result<Value, BrowserError> {
+    let cmd = json!({
+        "id": id,
+        "method": method,
+        "params": params,
+    });
+    ws.send(Message::Text(cmd.to_string().into())).await?;
+
+    tokio::time::timeout(DEVTOOLS_HTTP_TIMEOUT, async {
+        while let Some(frame) = ws.next().await {
+            let msg = frame?;
+            if let Message::Text(text) = msg {
+                if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                    if val.get("id").and_then(Value::as_u64) == Some(id) {
+                        if let Some(err_obj) = val.get("error") {
+                            let code = err_obj.get("code").and_then(Value::as_i64).unwrap_or(-1);
+                            let message = err_obj
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("unknown CDP error")
+                                .to_string();
+                            return Err(BrowserError::CdpCommand {
+                                method: method.to_string(),
+                                code,
+                                message,
+                            });
+                        }
+                        return Ok(val.get("result").cloned().unwrap_or(Value::Null));
+                    }
+                }
+            }
+        }
+        Err(BrowserError::SessionClosed)
+    })
+    .await
+    .map_err(|_| BrowserError::Timeout(format!("browser CDP command '{method}' timed out")))?
+}
+
+async fn create_isolated_page_target(
+    port: u16,
+    browser_ws_url: &str,
+) -> Result<IsolatedPageTarget, BrowserError> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(browser_ws_url).await?;
+
+    let ctx_res =
+        send_browser_cdp_command(&mut ws, 1, "Target.createBrowserContext", json!({})).await?;
+    let browser_context_id = ctx_res
+        .get("browserContextId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            BrowserError::CdpProtocol(
+                "Target.createBrowserContext response missing 'browserContextId'".to_string(),
+            )
+        })?
+        .to_string();
+
+    let target_res = match send_browser_cdp_command(
+        &mut ws,
+        2,
+        "Target.createTarget",
+        json!({
+            "url": "about:blank",
+            "browserContextId": browser_context_id,
+        }),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = send_browser_cdp_command(
+                &mut ws,
+                3,
+                "Target.disposeBrowserContext",
+                json!({ "browserContextId": browser_context_id }),
+            )
+            .await;
+            let _ = ws.close(None).await;
+            return Err(err);
+        }
+    };
+
+    let target_id = target_res
+        .get("targetId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            BrowserError::CdpProtocol(
+                "Target.createTarget response missing 'targetId'".to_string(),
+            )
+        })?
+        .to_string();
+
+    let _ = ws.close(None).await;
+    Ok(IsolatedPageTarget {
+        ws_url: format!("ws://127.0.0.1:{port}/devtools/page/{target_id}"),
+        target_id,
+        browser_context_id,
+    })
+}
+
+async fn dispose_browser_context_target(
+    browser_ws_url: &str,
+    browser_context_id: &str,
+) -> Result<(), BrowserError> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(browser_ws_url).await?;
+    let res = send_browser_cdp_command(
+        &mut ws,
+        1,
+        "Target.disposeBrowserContext",
+        json!({ "browserContextId": browser_context_id }),
+    )
+    .await;
+    let _ = ws.close(None).await;
+    res.map(|_| ())
 }
 
 fn find_page_ws_in_targets(targets: &[Value]) -> Option<String> {
@@ -642,5 +953,123 @@ fn is_executable_file(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_sandbox_disabled_by_default_and_enabled_only_explicitly_or_via_env_1() {
+        assert!(!should_disable_sandbox_with_env(false, None));
+        assert!(!should_disable_sandbox_with_env(false, Some("")));
+        assert!(!should_disable_sandbox_with_env(false, Some("0")));
+        assert!(!should_disable_sandbox_with_env(false, Some("true")));
+        assert!(should_disable_sandbox_with_env(false, Some("1")));
+        assert!(should_disable_sandbox_with_env(false, Some(" 1 ")));
+        assert!(should_disable_sandbox_with_env(true, None));
+        assert!(should_disable_sandbox_with_env(true, Some("0")));
+
+        let tmp = Path::new("/tmp/mf-test-profile");
+        for headless_shell in [false, true] {
+            let safe_args = build_supervisor_args(headless_shell, tmp, (1280, 720), false);
+            assert!(
+                !safe_args.iter().any(|a| a == "--no-sandbox"),
+                "default args must NEVER include --no-sandbox (headless_shell={headless_shell})"
+            );
+
+            let opt_in_args = build_supervisor_args(headless_shell, tmp, (1280, 720), true);
+            assert!(
+                opt_in_args.iter().any(|a| a == "--no-sandbox"),
+                "explicit opt-in must include --no-sandbox (headless_shell={headless_shell})"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitized_browser_env_strips_secrets_and_keeps_only_allowlisted_vars() {
+        let raw_env: Vec<(OsString, OsString)> = vec![
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("HOME".into(), "/home/runner".into()),
+            ("TMPDIR".into(), "/tmp".into()),
+            ("DISPLAY".into(), ":99".into()),
+            ("XDG_RUNTIME_DIR".into(), "/run/user/1000".into()),
+            ("LANG".into(), "en_US.UTF-8".into()),
+            ("AWS_ACCESS_KEY_ID".into(), "AKIAIOSFODNN7EXAMPLE".into()),
+            ("AWS_SECRET_ACCESS_KEY".into(), "super-secret-aws".into()),
+            ("GITHUB_TOKEN".into(), "ghp_secret_token".into()),
+            ("OPENAI_API_KEY".into(), "sk-secret-openai".into()),
+            ("DATABASE_URL".into(), "postgres://user:pass@host/db".into()),
+            ("STRIPE_SECRET_KEY".into(), "sk_live_secret".into()),
+        ];
+
+        let sanitized = collect_sanitized_browser_env(raw_env);
+        let keys: Vec<String> = sanitized
+            .iter()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(
+            keys,
+            vec![
+                "PATH",
+                "HOME",
+                "TMPDIR",
+                "DISPLAY",
+                "XDG_RUNTIME_DIR",
+                "LANG"
+            ]
+        );
+        assert!(!keys.iter().any(|k| k.starts_with("AWS_")));
+        assert!(!keys.iter().any(|k| k.contains("TOKEN") || k.contains("KEY") || k.contains("URL")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn process_group_kill_terminates_descendants_and_reaps_child_cleanly() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 60 & echo $!; wait"])
+            .env_clear()
+            .envs(collect_sanitized_browser_env(std::env::vars_os()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .process_group(0);
+
+        let mut child = cmd.spawn().expect("spawn test shell process group");
+        let pgid = child.id().expect("child pid/pgid");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let mut lines = BufReader::new(stdout).lines();
+        let grandchild_pid: u32 = lines
+            .next_line()
+            .await
+            .expect("read grandchild pid")
+            .expect("non-empty grandchild pid")
+            .trim()
+            .parse()
+            .expect("numeric grandchild pid");
+
+        terminate_and_reap_async(Some(pgid), &mut child).await;
+
+        // Child must already be reaped (`try_wait` returns `Ok(Some(_))` or `id() == None`).
+        assert!(
+            child.id().is_none(),
+            "reaped child must no longer report an active PID"
+        );
+
+        // Grandchild in the same process group must also be dead (`kill -0` returns non-zero).
+        let probe = std::process::Command::new("/bin/kill")
+            .args(["-0", &grandchild_pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("run /bin/kill -0 probe");
+        assert!(
+            !probe.success(),
+            "grandchild process {grandchild_pid} must be terminated with process group {pgid}"
+        );
     }
 }

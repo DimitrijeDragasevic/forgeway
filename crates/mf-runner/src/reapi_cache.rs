@@ -11,13 +11,14 @@
 //!   header `X-Makefast-Untrusted-Trigger: true` rejects all `PUT`/`POST` cache mutations with
 //!   `403 Forbidden` while continuing to serve read-only cache hits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -27,19 +28,29 @@ use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_protocol::{now_utc_rfc3339, sha256_hex};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::crypto::constant_time_str_eq;
 use crate::RunnerError;
 
 /// Maximum permitted REAPI CAS / ActionCache blob size (`64 MiB`).
 pub const MAX_REAPI_BLOB_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum number of digests/items accepted in a single `findMissingBlobs` or `batchUpdateBlobs` request.
+pub const MAX_REAPI_BATCH_ITEMS: usize = 512;
+
+/// Maximum concurrent client connections accepted by REAPI / proxy HTTP servers.
+pub const MAX_REAPI_CONCURRENT_CONNECTIONS: usize = 128;
+
+/// Maximum time allowed for a client to finish sending HTTP/1.1 request headers.
+pub const REAPI_HEADER_READ_TIMEOUT_SECS: u64 = 10;
 
 /// Request header marking an untrusted PR / fork workflow trigger; when set to `true` (or `1`),
 /// all `PUT` / `POST` cache writes are rejected with `403 Forbidden`.
@@ -155,19 +166,34 @@ pub struct BatchUpdateBlobsResponse {
 pub struct ReapiCacheConfig {
     pub storage_root: PathBuf,
     pub read_only_for_untrusted: bool,
+    /// Optional Bearer authentication token required on all cache mutations (`PUT` / `POST`).
+    /// When omitted, mutations are only permitted from direct loopback peers on a loopback-bound
+    /// listener without proxy-forwarding or untrusted-trigger headers; non-loopback or proxied
+    /// mutations always fail closed with `403 Forbidden` unless a valid `write_auth_token` is set.
+    pub write_auth_token: Option<String>,
 }
 
 impl ReapiCacheConfig {
     /// Creates a [`ReapiCacheConfig`] rooted at `storage_root`.
     ///
-    /// By default `read_only_for_untrusted` is `false` (accepting trusted writes while still
-    /// rejecting any request carrying `X-Makefast-Untrusted-Trigger: true` with `403 Forbidden`).
-    /// Setting `read_only_for_untrusted = true` locks the entire server into read-only mode so
-    /// untrusted PR sandboxes cannot mutate CAS or ActionCache even without proxy headers.
+    /// Untrusted mutations (any request carrying `X-Makefast-Untrusted-Trigger: true`, any
+    /// non-loopback or proxied connection without a configured `write_auth_token`, or any server
+    /// started with `read_only_for_untrusted = true`) are rejected fail-closed with `403 Forbidden`.
     pub fn new(storage_root: impl Into<PathBuf>) -> Self {
         Self {
             storage_root: storage_root.into(),
             read_only_for_untrusted: false,
+            write_auth_token: None,
+        }
+    }
+
+    /// Creates a strictly read-only [`ReapiCacheConfig`] (`read_only_for_untrusted = true`)
+    /// suitable for untrusted PR sandboxes.
+    pub fn read_only(storage_root: impl Into<PathBuf>) -> Self {
+        Self {
+            storage_root: storage_root.into(),
+            read_only_for_untrusted: true,
+            write_auth_token: None,
         }
     }
 
@@ -176,12 +202,21 @@ impl ReapiCacheConfig {
         self.read_only_for_untrusted = read_only;
         self
     }
+
+    /// Requires `Authorization: Bearer <token>` on every cache mutation (`PUT` / `POST`).
+    pub fn with_write_auth_token(mut self, token: impl Into<String>) -> Self {
+        let t = token.into();
+        self.write_auth_token = if t.trim().is_empty() { None } else { Some(t) };
+        self
+    }
 }
 
 struct ReapiState {
     blobs_dir: PathBuf,
     db: Mutex<Connection>,
     read_only_for_untrusted: bool,
+    write_auth_token: Option<String>,
+    loopback_bound: bool,
 }
 
 /// Running handle to a [`ReapiCacheServer`].
@@ -289,10 +324,13 @@ impl ReapiCacheServer {
             blobs_dir,
             db: Mutex::new(conn),
             read_only_for_untrusted: self.config.read_only_for_untrusted,
+            write_auth_token: self.config.write_auth_token,
+            loopback_bound: local_addr.ip().is_loopback(),
         });
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+        let conn_semaphore = Arc::new(Semaphore::new(MAX_REAPI_CONCURRENT_CONNECTIONS));
 
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
@@ -302,8 +340,13 @@ impl ReapiCacheServer {
                         let _ = conn_shutdown_tx.send(true);
                         break;
                     }
+                    Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                     accepted = listener.accept() => {
-                        let Ok((stream, _)) = accepted else {
+                        let Ok((stream, peer_addr)) = accepted else {
+                            continue;
+                        };
+                        let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                            drop(stream);
                             continue;
                         };
                         let _ = stream.set_nodelay(true);
@@ -312,14 +355,22 @@ impl ReapiCacheServer {
                         let mut watch_rx = conn_shutdown_rx.clone();
 
                         conn_tasks.spawn(async move {
+                            let _permit = permit;
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let state = Arc::clone(&state);
                                 async move {
-                                    Ok::<_, Infallible>(handle_reapi_request(state, req).await)
+                                    Ok::<_, Infallible>(
+                                        handle_reapi_request(state, peer_addr, req).await,
+                                    )
                                 }
                             });
 
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(Duration::from_secs(
+                                    REAPI_HEADER_READ_TIMEOUT_SECS,
+                                ))
+                                .serve_connection(io, svc);
                             tokio::pin!(conn);
 
                             loop {
@@ -412,11 +463,11 @@ fn parse_reapi_route(path: &str) -> Result<Option<ReapiRoute>, String> {
 
 async fn handle_reapi_request(
     state: Arc<ReapiState>,
+    peer_addr: SocketAddr,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
-    let untrusted_request = state.read_only_for_untrusted || has_untrusted_trigger_header(&req);
 
     let route = match parse_reapi_route(&path) {
         Ok(Some(r)) => r,
@@ -424,13 +475,9 @@ async fn handle_reapi_request(
         Err(msg) => return reapi_error(StatusCode::BAD_REQUEST, msg),
     };
 
-    // Enforce Cacheract-class PR cache-poisoning isolation BEFORE reading write bodies!
+    // Enforce Cacheract-class PR cache-poisoning & unauthenticated-write isolation
+    // BEFORE reading write bodies! (`CasFindMissingBlobs` is read-only and never a mutation.)
     let is_mutation = matches!(
-        (&method, &route),
-        (&Method::PUT, ReapiRoute::CasBlob { .. } | ReapiRoute::ActionCache { .. })
-            | (&Method::POST, ReapiRoute::CasBatchUpdateBlobs)
-            | (&Method::POST, ReapiRoute::CasFindMissingBlobs) if state.read_only_for_untrusted && has_untrusted_trigger_header(&req)
-    ) || matches!(
         (&method, &route),
         (
             &Method::PUT,
@@ -438,11 +485,30 @@ async fn handle_reapi_request(
         ) | (&Method::POST, ReapiRoute::CasBatchUpdateBlobs)
     );
 
-    if untrusted_request && is_mutation {
-        return reapi_error(
-            StatusCode::FORBIDDEN,
-            "cache writes are forbidden for untrusted PR triggers (read-only REAPI cache enforced)",
-        );
+    if is_mutation {
+        if state.read_only_for_untrusted || has_untrusted_trigger_header(&req) {
+            return reapi_error(
+                StatusCode::FORBIDDEN,
+                "cache writes are forbidden for untrusted PR triggers (read-only REAPI cache enforced)",
+            );
+        }
+        if let Some(ref expected_token) = state.write_auth_token {
+            if !verify_reapi_bearer_header(expected_token, req.headers().get(header::AUTHORIZATION))
+            {
+                return reapi_error(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization: Bearer token for REAPI cache mutation",
+                );
+            }
+        } else if !state.loopback_bound
+            || !peer_addr.ip().is_loopback()
+            || has_forwarded_headers(&req)
+        {
+            return reapi_error(
+                StatusCode::FORBIDDEN,
+                "unauthenticated REAPI cache mutations are forbidden on non-loopback or proxied connections",
+            );
+        }
     }
 
     match (method, route) {
@@ -583,6 +649,17 @@ async fn handle_find_missing_blobs(state: &ReapiState, body: &[u8]) -> Response<
         }
     };
 
+    if req.blob_digests.len() > MAX_REAPI_BATCH_ITEMS {
+        return reapi_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "INVALID_ARGUMENT: findMissingBlobs count {} exceeds maximum {MAX_REAPI_BATCH_ITEMS}",
+                req.blob_digests.len()
+            ),
+        );
+    }
+
+    let mut seen: HashSet<(String, u64)> = HashSet::with_capacity(req.blob_digests.len());
     let mut missing = Vec::new();
     for digest in req.blob_digests {
         let normalized_hash = match validate_sha256_hex(&digest.hash) {
@@ -597,6 +674,9 @@ async fn handle_find_missing_blobs(state: &ReapiState, body: &[u8]) -> Response<
                     digest.size_bytes
                 ),
             );
+        }
+        if !seen.insert((normalized_hash.clone(), digest.size_bytes)) {
+            continue;
         }
         let expected_size = digest.size_bytes as usize;
         let blob_path = state.blobs_dir.join(&normalized_hash);
@@ -628,6 +708,17 @@ async fn handle_batch_update_blobs(state: &ReapiState, body: &[u8]) -> Response<
         }
     };
 
+    if req.requests.len() > MAX_REAPI_BATCH_ITEMS {
+        return reapi_error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "INVALID_ARGUMENT: batchUpdateBlobs count {} exceeds maximum {MAX_REAPI_BATCH_ITEMS}",
+                req.requests.len()
+            ),
+        );
+    }
+
+    let mut seen: HashSet<(String, u64)> = HashSet::with_capacity(req.requests.len());
     let mut responses = Vec::with_capacity(req.requests.len());
     for item in req.requests {
         let Ok(hash) = validate_sha256_hex(&item.digest.hash) else {
@@ -644,6 +735,9 @@ async fn handle_batch_update_blobs(state: &ReapiState, body: &[u8]) -> Response<
                 StatusCode::BAD_REQUEST,
                 format!("digest verification failed in batchUpdateBlobs for `{hash}`"),
             );
+        }
+        if !seen.insert((hash.clone(), item.digest.size_bytes)) {
+            continue;
         }
         if let Err(e) = write_cas_blob_atomic(&state.blobs_dir, &hash, &raw).await {
             return reapi_error(
@@ -943,6 +1037,7 @@ pub struct RecordingHttpProxy {
     replay_only: bool,
     unrecorded_status: u16,
     passthrough_addrs: Vec<SocketAddr>,
+    allow_loopback_upstream: bool,
 }
 
 impl Default for RecordingHttpProxy {
@@ -955,12 +1050,17 @@ impl RecordingHttpProxy {
     /// Creates a [`RecordingHttpProxy`]. When `replay_only` is `true`, unrecorded outbound
     /// requests fail closed with `unrecorded_status` (default `502 Bad Gateway`) instead of
     /// dialing upstream.
+    ///
+    /// SSRF protection blocks loopback, RFC1918 private, link-local, cloud metadata, CGNAT, and
+    /// IPv6 ULA targets by default. Use [`Self::with_allow_loopback_upstream`] in local/test
+    /// configurations that intentionally record loopback test servers.
     pub fn new(replay_only: bool) -> Self {
         Self {
             entries: Arc::new(Mutex::new(BTreeMap::new())),
             replay_only,
             unrecorded_status: StatusCode::BAD_GATEWAY.as_u16(),
             passthrough_addrs: Vec::new(),
+            allow_loopback_upstream: false,
         }
     }
 
@@ -976,6 +1076,7 @@ impl RecordingHttpProxy {
             replay_only: true,
             unrecorded_status: StatusCode::BAD_GATEWAY.as_u16(),
             passthrough_addrs: Vec::new(),
+            allow_loopback_upstream: false,
         }
     }
 
@@ -990,6 +1091,14 @@ impl RecordingHttpProxy {
     /// that is forwarded transparently without recording or failing closed in replay mode.
     pub fn with_passthrough_addr(mut self, addr: SocketAddr) -> Self {
         self.passthrough_addrs.push(addr);
+        self
+    }
+
+    /// Permits dialing loopback (`127.0.0.0/8`, `::1`, `localhost`) upstream URLs for local
+    /// development and test fixtures while keeping RFC1918, link-local, metadata, CGNAT, and ULA
+    /// SSRF blocks enforced.
+    pub fn with_allow_loopback_upstream(mut self, allow: bool) -> Self {
+        self.allow_loopback_upstream = allow;
         self
     }
 
@@ -1014,17 +1123,19 @@ impl RecordingHttpProxy {
         let replay_only = self.replay_only;
         let unrecorded_status = self.unrecorded_status;
         let passthrough_addrs = Arc::new(self.passthrough_addrs.clone());
+        let allow_loopback_upstream = self.allow_loopback_upstream;
         let upstream_client = reqwest::Client::builder()
             .use_rustls_tls()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| RunnerError::ReapiCache(format!("proxy client init failed: {e}")))?;
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
+        let conn_semaphore = Arc::new(Semaphore::new(MAX_REAPI_CONCURRENT_CONNECTIONS));
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
             loop {
@@ -1033,8 +1144,13 @@ impl RecordingHttpProxy {
                         let _ = conn_shutdown_tx.send(true);
                         break;
                     }
+                    Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                     accepted = listener.accept() => {
                         let Ok((stream, _)) = accepted else {
+                            continue;
+                        };
+                        let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                            drop(stream);
                             continue;
                         };
                         let _ = stream.set_nodelay(true);
@@ -1044,6 +1160,7 @@ impl RecordingHttpProxy {
                         let passthrough_addrs = Arc::clone(&passthrough_addrs);
                         let mut watch_rx = conn_shutdown_rx.clone();
                         conn_tasks.spawn(async move {
+                            let _permit = permit;
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let entries = Arc::clone(&entries);
                                 let client = client.clone();
@@ -1056,13 +1173,19 @@ impl RecordingHttpProxy {
                                             replay_only,
                                             unrecorded_status,
                                             passthrough_addrs,
+                                            allow_loopback_upstream,
                                             req,
                                         )
                                         .await,
                                     )
                                 }
                             });
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(Duration::from_secs(
+                                    REAPI_HEADER_READ_TIMEOUT_SECS,
+                                ))
+                                .serve_connection(io, svc);
                             tokio::pin!(conn);
                             loop {
                                 tokio::select! {
@@ -1151,6 +1274,7 @@ async fn handle_recording_proxy_req(
     replay_only: bool,
     unrecorded_status: u16,
     passthrough_addrs: Arc<Vec<SocketAddr>>,
+    allow_loopback_upstream: bool,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().as_str().to_uppercase();
@@ -1209,6 +1333,11 @@ async fn handle_recording_proxy_req(
                 status,
                 format!("offline replay cache miss for `{method} {target_url}`"),
             );
+        }
+
+        if let Err(reason) = validate_proxy_target_ssrf(&target_url, allow_loopback_upstream).await
+        {
+            return reapi_error(StatusCode::FORBIDDEN, reason);
         }
     }
 
@@ -1307,9 +1436,204 @@ fn proxy_cache_key(method: &str, url: &str) -> String {
     sha256_hex(format!("{}:{url}", method.to_ascii_uppercase()).as_bytes())
 }
 
+/// Returns `true` if `ip` belongs to a non-public / SSRF-sensitive IP range
+/// (RFC1918 private, link-local / cloud metadata, CGNAT, IPv6 ULA, unspecified,
+/// broadcast, multicast, documentation/reserved, or loopback unless `allow_loopback` is `true`).
+pub fn is_ssrf_blocked_ip(ip: IpAddr, allow_loopback: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_ssrf_blocked_ipv4(v4, allow_loopback),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_ssrf_blocked_ipv4(mapped, allow_loopback);
+            }
+            // Also unwrap deprecated IPv4-compatible IPv6 (`::a.b.c.d`) except `::` and `::1`.
+            if !v6.is_unspecified() && !v6.is_loopback() {
+                if let Some(compat) = v6.to_ipv4() {
+                    return is_ssrf_blocked_ipv4(compat, allow_loopback);
+                }
+            }
+            is_ssrf_blocked_ipv6(v6, allow_loopback)
+        }
+    }
+}
+
+fn is_ssrf_blocked_ipv4(ip: Ipv4Addr, allow_loopback: bool) -> bool {
+    let [a, b, c, _d] = ip.octets();
+    if ip.is_loopback() {
+        return !allow_loopback;
+    }
+    // Unspecified / "this network" (0.0.0.0/8)
+    if a == 0 {
+        return true;
+    }
+    // RFC1918 private: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+    if ip.is_private() {
+        return true;
+    }
+    // CGNAT / shared address space (RFC 6598): 100.64.0.0/10
+    if a == 100 && (64..=127).contains(&b) {
+        return true;
+    }
+    // Link-local & cloud metadata (AWS/GCP/Azure IMDS): 169.254.0.0/16
+    if ip.is_link_local() {
+        return true;
+    }
+    // IETF protocol assignments (192.0.0.0/24), TEST-NET-1 (192.0.2.0/24)
+    if a == 192 && b == 0 && (c == 0 || c == 2) {
+        return true;
+    }
+    // Benchmarking (RFC 2544): 198.18.0.0/15
+    if a == 198 && (b == 18 || b == 19) {
+        return true;
+    }
+    // TEST-NET-2 (198.51.100.0/24) and TEST-NET-3 (203.0.113.0/24)
+    if (a == 198 && b == 51 && c == 100) || (a == 203 && b == 0 && c == 113) {
+        return true;
+    }
+    // Multicast (224.0.0.0/4), reserved (240.0.0.0/4), broadcast (255.255.255.255)
+    if ip.is_multicast() || ip.is_broadcast() || a >= 240 {
+        return true;
+    }
+    false
+}
+
+fn is_ssrf_blocked_ipv6(ip: Ipv6Addr, allow_loopback: bool) -> bool {
+    if ip.is_loopback() {
+        return !allow_loopback;
+    }
+    if ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    let seg0 = ip.segments()[0];
+    // Unique Local Addresses (ULA): fc00::/7
+    if (seg0 & 0xfe00) == 0xfc00 {
+        return true;
+    }
+    // Link-local unicast: fe80::/10
+    if (seg0 & 0xffc0) == 0xfe80 {
+        return true;
+    }
+    // Deprecated site-local: fec0::/10
+    if (seg0 & 0xffc0) == 0xfec0 {
+        return true;
+    }
+    // Documentation: 2001:db8::/32
+    if seg0 == 0x2001 && ip.segments()[1] == 0x0db8 {
+        return true;
+    }
+    // 6to4 / Teredo / NAT64 well-known prefix embedding IPv4
+    if seg0 == 0x0064 && ip.segments()[1] == 0xff9b {
+        return true;
+    }
+    false
+}
+
+fn is_blocked_metadata_hostname(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "metadata"
+            | "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.internal"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+    ) || lower.ends_with(".internal")
+        || lower.ends_with(".local")
+}
+
+async fn validate_proxy_target_ssrf(
+    target_url: &str,
+    allow_loopback: bool,
+) -> Result<(), String> {
+    let uri = target_url
+        .parse::<http::Uri>()
+        .map_err(|e| format!("SSRF guard rejected invalid target URL: {e}"))?;
+    let scheme = uri.scheme_str().unwrap_or_default();
+    if scheme != "http" && scheme != "https" {
+        return Err(format!(
+            "SSRF guard rejected unsupported URI scheme `{scheme}`"
+        ));
+    }
+    let authority = uri
+        .authority()
+        .ok_or_else(|| "SSRF guard rejected target URL missing authority".to_string())?;
+    if authority.as_str().contains('@') {
+        return Err("SSRF guard rejected target URL containing userinfo".to_string());
+    }
+    let host = uri
+        .host()
+        .ok_or_else(|| "SSRF guard rejected target URL missing host".to_string())?;
+    let norm_host = host.trim_matches(['[', ']']);
+    if norm_host.is_empty() {
+        return Err("SSRF guard rejected empty host".to_string());
+    }
+    if is_blocked_metadata_hostname(norm_host) {
+        return Err(format!(
+            "SSRF guard blocked internal/metadata hostname `{norm_host}`"
+        ));
+    }
+    if !allow_loopback && norm_host.eq_ignore_ascii_case("localhost") {
+        return Err("SSRF guard blocked loopback host `localhost`".to_string());
+    }
+
+    if let Ok(ip) = norm_host.parse::<IpAddr>() {
+        if is_ssrf_blocked_ip(ip, allow_loopback) {
+            return Err(format!(
+                "SSRF guard blocked disallowed IP address `{ip}`"
+            ));
+        }
+        return Ok(());
+    }
+
+    let port = uri.port_u16().unwrap_or(if scheme == "https" { 443 } else { 80 });
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((norm_host, port))
+        .await
+        .map_err(|e| format!("SSRF guard failed resolving host `{norm_host}`: {e}"))?
+        .collect();
+    if resolved.is_empty() {
+        return Err(format!(
+            "SSRF guard blocked host `{norm_host}` with no resolved addresses"
+        ));
+    }
+    for addr in resolved {
+        if is_ssrf_blocked_ip(addr.ip(), allow_loopback) {
+            return Err(format!(
+                "SSRF guard blocked host `{norm_host}` resolving to disallowed IP `{}`",
+                addr.ip()
+            ));
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Validation & Response Helpers
 // ---------------------------------------------------------------------------
+
+fn verify_reapi_bearer_header(
+    expected_token: &str,
+    auth_header: Option<&header::HeaderValue>,
+) -> bool {
+    let Some(raw) = auth_header.and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let Some(provided) = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+    else {
+        return false;
+    };
+    !provided.is_empty() && constant_time_str_eq(expected_token, provided)
+}
+
+fn has_forwarded_headers(req: &Request<Incoming>) -> bool {
+    req.headers().contains_key("x-forwarded-for")
+        || req.headers().contains_key("forwarded")
+        || req.headers().contains_key("x-real-ip")
+}
 
 fn has_untrusted_trigger_header(req: &Request<Incoming>) -> bool {
     req.headers()

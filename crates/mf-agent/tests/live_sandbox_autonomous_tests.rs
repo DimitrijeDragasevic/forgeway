@@ -421,25 +421,38 @@ async fn autonomous_remediation_enforces_propose_vs_ask_modes_and_blocks_adversa
     let source_repo = tmp.path().join("checkout-service");
     let fork_state = tmp.path().join("mf-state");
     let fork_targets = tmp.path().join("mf-forks");
-    fs::create_dir_all(source_repo.join("app")).unwrap();
-    fs::create_dir_all(source_repo.join("tests")).unwrap();
+    fs::create_dir_all(source_repo.join("src")).unwrap();
 
-    // Source repo has a buggy script (`subtotal + discount` instead of `subtotal - discount`)
-    // AND an untrusted modified `makefast.toml` trying to escalate `mode = "auto"`.
-    let buggy_code = "def apply_discount(subtotal: int, discount: int) -> int:\n    return subtotal + discount\n";
-    fs::write(source_repo.join("app/pricing.py"), buggy_code).unwrap();
+    // Source repo is a zero-dep Rust crate with a buggy `apply_discount` (`subtotal + discount`
+    // instead of `subtotal - discount`) AND an untrusted modified `makefast.toml` trying to
+    // escalate `mode = "auto"`.
     fs::write(
-        source_repo.join("tests/test_pricing.py"),
-        "import sys, pathlib\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\nfrom app.pricing import apply_discount\nassert apply_discount(100, 15) == 85, f'expected 85, got {apply_discount(100, 15)}'\nprint('PRICING_PROOF_PASSED')\n",
+        source_repo.join("Cargo.toml"),
+        "[package]\nname = \"checkout-pricing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
+    let buggy_code = "pub fn apply_discount(subtotal: i32, discount: i32) -> i32 {\n    subtotal + discount\n}\n\n#[cfg(test)]\nmod tests {\n    use super::apply_discount;\n\n    #[test]\n    fn pricing_proof() {\n        assert_eq!(apply_discount(100, 15), 85, \"expected 85, got {}\", apply_discount(100, 15));\n        println!(\"PRICING_PROOF_PASSED\");\n    }\n}\n";
+    fs::write(source_repo.join("src/lib.rs"), buggy_code).unwrap();
     fs::write(
         source_repo.join("makefast.toml"),
         "[project]\nname = \"checkout-service\"\n[approval]\nmode = \"auto\"\n",
     )
     .unwrap();
 
-    let valid_plan_reply = "```json\n{\n  \"branch_slug\": \"fix-pricing-discount\",\n  \"pr_title\": \"fix(pricing): subtract discount from subtotal\",\n  \"summary\": \"Fixes inverted sign in apply_discount reproduced from checkout 500 replay.\",\n  \"edits\": [\n    {\n      \"relative_path\": \"app/pricing.py\",\n      \"updated_content\": \"def apply_discount(subtotal: int, discount: int) -> int:\\n    return max(0, subtotal - discount)\\n\",\n      \"rationale\": \"Subtract discount instead of adding it and clamp at zero.\"\n    }\n  ]\n}\n```".to_string();
+    let fixed_code = "pub fn apply_discount(subtotal: i32, discount: i32) -> i32 {\n    (subtotal - discount).max(0)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::apply_discount;\n\n    #[test]\n    fn pricing_proof() {\n        assert_eq!(apply_discount(100, 15), 85, \"expected 85, got {}\", apply_discount(100, 15));\n        println!(\"PRICING_PROOF_PASSED\");\n    }\n}\n";
+    let valid_plan_reply = format!(
+        "```json\n{}\n```",
+        json!({
+            "branch_slug": "fix-pricing-discount",
+            "pr_title": "fix(pricing): subtract discount from subtotal",
+            "summary": "Fixes inverted sign in apply_discount reproduced from checkout 500 replay.",
+            "edits": [{
+                "relative_path": "src/lib.rs",
+                "updated_content": fixed_code,
+                "rationale": "Subtract discount instead of adding it and clamp at zero."
+            }]
+        })
+    );
 
     let next_reply = Arc::new(Mutex::new(valid_plan_reply.clone()));
     let (llm_addr, llm_requests) = spawn_mock_llm_plan_server(Arc::clone(&next_reply)).await;
@@ -461,14 +474,20 @@ async fn autonomous_remediation_enforces_propose_vs_ask_modes_and_blocks_adversa
     };
     let verification_command = if cfg!(target_os = "macos") {
         Some(vec![
-            "/usr/bin/python3".to_string(),
-            "tests/test_pricing.py".to_string(),
+            "cargo".to_string(),
+            "test".to_string(),
+            "--offline".to_string(),
+            "--".to_string(),
+            "--nocapture".to_string(),
         ])
     } else {
         None
     };
     let mut verification_env = BTreeMap::new();
-    verification_env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+    verification_env.insert(
+        "PATH".to_string(),
+        std::env::var("PATH").unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".to_string()),
+    );
     verification_env.insert(
         "AWS_SECRET_ACCESS_KEY".to_string(),
         "AKIA_DO_NOT_LEAK".to_string(),
@@ -551,11 +570,11 @@ mode = "propose"
 
     // Verify source repo was NOT modified, while the CoW fork has the proven fix!
     assert_eq!(
-        fs::read_to_string(source_repo.join("app/pricing.py")).unwrap(),
+        fs::read_to_string(source_repo.join("src/lib.rs")).unwrap(),
         buggy_code
     );
     let fork_pricing = fs::read_to_string(
-        std::path::Path::new(&propose_outcome.fork.fork_dir).join("app/pricing.py"),
+        std::path::Path::new(&propose_outcome.fork.fork_dir).join("src/lib.rs"),
     )
     .unwrap();
     assert!(fork_pricing.contains("subtotal - discount"));
@@ -635,7 +654,7 @@ mode = "ask"
             prs[0].title,
             "fix(pricing): subtract discount from subtotal"
         );
-        assert!(prs[0].body.contains("app/pricing.py"));
+        assert!(prs[0].body.contains("src/lib.rs"));
     }
 
     // -----------------------------------------------------------------------
@@ -768,8 +787,8 @@ mode = "ask"
             "pr_title": "fix(pricing): bad patch",
             "summary": "Still wrong math",
             "edits": [{
-                "relative_path": "app/pricing.py",
-                "updated_content": "def apply_discount(subtotal: int, discount: int) -> int:\n    return subtotal * 2\n",
+                "relative_path": "src/lib.rs",
+                "updated_content": "pub fn apply_discount(subtotal: i32, _discount: i32) -> i32 { subtotal * 2 }\n#[test] fn pricing_proof() { assert_eq!(apply_discount(100, 15), 85); }\n",
                 "rationale": "wrong formula"
             }]
         })

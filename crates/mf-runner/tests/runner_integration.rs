@@ -420,11 +420,34 @@ async fn standin_server_mints_eddsa_oidc_jwt_serves_okp_jwks_and_validates_cache
     let forged_jwt = format!("{}.{}.{}", segs[0], tampered_claims, segs[2]);
     assert!(verify_oidc_jwt(&forged_jwt, &jwks, None).is_err());
 
-    // 4. Cache PUT/GET roundtrip, key validation, and 16 MiB cap enforcement.
+    // 4. Cache PUT/GET roundtrip (requiring Bearer runtime_token), key validation, and 16 MiB cap.
+    let auth_header_val = format!("Bearer {}", handle.runtime_token());
     let blob = Bytes::from_static(b"\x00\x01\x02makefast-cow-cache-artifact-v1\xff");
+
+    // Unauthenticated cache PUT and GET must be rejected with 401 Unauthorized.
+    let unauth_put = Request::builder()
+        .method(Method::PUT)
+        .uri(format!("{}/cargo_target-v1.tar.zst", handle.cache_url()))
+        .body(Full::new(blob.clone()))
+        .unwrap();
+    assert_eq!(
+        client.request(unauth_put).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let unauth_get = Request::builder()
+        .method(Method::GET)
+        .uri(format!("{}/cargo_target-v1.tar.zst", handle.cache_url()))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    assert_eq!(
+        client.request(unauth_get).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+
     let put_req = Request::builder()
         .method(Method::PUT)
         .uri(format!("{}/cargo_target-v1.tar.zst", handle.cache_url()))
+        .header(header::AUTHORIZATION, &auth_header_val)
         .body(Full::new(blob.clone()))
         .unwrap();
     let put_res = client.request(put_req).await.unwrap();
@@ -433,6 +456,7 @@ async fn standin_server_mints_eddsa_oidc_jwt_serves_okp_jwks_and_validates_cache
     let get_req = Request::builder()
         .method(Method::GET)
         .uri(format!("{}/cargo_target-v1.tar.zst", handle.cache_url()))
+        .header(header::AUTHORIZATION, &auth_header_val)
         .body(Full::new(Bytes::new()))
         .unwrap();
     let get_res = client.request(get_req).await.unwrap();
@@ -445,6 +469,7 @@ async fn standin_server_mints_eddsa_oidc_jwt_serves_okp_jwks_and_validates_cache
         let bad_req = Request::builder()
             .method(Method::PUT)
             .uri(format!("{}/{bad_key}", handle.cache_url()))
+            .header(header::AUTHORIZATION, &auth_header_val)
             .body(Full::new(Bytes::from_static(b"x")))
             .unwrap();
         let bad_res = client.request(bad_req).await.unwrap();
@@ -454,6 +479,7 @@ async fn standin_server_mints_eddsa_oidc_jwt_serves_okp_jwks_and_validates_cache
     let miss_req = Request::builder()
         .method(Method::GET)
         .uri(format!("{}/missing-key", handle.cache_url()))
+        .header(header::AUTHORIZATION, &auth_header_val)
         .body(Full::new(Bytes::new()))
         .unwrap();
     assert_eq!(
@@ -465,6 +491,7 @@ async fn standin_server_mints_eddsa_oidc_jwt_serves_okp_jwks_and_validates_cache
     let big_req = Request::builder()
         .method(Method::PUT)
         .uri(format!("{}/too-large.bin", handle.cache_url()))
+        .header(header::AUTHORIZATION, &auth_header_val)
         .body(Full::new(oversized))
         .unwrap();
     let big_res = client.request(big_req).await.unwrap();

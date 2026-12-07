@@ -1,11 +1,14 @@
 use std::collections::VecDeque;
+use std::ffi::OsString;
 
 use mf_browser::{
-    build_deterministic_preload_js, classify_network_lane, compare_rgba_buffers,
-    decode_png_to_rgba, diff_captures, encode_rgba_to_png, NetworkLane, NetworkReplayMatch,
-    OrderedNetworkReplayer, RecordedNetworkEntry, RouteCapture,
+    build_deterministic_preload_js, classify_network_lane, collect_sanitized_browser_env,
+    compare_rgba_buffers, decode_png_to_rgba, diff_captures, diff_stable_region_rgba,
+    encode_rgba_to_png, evaluate_twin_fork_browser_proof, export_playwright_test_ts,
+    BrowserSessionStep, NetworkLane, NetworkReplayMatch, OrderedNetworkReplayer,
+    RecordedBrowserSession, RecordedNetworkEntry, RouteCapture, SAFE_BROWSER_ENV_ALLOWLIST,
 };
-use mf_protocol::sha256_hex;
+use mf_protocol::{sha256_hex, BrowserPolicyConfig, FlakeVerdict};
 use proptest::prelude::*;
 
 fn arb_rgba_image() -> impl Strategy<Value = (u32, u32, Vec<u8>)> {
@@ -393,5 +396,128 @@ proptest! {
 
         prop_assert!(replayer.is_drained());
         prop_assert!(oracle.parser_q.is_empty() && oracle.asset_q.is_empty());
+    }
+
+    #[test]
+    fn export_playwright_test_ts_never_breaks_out_of_string_literals_for_arbitrary_inputs(
+        session_id in ".*[\"'\\\\`\\(\\);\\n\\r\u{2028}\u{2029}].*|.{0,64}",
+        expression in ".*[\"'\\\\`\\(\\);\\n\\r\u{2028}\u{2029}].*|.{0,96}",
+        selector in ".{0,48}",
+        value in ".{0,48}",
+        label in ".{0,48}",
+    ) {
+        let session = RecordedBrowserSession {
+            session_id,
+            seed: 42,
+            fixed_epoch_ms: 1_700_000_000_000,
+            viewport: (1280, 720),
+            steps: vec![
+                BrowserSessionStep::Navigate { path: "/".to_string() },
+                BrowserSessionStep::Fill { selector: selector.clone(), value: value.clone() },
+                BrowserSessionStep::Evaluate { expression: expression.clone() },
+                BrowserSessionStep::AssertText { selector, expected_substring: value },
+                BrowserSessionStep::Screenshot { label },
+            ],
+            recorded_network: Vec::new(),
+        };
+
+        let ts = export_playwright_test_ts(&session);
+        // Never interpolate raw expression directly into arrow function body.
+        prop_assert!(!ts.contains("await page.evaluate(() => ("));
+        // No unescaped U+2028 / U+2029 line terminators.
+        let line_sep = '\u{2028}';
+        let para_sep = '\u{2029}';
+        prop_assert!(!ts.contains(line_sep));
+        prop_assert!(!ts.contains(para_sep));
+
+        // Exact Evaluate line must be single-line and its JSON argument must decode to `expression`.
+        let eval_lines: Vec<&str> = ts
+            .lines()
+            .filter(|l| l.starts_with("  await page.evaluate("))
+            .collect();
+        prop_assert_eq!(eval_lines.len(), 1);
+        let prefix = "  await page.evaluate((src) => (0, Function('return (' + src + ')'))(), ";
+        let suffix = ");";
+        prop_assert!(eval_lines[0].starts_with(prefix));
+        prop_assert!(eval_lines[0].ends_with(suffix));
+        let arg_json = &eval_lines[0][prefix.len()..eval_lines[0].len() - suffix.len()];
+        let decoded: String = serde_json::from_str(arg_json)
+            .expect("evaluate argument must parse as a single valid JSON string literal");
+        prop_assert_eq!(decoded, expression);
+
+        // Screenshot path must never contain `..`.
+        let shot_line = ts
+            .lines()
+            .find(|l| l.contains("toHaveScreenshot("))
+            .expect("screenshot line");
+        prop_assert!(!shot_line.contains(".."));
+    }
+
+    #[test]
+    fn deflaker_stable_region_mask_fails_iff_stable_pixels_diverge_beyond_budget(
+        (width, height, base_1_rgba, cand_rgba) in arb_mutated_image_pair(),
+        flaky_indices in proptest::collection::vec(0usize..64usize, 1..=8),
+        max_pixel_diff in 0u64..=4u64,
+    ) {
+        let total_pixels = (width as usize) * (height as usize);
+        let mut base_2_rgba = base_1_rgba.clone();
+        for raw_idx in flaky_indices {
+            let idx = raw_idx % total_pixels;
+            // Mutate red channel so this pixel strictly flakes between Base-1 and Base-2.
+            base_2_rgba[idx * 4] = base_2_rgba[idx * 4].wrapping_add(1);
+        }
+
+        let stable_diff = diff_stable_region_rgba(&base_1_rgba, &base_2_rgba, &cand_rgba)
+            .expect("diff_stable_region_rgba");
+
+        // Independent reference calculation of stable-region mismatches.
+        let expected_stable_diff = base_1_rgba
+            .chunks_exact(4)
+            .zip(base_2_rgba.chunks_exact(4))
+            .zip(cand_rgba.chunks_exact(4))
+            .filter(|((b1, b2), c)| b1 == b2 && c != b1)
+            .count() as u64;
+        prop_assert_eq!(stable_diff, expected_stable_diff);
+
+        let b1_png = encode_rgba_to_png(width, height, &base_1_rgba).unwrap();
+        let b2_png = encode_rgba_to_png(width, height, &base_2_rgba).unwrap();
+        let c_png = encode_rgba_to_png(width, height, &cand_rgba).unwrap();
+
+        let b1_cap = make_route_capture("/mask", b1_png, base_1_rgba);
+        let b2_cap = make_route_capture("/mask", b2_png, base_2_rgba);
+        let c_cap = make_route_capture("/mask", c_png, cand_rgba);
+
+        let policy = BrowserPolicyConfig {
+            max_pixel_diff,
+            routes: vec!["/mask".to_string()],
+            ..BrowserPolicyConfig::default()
+        };
+        let report = evaluate_twin_fork_browser_proof(&policy, &[b1_cap], Some(&[b2_cap]), &[c_cap])
+            .expect("evaluate twin fork proof");
+
+        if stable_diff > max_pixel_diff {
+            prop_assert!(!report.passed);
+            prop_assert_eq!(
+                report.route_proofs[0].verdict,
+                FlakeVerdict::TrueCandidateRegression
+            );
+        } else {
+            prop_assert!(report.passed);
+        }
+    }
+
+    #[test]
+    fn sanitized_browser_env_never_passes_non_allowlisted_keys(
+        extra_vars in proptest::collection::vec(("[A-Z_]{1,24}", ".{0,32}"), 0..=20)
+    ) {
+        let input: Vec<(OsString, OsString)> = extra_vars
+            .into_iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect();
+        let sanitized = collect_sanitized_browser_env(input);
+        for (k, _) in sanitized {
+            let name = k.to_str().expect("allowlisted keys are valid UTF-8");
+            prop_assert!(SAFE_BROWSER_ENV_ALLOWLIST.contains(&name));
+        }
     }
 }

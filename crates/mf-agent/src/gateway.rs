@@ -2,7 +2,7 @@
 //! SigV4 (`AWS4-HMAC-SHA256`) request signing, multi-turn tool-calling wire codecs,
 //! and OpenTelemetry GenAI (`gen_ai.*`) telemetry (`product-plan.md §1 Rule 5, §3.3`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -13,6 +13,7 @@ use mf_fork::ShadowMasker;
 use mf_protocol::OtelGenAiSpan;
 use rand::rngs::OsRng;
 use rand::RngCore;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -27,6 +28,26 @@ pub const MAX_GATEWAY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Default per-request HTTP/TLS timeout for upstream model invocations.
 const DEFAULT_GATEWAY_TIMEOUT: Duration = Duration::from_secs(60);
+
+static RE_URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)([^/\s?#]+)@").expect("valid URL userinfo regex")
+});
+
+/// Strips any embedded `user:pass@` userinfo from URLs appearing inside `raw`.
+pub(crate) fn strip_url_userinfo(raw: &str) -> String {
+    RE_URL_USERINFO.replace_all(raw, "$1").into_owned()
+}
+
+/// Returns `true` only when `host` is a strict loopback host (`127.0.0.1`, `[::1]`, or `localhost`).
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    let lower = unbracketed.to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
 
 /// Ensures the process-wide `rustls` `CryptoProvider` (`ring`) is installed before
 /// constructing TLS clients or servers.
@@ -333,9 +354,9 @@ fn encode_sigv4_canonical_query(raw_query: &str) -> String {
 
 #[derive(Debug, Clone)]
 struct ParsedEndpoint {
-    raw: String,
+    sanitized_raw: String,
     scheme: String,
-    authority: String,
+    host_authority: String,
     base_origin: String,
     base_path: String,
 }
@@ -343,28 +364,34 @@ struct ParsedEndpoint {
 impl ParsedEndpoint {
     fn parse(raw: &str) -> Result<Self, AgentError> {
         let trimmed = raw.trim();
+        let safe_raw = strip_url_userinfo(trimmed);
         if trimmed.is_empty() {
             return Err(AgentError::InvalidGatewayConfig(
                 "endpoint_url must not be empty".to_string(),
             ));
         }
 
-        let normalized = if trimmed.contains("://") {
-            trimmed.to_string()
-        } else {
-            format!("http://{trimmed}")
-        };
+        if !trimmed.contains("://") {
+            return Err(AgentError::InvalidGatewayConfig(format!(
+                "endpoint_url `{safe_raw}` must include an explicit `https://` (or loopback `http://`) scheme"
+            )));
+        }
 
-        let uri: Uri = normalized.parse().map_err(|e: http::uri::InvalidUri| {
-            AgentError::InvalidGatewayConfig(format!("invalid endpoint_url `{raw}`: {e}"))
+        let uri: Uri = trimmed.parse().map_err(|e: http::uri::InvalidUri| {
+            AgentError::InvalidGatewayConfig(format!("invalid endpoint_url `{safe_raw}`: {e}"))
         })?;
 
         let scheme = match uri.scheme_str() {
-            Some("http") | None => "http",
             Some("https") => "https",
+            Some("http") => "http",
             Some(other) => {
                 return Err(AgentError::InvalidGatewayConfig(format!(
-                    "unsupported URI scheme `{other}` in `{raw}` (expected `https` or `http`)"
+                    "unsupported URI scheme `{other}` in `{safe_raw}` (expected `https` or loopback `http`)"
+                )));
+            }
+            None => {
+                return Err(AgentError::InvalidGatewayConfig(format!(
+                    "missing URI scheme in `{safe_raw}` (expected `https` or loopback `http`)"
                 )));
             }
         };
@@ -372,14 +399,14 @@ impl ParsedEndpoint {
         let authority = uri
             .authority()
             .ok_or_else(|| {
-                AgentError::InvalidGatewayConfig(format!("missing host authority in `{raw}`"))
+                AgentError::InvalidGatewayConfig(format!("missing host authority in `{safe_raw}`"))
             })?
             .as_str()
             .to_string();
 
-        let host_raw = uri
-            .host()
-            .ok_or_else(|| AgentError::InvalidGatewayConfig(format!("missing host in `{raw}`")))?;
+        let host_raw = uri.host().ok_or_else(|| {
+            AgentError::InvalidGatewayConfig(format!("missing host in `{safe_raw}`"))
+        })?;
         let connect_host = host_raw
             .strip_prefix('[')
             .and_then(|h| h.strip_suffix(']'))
@@ -389,6 +416,17 @@ impl ParsedEndpoint {
                 "endpoint host must not be empty".to_string(),
             ));
         }
+
+        if scheme == "http" && !is_loopback_host(host_raw) {
+            return Err(AgentError::InvalidGatewayConfig(format!(
+                "plaintext `http://` endpoint `{safe_raw}` is forbidden for non-loopback hosts; use `https://`"
+            )));
+        }
+
+        let host_authority = match uri.port_u16() {
+            Some(port) => format!("{host_raw}:{port}"),
+            None => host_raw.to_string(),
+        };
 
         let path = uri.path().trim_end_matches('/');
         let base_path = if path.is_empty() || path == "/" {
@@ -400,9 +438,9 @@ impl ParsedEndpoint {
         let base_origin = format!("{scheme}://{authority}");
 
         Ok(Self {
-            raw: trimmed.to_string(),
+            sanitized_raw: safe_raw,
             scheme: scheme.to_string(),
-            authority,
+            host_authority,
             base_origin,
             base_path,
         })
@@ -434,13 +472,13 @@ impl ParsedEndpoint {
 
     fn host_header(&self) -> &str {
         if self.scheme == "https" {
-            self.authority
+            self.host_authority
                 .strip_suffix(":443")
-                .unwrap_or(&self.authority)
+                .unwrap_or(&self.host_authority)
         } else {
-            self.authority
+            self.host_authority
                 .strip_suffix(":80")
-                .unwrap_or(&self.authority)
+                .unwrap_or(&self.host_authority)
         }
     }
 }
@@ -452,6 +490,7 @@ fn build_reqwest_gateway_client(
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(DEFAULT_GATEWAY_TIMEOUT);
 
     for pem in root_pem_bundles {
@@ -486,7 +525,7 @@ pub struct ModelGateway {
 impl std::fmt::Debug for ModelGateway {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModelGateway")
-            .field("endpoint_url", &self.endpoint.raw)
+            .field("endpoint_url", &self.endpoint.sanitized_raw)
             .field("api_key", &"[REDACTED]")
             .field("aws_sigv4_enabled", &self.aws_sigv4.is_some())
             .finish()
@@ -599,9 +638,9 @@ impl ModelGateway {
         Ok(self)
     }
 
-    /// Configured upstream gateway base URL.
+    /// Configured upstream gateway base URL (with any embedded userinfo stripped).
     pub fn endpoint_url(&self) -> &str {
-        &self.endpoint.raw
+        &self.endpoint.sanitized_raw
     }
 
     /// Returns a snapshot of all [`OtelGenAiSpan`] records emitted by this gateway instance.
@@ -660,7 +699,7 @@ impl ModelGateway {
                 Ok(("/v1/chat/completions".to_string(), payload))
             }
             ModelProvider::Bedrock => {
-                let path = format!("/model/{model}/converse");
+                let path = bedrock_converse_path(model);
                 let payload = json!({
                     "system": [
                         { "text": req.trusted_system }
@@ -902,7 +941,7 @@ impl ModelGateway {
                 Ok(("/v1/messages".to_string(), payload))
             }
             ModelProvider::Bedrock => {
-                let path = format!("/model/{model}/converse");
+                let path = bedrock_converse_path(model);
                 let mut wire_msgs: Vec<Value> = Vec::new();
                 let mut idx = 0usize;
                 while idx < normalized_msgs.len() {
@@ -1643,9 +1682,10 @@ impl ModelGateway {
             .send()
             .await
             .map_err(|e| {
+                let safe_err = strip_url_userinfo(&e.to_string());
                 AgentError::GatewayTransport(format!(
-                    "request to `{}` failed: {e}",
-                    self.endpoint.raw
+                    "request to `{}` failed: {safe_err}",
+                    self.endpoint.sanitized_raw
                 ))
             })?;
 
@@ -1660,7 +1700,8 @@ impl ModelGateway {
 
         let mut collected = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
-            AgentError::GatewayTransport(format!("reading response body failed: {e}"))
+            let safe_err = strip_url_userinfo(&e.to_string());
+            AgentError::GatewayTransport(format!("reading response body failed: {safe_err}"))
         })? {
             if collected.len() + chunk.len() > MAX_GATEWAY_RESPONSE_BYTES {
                 return Err(AgentError::ResponseTooLarge {
@@ -1683,7 +1724,7 @@ impl ModelGateway {
                     }
                 }
             }
-            let scrubbed = scrub_telemetry_string(&raw_err);
+            let scrubbed = scrub_telemetry_string(&strip_url_userinfo(&raw_err));
             return Err(AgentError::GatewayHttpStatus {
                 status,
                 body: scrubbed,
@@ -1711,6 +1752,10 @@ fn validate_model_identifier(provider: ModelProvider, raw_model: &str) -> Result
         )));
     }
     Ok(model)
+}
+
+fn bedrock_converse_path(model: &str) -> String {
+    format!("/model/{}/converse", rfc3986_percent_encode(model))
 }
 
 fn vertex_generate_content_path(model: &str) -> String {

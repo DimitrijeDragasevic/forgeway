@@ -1361,29 +1361,57 @@ fn collect_workspace_files(
     Ok(())
 }
 
-fn glob_matches(pattern: &str, text: &str) -> bool {
+/// Maximum number of DP cells evaluated by [`glob_segments_match`] to prevent ReDoS.
+const MAX_GLOB_DP_CELLS: usize = 65_536;
+
+/// Matches a normalized relative glob `pattern` against a slash-separated path `text`
+/// in bounded polynomial time (collapsing consecutive `**` segments and using iterative DP).
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
     let pat_segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
     let txt_segs: Vec<&str> = text.split('/').filter(|s| !s.is_empty()).collect();
     glob_segments_match(&pat_segs, &txt_segs)
 }
 
 fn glob_segments_match(pat: &[&str], txt: &[&str]) -> bool {
-    if pat.is_empty() {
-        return txt.is_empty();
+    let mut collapsed: Vec<&str> = Vec::with_capacity(pat.len());
+    for &seg in pat {
+        if seg == "**" && collapsed.last() == Some(&"**") {
+            continue;
+        }
+        collapsed.push(seg);
     }
-    if pat[0] == "**" {
-        if glob_segments_match(&pat[1..], txt) {
-            return true;
-        }
-        if !txt.is_empty() && glob_segments_match(pat, &txt[1..]) {
-            return true;
-        }
+
+    let m = collapsed.len();
+    let n = txt.len();
+    if (m + 1).saturating_mul(n + 1) > MAX_GLOB_DP_CELLS {
         return false;
     }
-    if txt.is_empty() {
-        return false;
+
+    // Iterative dynamic programming: `dp[j]` indicates whether `collapsed[..i]` matches `txt[..j]`.
+    let mut dp = vec![false; n + 1];
+    dp[0] = true;
+
+    for &p_seg in &collapsed {
+        let mut next = vec![false; n + 1];
+        if p_seg == "**" {
+            let mut seen_true = false;
+            for j in 0..=n {
+                if dp[j] {
+                    seen_true = true;
+                }
+                next[j] = seen_true;
+            }
+        } else {
+            for j in 0..n {
+                if dp[j] && segment_wildcard_match(p_seg, txt[j]) {
+                    next[j + 1] = true;
+                }
+            }
+        }
+        dp = next;
     }
-    segment_wildcard_match(pat[0], txt[0]) && glob_segments_match(&pat[1..], &txt[1..])
+
+    dp[n]
 }
 
 fn segment_wildcard_match(pat: &str, txt: &str) -> bool {
