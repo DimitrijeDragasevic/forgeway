@@ -757,3 +757,145 @@ async fn live_headless_chrome_replays_user_session_decodes_png_rgba_and_proves_u
     cand_same_srv.shutdown().await;
     cand_regressed_srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn live_browser_isolated_contexts_prevent_cookie_and_localstorage_bleed() {
+    let chrome_bin = discover_chromium_binary(None)
+        .expect("discover_chromium_binary(None) must locate installed Chrome/Chromium");
+
+    // Serve a stateful page that mutates `localStorage` and `document.cookie` on first load
+    // and renders whether prior state leaked into the current context.
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind stateful isolation server");
+    let addr = listener.local_addr().expect("local_addr");
+    let origin = format!("http://{addr}");
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+
+    let html = Arc::new(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Context Isolation Probe</title></head>
+<body style="margin:0;background:#0f172a;color:#f8fafc;font-family:monospace;">
+  <div id="state">loading</div>
+  <script>
+    const prevLs = localStorage.getItem("mf_isolation_probe");
+    const prevCookie = document.cookie || "";
+    const leaked = Boolean(prevLs) || prevCookie.includes("mf_cookie=leaked");
+    document.getElementById("state").textContent = leaked
+      ? "LEAKED:" + String(prevLs) + "|" + prevCookie
+      : "CLEAN";
+    localStorage.setItem("mf_isolation_probe", "mutated_by_previous_run");
+    document.cookie = "mf_cookie=leaked; path=/";
+  </script>
+</body>
+</html>"#
+            .to_string(),
+    );
+
+    let srv_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => break,
+                res = listener.accept() => {
+                    let Ok((stream, _)) = res else { break; };
+                    let page = Arc::clone(&html);
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let svc = service_fn(move |_req: http::Request<Incoming>| {
+                            let page = Arc::clone(&page);
+                            async move {
+                                let resp = Response::builder()
+                                    .status(StatusCode::OK)
+                                    .header("content-type", "text/html; charset=utf-8")
+                                    .body(Full::new(Bytes::from(page.as_bytes().to_vec())))
+                                    .unwrap();
+                                Ok::<_, Infallible>(resp)
+                            }
+                        });
+                        let _ = http1::Builder::new().serve_connection(io, svc).await;
+                    });
+                }
+            }
+        }
+    });
+
+    // 1. Direct verification via two `BrowserSupervisor::new_isolated_page()` contexts.
+    let mut supervisor = BrowserSupervisor::spawn(Some(&chrome_bin), (640, 480))
+        .await
+        .expect("spawn BrowserSupervisor");
+    let policy = BrowserPolicyConfig {
+        binary_path: Some(chrome_bin.to_string_lossy().into_owned()),
+        viewport_width: 640,
+        viewport_height: 480,
+        seed: 77,
+        max_pixel_diff: 0,
+        routes: vec!["/".to_string()],
+    };
+
+    let ctx_a = supervisor
+        .new_isolated_page()
+        .await
+        .expect("create isolated context A");
+    let cap_a = {
+        let cdp = CdpClient::connect(&ctx_a.ws_url).await.expect("connect A");
+        cdp.capture_route(&origin, "/", &policy, 1_700_000_000_000)
+            .await
+            .expect("capture context A")
+    };
+    assert!(
+        cap_a.dom_html.contains(">CLEAN<"),
+        "first isolated context must observe CLEAN storage, got: {}",
+        cap_a.dom_html
+    );
+
+    let ctx_b = supervisor
+        .new_isolated_page()
+        .await
+        .expect("create isolated context B");
+    assert_ne!(
+        ctx_a.browser_context_id, ctx_b.browser_context_id,
+        "each isolated page must get a distinct BrowserContext ID"
+    );
+    let cap_b = {
+        let cdp = CdpClient::connect(&ctx_b.ws_url).await.expect("connect B");
+        cdp.capture_route(&origin, "/", &policy, 1_700_000_000_000)
+            .await
+            .expect("capture context B")
+    };
+    assert!(
+        cap_b.dom_html.contains(">CLEAN<"),
+        "second isolated context must NEVER see cookies/localStorage from context A, got: {}",
+        cap_b.dom_html
+    );
+
+    let _ = supervisor
+        .dispose_browser_context(&ctx_a.browser_context_id)
+        .await;
+    let _ = supervisor
+        .dispose_browser_context(&ctx_b.browser_context_id)
+        .await;
+    supervisor.shutdown().await;
+
+    // 2. Twin-Fork `prove_routes_with_live_browser` against the SAME stateful origin across
+    //    Base-1, Base-2, and Candidate must observe CLEAN state in all three and pass 0-px!
+    let proof = prove_routes_with_live_browser(
+        &policy,
+        &origin,
+        &origin,
+        BTreeMap::new(),
+        1_700_000_000_000,
+    )
+    .await
+    .expect("Twin-Fork proof on stateful origin with isolated browser contexts");
+    assert!(proof.passed);
+    assert_eq!(proof.pixel_identical_routes, 1);
+    assert_eq!(proof.route_proofs[0].diff_pixels, 0);
+    assert_eq!(
+        proof.route_proofs[0].verdict,
+        FlakeVerdict::DeterministicPass
+    );
+
+    let _ = shutdown_tx.send(());
+    let _ = srv_task.await;
+}

@@ -141,7 +141,7 @@ jobs:
           test -n "$ACTIONS_ID_TOKEN_REQUEST_URL"
           test -n "$ACTIONS_ID_TOKEN_REQUEST_TOKEN"
           test -n "$MAKEFAST_STANDIN_URL"
-          curl -sS -f "$MAKEFAST_STANDIN_URL/.well-known/jwks.json" > /tmp/mf_jwks_check.json
+          curl -sS -f "$MAKEFAST_STANDIN_URL/.well-known/jwks.json" > "$TMPDIR/mf_jwks_check.json"
           OIDC_JSON=$(curl -sS -f -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${{ACTIONS_ID_TOKEN_REQUEST_URL}}?audience=https%3A%2F%2Fmakefast.dev%2Fci")
           printf '%s' "$OIDC_JSON" | python3 -c '
           import base64, json, sys
@@ -159,8 +159,8 @@ jobs:
         name: Store and retrieve entry via ACTIONS_CACHE_URL
         run: |
           test -n "$ACTIONS_CACHE_URL"
-          curl -sS -f -X PUT --data-binary "cached-cargo-index-v3" "${{ACTIONS_CACHE_URL}}/slice3-cache-key" > /dev/null
-          curl -sS -f "${{ACTIONS_CACHE_URL}}/slice3-cache-key" > dist/cache-value.txt
+          curl -sS -f -X PUT -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" --data-binary "cached-cargo-index-v3" "${{ACTIONS_CACHE_URL}}/slice3-cache-key" > /dev/null
+          curl -sS -f -H "Authorization: Bearer $ACTIONS_RUNTIME_TOKEN" "${{ACTIONS_CACHE_URL}}/slice3-cache-key" > dist/cache-value.txt
       - id: upstream-fetch
         name: Fetch upstream release metadata through HTTP_PROXY
         run: |

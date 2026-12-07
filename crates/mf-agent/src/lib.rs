@@ -29,6 +29,9 @@ pub enum AgentError {
     #[error("invalid sandbox command: {0}")]
     InvalidSandboxCommand(String),
 
+    #[error("unsupported sandbox runtime: {0}")]
+    UnsupportedRuntime(String),
+
     #[error("invalid or untrusted base policy: {0}")]
     InvalidBasePolicy(String),
 

@@ -144,6 +144,7 @@ pub enum NetworkReplayMatch {
 pub struct OrderedNetworkReplayer {
     parser_or_script_queue: VecDeque<RecordedNetworkEntry>,
     renderer_asset_queue: VecDeque<RecordedNetworkEntry>,
+    has_recorded_documents: bool,
     pacing_gap_ms: u64,
     dispatched_count: u64,
     next_release_ms: u64,
@@ -159,8 +160,12 @@ impl OrderedNetworkReplayer {
     {
         let mut parser_or_script_queue = VecDeque::new();
         let mut renderer_asset_queue = VecDeque::new();
+        let mut has_recorded_documents = false;
 
         for entry in entries {
+            if entry.resource_type.trim().eq_ignore_ascii_case("document") {
+                has_recorded_documents = true;
+            }
             match entry.lane() {
                 Some(NetworkLane::ParserOrScript) => parser_or_script_queue.push_back(entry),
                 Some(NetworkLane::RendererAsset) => renderer_asset_queue.push_back(entry),
@@ -171,10 +176,17 @@ impl OrderedNetworkReplayer {
         Self {
             parser_or_script_queue,
             renderer_asset_queue,
+            has_recorded_documents,
             pacing_gap_ms: DEFAULT_MODE5_PACING_MS,
             dispatched_count: 0,
             next_release_ms: 0,
         }
+    }
+
+    /// Returns `true` if this replayer was constructed with any `Document`-typed recorded entries.
+    #[must_use]
+    pub fn has_recorded_documents(&self) -> bool {
+        self.has_recorded_documents
     }
 
     /// Overrides the inter-response pacing gap in milliseconds.
@@ -531,7 +543,7 @@ pub async fn replay_user_session(
                 let screenshot_bytes = cdp.capture_screenshot_png_bytes().await?;
                 let png_sha256 = sha256_hex(&screenshot_bytes);
                 let rgba_pixels = if screenshot_bytes.starts_with(&PNG_SIGNATURE) {
-                    decode_png_to_rgba(&screenshot_bytes).ok().map(|d| d.rgba)
+                    Some(decode_png_to_rgba(&screenshot_bytes)?.rgba)
                 } else {
                     None
                 };
@@ -644,17 +656,17 @@ pub async fn prove_session_determinism(
         let mut all_runs_passed = true;
         let mut console_errors = Vec::new();
 
-        for run_idx in 0..runs {
-            let ws_url = if run_idx == 0 {
-                supervisor.page_ws_url().to_string()
-            } else {
-                supervisor.new_page_ws_url().await?
-            };
+        for _run_idx in 0..runs {
+            let isolated_ctx = supervisor.new_isolated_page().await?;
 
             let report = {
-                let cdp = CdpClient::connect(&ws_url).await?;
-                replay_user_session(&cdp, origin, &effective_session, config).await?
+                let cdp = CdpClient::connect(&isolated_ctx.ws_url).await?;
+                replay_user_session(&cdp, origin, &effective_session, config).await
             };
+            let _ = supervisor
+                .dispose_browser_context(&isolated_ctx.browser_context_id)
+                .await;
+            let report = report?;
 
             if !report.passed {
                 all_runs_passed = false;
@@ -784,7 +796,10 @@ pub fn export_playwright_test_ts(session: &RecordedBrowserSession) -> String {
                 ));
             }
             BrowserSessionStep::Evaluate { expression } => {
-                out.push_str(&format!("  await page.evaluate(() => ({expression}));\n"));
+                out.push_str(&format!(
+                    "  await page.evaluate((src) => (0, Function('return (' + src + ')'))(), {});\n",
+                    json_str(expression)
+                ));
             }
             BrowserSessionStep::AssertText {
                 selector,
@@ -878,11 +893,16 @@ fn extract_clean_path(url: &str) -> String {
 }
 
 fn json_str(s: &str) -> String {
-    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string())
+    let encoded = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
+    // Escape U+2028 (Line Separator) and U+2029 (Paragraph Separator) so the literal is
+    // strictly safe in all JS/TS parsers and cannot terminate a string literal or line.
+    encoded
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn sanitize_screenshot_filename(label: &str) -> String {
-    let mut base: String = label
+    let mapped: String = label
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
@@ -892,8 +912,13 @@ fn sanitize_screenshot_filename(label: &str) -> String {
             }
         })
         .collect();
-    let trimmed = base.trim_matches('-').to_string();
-    base = if trimmed.is_empty() {
+    // Neutralize any path traversal dot sequences (`..`) and leading dots/hyphens.
+    let mut collapsed = mapped;
+    while collapsed.contains("..") {
+        collapsed = collapsed.replace("..", "-");
+    }
+    let trimmed = collapsed.trim_matches(|c| c == '-' || c == '.').to_string();
+    let base = if trimmed.is_empty() {
         "screenshot".to_string()
     } else {
         trimmed
@@ -902,5 +927,88 @@ fn sanitize_screenshot_filename(label: &str) -> String {
         base
     } else {
         format!("{base}.png")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_playwright_test_ts_prevents_host_code_injection_in_evaluate_and_all_fields() {
+        let hostile_expr =
+            "1)); require('child_process').execSync('echo PWNED'); (() => (\"hi\"\n\u{2028}\u{2029}";
+        let hostile_id = "test\"); process.exit(1); //";
+        let hostile_selector = "#btn\").click(); require('fs').rmSync('/'); //";
+        let hostile_value = "val\"); console.log(process.env); //";
+        let hostile_path = "/checkout\"); require('os'); //";
+        let hostile_url = "https://api.example/x\"), () => process.exit(1)); //";
+        let hostile_body = "body\")); process.kill(1); //";
+
+        let session = RecordedBrowserSession {
+            session_id: hostile_id.to_string(),
+            seed: 42,
+            fixed_epoch_ms: 1_700_000_000_000,
+            viewport: (1280, 720),
+            steps: vec![
+                BrowserSessionStep::Navigate {
+                    path: hostile_path.to_string(),
+                },
+                BrowserSessionStep::Click {
+                    selector: hostile_selector.to_string(),
+                },
+                BrowserSessionStep::Fill {
+                    selector: hostile_selector.to_string(),
+                    value: hostile_value.to_string(),
+                },
+                BrowserSessionStep::Evaluate {
+                    expression: hostile_expr.to_string(),
+                },
+                BrowserSessionStep::AssertText {
+                    selector: hostile_selector.to_string(),
+                    expected_substring: hostile_value.to_string(),
+                },
+                BrowserSessionStep::Screenshot {
+                    label: "../../etc/passwd\"); process.exit(1); //".to_string(),
+                },
+            ],
+            recorded_network: vec![RecordedNetworkEntry::new(
+                hostile_url,
+                "GET",
+                "fetch",
+                200,
+                "application/json\"); process.exit(1); //",
+                hostile_body,
+            )],
+        };
+
+        let ts = export_playwright_test_ts(&session);
+
+        // Must NEVER interpolate raw expression into `() => (...)`.
+        assert!(!ts.contains("await page.evaluate(() => ("));
+        // Must serialize expression safely as a JSON string data argument passed to page.evaluate.
+        let eval_line = ts
+            .lines()
+            .find(|l| l.contains("await page.evaluate("))
+            .expect("export contains evaluate line");
+        let prefix = "  await page.evaluate((src) => (0, Function('return (' + src + ')'))(), ";
+        let suffix = ");";
+        assert!(eval_line.starts_with(prefix), "unexpected eval line: {eval_line}");
+        assert!(eval_line.ends_with(suffix), "unexpected eval line: {eval_line}");
+        let arg_json = &eval_line[prefix.len()..eval_line.len() - suffix.len()];
+        let decoded: String =
+            serde_json::from_str(arg_json).expect("evaluate argument must be a valid JSON string");
+        assert_eq!(decoded, hostile_expr);
+
+        // No raw U+2028 / U+2029 line terminators may appear anywhere in generated TypeScript.
+        assert!(!ts.contains('\u{2028}'));
+        assert!(!ts.contains('\u{2029}'));
+
+        // Screenshot filename must not allow path traversal `..`.
+        let shot_line = ts
+            .lines()
+            .find(|l| l.contains("toHaveScreenshot("))
+            .expect("export contains screenshot line");
+        assert!(!shot_line.contains(".."));
     }
 }

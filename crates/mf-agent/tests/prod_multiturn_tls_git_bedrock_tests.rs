@@ -108,14 +108,13 @@ async fn multiturn_agent_self_corrects_in_sandbox_commits_pushes_branch_and_open
     let captured_chat_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let captured_pr_calls: Arc<Mutex<Vec<RecordedTlsPrRequest>>> = Arc::new(Mutex::new(Vec::new()));
 
-    let test_cmd = if cfg!(target_os = "macos") {
-        vec![
-            "/usr/bin/python3".to_string(),
-            "tests/test_discount.py".to_string(),
-        ]
-    } else {
-        vec!["/bin/sh".to_string(), "tests/test_discount.sh".to_string()]
-    };
+    let test_cmd = vec![
+        "cargo".to_string(),
+        "test".to_string(),
+        "--offline".to_string(),
+        "--".to_string(),
+        "--nocapture".to_string(),
+    ];
 
     let turn_counter_srv = Arc::clone(&llm_turn_counter);
     let tls13_conn_srv = Arc::clone(&tls13_connections);
@@ -197,7 +196,7 @@ async fn multiturn_agent_self_corrects_in_sandbox_commits_pushes_branch_and_open
                                                     "type": "function",
                                                     "function": {
                                                         "name": "read_file",
-                                                        "arguments": "{\"path\":\"app/discount.py\"}"
+                                                        "arguments": "{\"path\":\"src/lib.rs\"}"
                                                     }
                                                 }
                                             ]
@@ -210,8 +209,8 @@ async fn multiturn_agent_self_corrects_in_sandbox_commits_pushes_branch_and_open
                                 // and run `run_sandbox_test` inside real Seatbelt -> FAILS!
                                 2 => {
                                     let buggy_attempt = json!({
-                                        "path": "app/discount.py",
-                                        "content": "def net_total(subtotal: int, discount: int) -> int:\n    return subtotal - discount - 1\n"
+                                        "path": "src/lib.rs",
+                                        "content": "pub fn net_total(subtotal: i32, discount: i32) -> i32 {\n    subtotal - discount - 1\n}\n\n#[cfg(test)]\nmod tests {\n    use super::net_total;\n\n    #[test]\n    fn discount_proof() {\n        assert_eq!(net_total(100, 15), 85, \"expected 85, got {}\", net_total(100, 15));\n        assert_eq!(net_total(10, 25), 0, \"expected 0, got {}\", net_total(10, 25));\n        println!(\"MULTITURN_SANDBOX_OK\");\n    }\n}\n"
                                     })
                                     .to_string();
                                     let test_args = json!({ "command": cmd_vec }).to_string();
@@ -246,12 +245,12 @@ async fn multiturn_agent_self_corrects_in_sandbox_commits_pushes_branch_and_open
                                         "usage": { "prompt_tokens": 340, "completion_tokens": 70 }
                                     })
                                 }
-                                // Turn 3: inspect failed sandbox test result, self-correct `app/discount.py`,
+                                // Turn 3: inspect failed sandbox test result, self-correct `src/lib.rs`,
                                 // and re-run `run_sandbox_test` -> PASSES!
                                 3 => {
                                     let fixed_code = json!({
-                                        "path": "app/discount.py",
-                                        "content": "def net_total(subtotal: int, discount: int) -> int:\n    return max(0, subtotal - discount)\n"
+                                        "path": "src/lib.rs",
+                                        "content": "pub fn net_total(subtotal: i32, discount: i32) -> i32 {\n    (subtotal - discount).max(0)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::net_total;\n\n    #[test]\n    fn discount_proof() {\n        assert_eq!(net_total(100, 15), 85, \"expected 85, got {}\", net_total(100, 15));\n        assert_eq!(net_total(10, 25), 0, \"expected 0, got {}\", net_total(10, 25));\n        println!(\"MULTITURN_SANDBOX_OK\");\n    }\n}\n"
                                     })
                                     .to_string();
                                     let test_args = json!({ "command": cmd_vec }).to_string();
@@ -373,19 +372,19 @@ async fn multiturn_agent_self_corrects_in_sandbox_commits_pushes_branch_and_open
     fs::create_dir_all(&bare_remote).unwrap();
     run_git_test_setup(&bare_remote, &["init", "--bare", "-b", "main"]);
 
-    fs::create_dir_all(source_repo.join("app")).unwrap();
-    fs::create_dir_all(source_repo.join("tests")).unwrap();
+    fs::create_dir_all(source_repo.join("src")).unwrap();
     run_git_test_setup(&source_repo, &["init", "-b", "main"]);
 
-    // Include a raw customer email + secret comment in `app/discount.py` to prove `read_file`
-    // scrubs PII through `ShadowMasker` before sending file contents to the LLM!
-    let initial_buggy_py = "# Escalated by customer.ceo@private-enterprise.io (api_key=\"sk-proj-supersecretkey123456\")\ndef net_total(subtotal: int, discount: int) -> int:\n    return subtotal + discount\n";
-    fs::write(source_repo.join("app/discount.py"), initial_buggy_py).unwrap();
+    // Include a raw customer email + secret comment in `src/lib.rs` to prove `read_file`
+    // scrubs PII through `ShadowMasker` and wraps output in `<untrusted_data>` nonce fences
+    // before sending file contents to the LLM!
     fs::write(
-        source_repo.join("tests/test_discount.py"),
-        "import sys, pathlib\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\nfrom app.discount import net_total\nassert net_total(100, 15) == 85, f'expected 85, got {net_total(100, 15)}'\nassert net_total(10, 25) == 0, f'expected 0, got {net_total(10, 25)}'\nprint('MULTITURN_SANDBOX_OK')\n",
+        source_repo.join("Cargo.toml"),
+        "[package]\nname = \"checkout-discount\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )
     .unwrap();
+    let initial_buggy_rs = "// Escalated by customer.ceo@private-enterprise.io (api_key=\"sk-proj-supersecretkey123456\")\npub fn net_total(subtotal: i32, discount: i32) -> i32 {\n    subtotal + discount\n}\n\n#[cfg(test)]\nmod tests {\n    use super::net_total;\n\n    #[test]\n    fn discount_proof() {\n        assert_eq!(net_total(100, 15), 85, \"expected 85, got {}\", net_total(100, 15));\n        assert_eq!(net_total(10, 25), 0, \"expected 0, got {}\", net_total(10, 25));\n        println!(\"MULTITURN_SANDBOX_OK\");\n    }\n}\n";
+    fs::write(source_repo.join("src/lib.rs"), initial_buggy_rs).unwrap();
 
     run_git_test_setup(&source_repo, &["add", "."]);
     run_git_test_setup(
@@ -443,7 +442,11 @@ mode = "ask"
         default_host_sandbox_backend()
     };
     let mut sandbox_env = BTreeMap::new();
-    sandbox_env.insert("PATH".to_string(), "/usr/bin:/bin".to_string());
+    sandbox_env.insert(
+        "PATH".to_string(),
+        std::env::var("PATH")
+            .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".to_string()),
+    );
     sandbox_env.insert(
         "AWS_SECRET_ACCESS_KEY".to_string(),
         "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".to_string(),
@@ -482,7 +485,7 @@ mode = "ask"
     assert_eq!(outcome.turns_used, 4);
     assert_eq!(outcome.effective_approval_mode, ApprovalMode::Ask);
     assert_eq!(outcome.proposed_branch, "makefast/fix-discount-clamp");
-    assert_eq!(outcome.edited_files, vec!["app/discount.py".to_string()]);
+    assert_eq!(outcome.edited_files, vec!["src/lib.rs".to_string()]);
     assert_eq!(outcome.pushed_remote.as_deref(), Some("origin"));
     assert_eq!(
         outcome.disposition,
@@ -540,11 +543,28 @@ mode = "ask"
         assert!(!turn2_wire.contains("customer.ceo@private-enterprise.io"));
         assert!(!turn2_wire.contains("sk-proj-supersecretkey123456"));
         assert!(!turn2_wire.contains("buyer@real-customer.org"));
+        let read_tool_content_str = bodies[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "read_file")
+            .and_then(|m| m["content"].as_str())
+            .expect("read_file tool message");
+        let read_tool_payload: Value = serde_json::from_str(read_tool_content_str).unwrap();
+        let read_file_body = read_tool_payload["content"].as_str().unwrap();
+        assert!(
+            read_file_body.starts_with("<untrusted_data source=\"fork_file:src/lib.rs\" nonce=\""),
+            "read_file output must be wrapped in <untrusted_data> nonce fence: {read_file_body}"
+        );
+        assert!(
+            read_file_body.contains("</untrusted_data nonce=\""),
+            "read_file output must end with matching nonce fence: {read_file_body}"
+        );
 
         let turn3_wire = serde_json::to_string(&bodies[2]).unwrap();
         assert!(
             turn3_wire.contains("expected 85, got 84"),
-            "Turn 3 LLM request must include Seatbelt failure stderr so model can self-correct: {turn3_wire}"
+            "Turn 3 LLM request must include Seatbelt failure stdout/stderr so model can self-correct: {turn3_wire}"
         );
     }
 
@@ -574,12 +594,12 @@ mode = "ask"
     assert!(commit_body.contains("fix(discount): subtract discount and clamp at zero"));
 
     let diff = outcome.git_diff.as_deref().expect("git diff from base");
-    assert!(diff.contains("+    return max(0, subtotal - discount)"));
+    assert!(diff.contains("+    (subtotal - discount).max(0)"));
 
     // Source repository working tree must also be untouched!
     assert_eq!(
-        fs::read_to_string(source_repo.join("app/discount.py")).unwrap(),
-        initial_buggy_py
+        fs::read_to_string(source_repo.join("src/lib.rs")).unwrap(),
+        initial_buggy_rs
     );
 
     // Verify GitHub Pull Request call arrived over TLS 1.3 with proper head/base/auth

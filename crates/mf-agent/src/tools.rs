@@ -18,6 +18,22 @@ const FORBIDDEN_INFRA_BINARIES: &[&str] = &[
     "vault", "flyctl", "doctl", "ssh", "scp", "curl", "wget",
 ];
 
+/// Hard-blocked shell, interpreter, and execution wrapper binaries that must never
+/// be invoked as verification commands (including path-prefixed forms like `/bin/sh`
+/// or `/usr/bin/env`).
+const FORBIDDEN_SHELL_AND_WRAPPER_BINARIES: &[&str] = &[
+    "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "ash", "python", "python2",
+    "python3", "perl", "ruby", "node", "deno", "env", "awk", "gawk", "mawk", "nawk", "xargs",
+    "find", "git", "sudo", "su", "doas", "nohup", "timeout", "nice", "make", "gmake",
+];
+
+/// Strict allowlist of permitted test/build/lint verification executables for `run_in_fork`.
+const ALLOWED_VERIFICATION_BINARIES: &[&str] = &[
+    "cargo", "rustc", "rustfmt", "go", "pytest", "mypy", "ruff", "flake8", "pylint", "tox", "nox",
+    "npm", "pnpm", "yarn", "bun", "jest", "vitest", "mocha", "tsc", "eslint", "prettier", "rspec",
+    "rubocop", "mvn", "gradle", "dotnet", "ctest", "bazel", "buck2", "swift", "zig", "mix",
+];
+
 /// Categorized capability boundary for an agent tool invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -466,7 +482,10 @@ impl AgentToolGuard {
     }
 
     /// Verifies that an in-fork verification command is authorized under `run_in_fork`
-    /// and does not invoke hard-blocked cloud, cluster, network, or direct-push CLIs.
+    /// using a strict executable allowlist while explicitly blocking shell/interpreter
+    /// wrappers (`sh`, `bash`, `zsh`, `dash`, `fish`, `python`, `python3`, `perl`, `ruby`,
+    /// `node`, `env`, `awk`, `xargs`, `find`, `git`, including path-prefixed forms) and
+    /// cloud/cluster/network/direct-push CLIs.
     pub fn validate_verification_command(&self, cmd: &[String]) -> Result<(), AgentError> {
         self.authorize_tool("run_in_fork", None)?;
         if cmd.is_empty() || cmd[0].trim().is_empty() {
@@ -474,6 +493,51 @@ impl AgentToolGuard {
                 "verification command must contain at least one executable".to_string(),
             ));
         }
+        if cmd
+            .iter()
+            .any(|arg| arg.contains('\0') || arg.contains('\r') || arg.contains('\n'))
+        {
+            return Err(AgentError::InvalidSandboxCommand(
+                "verification command arguments must not contain NUL or newline characters"
+                    .to_string(),
+            ));
+        }
+
+        let raw_exe = cmd[0].trim();
+        if raw_exe != cmd[0] || raw_exe.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "verification executable `{}` contains disallowed whitespace or control characters",
+                cmd[0]
+            )));
+        }
+
+        // Reject any path traversal or relative-path executable (e.g. `./evil`, `../bin/cargo`)
+        // so an agent cannot plant a binary inside the worktree and invoke it.
+        let has_sep = raw_exe.contains('/') || raw_exe.contains('\\');
+        if raw_exe.contains("..") || (has_sep && !raw_exe.starts_with('/')) {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "relative or traversal executable path `{raw_exe}` is forbidden in verification commands"
+            )));
+        }
+
+        let exe_basename = raw_exe
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if exe_basename.is_empty() {
+            return Err(AgentError::InvalidSandboxCommand(
+                "verification command executable basename must not be empty".to_string(),
+            ));
+        }
+
+        // Explicitly block shell, interpreter, and command wrapper binaries (including path-prefixed forms).
+        if FORBIDDEN_SHELL_AND_WRAPPER_BINARIES.contains(&exe_basename.as_str()) {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "shell or interpreter wrapper `{raw_exe}` is hard-blocked in verification commands"
+            )));
+        }
+
         let joined_lower = cmd.join(" ").to_ascii_lowercase();
         let canonical_snake = joined_lower.replace(['-', ' '], "_");
         let tokens: Vec<&str> = joined_lower
@@ -485,6 +549,78 @@ impl AgentToolGuard {
         {
             return Err(AgentError::ForbiddenWriteBoundary(reason));
         }
+
+        // Strict allowlist check: only explicitly permitted test/build/lint runners may execute.
+        if !ALLOWED_VERIFICATION_BINARIES.contains(&exe_basename.as_str()) {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "executable `{raw_exe}` is not in the strict verification command allowlist"
+            )));
+        }
+
+        // Enforce safe subcommands for multi-purpose build tools.
+        validate_allowlisted_subcommand(&exe_basename, &cmd[1..])?;
+
         Ok(())
     }
+}
+
+fn validate_allowlisted_subcommand(exe_basename: &str, args: &[String]) -> Result<(), AgentError> {
+    let first_sub = args
+        .iter()
+        .find(|a| !a.starts_with('-') && !a.starts_with('+'))
+        .map(|s| s.to_ascii_lowercase());
+
+    match exe_basename {
+        "cargo" => {
+            if let Some(sub) = first_sub.as_deref() {
+                if !matches!(
+                    sub,
+                    "test"
+                        | "check"
+                        | "clippy"
+                        | "fmt"
+                        | "bench"
+                        | "doc"
+                        | "build"
+                        | "metadata"
+                        | "nextest"
+                        | "verify-project"
+                ) {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "cargo subcommand `{sub}` is not permitted in verification commands"
+                    )));
+                }
+            }
+        }
+        "go" => {
+            if let Some(sub) = first_sub.as_deref() {
+                if !matches!(sub, "test" | "vet" | "build" | "list" | "version") {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "go subcommand `{sub}` is not permitted in verification commands"
+                    )));
+                }
+            }
+        }
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            if let Some(sub) = first_sub.as_deref() {
+                if !matches!(sub, "test" | "t" | "check" | "lint" | "typecheck") {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "{exe_basename} subcommand `{sub}` is not permitted in verification commands"
+                    )));
+                }
+            }
+        }
+        "dotnet" => {
+            if let Some(sub) = first_sub.as_deref() {
+                if !matches!(sub, "test" | "build" | "format") {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "dotnet subcommand `{sub}` is not permitted in verification commands"
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
 }

@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
-use mf_browser::{prove_routes_over_ws, CdpClient};
+use mf_browser::{
+    encode_rgba_to_png, prove_routes_over_ws, BrowserError, CdpClient, OrderedNetworkReplayer,
+    RecordedNetworkEntry,
+};
 use mf_protocol::{BrowserPolicyConfig, FlakeVerdict};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -306,7 +309,8 @@ async fn cdp_client_resolves_inflight_fetch_paused_favicon_stubs_and_trackers_wi
         "/checkout".to_string(),
         MockRouteBehavior {
             dom_html: "<html><body><h1>Checkout Ready</h1></body></html>".to_string(),
-            png_bytes: b"\x89PNG\r\n\x1a\nDETERMINISTIC_CHECKOUT_FRAME".to_vec(),
+            png_bytes: encode_rgba_to_png(2, 2, &[10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255])
+                .expect("encode deterministic checkout PNG"),
             paused_urls_during_navigate: vec![
                 "http://127.0.0.1:4100/checkout".to_string(),
                 "http://127.0.0.1:4100/static/bundle.js".to_string(),
@@ -593,5 +597,234 @@ async fn unrecorded_candidate_tracker_triggers_regression_even_when_pixels_match
     assert_eq!(
         report.route_proofs[0].verdict,
         FlakeVerdict::TrueCandidateRegression
+    );
+}
+
+#[tokio::test]
+async fn capture_route_propagates_png_decode_errors_instead_of_silently_falling_back() {
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "/corrupt".to_string(),
+        MockRouteBehavior {
+            dom_html: "<html><body>Corrupt PNG</body></html>".to_string(),
+            // Starts with exact 8-byte PNG_SIGNATURE but has truncated/corrupted payload.
+            png_bytes: b"\x89PNG\r\n\x1a\nCORRUPT_NOT_VALID_CHUNKS".to_vec(),
+            paused_urls_during_navigate: vec!["http://127.0.0.1:4100/corrupt".to_string()],
+            emit_console_error: None,
+            emit_runtime_exception: None,
+        },
+    );
+
+    let (ws_url, _obs, server_task) = spawn_mock_cdp_server(routes).await;
+    let policy = BrowserPolicyConfig {
+        viewport_width: 800,
+        viewport_height: 600,
+        seed: 1,
+        max_pixel_diff: 0,
+        routes: vec!["/corrupt".to_string()],
+        binary_path: None,
+    };
+
+    let client = CdpClient::connect(&ws_url).await.expect("connect mock CDP");
+    let err = client
+        .capture_route("http://127.0.0.1:4100", "/corrupt", &policy, 1_700_000_000_000)
+        .await
+        .expect_err("corrupted PNG bytes starting with PNG_SIGNATURE must return Err");
+    drop(client);
+    let _ = server_task.await;
+
+    assert!(
+        matches!(err, BrowserError::PngCodec(_)),
+        "expected BrowserError::PngCodec, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn mode5_replayer_fails_closed_on_lane_order_mismatch_and_lane_empty() {
+    let mut routes = BTreeMap::new();
+    routes.insert(
+        "/orders".to_string(),
+        MockRouteBehavior {
+            dom_html: "<html><body>Orders</body></html>".to_string(),
+            png_bytes: encode_rgba_to_png(1, 1, &[1, 2, 3, 255]).expect("encode 1x1 PNG"),
+            paused_urls_during_navigate: vec![
+                // 1. Out of order: `/api/second` arrives before `/api/first` -> LaneOrderMismatch -> MUST fail closed!
+                "http://127.0.0.1:4100/api/second".to_string(),
+                // 2. Correct FIFO head: `/api/first` -> fulfilled 200
+                "http://127.0.0.1:4100/api/first".to_string(),
+                // 3. Next FIFO head: `/api/second` -> fulfilled 200
+                "http://127.0.0.1:4100/api/second".to_string(),
+                // 4. Extra unrecorded request after lane drains -> LaneEmpty -> MUST fail closed!
+                "http://127.0.0.1:4100/api/third".to_string(),
+            ],
+            emit_console_error: None,
+            emit_runtime_exception: None,
+        },
+    );
+
+    let (ws_url, obs, server_task) = spawn_mock_cdp_server(routes).await;
+    let policy = BrowserPolicyConfig {
+        viewport_width: 800,
+        viewport_height: 600,
+        seed: 9,
+        max_pixel_diff: 0,
+        routes: vec!["/orders".to_string()],
+        binary_path: None,
+    };
+
+    let replayer = OrderedNetworkReplayer::new(vec![
+        RecordedNetworkEntry::new(
+            "/api/first",
+            "GET",
+            "fetch",
+            200,
+            "application/json",
+            r#"{"step":1}"#,
+        ),
+        RecordedNetworkEntry::new(
+            "/api/second",
+            "GET",
+            "fetch",
+            200,
+            "application/json",
+            r#"{"step":2}"#,
+        ),
+    ])
+    .with_pacing_gap_ms(0);
+
+    let client = CdpClient::connect(&ws_url).await.expect("connect mock CDP");
+    client.set_ordered_replayer(Some(replayer));
+
+    let capture = client
+        .capture_route("http://127.0.0.1:4100", "/orders", &policy, 1_700_000_000_000)
+        .await
+        .expect("capture completes while failing closed on mismatched/empty Mode-5 requests");
+    let replay_errors = client.network_replay_errors();
+    drop(client);
+    let _ = server_task.await;
+
+    assert_eq!(
+        capture.unmatched_network_requests, 2,
+        "both LaneOrderMismatch and LaneEmpty must be recorded as unmatched violations"
+    );
+    assert_eq!(replay_errors.len(), 2);
+    assert!(replay_errors[0].contains("lane order mismatch"));
+    assert!(replay_errors[1].contains("empty"));
+
+    let recorded = obs.lock().unwrap();
+    assert!(
+        recorded.continued_requests.is_empty(),
+        "Mode-5 mismatch/empty must NEVER fall through to Fetch.continueRequest; saw {:?}",
+        recorded.continued_requests
+    );
+    assert_eq!(recorded.fulfilled_requests.len(), 2);
+    assert_eq!(
+        recorded.failed_requests,
+        vec![
+            ("paused-/orders-0".to_string(), "BlockedByClient".to_string()),
+            ("paused-/orders-3".to_string(), "BlockedByClient".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mode5_pacing_serializes_burst_responses_monotonically_using_scheduled_release_ms() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock pacing CDP server");
+    let addr = listener.local_addr().expect("local_addr");
+    let ws_url = format!("ws://{addr}/devtools/page/pacing-test");
+
+    let server_task = tokio::spawn(async move {
+        let (tcp_stream, _) = listener.accept().await.expect("accept client");
+        let ws_stream = tokio_tungstenite::accept_async(tcp_stream)
+            .await
+            .expect("ws handshake");
+        let (mut sink, mut stream) = ws_stream.split();
+
+        // Wait for Fetch.enable command from client, then emit 4 simultaneous paused requests.
+        while let Some(Ok(Message::Text(raw))) = stream.next().await {
+            let msg: Value = serde_json::from_str(&raw).unwrap();
+            let id = msg.get("id").and_then(Value::as_u64).unwrap();
+            let method = msg.get("method").and_then(Value::as_str).unwrap();
+            if method == "Fetch.enable" {
+                let ack = json!({ "id": id, "result": {} });
+                sink.send(Message::Text(ack.to_string().into()))
+                    .await
+                    .unwrap();
+
+                for idx in 0..4 {
+                    let ev = json!({
+                        "method": "Fetch.requestPaused",
+                        "params": {
+                            "requestId": format!("burst-{idx}"),
+                            "resourceType": "Fetch",
+                            "request": {
+                                "url": format!("http://127.0.0.1:4100/api/r{idx}"),
+                                "method": "GET"
+                            }
+                        }
+                    });
+                    sink.send(Message::Text(ev.to_string().into()))
+                        .await
+                        .unwrap();
+                }
+
+                let mut arrivals: Vec<(String, tokio::time::Instant)> = Vec::new();
+                while arrivals.len() < 4 {
+                    let Some(Ok(Message::Text(reply_raw))) = stream.next().await else {
+                        panic!("stream closed before all 4 paced responses arrived");
+                    };
+                    let reply: Value = serde_json::from_str(&reply_raw).unwrap();
+                    assert_eq!(
+                        reply.get("method").and_then(Value::as_str),
+                        Some("Fetch.fulfillRequest")
+                    );
+                    let req_id = reply["params"]["requestId"]
+                        .as_str()
+                        .unwrap()
+                        .to_string();
+                    arrivals.push((req_id, tokio::time::Instant::now()));
+                }
+                return arrivals;
+            }
+        }
+        panic!("did not receive Fetch.enable");
+    });
+
+    let pacing_gap_ms = 15u64;
+    let replayer = OrderedNetworkReplayer::new((0..4).map(|idx| {
+        RecordedNetworkEntry::new(
+            format!("/api/r{idx}"),
+            "GET",
+            "fetch",
+            200,
+            "application/json",
+            format!("{{\"idx\":{idx}}}"),
+        )
+    }))
+    .with_pacing_gap_ms(pacing_gap_ms);
+
+    let client = CdpClient::connect(&ws_url).await.expect("connect pacing server");
+    client.set_allowed_origin(Some("http://127.0.0.1:4100".to_string()));
+    client.set_ordered_replayer(Some(replayer));
+    client
+        .send_command("Fetch.enable", json!({}))
+        .await
+        .expect("Fetch.enable");
+
+    let arrivals = server_task.await.expect("server task finishes");
+    drop(client);
+
+    let order: Vec<&str> = arrivals.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(order, vec!["burst-0", "burst-1", "burst-2", "burst-3"]);
+
+    // Total span from burst-0 (t=0ms) to burst-3 (t=45ms) must be >= 35ms (3 * 15ms = 45ms
+    // minus small timer granularity tolerance), proving serialized `scheduled_release_ms`
+    // rather than all 3 delayed responses waking together at ~15ms.
+    let total_span = arrivals[3].1.saturating_duration_since(arrivals[0].1);
+    assert!(
+        total_span >= std::time::Duration::from_millis(35),
+        "expected cumulative serialized pacing span >= 35ms (3 x 15ms), got {total_span:?}"
     );
 }

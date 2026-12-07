@@ -384,7 +384,7 @@ async fn recording_http_proxy_captures_live_upstream_and_replays_offline() {
     });
 
     let target_url = format!("http://{upstream_addr}/api/v1/crates/serde");
-    let recorder = RecordingHttpProxy::new(false);
+    let recorder = RecordingHttpProxy::new(false).with_allow_loopback_upstream(true);
     let rec_handle = recorder
         .start("127.0.0.1:0".parse().unwrap())
         .await

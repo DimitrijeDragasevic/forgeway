@@ -24,9 +24,7 @@ use crate::gateway::{
     ModelToolCall, ModelTurnDecision,
 };
 use crate::git_driver::{strip_attribution_trailers, GitBranchDriver};
-use crate::quarantine::{
-    is_instruction_or_policy_path, quarantine_untrusted_data, TrustedAgentPolicy,
-};
+use crate::quarantine::{quarantine_untrusted_data, TrustedAgentPolicy};
 use crate::sandbox::build_sandbox_command;
 use crate::tools::{build_proposal_receipt, AgentToolGuard};
 use crate::AgentError;
@@ -85,10 +83,10 @@ pub struct AutonomousRemediationRequest<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AutonomousDisposition {
-    /// `ApprovalMode::Propose` (or no forge supplied): reports full receipt and proven edits
-    /// without opening a Pull Request on the remote forge.
+    /// `ApprovalMode::Propose` or `ApprovalMode::Shadow` (or no forge supplied): reports full
+    /// receipt and proven edits without opening a Pull Request on the remote forge.
     ProposedOnly,
-    /// `Ask` / `Auto` / `Shadow` with a configured [`ForgeAdapter`]: opened a Pull Request
+    /// `Ask` / `Auto` with a configured [`ForgeAdapter`]: opened a Pull Request
     /// on the non-default `makefast/*` / `fix/*` / `feat/*` branch.
     PullRequestOpened { pr_number: u64, pr_url: String },
 }
@@ -620,27 +618,29 @@ pub async fn run_multiturn_autonomous_agent(
     }
 
     // Enforce sandbox verification before committing or opening a PR!
-    if !verified_since_last_edit {
-        if let Some(cmd) = &req.required_verification_command {
-            guard.validate_verification_command(cmd)?;
-            let exec_res = run_command_in_sandbox(
-                req.sandbox_backend,
-                &fork_dir,
-                cmd,
-                &req.sandbox_env,
-                req.sandbox_timeout,
-            )
-            .await?;
-            if !exec_res.succeeded() {
-                return Err(AgentError::VerificationFailed {
-                    exit_code: exec_res.exit_code,
-                    timed_out: exec_res.timed_out,
-                    stdout: exec_res.stdout_utf8,
-                    stderr: exec_res.stderr_utf8,
-                });
-            }
-            last_sandbox_result = Some(exec_res);
-        } else if let Some(failed) = &last_sandbox_result {
+    // ALWAYS run `req.required_verification_command` after the final edit so a
+    // trivial `run_sandbox_test` invocation can never bypass mandatory verification.
+    if let Some(cmd) = &req.required_verification_command {
+        guard.validate_verification_command(cmd)?;
+        let exec_res = run_command_in_sandbox(
+            req.sandbox_backend,
+            &fork_dir,
+            cmd,
+            &req.sandbox_env,
+            req.sandbox_timeout,
+        )
+        .await?;
+        if !exec_res.succeeded() {
+            return Err(AgentError::VerificationFailed {
+                exit_code: exec_res.exit_code,
+                timed_out: exec_res.timed_out,
+                stdout: exec_res.stdout_utf8,
+                stderr: exec_res.stderr_utf8,
+            });
+        }
+        last_sandbox_result = Some(exec_res);
+    } else if !verified_since_last_edit {
+        if let Some(failed) = &last_sandbox_result {
             if !failed.succeeded() {
                 return Err(AgentError::VerificationFailed {
                     exit_code: failed.exit_code,
@@ -654,8 +654,13 @@ pub async fn run_multiturn_autonomous_agent(
 
     let edited_files: Vec<String> = edited_set.into_iter().collect();
 
-    // Optionally commit onto `makefast/<branch_slug>` via `GitBranchDriver` and push to `git_remote`.
-    let should_use_git = req.commit_in_git || req.git_remote.is_some();
+    // Optionally commit onto `makefast/<branch_slug>` via `GitBranchDriver`.
+    // Enforce `ApprovalMode::Propose` and `ApprovalMode::Shadow`: NEVER push branches to remote!
+    let allow_remote_push = matches!(
+        effective_approval_mode,
+        ApprovalMode::Ask | ApprovalMode::Auto
+    );
+    let should_use_git = req.commit_in_git || (allow_remote_push && req.git_remote.is_some());
     let mut committed_sha = None;
     let mut pushed_remote = None;
     let mut git_diff = None;
@@ -688,10 +693,12 @@ pub async fn run_multiturn_autonomous_agent(
         committed_sha = Some(sha);
         git_diff = git.diff_from_base(&fork_dir, commit).await.ok();
 
-        if let Some(remote) = &req.git_remote {
-            git.push_feature_branch(&fork_dir, remote, &checked_out_branch)
-                .await?;
-            pushed_remote = Some(remote.clone());
+        if allow_remote_push {
+            if let Some(remote) = &req.git_remote {
+                git.push_feature_branch(&fork_dir, remote, &checked_out_branch)
+                    .await?;
+                pushed_remote = Some(remote.clone());
+            }
         }
     }
 
@@ -1103,16 +1110,14 @@ fn read_fork_file_masked(
     let (masked, fields, secrets) = masker.mask_str(&raw);
     let total_redacted = fields + secrets;
 
-    if is_instruction_or_policy_path(&normalized_rel) {
-        let q = quarantine_untrusted_data(&format!("fork_file:{normalized_rel}"), &masked);
-        return Ok((
-            normalized_rel,
-            q.tagged_block,
-            total_redacted + q.pii_redacted_count,
-        ));
-    }
-
-    Ok((normalized_rel, masked, total_redacted))
+    // Wrap ALL repository file reads in random per-call `<untrusted_data>` nonce fences
+    // and neutralize any embedded fence tags or prompt-injection directives.
+    let q = quarantine_untrusted_data(&format!("fork_file:{normalized_rel}"), &masked);
+    Ok((
+        normalized_rel,
+        q.tagged_block,
+        total_redacted + q.pii_redacted_count,
+    ))
 }
 
 fn validate_base_commit(raw_commit: &str) -> Result<&str, AgentError> {
@@ -1135,8 +1140,8 @@ async fn open_pr_for_approval_mode(
     pr_body: &str,
 ) -> Result<AutonomousDisposition, AgentError> {
     match mode {
-        ApprovalMode::Propose => Ok(AutonomousDisposition::ProposedOnly),
-        ApprovalMode::Ask | ApprovalMode::Auto | ApprovalMode::Shadow => match forge {
+        ApprovalMode::Propose | ApprovalMode::Shadow => Ok(AutonomousDisposition::ProposedOnly),
+        ApprovalMode::Ask | ApprovalMode::Auto => match forge {
             Some(adapter) => {
                 let opened = adapter
                     .open_pull_request(repo, proposed_branch, default_branch, pr_title, pr_body)

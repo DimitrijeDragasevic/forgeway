@@ -49,14 +49,20 @@ struct InterceptorState {
     allowed_origin: Option<String>,
     stubs: BTreeMap<String, (u16, String)>,
     ordered_replayer: Option<OrderedNetworkReplayer>,
+    replay_schedule_epoch: Option<tokio::time::Instant>,
+    last_paced_release: Option<tokio::time::Instant>,
     console_errors: Vec<String>,
+    network_replay_errors: Vec<String>,
     unmatched_network_requests: usize,
     network_responses_replayed: usize,
 }
 
 enum FetchDecision {
     Immediate(Value),
-    Paced { delay_ms: u64, payload: Value },
+    Paced {
+        release_at: tokio::time::Instant,
+        payload: Value,
+    },
 }
 
 type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, BrowserError>>>;
@@ -80,6 +86,7 @@ pub struct CdpClient {
     command_timeout: Duration,
     reader_task: JoinHandle<()>,
     writer_task: JoinHandle<()>,
+    paced_task: JoinHandle<()>,
 }
 
 impl CdpClient {
@@ -97,12 +104,16 @@ impl CdpClient {
         let (mut ws_sink, mut ws_source) = ws_stream.split();
 
         let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<Message>();
+        let (paced_tx, mut paced_rx) = mpsc::unbounded_channel::<(tokio::time::Instant, Message)>();
         let pending: Arc<Mutex<PendingMap>> = Arc::new(Mutex::new(HashMap::new()));
         let interceptor = Arc::new(Mutex::new(InterceptorState {
             allowed_origin: None,
             stubs,
             ordered_replayer: None,
+            replay_schedule_epoch: None,
+            last_paced_release: None,
             console_errors: Vec::new(),
+            network_replay_errors: Vec::new(),
             unmatched_network_requests: 0,
             network_responses_replayed: 0,
         }));
@@ -119,9 +130,22 @@ impl CdpClient {
             let _ = ws_sink.close().await;
         });
 
+        // Serialized pacing dispatcher guaranteeing strict monotonic FIFO delivery of Mode-5
+        // paced responses according to `scheduled_release_ms`.
+        let outbound_paced = outbound_tx.clone();
+        let paced_task = tokio::spawn(async move {
+            while let Some((release_at, msg)) = paced_rx.recv().await {
+                tokio::time::sleep_until(release_at).await;
+                if outbound_paced.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+
         let pending_reader = Arc::clone(&pending);
         let interceptor_reader = Arc::clone(&interceptor);
         let outbound_reader = outbound_tx.clone();
+        let paced_reader = paced_tx;
         let next_id_reader = Arc::clone(&next_id);
         let load_events_reader = Arc::clone(&load_events);
         let load_notify_reader = Arc::clone(&load_notify);
@@ -176,6 +200,7 @@ impl CdpClient {
                         &params,
                         &interceptor_reader,
                         &outbound_reader,
+                        &paced_reader,
                         &next_id_reader,
                         &load_events_reader,
                         &load_notify_reader,
@@ -202,6 +227,7 @@ impl CdpClient {
             command_timeout: DEFAULT_COMMAND_TIMEOUT,
             reader_task,
             writer_task,
+            paced_task,
         })
     }
 
@@ -222,12 +248,23 @@ impl CdpClient {
     pub fn set_ordered_replayer(&self, replayer: Option<OrderedNetworkReplayer>) {
         let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
         guard.ordered_replayer = replayer;
+        guard.replay_schedule_epoch = None;
+        guard.last_paced_release = None;
+    }
+
+    /// Returns any Mode-5 network replay errors (`LaneOrderMismatch` / `LaneEmpty`) recorded
+    /// during this session.
+    #[must_use]
+    pub fn network_replay_errors(&self) -> Vec<String> {
+        let guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
+        guard.network_replay_errors.clone()
     }
 
     /// Sets the target origin allowed to continue over the local loopback network.
+    /// Only `http://` and `https://` origins are accepted; invalid schemes clear the origin.
     pub fn set_allowed_origin(&self, origin: Option<String>) {
         let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
-        guard.allowed_origin = origin.map(|o| normalize_origin_str(&o));
+        guard.allowed_origin = origin.and_then(|o| extract_origin(&o));
     }
 
     /// Sends a raw JSON-RPC CDP command and awaits its correlated response.
@@ -370,7 +407,7 @@ impl CdpClient {
         let screenshot_bytes = self.capture_png_bytes_at_tick(pump_tick_ms).await?;
         let png_sha256 = sha256_hex(&screenshot_bytes);
         let rgba_pixels = if screenshot_bytes.starts_with(&PNG_SIGNATURE) {
-            decode_png_to_rgba(&screenshot_bytes).ok().map(|d| d.rgba)
+            Some(decode_png_to_rgba(&screenshot_bytes)?.rgba)
         } else {
             None
         };
@@ -417,8 +454,11 @@ impl CdpClient {
 
     pub(crate) fn reset_session_telemetry(&self, allowed_origin: Option<String>) {
         let mut guard = self.interceptor.lock().unwrap_or_else(|e| e.into_inner());
-        guard.allowed_origin = allowed_origin.map(|o| normalize_origin_str(&o));
+        guard.allowed_origin = allowed_origin.and_then(|o| extract_origin(&o));
+        guard.replay_schedule_epoch = None;
+        guard.last_paced_release = None;
         guard.console_errors.clear();
+        guard.network_replay_errors.clear();
         guard.unmatched_network_requests = 0;
         guard.network_responses_replayed = 0;
     }
@@ -697,6 +737,7 @@ impl Drop for CdpClient {
     fn drop(&mut self) {
         self.reader_task.abort();
         self.writer_task.abort();
+        self.paced_task.abort();
     }
 }
 
@@ -716,11 +757,13 @@ fn map_oneshot_result(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_cdp_event(
     method: &str,
     params: &Value,
     interceptor: &Arc<Mutex<InterceptorState>>,
     outbound_tx: &mpsc::UnboundedSender<Message>,
+    paced_tx: &mpsc::UnboundedSender<(tokio::time::Instant, Message)>,
     next_id: &Arc<AtomicU64>,
     load_events: &Arc<AtomicU64>,
     load_notify: &Arc<Notify>,
@@ -765,13 +808,12 @@ fn handle_cdp_event(
                         let _ = outbound_tx.send(Message::Text(raw.into()));
                     }
                 }
-                FetchDecision::Paced { delay_ms, payload } => {
+                FetchDecision::Paced {
+                    release_at,
+                    payload,
+                } => {
                     if let Ok(raw) = serde_json::to_string(&payload) {
-                        let tx = outbound_tx.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                            let _ = tx.send(Message::Text(raw.into()));
-                        });
+                        let _ = paced_tx.send((release_at, Message::Text(raw.into())));
                     }
                 }
             }
@@ -822,39 +864,102 @@ fn decide_fetch_action(
         }));
     }
 
+    let is_target_origin = is_allowed_target_url(url, state.allowed_origin.as_deref());
+
     // 2. Check Mode-5 two-lane OrderedNetworkReplayer when active.
+    //    Fail closed on `LaneOrderMismatch` and `LaneEmpty` (never fall through to live
+    //    `Fetch.continueRequest`). Target-origin GET `Document` navigations pass through only
+    //    when the recorded network tape contains no `Document` entries (i.e. API/subresource-only
+    //    session mocks running against a live candidate app server).
     if let Some(replayer) = &mut state.ordered_replayer {
-        if let NetworkReplayMatch::Matched(sched) =
-            replayer.dequeue_matching(req_method, url, resource_type)
-        {
-            state.network_responses_replayed += 1;
-            let encoded_body = BASE64_STANDARD.encode(sched.body_utf8.as_bytes());
-            let cmd = json!({
-                "id": id,
-                "method": "Fetch.fulfillRequest",
-                "params": {
-                    "requestId": request_id,
-                    "responseCode": sched.status,
-                    "responseHeaders": [
-                        { "name": "content-type", "value": sched.content_type },
-                        { "name": "access-control-allow-origin", "value": "*" }
-                    ],
-                    "body": encoded_body
+        let is_unrecorded_target_document = !replayer.has_recorded_documents()
+            && is_target_origin
+            && req_method.eq_ignore_ascii_case("GET")
+            && resource_type.is_some_and(|rt| rt.trim().eq_ignore_ascii_case("document"));
+
+        if !is_unrecorded_target_document {
+            match replayer.dequeue_matching(req_method, url, resource_type) {
+                NetworkReplayMatch::ExemptFavicon(_) => {
+                    return FetchDecision::Immediate(json!({
+                        "id": id,
+                        "method": "Fetch.fulfillRequest",
+                        "params": {
+                            "requestId": request_id,
+                            "responseCode": 204,
+                            "responseHeaders": [],
+                            "body": ""
+                        }
+                    }));
                 }
-            });
-            if sched.pacing_delay_ms > 0 {
-                return FetchDecision::Paced {
-                    delay_ms: sched.pacing_delay_ms,
-                    payload: cmd,
-                };
+                NetworkReplayMatch::Matched(sched) => {
+                    state.network_responses_replayed += 1;
+                    let encoded_body = BASE64_STANDARD.encode(sched.body_utf8.as_bytes());
+                    let cmd = json!({
+                        "id": id,
+                        "method": "Fetch.fulfillRequest",
+                        "params": {
+                            "requestId": request_id,
+                            "responseCode": sched.status,
+                            "responseHeaders": [
+                                { "name": "content-type", "value": sched.content_type },
+                                { "name": "access-control-allow-origin", "value": "*" }
+                            ],
+                            "body": encoded_body
+                        }
+                    });
+                    let now = tokio::time::Instant::now();
+                    let epoch = *state.replay_schedule_epoch.get_or_insert(now);
+                    let release_at = compute_paced_release_instant(
+                        now,
+                        epoch,
+                        state.last_paced_release,
+                        sched.scheduled_release_ms,
+                        sched.pacing_delay_ms,
+                    );
+                    state.last_paced_release = Some(release_at);
+                    return FetchDecision::Paced {
+                        release_at,
+                        payload: cmd,
+                    };
+                }
+                NetworkReplayMatch::LaneOrderMismatch {
+                    lane,
+                    expected_url,
+                    actual_url,
+                } => {
+                    state.unmatched_network_requests += 1;
+                    state.network_replay_errors.push(format!(
+                        "Mode-5 lane order mismatch in {lane:?}: expected '{expected_url}', got '{actual_url}'"
+                    ));
+                    return FetchDecision::Immediate(json!({
+                        "id": id,
+                        "method": "Fetch.failRequest",
+                        "params": {
+                            "requestId": request_id,
+                            "errorReason": "BlockedByClient"
+                        }
+                    }));
+                }
+                NetworkReplayMatch::LaneEmpty { lane } => {
+                    state.unmatched_network_requests += 1;
+                    state.network_replay_errors.push(format!(
+                        "Mode-5 lane {lane:?} empty: unexpected request '{req_method} {url}'"
+                    ));
+                    return FetchDecision::Immediate(json!({
+                        "id": id,
+                        "method": "Fetch.failRequest",
+                        "params": {
+                            "requestId": request_id,
+                            "errorReason": "BlockedByClient"
+                        }
+                    }));
+                }
             }
-            return FetchDecision::Immediate(cmd);
         }
     }
 
     // 3. Check recorded L7 stub map (exact URL, fragment-stripped URL, or target-origin path).
     let url_no_frag = url.split('#').next().unwrap_or(url);
-    let is_target_origin = is_allowed_target_url(url, state.allowed_origin.as_deref());
 
     let matched_stub = state
         .stubs
@@ -918,11 +1023,27 @@ fn decide_fetch_action(
     }))
 }
 
-fn is_allowed_target_url(url: &str, allowed_origin: Option<&str>) -> bool {
+pub(crate) fn compute_paced_release_instant(
+    now: tokio::time::Instant,
+    epoch: tokio::time::Instant,
+    last_release: Option<tokio::time::Instant>,
+    scheduled_release_ms: u64,
+    pacing_delay_ms: u64,
+) -> tokio::time::Instant {
+    let by_schedule = epoch + Duration::from_millis(scheduled_release_ms);
+    let by_monotonic = match last_release {
+        Some(prev) => prev + Duration::from_millis(pacing_delay_ms),
+        None => now,
+    };
+    by_schedule.max(by_monotonic).max(now)
+}
+
+pub(crate) fn is_allowed_target_url(url: &str, allowed_origin: Option<&str>) -> bool {
     if url.starts_with("data:") || url.starts_with("about:") || url.starts_with("blob:") {
         return true;
     }
-    if url.starts_with('/') {
+    // Allow strictly single-slash root-relative paths, never protocol-relative `//host` or `/\host`.
+    if url.starts_with('/') && !url.starts_with("//") && !url.starts_with("/\\") {
         return true;
     }
     match (extract_origin(url), allowed_origin) {
@@ -931,17 +1052,21 @@ fn is_allowed_target_url(url: &str, allowed_origin: Option<&str>) -> bool {
     }
 }
 
-fn normalize_origin_str(raw: &str) -> String {
-    extract_origin(raw).unwrap_or_else(|| raw.trim_end_matches('/').to_ascii_lowercase())
-}
-
 pub(crate) fn extract_origin(url: &str) -> Option<String> {
     let scheme_sep = url.find("://")?;
     let scheme = url[..scheme_sep].to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
     let rest = &url[scheme_sep + 3..];
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
     let authority = rest[..authority_end].to_ascii_lowercase();
-    if authority.is_empty() {
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
         return None;
     }
     Some(format!("{scheme}://{authority}"))
@@ -1025,5 +1150,122 @@ fn extract_console_args_message(params: &Value) -> String {
         "console.error".to_string()
     } else {
         parts.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::Strategy;
+
+    #[test]
+    fn extract_origin_strictly_allows_http_and_https_only() {
+        assert_eq!(
+            extract_origin("http://127.0.0.1:3000/checkout?x=1#top"),
+            Some("http://127.0.0.1:3000".to_string())
+        );
+        assert_eq!(
+            extract_origin("HTTPS://App.Example.COM:8443/path"),
+            Some("https://app.example.com:8443".to_string())
+        );
+
+        for rejected in [
+            "file:///etc/passwd",
+            "file://localhost/etc/passwd",
+            "javascript:alert(1)",
+            "javascript://comment/%0aalert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "data://text/html,hi",
+            "blob:http://127.0.0.1:3000/1234",
+            "blob://127.0.0.1:3000/1234",
+            "ws://127.0.0.1:9222/devtools/browser/1",
+            "wss://evil.example/socket",
+            "ftp://evil.example/file",
+            "chrome://settings",
+            "http://",
+            "https://",
+            "http://127.0.0.1:3000@evil.example/path",
+            "http://127.0.0.1:3000 evil.example/path",
+            "http://127.0.0.1:3000\r\nHost: evil.example",
+        ] {
+            assert_eq!(
+                extract_origin(rejected),
+                None,
+                "extract_origin must reject '{rejected}'"
+            );
+        }
+    }
+
+    #[test]
+    fn is_allowed_target_url_rejects_protocol_relative_and_disallowed_schemes() {
+        let allowed = Some("http://127.0.0.1:4100");
+        assert!(is_allowed_target_url("/", allowed));
+        assert!(is_allowed_target_url("/api/pricing?qty=2", allowed));
+        assert!(is_allowed_target_url("http://127.0.0.1:4100/app.js", allowed));
+        assert!(is_allowed_target_url("about:blank", allowed));
+
+        for rejected in [
+            "//evil.example/steal.js",
+            "///evil.example/steal.js",
+            "/\\evil.example/steal.js",
+            "https://evil.example/steal.js",
+            "http://127.0.0.1:4101/other-port",
+            "file:///etc/passwd",
+            "ws://127.0.0.1:4100/ws",
+            "javascript:alert(1)",
+        ] {
+            assert!(
+                !is_allowed_target_url(rejected, allowed),
+                "is_allowed_target_url must reject '{rejected}'"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_paced_release_instant_preserves_scheduled_release_ms_and_monotonic_gaps() {
+        let t0 = tokio::time::Instant::now();
+
+        // Burst of 4 requests arriving simultaneously at t0 with 5ms spacing:
+        // must schedule at t0+0ms, t0+5ms, t0+10ms, t0+15ms (NOT all at t0+5ms!).
+        let r0 = compute_paced_release_instant(t0, t0, None, 0, 0);
+        let r1 = compute_paced_release_instant(t0, t0, Some(r0), 5, 5);
+        let r2 = compute_paced_release_instant(t0, t0, Some(r1), 10, 5);
+        let r3 = compute_paced_release_instant(t0, t0, Some(r2), 15, 5);
+
+        assert_eq!(r0, t0);
+        assert_eq!(r1, t0 + Duration::from_millis(5));
+        assert_eq!(r2, t0 + Duration::from_millis(10));
+        assert_eq!(r3, t0 + Duration::from_millis(15));
+
+        // Burst after idle gap (t = t0 + 100ms): first releases at t0+100ms, second at t0+105ms.
+        let t_idle = t0 + Duration::from_millis(100);
+        let r4 = compute_paced_release_instant(t_idle, t0, Some(r3), 20, 5);
+        let r5 = compute_paced_release_instant(t_idle, t0, Some(r4), 25, 5);
+        assert_eq!(r4, t_idle);
+        assert_eq!(r5, t_idle + Duration::from_millis(5));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn extract_origin_rejects_arbitrary_non_http_schemes(
+            scheme in "[a-zA-Z][a-zA-Z0-9+.-]{0,12}".prop_filter("non-http(s)", |s| {
+                !s.eq_ignore_ascii_case("http") && !s.eq_ignore_ascii_case("https")
+            }),
+            host in "[a-z0-9.-]{1,24}",
+        ) {
+            let url = format!("{scheme}://{host}/path");
+            proptest::prop_assert_eq!(extract_origin(&url), None);
+        }
+
+        #[test]
+        fn is_allowed_target_url_always_rejects_protocol_relative_and_backslash_prefixes(
+            suffix in ".{0,64}",
+        ) {
+            let allowed = Some("http://127.0.0.1:4100");
+            let double_slash = format!("//{suffix}");
+            let slash_backslash = format!("/\\{suffix}");
+            proptest::prop_assert!(!is_allowed_target_url(&double_slash, allowed));
+            proptest::prop_assert!(!is_allowed_target_url(&slash_backslash, allowed));
+        }
     }
 }

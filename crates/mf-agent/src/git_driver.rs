@@ -22,13 +22,25 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::process::Command;
 
-use crate::gateway::ensure_rustls_ring_provider;
+use crate::gateway::{ensure_rustls_ring_provider, is_loopback_host, strip_url_userinfo};
 use crate::sandbox::validate_and_canonicalize_worktree;
 use crate::tools::AgentToolGuard;
 use crate::AgentError;
 
 const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 const SAFE_GIT_PATH: &str = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin";
+const GIT_HARDENING_ARGS: &[&str] = &[
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.sshCommand=/bin/false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "protocol.ext.allow=never",
+];
 
 /// Strips any accidental `Co-Authored-By:` or `Generated with ...` attribution trailer lines.
 pub fn strip_attribution_trailers(raw: &str) -> String {
@@ -189,7 +201,14 @@ impl GitBranchDriver {
         ];
         self.run_git(
             wt_path,
-            &["-c", "commit.gpgsign=false", "commit", "-m", &clean_msg],
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--no-verify",
+                "-m",
+                &clean_msg,
+            ],
             &author_envs,
         )
         .await?;
@@ -230,8 +249,12 @@ impl GitBranchDriver {
 
         let canonical_wt = validate_and_canonicalize_worktree(worktree)?;
         let range = format!("{clean_base}..HEAD");
-        self.run_git(Path::new(&canonical_wt), &["diff", &range, "--"], &[])
-            .await
+        self.run_git(
+            Path::new(&canonical_wt),
+            &["diff", "--no-ext-diff", &range, "--"],
+            &[],
+        )
+        .await
     }
 
     /// Pushes `branch_name` to `remote` (`git push <remote> refs/heads/<branch>:refs/heads/<branch>`),
@@ -281,13 +304,23 @@ impl GitBranchDriver {
         args: &[&str],
         extra_env: &[(&str, &str)],
     ) -> Result<String, AgentError> {
-        let safe_home = std::env::temp_dir();
+        let private_home = tempfile::Builder::new()
+            .prefix("mf-git-home-")
+            .tempdir()
+            .map_err(AgentError::Io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(private_home.path(), std::fs::Permissions::from_mode(0o700))?;
+        }
+
         let mut cmd = Command::new(&self.git_binary);
-        cmd.args(args)
+        cmd.args(GIT_HARDENING_ARGS)
+            .args(args)
             .current_dir(canonical_wt)
             .env_clear()
             .env("PATH", SAFE_GIT_PATH)
-            .env("HOME", &safe_home)
+            .env("HOME", private_home.path())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -388,7 +421,7 @@ pub struct HttpsGitHubForgeAdapter {
 impl std::fmt::Debug for HttpsGitHubForgeAdapter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HttpsGitHubForgeAdapter")
-            .field("api_base_url", &self.api_base_url)
+            .field("api_base_url", &strip_url_userinfo(&self.api_base_url))
             .field("user_agent", &self.user_agent)
             .field("token", &"[REDACTED]")
             .finish()
@@ -396,7 +429,7 @@ impl std::fmt::Debug for HttpsGitHubForgeAdapter {
 }
 
 impl HttpsGitHubForgeAdapter {
-    /// Creates a new [`HttpsGitHubForgeAdapter`] targeting `api_base_url` (`https://` or `http://`).
+    /// Creates a new [`HttpsGitHubForgeAdapter`] targeting `api_base_url` (`https://`, or `http://` strictly for loopback hosts).
     pub fn new(
         api_base_url: impl Into<String>,
         token: impl Into<String>,
@@ -404,21 +437,27 @@ impl HttpsGitHubForgeAdapter {
     ) -> Result<Self, AgentError> {
         let base_raw = api_base_url.into();
         let base_trimmed = base_raw.trim().trim_end_matches('/');
+        let safe_base = strip_url_userinfo(base_trimmed);
         if base_trimmed.is_empty()
             || (!base_trimmed.starts_with("https://") && !base_trimmed.starts_with("http://"))
         {
             return Err(AgentError::InvalidGatewayConfig(format!(
-                "GitHub api_base_url `{base_raw}` must start with `https://` or `http://`"
+                "GitHub api_base_url `{safe_base}` must start with `https://` (or loopback `http://`)"
             )));
         }
         let parsed_uri: Uri = base_trimmed.parse().map_err(|e| {
             AgentError::InvalidGatewayConfig(format!(
-                "invalid GitHub api_base_url `{base_raw}`: {e}"
+                "invalid GitHub api_base_url `{safe_base}`: {e}"
             ))
         })?;
-        if parsed_uri.host().is_none_or(|h| h.is_empty()) {
+        let Some(host) = parsed_uri.host().filter(|h| !h.is_empty()) else {
             return Err(AgentError::InvalidGatewayConfig(format!(
-                "GitHub api_base_url `{base_raw}` missing host"
+                "GitHub api_base_url `{safe_base}` missing host"
+            )));
+        };
+        if parsed_uri.scheme_str() == Some("http") && !is_loopback_host(host) {
+            return Err(AgentError::InvalidGatewayConfig(format!(
+                "plaintext `http://` GitHub api_base_url `{safe_base}` is forbidden for non-loopback hosts; use `https://`"
             )));
         }
 
@@ -489,6 +528,16 @@ impl HttpsGitHubForgeAdapter {
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ForgeMcpError> {
+        if !path.starts_with('/')
+            || path.starts_with("//")
+            || path
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == '@')
+        {
+            return Err(self.redact_err(ForgeMcpError::InvalidInput(format!(
+                "invalid GitHub API request path `{path}`"
+            ))));
+        }
         let url = format!("{}{}", self.api_base_url, path);
         let mut hdrs = self.headers()?;
         let mut rb = self.client.request(method, &url);
@@ -499,8 +548,9 @@ impl HttpsGitHubForgeAdapter {
             rb = rb.body(encoded);
         }
         let mut resp = rb.headers(hdrs).send().await.map_err(|e| {
+            let safe_err = strip_url_userinfo(&e.to_string());
             self.redact_err(ForgeMcpError::Http(format!(
-                "GitHub HTTPS request failed: {e}"
+                "GitHub HTTPS request failed: {safe_err}"
             )))
         })?;
 
@@ -516,8 +566,9 @@ impl HttpsGitHubForgeAdapter {
 
         let mut buf = BytesMut::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
+            let safe_err = strip_url_userinfo(&e.to_string());
             self.redact_err(ForgeMcpError::Http(format!(
-                "reading GitHub response failed: {e}"
+                "reading GitHub response failed: {safe_err}"
             )))
         })? {
             if buf.len().saturating_add(chunk.len()) > MAX_FORGE_RESPONSE_BYTES {
@@ -531,7 +582,7 @@ impl HttpsGitHubForgeAdapter {
 
         let bytes = buf.freeze();
         if !status.is_success() {
-            let msg = String::from_utf8_lossy(&bytes);
+            let msg = strip_url_userinfo(&String::from_utf8_lossy(&bytes));
             return Err(self.redact_err(ForgeMcpError::Http(format!(
                 "GitHub HTTP {} on `{path}`: {msg}",
                 status.as_u16()
@@ -550,6 +601,7 @@ fn build_github_reqwest_client(root_pems: &[Vec<u8>]) -> Result<reqwest::Client,
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(30));
     for pem in root_pems {
         let certs = reqwest::Certificate::from_pem_bundle(pem)

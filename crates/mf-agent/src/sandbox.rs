@@ -9,6 +9,7 @@ use mf_fork::ShadowMasker;
 use mf_protocol::AgentSandboxBackend;
 use serde::{Deserialize, Serialize};
 
+use crate::quarantine::generate_csprng_nonce_hex16;
 use crate::AgentError;
 
 /// Exact allowlist of safe locale, terminal, filesystem-temp, and compiler toolchain
@@ -192,8 +193,16 @@ pub fn build_sandbox_command(
 
     match backend {
         AgentSandboxBackend::MacosSeatbelt => {
-            normalize_seatbelt_temp_env(&mut env, &canonical_wt);
-            let profile = render_seatbelt_profile(&canonical_wt);
+            let sensitive_homes = collect_sensitive_home_dirs(raw_env);
+            let extra_read_dirs = collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
+            let private_tmp = allocate_seatbelt_private_tmp_path()?;
+            normalize_seatbelt_temp_env(&mut env, &private_tmp);
+            let profile = render_seatbelt_profile(
+                &canonical_wt,
+                &private_tmp,
+                &extra_read_dirs,
+                &sensitive_homes,
+            );
             let mut args = Vec::with_capacity(3 + inner_cmd.len());
             args.push("-p".to_string());
             args.push(profile.clone());
@@ -210,10 +219,32 @@ pub fn build_sandbox_command(
             })
         }
         AgentSandboxBackend::LinuxBubblewrap => {
-            let mut args = Vec::with_capacity(32 + inner_cmd.len());
+            env.insert("HOME".to_string(), "/tmp".to_string());
+            env.insert("TMPDIR".to_string(), "/tmp".to_string());
+            env.insert("TMP".to_string(), "/tmp".to_string());
+            env.insert("TEMP".to_string(), "/tmp".to_string());
+
+            let git_host_path = format!("{canonical_wt}/.git");
+            let git_ro_flag = if Path::new(&git_host_path).exists() {
+                "--ro-bind"
+            } else {
+                "--ro-bind-try"
+            };
+
+            let mut args = Vec::with_capacity(40 + env.len() * 3 + inner_cmd.len());
             args.extend([
                 "--unshare-all".to_string(),
+                "--unshare-net".to_string(),
+                "--new-session".to_string(),
                 "--die-with-parent".to_string(),
+                "--clearenv".to_string(),
+            ]);
+            for (k, v) in &env {
+                args.push("--setenv".to_string());
+                args.push(k.clone());
+                args.push(v.clone());
+            }
+            args.extend([
                 "--ro-bind".to_string(),
                 "/usr".to_string(),
                 "/usr".to_string(),
@@ -238,6 +269,9 @@ pub fn build_sandbox_command(
                 "--bind".to_string(),
                 canonical_wt,
                 "/workspace".to_string(),
+                git_ro_flag.to_string(),
+                git_host_path,
+                "/workspace/.git".to_string(),
                 "--chdir".to_string(),
                 "/workspace".to_string(),
                 "--".to_string(),
@@ -253,28 +287,13 @@ pub fn build_sandbox_command(
                 network_denied: true,
             })
         }
-        AgentSandboxBackend::MicroVm => {
-            let mut args = Vec::with_capacity(5 + inner_cmd.len());
-            args.push("--net=none".to_string());
-            args.push("--rootfs-readonly".to_string());
-            args.push(format!("--workspace={canonical_wt}"));
-            args.push("--workdir=/workspace".to_string());
-            args.push("--".to_string());
-            args.extend(inner_cmd.iter().cloned());
-
-            Ok(SandboxCommandPlan {
-                backend,
-                program: "mf-microvm-run".to_string(),
-                args,
-                env,
-                seatbelt_profile: None,
-                network_denied: true,
-            })
-        }
+        AgentSandboxBackend::MicroVm => Err(AgentError::UnsupportedRuntime(
+            "MicroVm sandbox backend is not implemented on this host; failing closed instead of spawning an unconfigured microVM runtime".to_string(),
+        )),
     }
 }
 
-fn is_allowed_env_key(key: &str) -> bool {
+pub(crate) fn is_allowed_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
 
     if matches!(
@@ -318,21 +337,126 @@ pub fn default_host_sandbox_backend() -> AgentSandboxBackend {
     }
 }
 
-pub(crate) fn normalize_seatbelt_temp_env(env: &mut BTreeMap<String, String>, canonical_wt: &str) {
-    for temp_key in ["TMPDIR", "TMP", "TEMP"] {
-        if let Some(val) = env.get_mut(temp_key) {
-            let trimmed = val.trim_end_matches('/');
-            let allowed = trimmed == "/private/tmp"
-                || trimmed.starts_with("/private/tmp/")
-                || trimmed == "/tmp"
-                || trimmed.starts_with("/tmp/")
-                || trimmed == canonical_wt
-                || trimmed.starts_with(&format!("{canonical_wt}/"));
-            if !allowed {
-                *val = "/private/tmp".to_string();
-            }
+pub(crate) fn normalize_seatbelt_temp_env(env: &mut BTreeMap<String, String>, private_tmp: &str) {
+    for temp_key in ["TMPDIR", "TMP", "TEMP", "HOME"] {
+        env.insert(temp_key.to_string(), private_tmp.to_string());
+    }
+}
+
+pub(crate) fn allocate_seatbelt_private_tmp_path() -> Result<String, AgentError> {
+    let base_tmp = fs::canonicalize(std::env::temp_dir()).map_err(|e| {
+        AgentError::InvalidSandboxCommand(format!(
+            "failed canonicalizing system temp directory for sandbox private temp dir: {e}"
+        ))
+    })?;
+    let nonce = generate_csprng_nonce_hex16();
+    let candidate = base_tmp.join(format!("mf-sandbox-{nonce}"));
+    let candidate_str = candidate
+        .to_str()
+        .ok_or_else(|| {
+            AgentError::InvalidSandboxCommand(
+                "sandbox private temp dir path is not valid UTF-8".to_string(),
+            )
+        })?
+        .to_string();
+    if !is_safe_sbpl_path(&candidate_str) {
+        return Err(AgentError::InvalidSandboxCommand(
+            "sandbox private temp dir path contains characters disallowed in Seatbelt profiles"
+                .to_string(),
+        ));
+    }
+    Ok(candidate_str)
+}
+
+fn is_safe_sbpl_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.starts_with('/')
+        && !path
+            .chars()
+            .any(|c| matches!(c, '"' | '\\' | '\n' | '\r' | '\0'))
+}
+
+fn collect_sensitive_home_dirs(raw_env: &BTreeMap<String, String>) -> Vec<String> {
+    let mut homes = Vec::new();
+    for candidate in [
+        std::env::var("HOME").ok(),
+        raw_env.get("HOME").cloned(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let trimmed = candidate.trim().trim_end_matches('/');
+        if !is_safe_sbpl_path(trimmed) || trimmed == "/" {
+            continue;
+        }
+        let resolved = fs::canonicalize(trimmed)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .filter(|p| is_safe_sbpl_path(p) && p != "/")
+            .unwrap_or_else(|| trimmed.to_string());
+        if !homes.contains(&resolved) {
+            homes.push(resolved);
+        }
+        if trimmed != homes.last().map(String::as_str).unwrap_or("")
+            && !homes.iter().any(|h| h == trimmed)
+        {
+            homes.push(trimmed.to_string());
         }
     }
+    homes
+}
+
+fn collect_safe_toolchain_read_dirs(
+    env: &BTreeMap<String, String>,
+    homes: &[String],
+) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for key in [
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "GOPATH",
+        "GOROOT",
+        "GOCACHE",
+        "GOMODCACHE",
+        "VIRTUAL_ENV",
+    ] {
+        if let Some(val) = env.get(key) {
+            candidates.push(val.trim().to_string());
+        }
+    }
+    for home in homes {
+        candidates.push(format!("{home}/.cargo"));
+        candidates.push(format!("{home}/.rustup"));
+    }
+
+    let mut out = Vec::new();
+    for cand in candidates {
+        if cand.is_empty() {
+            continue;
+        }
+        let Ok(canon) = fs::canonicalize(&cand) else {
+            continue;
+        };
+        let Some(canon_str) = canon.to_str() else {
+            continue;
+        };
+        let clean = canon_str.trim_end_matches('/');
+        if !is_safe_sbpl_path(clean)
+            || clean == "/"
+            || homes.iter().any(|h| h == clean)
+            || clean.contains("/.ssh")
+            || clean.contains("/.aws")
+            || clean.contains("/.kube")
+            || clean.contains("/.gnupg")
+            || clean.contains("/.makefast")
+        {
+            continue;
+        }
+        if !out.iter().any(|existing| existing == clean) {
+            out.push(clean.to_string());
+        }
+    }
+    out
 }
 
 pub(crate) fn validate_and_canonicalize_worktree(
@@ -445,20 +569,75 @@ fn is_macos_system_root_symlink(path: &Path) -> bool {
     matches!(path.to_str(), Some("/var") | Some("/tmp") | Some("/etc"))
 }
 
-pub(crate) fn render_seatbelt_profile(canonical_worktree: &str) -> String {
+pub(crate) fn render_seatbelt_profile(
+    canonical_worktree: &str,
+    private_tmp: &str,
+    extra_read_dirs: &[String],
+    sensitive_homes: &[String],
+) -> String {
+    let mut read_allow_rules = vec![
+        "  (literal \"/\")".to_string(),
+        "  (subpath \"/usr\")".to_string(),
+        "  (subpath \"/bin\")".to_string(),
+        "  (subpath \"/sbin\")".to_string(),
+        "  (subpath \"/System\")".to_string(),
+        "  (subpath \"/Library\")".to_string(),
+        "  (subpath \"/Applications/Xcode.app\")".to_string(),
+        "  (subpath \"/opt/homebrew\")".to_string(),
+        "  (subpath \"/usr/local\")".to_string(),
+        "  (subpath \"/dev\")".to_string(),
+        "  (subpath \"/private/etc\")".to_string(),
+        "  (literal \"/etc\")".to_string(),
+        "  (subpath \"/private/var/db/dyld\")".to_string(),
+        "  (subpath \"/private/var/select\")".to_string(),
+        format!("  (subpath \"{canonical_worktree}\")"),
+        format!("  (subpath \"{private_tmp}\")"),
+    ];
+    for dir in extra_read_dirs {
+        read_allow_rules.push(format!("  (subpath \"{dir}\")"));
+    }
+
+    let mut read_deny_rules = Vec::new();
+    for home in sensitive_homes {
+        for sensitive in [".ssh", ".aws", ".kube", ".gnupg"] {
+            read_deny_rules.push(format!("  (subpath \"{home}/{sensitive}\")"));
+        }
+    }
+    read_deny_rules.push(format!(
+        "  (literal \"{canonical_worktree}/.makefast/signing.seed\")"
+    ));
+    read_deny_rules.push("  (regex #\"^.*/\\.ssh(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.aws(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.kube(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.gnupg(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.makefast/signing\\.seed$\")".to_string());
+
     format!(
         "(version 1)\n\
          (deny default)\n\
          (deny network*)\n\
          (allow process-exec* process-fork)\n\
          (allow signal (target self))\n\
-         (allow sysctl-read mach-lookup file-ioctl)\n\
-         (allow file-read*)\n\
+         (allow sysctl-read file-ioctl)\n\
+         (allow mach-lookup\n\
+           (global-name \"com.apple.system.logger\")\n\
+           (global-name \"com.apple.SystemConfiguration.configd\"))\n\
+         (allow file-read-metadata)\n\
+         (allow file-read*\n\
+         {read_allow})\n\
+         (deny file-read*\n\
+         {read_deny})\n\
          (allow file-write*\n\
            (subpath \"{canonical_worktree}\")\n\
-           (subpath \"/private/tmp\")\n\
+           (subpath \"{private_tmp}\")\n\
            (literal \"/dev/null\")\n\
            (literal \"/dev/zero\")\n\
-           (literal \"/dev/dtracehelper\"))"
+           (literal \"/dev/dtracehelper\"))\n\
+         (deny file-write*\n\
+           (literal \"{canonical_worktree}/.git\")\n\
+           (subpath \"{canonical_worktree}/.git\")\n\
+           (literal \"{canonical_worktree}/.makefast/signing.seed\"))",
+        read_allow = read_allow_rules.join("\n"),
+        read_deny = read_deny_rules.join("\n"),
     )
 }

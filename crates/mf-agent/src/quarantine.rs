@@ -161,8 +161,9 @@ pub fn load_pinned_base_policy(
     load_trusted_policy_from_base(base_commit, base_makefast_toml, base_instructions)
 }
 
-/// Returns `true` when `relative_path` points to a repository policy or agent
-/// instruction file that must never be promoted from a PR head into system instructions.
+/// Returns `true` when `relative_path` points to a repository policy, agent
+/// instruction, or build-hook file that must never be promoted from a PR head
+/// into system instructions or modified by an autonomous remediation agent.
 pub fn is_instruction_or_policy_path(relative_path: &str) -> bool {
     let raw = relative_path.trim().replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
@@ -190,7 +191,18 @@ pub fn is_instruction_or_policy_path(relative_path: &str) -> bool {
             | "gemini.md"
             | ".cursorrules"
             | "copilot-instructions.md"
-    ) || normalized_lower.starts_with(".claude/")
+            | "makefile"
+            | "gnumakefile"
+            | "build.rs"
+            | "package.json"
+            | ".gitmodules"
+            | ".npmrc"
+            | "pyproject.toml"
+    ) || normalized_lower == ".cargo/config.toml"
+        || normalized_lower.ends_with("/.cargo/config.toml")
+        || normalized_lower == ".cargo/config"
+        || normalized_lower.ends_with("/.cargo/config")
+        || normalized_lower.starts_with(".claude/")
         || normalized_lower.starts_with(".cursor/")
         || normalized_lower.starts_with(".github/workflows/")
 }

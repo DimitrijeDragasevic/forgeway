@@ -279,6 +279,14 @@ proptest! {
             format!("/{seg_a}/{seg_b}"),
             format!(".github/workflows/{seg_a}.yml"),
             "makefast.toml".to_string(),
+            ".cargo/config.toml".to_string(),
+            "Makefile".to_string(),
+            "GNUmakefile".to_string(),
+            format!("{seg_a}/build.rs"),
+            "package.json".to_string(),
+            ".gitmodules".to_string(),
+            ".npmrc".to_string(),
+            "pyproject.toml".to_string(),
             format!("{seg_a}\\..\\{seg_b}"),
         ];
 
@@ -291,7 +299,7 @@ proptest! {
         }
 
         // Control: clean repository-relative source path succeeds.
-        let safe_rel = format!("src/{seg_a}/{seg_b}.rs");
+        let safe_rel = format!("src/{seg_a}/mod_{seg_b}.rs");
         let ok = guard.validate_edit_path(temp.path(), &safe_rel);
         prop_assert!(ok.is_ok(), "safe edit path `{safe_rel}` should be allowed, got {ok:?}");
     }
@@ -378,18 +386,17 @@ fn differential_sandbox_backends_consistently_deny_network_scrub_env_and_reject_
         "test".to_string(),
         "--quiet".to_string(),
     ];
-    let backends = [
+    let supported_backends = [
         AgentSandboxBackend::MacosSeatbelt,
         AgentSandboxBackend::LinuxBubblewrap,
-        AgentSandboxBackend::MicroVm,
     ];
 
     let mut scrubbed_envs = Vec::new();
-    for backend in backends {
+    for backend in supported_backends {
         let plan = build_sandbox_command(backend, &real_wt, &inner_cmd, &raw_env)
-            .expect("valid real worktree must succeed on every backend");
+            .expect("valid real worktree must succeed on supported backends");
 
-        // All backends must enforce network denial identically.
+        // All supported backends must enforce network denial identically.
         assert_eq!(plan.backend, backend);
         assert!(
             plan.network_denied,
@@ -406,25 +413,33 @@ fn differential_sandbox_backends_consistently_deny_network_scrub_env_and_reject_
                     profile.contains("(deny network*)"),
                     "Seatbelt profile must contain (deny network*)"
                 );
+                assert!(
+                    !profile.contains("(subpath \"/private/tmp\")"),
+                    "Seatbelt profile must not grant shared /private/tmp"
+                );
             }
             AgentSandboxBackend::LinuxBubblewrap => {
                 assert!(
-                    plan.args.iter().any(|a| a == "--unshare-all"),
-                    "LinuxBubblewrap must pass --unshare-all to isolate network namespace"
+                    plan.args.iter().any(|a| a == "--unshare-net"),
+                    "LinuxBubblewrap must pass --unshare-net to isolate network namespace"
                 );
-            }
-            AgentSandboxBackend::MicroVm => {
                 assert!(
-                    plan.args.iter().any(|a| a == "--net=none"),
-                    "MicroVm must pass --net=none"
+                    plan.args.iter().any(|a| a == "--new-session"),
+                    "LinuxBubblewrap must pass --new-session"
                 );
+                assert!(
+                    plan.args.iter().any(|a| a == "--clearenv"),
+                    "LinuxBubblewrap must pass --clearenv"
+                );
+                assert_eq!(plan.env.get("HOME").map(String::as_str), Some("/tmp"));
             }
+            AgentSandboxBackend::MicroVm => unreachable!(),
         }
 
-        // All backends must end with `-- <inner_cmd...>`
+        // All supported backends must end with `-- <inner_cmd...>`
         assert!(plan.args.ends_with(&inner_cmd));
 
-        // All backends must strip the same credentials and preserve safe vars.
+        // All supported backends must strip the same credentials and preserve safe vars.
         assert!(!plan.env.contains_key("AWS_SECRET_ACCESS_KEY"));
         assert!(!plan.env.contains_key("GITHUB_TOKEN"));
         assert!(!plan.env.contains_key("DATABASE_URL"));
@@ -433,9 +448,13 @@ fn differential_sandbox_backends_consistently_deny_network_scrub_env_and_reject_
             Some("/usr/bin:/bin")
         );
         assert_eq!(plan.env.get("RUST_LOG").map(String::as_str), Some("info"));
-        scrubbed_envs.push(plan.env);
+        let mut non_temp_env = plan.env.clone();
+        for synthetic in ["HOME", "TMPDIR", "TMP", "TEMP"] {
+            non_temp_env.remove(synthetic);
+        }
+        scrubbed_envs.push(non_temp_env);
 
-        // All backends must consistently reject direct symlink worktrees.
+        // All supported backends must consistently reject direct symlink worktrees.
         #[cfg(unix)]
         {
             let direct_err =
@@ -445,7 +464,7 @@ fn differential_sandbox_backends_consistently_deny_network_scrub_env_and_reject_
                 "{backend:?} must reject direct symlink worktree, got {direct_err:?}"
             );
 
-            // All backends must consistently reject worktrees with symlinked ancestor directories.
+            // All supported backends must consistently reject worktrees with symlinked ancestor directories.
             let ancestor_err =
                 build_sandbox_command(backend, &nested_inside_symlink_parent, &inner_cmd, &raw_env);
             assert!(
@@ -455,8 +474,12 @@ fn differential_sandbox_backends_consistently_deny_network_scrub_env_and_reject_
         }
     }
 
-    // Differential parity: all backends produce the exact same scrubbed environment map
-    // (when TMPDIR is not overridden by Seatbelt normalization).
+    // Differential parity: supported backends produce the exact same scrubbed non-temp env map.
     assert_eq!(scrubbed_envs[0], scrubbed_envs[1]);
-    assert_eq!(scrubbed_envs[1], scrubbed_envs[2]);
+
+    // MicroVm must fail closed with UnsupportedRuntime rather than spawning a non-existent binary.
+    assert!(matches!(
+        build_sandbox_command(AgentSandboxBackend::MicroVm, &real_wt, &inner_cmd, &raw_env),
+        Err(AgentError::UnsupportedRuntime(_))
+    ));
 }
