@@ -104,39 +104,102 @@ pub fn validate_instance_type(instance_type: &str) -> Result<(), CloudError> {
     Ok(())
 }
 
-/// Validates `control_plane_url` so outbound `--dial-out` arguments and HCL strings
-/// cannot carry shell metacharacters, quotes, or template injections.
+/// Validates `control_plane_url` so outbound `makefast worker --control-plane` arguments and HCL
+/// strings cannot carry plaintext `http://`, userinfo (`@`), quotes, newlines, or shell/HCL
+/// metacharacters.
 pub fn validate_control_plane_url(url: &str) -> Result<(), CloudError> {
+    validate_control_plane_url_with_options(url, false)
+}
+
+/// Validates `control_plane_url`, optionally permitting plaintext `http://` strictly for loopback
+/// hosts (`localhost`, `127.0.0.1`, `[::1]`) when `allow_loopback_http` is `true`.
+pub fn validate_control_plane_url_with_options(
+    url: &str,
+    allow_loopback_http: bool,
+) -> Result<(), CloudError> {
     if url.is_empty() || url.len() > 256 {
         return Err(CloudError::InvalidInput {
             field: "control_plane_url",
             reason: "must be between 1 and 256 characters".to_string(),
         });
     }
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("wss://"))
-        .or_else(|| url.strip_prefix("http://"))
-        .ok_or_else(|| CloudError::InvalidInput {
+    if url
+        .bytes()
+        .any(|b| matches!(b, b'\r' | b'\n' | b'"' | b'\'' | b'`' | b'@' | b' ' | b'\t'))
+    {
+        return Err(CloudError::InvalidInput {
             field: "control_plane_url",
-            reason: "must begin with https://, wss://, or http://".to_string(),
-        })?;
-    if rest.is_empty() || rest.starts_with('/') {
+            reason: "must not contain userinfo (`@`), quotes, whitespace, or newlines".to_string(),
+        });
+    }
+
+    let (is_http, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        (false, rest)
+    } else if let Some(rest) = url.strip_prefix("wss://") {
+        (false, rest)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        if !allow_loopback_http {
+            return Err(CloudError::InvalidInput {
+                field: "control_plane_url",
+                reason: "plaintext http:// is rejected; use https:// or wss://".to_string(),
+            });
+        }
+        (true, rest)
+    } else {
+        return Err(CloudError::InvalidInput {
+            field: "control_plane_url",
+            reason: "must begin with https:// or wss://".to_string(),
+        });
+    };
+
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with(':') {
         return Err(CloudError::InvalidInput {
             field: "control_plane_url",
             reason: "must include a non-empty host".to_string(),
         });
     }
-    if !rest
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'/' | b'@'))
-    {
+
+    let authority = rest.split('/').next().unwrap_or("");
+    if is_http && !is_loopback_authority(authority) {
+        return Err(CloudError::InvalidInput {
+            field: "control_plane_url",
+            reason: "plaintext http:// is only allowed for loopback hosts (localhost, 127.0.0.1, [::1])".to_string(),
+        });
+    }
+
+    let allowed_chars = if is_http && authority.starts_with("[::1]") {
+        let after_v6 = rest.strip_prefix("[::1]").unwrap_or(rest);
+        after_v6
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'/'))
+    } else {
+        rest.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':' | b'/'))
+    };
+    if !allowed_chars {
         return Err(CloudError::InvalidInput {
             field: "control_plane_url",
             reason: "contains disallowed or non-URL-safe characters".to_string(),
         });
     }
     Ok(())
+}
+
+fn is_loopback_authority(authority: &str) -> bool {
+    if authority == "[::1]" || authority.starts_with("[::1]:") {
+        let port = authority.strip_prefix("[::1]:");
+        return port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    matches!(host, "localhost" | "127.0.0.1")
 }
 
 /// Checks for leftover unrendered template markers such as `{{...}}`, `}}`,
@@ -675,7 +738,7 @@ fn verify_hcl_top_level_blocks(tokens: &[HclToken]) -> Result<(), String> {
             idx += 1;
         }
         let body_tokens = idx.saturating_sub(body_start + 1);
-        if body_tokens == 0 {
+        if body_tokens == 0 && block_kind != "data" {
             return Err(format!(
                 "line {block_line}: `{block_kind}` block body must not be empty"
             ));

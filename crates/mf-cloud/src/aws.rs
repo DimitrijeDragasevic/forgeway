@@ -21,6 +21,7 @@ pub fn render_aws_files_for_engine(
         .unwrap_or(DEFAULT_AWS_FORK_INSTANCE_TYPE);
 
     let mut files = vec![
+        ("infra/aws/backend.tf".to_string(), render_backend_tf(opts)),
         (
             "infra/aws/versions.tf".to_string(),
             render_versions_tf(engine),
@@ -45,6 +46,26 @@ pub fn render_aws_files_for_engine(
     }
 
     files
+}
+
+fn render_backend_tf(opts: &CloudUpOptions) -> String {
+    format!(
+        r#"# Remote S3 state backend (partial configuration; supply bucket/key/region via `-backend-config`).
+# Example:
+#   tofu init \
+#     -backend-config="bucket=YOUR-ORG-makefast-tfstate" \
+#     -backend-config="key=makefast/{project_name}/aws/terraform.tfstate" \
+#     -backend-config="region={region}"
+terraform {{
+  backend "s3" {{
+    encrypt      = true
+    use_lockfile = true
+  }}
+}}
+"#,
+        project_name = opts.project_name,
+        region = opts.region,
+    )
 }
 
 fn render_versions_tf(engine: IacEngineKind) -> String {
@@ -171,21 +192,41 @@ variable "aws_region" {{
 }}
 
 variable "fork_instance_type" {{
-  description = "Local NVMe SSD EC2 instance SKU for Btrfs CoW system forks"
+  description = "Local NVMe SSD EC2 instance SKU for Btrfs/XFS CoW system forks"
   type        = string
   default     = "{instance_type}"
 }}
 
 variable "control_plane_url" {{
-  description = "Outbound-only HTTPS endpoint that makefast-agent dials out to"
+  description = "Outbound-only HTTPS endpoint that makefast worker dials out to"
   type        = string
   default     = "{control_plane_url}"
+
+  validation {{
+    condition     = can(regex("^(https|wss)://[A-Za-z0-9._-]+(:[0-9]{{1,5}})?(/[A-Za-z0-9._/-]*)?$", var.control_plane_url)) && !strcontains(var.control_plane_url, "@")
+    error_message = "control_plane_url must be a valid https:// or wss:// URL without userinfo, quotes, or newlines."
+  }}
 }}
 
 variable "github_repository" {{
-  description = "GitHub org/repo scoped in the OIDC AssumeRoleWithWebIdentity trust policy"
+  description = "GitHub owner/repo scoped in the OIDC AssumeRoleWithWebIdentity trust policy (required)"
   type        = string
-  default     = "makefast-org/{project_name}"
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository)) && !startswith(lower(var.github_repository), "makefast-org/")
+    error_message = "github_repository must be in owner/repo format and must not use the makefast-org placeholder."
+  }}
+}}
+
+variable "github_branch" {{
+  description = "Concrete GitHub branch permitted to assume the OIDC planner role"
+  type        = string
+  default     = "main"
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9._/-]+$", var.github_branch)) && !can(regex("[*?]", var.github_branch))
+    error_message = "github_branch must be a concrete branch name without wildcards."
+  }}
 }}
 {encryption_var}
 variable "vpc_cidr" {{
@@ -227,7 +268,9 @@ variable "fork_pool_max_size" {{
 }
 
 fn render_fork_pool_tf() -> String {
-    r#"data "aws_availability_zones" "available" {
+    r#"data "aws_caller_identity" "current" {}
+
+data "aws_availability_zones" "available" {
   state = "available"
 }
 
@@ -323,10 +366,10 @@ resource "aws_route_table_association" "fork_private" {
 }
 
 # Strict outbound-only security group (product-plan.md 3.6):
-# Zero inbound rules exist; the Fork-Pool agent dials out over TCP 443 only.
+# Zero inbound rules exist; the Fork-Pool worker resolves VPC DNS (port 53) and dials out over TCP 443.
 resource "aws_security_group" "fork_pool_egress_only" {
   name        = "${var.project_name}-fork-egress-only"
-  description = "Zero-inbound Makefast BYOC Fork-Pool; outbound HTTPS 443 dial-out only"
+  description = "Zero-inbound Makefast BYOC Fork-Pool; outbound HTTPS 443 and VPC DNS 53 only"
   vpc_id      = aws_vpc.fork_pool.id
 
   egress {
@@ -335,6 +378,22 @@ resource "aws_security_group" "fork_pool_egress_only" {
     to_port     = 443
     protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "VPC DNS UDP 53 resolution via AmazonProvidedDNS"
+    from_port   = 53
+    to_port     = 53
+    protocol    = "udp"
+    cidr_blocks = [var.vpc_cidr]
+  }
+
+  egress {
+    description = "VPC DNS TCP 53 resolution via AmazonProvidedDNS"
+    from_port   = 53
+    to_port     = 53
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr]
   }
 
   tags = {
@@ -351,7 +410,7 @@ resource "aws_iam_openid_connect_provider" "github_actions" {
 
 data "aws_iam_policy_document" "github_actions_oidc_trust" {
   statement {
-    sid     = "GitHubActionsRepoScopedOIDC"
+    sid     = "GitHubActionsRepoBranchScopedOIDC"
     effect  = "Allow"
     actions = ["sts:AssumeRoleWithWebIdentity"]
 
@@ -367,9 +426,9 @@ data "aws_iam_policy_document" "github_actions_oidc_trust" {
     }
 
     condition {
-      test     = "StringLike"
+      test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = ["repo:${var.github_repository}:*"]
+      values   = ["repo:${var.github_repository}:ref:refs/heads/${var.github_branch}"]
     }
   }
 }
@@ -426,16 +485,35 @@ resource "aws_iam_role_policy" "fork_worker_least_privilege" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "PullSignedArtifactsAndEmitLogs"
+        Sid      = "EcrAuthToken"
+        Effect   = "Allow"
+        Action   = ["ecr:GetAuthorizationToken"]
+        Resource = "*"
+      },
+      {
+        Sid    = "PullProjectSignedImages"
         Effect = "Allow"
         Action = [
-          "ecr:GetAuthorizationToken",
+          "ecr:BatchCheckLayerAvailability",
           "ecr:BatchGetImage",
-          "ecr:GetDownloadUrlForLayer",
+          "ecr:GetDownloadUrlForLayer"
+        ]
+        Resource = "arn:aws:ecr:${var.aws_region}:${data.aws_caller_identity.current.account_id}:repository/${var.project_name}*"
+      },
+      {
+        Sid    = "EmitMakefastCloudWatchLogs"
+        Effect = "Allow"
+        Action = [
           "logs:CreateLogStream",
           "logs:PutLogEvents"
         ]
-        Resource = "*"
+        Resource = "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/makefast/${var.project_name}:*"
+      },
+      {
+        Sid      = "ReadWorkerBootstrapToken"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:makefast/${var.project_name}/worker-token*"
       }
     ]
   })
@@ -455,6 +533,16 @@ resource "aws_launch_template" "fork_pool" {
     arn = aws_iam_instance_profile.fork_worker.arn
   }
 
+  block_device_mappings {
+    device_name = "/dev/xvda"
+
+    ebs {
+      encrypted   = true
+      volume_type = "gp3"
+      volume_size = 50
+    }
+  }
+
   network_interfaces {
     associate_public_ip_address = false
     security_groups             = [aws_security_group.fork_pool_egress_only.id]
@@ -471,33 +559,48 @@ resource "aws_launch_template" "fork_pool" {
     #!/usr/bin/env bash
     set -euo pipefail
 
-    dnf install -y btrfs-progs nvme-cli
+    dnf install -y xfsprogs btrfs-progs nvme-cli awscli
     mkdir -p /var/lib/makefast/cow-pool
 
+    ROOT_SRC="$(findmnt -n -o SOURCE /)"
+    ROOT_DISK="/dev/$(lsblk -no pkname "$ROOT_SRC" | head -n1)"
     NVME_DEV=""
     for candidate in /dev/nvme1n1 /dev/nvme2n1; do
-      if [ -b "$candidate" ]; then
+      if [ -b "$candidate" ] && [ "$candidate" != "$ROOT_DISK" ] && ! lsblk -no MOUNTPOINT "$candidate" | grep -q '[^[:space:]]'; then
         NVME_DEV="$candidate"
         break
       fi
     done
 
     if [ -n "$NVME_DEV" ]; then
-      mkfs.btrfs -f -L makefast-cow "$NVME_DEV"
-      mount -o noatime,compress=zstd:1,ssd,discard=async "$NVME_DEV" /var/lib/makefast/cow-pool
+      if command -v mkfs.xfs >/dev/null 2>&1; then
+        mkfs.xfs -f -m reflink=1,crc=1 -L makefast-cow "$NVME_DEV"
+        mount -o noatime,discard "$NVME_DEV" /var/lib/makefast/cow-pool
+      else
+        mkfs.btrfs -f -L makefast-cow "$NVME_DEV"
+        mount -o noatime,compress=zstd:1,ssd,discard=async "$NVME_DEV" /var/lib/makefast/cow-pool
+      fi
     fi
 
     mkdir -p /var/lib/makefast/cow-pool/golden /var/lib/makefast/cow-pool/forks
+    install -d -m 0700 /etc/makefast
 
-    cat >/etc/systemd/system/makefast-agent.service <<'UNIT'
+    IMDS_TOKEN="$(curl -fsS -X PUT 'http://169.254.169.254/latest/api/token' -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')"
+    INSTANCE_ID="$(curl -fsS -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" 'http://169.254.169.254/latest/meta-data/instance-id')"
+    WORKER_TOKEN="$(aws secretsmanager get-secret-value --region "${var.aws_region}" --secret-id "makefast/${var.project_name}/worker-token" --query SecretString --output text)"
+    printf 'MAKEFAST_WORKER_TOKEN=%s\nMAKEFAST_WORKER_ID=%s\n' "$WORKER_TOKEN" "${var.project_name}-$INSTANCE_ID" >/etc/makefast/worker.env
+    chmod 0600 /etc/makefast/worker.env
+
+    cat >/etc/systemd/system/makefast-worker.service <<'UNIT'
     [Unit]
-    Description=Makefast Outbound-Only BYOC Fork Agent
+    Description=Makefast Outbound-Only BYOC Fork Worker
     After=network-online.target
     Wants=network-online.target
 
     [Service]
     Type=simple
-    ExecStart=/usr/local/bin/makefast-agent --dial-out "${var.control_plane_url}" --project "${var.project_name}" --cow-root /var/lib/makefast/cow-pool
+    EnvironmentFile=/etc/makefast/worker.env
+    ExecStart=/usr/local/bin/makefast worker --control-plane "${var.control_plane_url}" --token "$${MAKEFAST_WORKER_TOKEN}" --worker-id "$${MAKEFAST_WORKER_ID}"
     Restart=always
     RestartSec=5
 
@@ -506,7 +609,7 @@ resource "aws_launch_template" "fork_pool" {
     UNIT
 
     systemctl daemon-reload
-    systemctl enable --now makefast-agent.service
+    systemctl enable --now makefast-worker.service
   EOF
   )
 
@@ -559,7 +662,7 @@ output "fork_security_group_id" {
 }
 
 output "fork_launch_template_id" {
-  description = "NVMe Btrfs Fork-Pool EC2 Launch Template ID"
+  description = "NVMe Btrfs/XFS Fork-Pool EC2 Launch Template ID"
   value       = aws_launch_template.fork_pool.id
 }
 
@@ -569,7 +672,7 @@ output "github_oidc_role_arn" {
 }
 
 output "control_plane_dial_out_url" {
-  description = "Makefast control plane URL dialed by cluster/fork agents"
+  description = "Makefast control plane URL dialed by cluster/fork workers"
   value       = var.control_plane_url
 }
 "#
@@ -595,7 +698,7 @@ output "karpenter_node_role_name" {
 }
 
 fn render_eks_karpenter_tf() -> String {
-    r#"# Managed EKS control plane + Karpenter IAM for stock Bottlerocket AMI & AWS SOCI lazy-loading.
+    r#"# Managed EKS control plane + system bootstrap node group + Karpenter IAM for stock Bottlerocket AMI & AWS SOCI lazy-loading.
 resource "aws_subnet" "fork_private_secondary" {
   vpc_id                  = aws_vpc.fork_pool.id
   cidr_block              = "10.240.2.0/24"
@@ -603,9 +706,19 @@ resource "aws_subnet" "fork_private_secondary" {
   map_public_ip_on_launch = false
 
   tags = {
-    Name                     = "${var.project_name}-fork-private-secondary"
-    "karpenter.sh/discovery" = "${var.project_name}-eks"
+    Name = "${var.project_name}-fork-private-secondary"
   }
+}
+
+resource "aws_route_table_association" "fork_private_secondary" {
+  subnet_id      = aws_subnet.fork_private_secondary.id
+  route_table_id = aws_route_table.fork_private.id
+}
+
+resource "aws_kms_key" "eks_secrets" {
+  description             = "KMS key for EKS Kubernetes Secrets envelope encryption (${var.project_name})"
+  deletion_window_in_days = 7
+  enable_key_rotation     = true
 }
 
 data "aws_iam_policy_document" "eks_cluster_trust" {
@@ -631,12 +744,20 @@ resource "aws_iam_role_policy_attachment" "eks_cluster_policy" {
 }
 
 resource "aws_eks_cluster" "main" {
-  name     = "${var.project_name}-eks"
-  version  = "1.31"
-  role_arn = aws_iam_role.eks_cluster.arn
+  name                      = "${var.project_name}-eks"
+  version                   = "1.31"
+  role_arn                  = aws_iam_role.eks_cluster.arn
+  enabled_cluster_log_types = ["api", "audit", "authenticator"]
 
   access_config {
     authentication_mode = "API_AND_CONFIG_MAP"
+  }
+
+  encryption_config {
+    provider {
+      key_arn = aws_kms_key.eks_secrets.arn
+    }
+    resources = ["secrets"]
   }
 
   vpc_config {
@@ -649,6 +770,30 @@ resource "aws_eks_cluster" "main" {
   depends_on = [aws_iam_role_policy_attachment.eks_cluster_policy]
 }
 
+resource "aws_ec2_tag" "fork_private_karpenter_discovery" {
+  resource_id = aws_subnet.fork_private.id
+  key         = "karpenter.sh/discovery"
+  value       = aws_eks_cluster.main.name
+}
+
+resource "aws_ec2_tag" "fork_private_secondary_karpenter_discovery" {
+  resource_id = aws_subnet.fork_private_secondary.id
+  key         = "karpenter.sh/discovery"
+  value       = aws_eks_cluster.main.name
+}
+
+resource "aws_ec2_tag" "fork_sg_karpenter_discovery" {
+  resource_id = aws_security_group.fork_pool_egress_only.id
+  key         = "karpenter.sh/discovery"
+  value       = aws_eks_cluster.main.name
+}
+
+resource "aws_ec2_tag" "eks_cluster_sg_karpenter_discovery" {
+  resource_id = aws_eks_cluster.main.vpc_config[0].cluster_security_group_id
+  key         = "karpenter.sh/discovery"
+  value       = aws_eks_cluster.main.name
+}
+
 resource "aws_iam_role" "karpenter_node" {
   name               = "${var.project_name}-karpenter-node"
   assume_role_policy = data.aws_iam_policy_document.fork_worker_ec2_trust.json
@@ -659,6 +804,11 @@ resource "aws_iam_role_policy_attachment" "karpenter_worker_node" {
   policy_arn = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy"
 }
 
+resource "aws_iam_role_policy_attachment" "karpenter_cni" {
+  role       = aws_iam_role.karpenter_node.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy"
+}
+
 resource "aws_iam_role_policy_attachment" "karpenter_ecr_readonly" {
   role       = aws_iam_role.karpenter_node.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly"
@@ -667,6 +817,53 @@ resource "aws_iam_role_policy_attachment" "karpenter_ecr_readonly" {
 resource "aws_iam_role_policy_attachment" "karpenter_ssm_core" {
   role       = aws_iam_role.karpenter_node.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_eks_access_entry" "karpenter_node" {
+  cluster_name  = aws_eks_cluster.main.name
+  principal_arn = aws_iam_role.karpenter_node.arn
+  type          = "EC2_LINUX"
+}
+
+resource "aws_eks_access_entry" "github_oidc_planner" {
+  cluster_name  = aws_eks_cluster.main.name
+  principal_arn = aws_iam_role.github_oidc_planner.arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "github_oidc_planner_view" {
+  cluster_name  = aws_eks_cluster.main.name
+  principal_arn = aws_iam_role.github_oidc_planner.arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSViewPolicy"
+
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [aws_eks_access_entry.github_oidc_planner]
+}
+
+# Minimal system node group so CoreDNS, Karpenter, and Flux controllers can schedule without 0-node deadlock.
+resource "aws_eks_node_group" "system" {
+  cluster_name    = aws_eks_cluster.main.name
+  node_group_name = "${var.project_name}-system"
+  node_role_arn   = aws_iam_role.karpenter_node.arn
+  subnet_ids      = [aws_subnet.fork_private.id, aws_subnet.fork_private_secondary.id]
+  instance_types  = ["m6i.large"]
+
+  scaling_config {
+    desired_size = 1
+    min_size     = 1
+    max_size     = 3
+  }
+
+  depends_on = [
+    aws_route_table_association.fork_private,
+    aws_route_table_association.fork_private_secondary,
+    aws_iam_role_policy_attachment.karpenter_worker_node,
+    aws_iam_role_policy_attachment.karpenter_cni,
+    aws_iam_role_policy_attachment.karpenter_ecr_readonly,
+  ]
 }
 
 # Stock Bottlerocket x86_64 AMI discovery parameter for Karpenter + AWS SOCI snapshotter nodes.
@@ -725,10 +922,10 @@ spec:
   instanceStorePolicy: RAID0
   subnetSelectorTerms:
     - tags:
-        Name: "{project_name}-fork-private*"
+        karpenter.sh/discovery: "{project_name}-eks"
   securityGroupSelectorTerms:
     - tags:
-        Name: "{project_name}-fork-egress-only"
+        karpenter.sh/discovery: "{project_name}-eks"
   metadataOptions:
     httpEndpoint: enabled
     httpProtocolIPv6: disabled

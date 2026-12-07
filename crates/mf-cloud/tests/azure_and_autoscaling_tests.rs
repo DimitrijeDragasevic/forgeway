@@ -82,17 +82,39 @@ fn azure_minimal_plan_generates_validated_opentofu_nvme_vmss_oidc_and_zero_inbou
     assert!(
         network.contains(r#"resource "azurerm_network_security_group" "fork_pool_egress_only""#)
     );
-    // Ensure zero inbound allow rules exist anywhere in network.tf:
-    // the only Inbound security_rule explicitly denies all inbound traffic (`access = "Deny"`).
-    for block in network.split("security_rule {") {
-        if block.contains(r#"direction                  = "Inbound""#) {
+    // Ensure zero external/Internet inbound allow rules exist anywhere in network.tf:
+    // only intra-VNet (`VirtualNetwork`) and `AzureLoadBalancer` probes may be allowed,
+    // followed by explicit `DenyAllInbound` at priority 4096 and `DenyAllOutbound` at priority 4096.
+    for block in network.split("security_rule {").skip(1) {
+        if block.contains(r#"direction                  = "Inbound""#)
+            && block.contains(r#"access                     = "Allow""#)
+        {
             assert!(
-                block.contains(r#"access                     = "Deny""#),
-                "Inbound NSG rule must never Allow inbound traffic"
+                block.contains(r#"source_address_prefix      = "VirtualNetwork""#)
+                    || block.contains(r#"source_address_prefix      = "AzureLoadBalancer""#),
+                "Inbound NSG Allow rule must only permit VirtualNetwork or AzureLoadBalancer:\n{block}"
             );
-            assert!(!block.contains(r#"access                     = "Allow""#));
         }
     }
+    assert!(network.contains(r#"name                       = "DenyAllInbound""#));
+    assert!(network.contains(r#"name                       = "DenyAllOutbound""#));
+    assert!(network.contains("priority                   = 4096"));
+    assert!(network.contains(r#"name                         = "AllowAzureDnsOutbound""#));
+    assert!(network.contains(r#"name                       = "AllowAzureCloudOutbound""#));
+    assert!(network.contains("ManagedBy = local.managed_by"));
+
+    let vars = &plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/azure/variables.tf")
+        .unwrap()
+        .content;
+    assert!(!vars.contains(r#"default     = "makefast-org/"#));
+    assert!(vars.contains(r#"!startswith(lower(var.github_repository), "makefast-org/")"#));
+    assert!(!vars.contains(r#"default     = "00000000-0000-0000-0000-000000000000""#));
+    assert!(vars.contains(r#"variable "ssh_public_key""#));
+    assert!(vars.contains(r#"variable "github_branch""#));
+    assert!(vars.contains(r#"!strcontains(var.control_plane_url, "@")"#));
 
     let oidc = &plan
         .files
@@ -113,9 +135,14 @@ fn azure_minimal_plan_generates_validated_opentofu_nvme_vmss_oidc_and_zero_inbou
         .unwrap()
         .content;
     assert!(fork_pool.contains(r#"resource "azurerm_linux_virtual_machine_scale_set" "fork_pool""#));
+    assert!(fork_pool.contains("admin_ssh_key {"));
+    assert!(fork_pool.contains("public_key = var.ssh_public_key"));
+    assert!(fork_pool.contains("lsblk -no pkname"));
     assert!(fork_pool.contains("mkfs.xfs -f -m reflink=1,crc=1"));
     assert!(fork_pool.contains("mkfs.btrfs"));
-    assert!(fork_pool.contains("makefast worker --dial-out"));
+    assert!(fork_pool.contains("makefast worker --control-plane"));
+    assert!(fork_pool.contains("--worker-id"));
+    assert!(!fork_pool.contains("--dial-out"));
     assert!(!fork_pool.contains("public_ip_address {"));
 }
 
@@ -157,6 +184,8 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
         .unwrap()
         .content;
     validate_hcl_syntax_balance(aks_tf).expect("aks.tf valid HCL");
+    assert!(aks_tf.contains(r#"resource "azurerm_role_assignment" "aks_subnet_network_contributor""#));
+    assert!(aks_tf.contains(r#"role_definition_name = "Network Contributor""#));
     assert!(aks_tf.contains(r#"resource "azurerm_kubernetes_cluster" "main""#));
     assert!(aks_tf.contains(r#"network_plugin_mode = "overlay""#));
     assert!(aks_tf.contains(r#"network_data_plane  = "cilium""#));
@@ -172,9 +201,14 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
         .unwrap()
         .content;
     validate_yaml_manifest(flux_yaml).expect("azure flux yaml valid");
-    assert!(flux_yaml.contains("provider: azure"));
+    assert!(flux_yaml.contains("provider: generic"));
+    assert!(!flux_yaml.contains("makefast-org"));
+    assert!(flux_yaml.contains("kind: Namespace"));
+    assert!(flux_yaml.contains("kind: ServiceAccount"));
+    assert!(flux_yaml.contains("kind: RoleBinding"));
     assert!(flux_yaml.contains("provider: cosign"));
     assert!(flux_yaml.contains("serviceAccountName: ledger-core-tenant-reconciler"));
+    assert!(flux_yaml.contains("name: ledger-core-base-stack"));
 
     // Custom larger Azure L-series SKU scales monthly USD estimate upward
     let mut larger_opts = full_opts.clone();
@@ -222,7 +256,7 @@ fn cross_cloud_node_autoscaling_adapter_renders_valid_aws_gcp_and_azure_manifest
     assert!(aws_file.content.contains(r#"cpu: "64""#));
     assert!(aws_file.content.contains(r#"consolidateAfter: "45s""#));
 
-    // 2. GCP GKE Node Auto-Provisioning (`autoProvisioningDefaults` + `ComputeClass`)
+    // 2. GCP GKE Custom ComputeClass (`cloud.google.com/v1` schema)
     let gcp_spec = NodeAutoscalingSpec {
         provider: CloudProvider::Gcp,
         spot_allowed: false,
@@ -234,10 +268,18 @@ fn cross_cloud_node_autoscaling_adapter_renders_valid_aws_gcp_and_azure_manifest
         "k8s/autoscaling/fork-burst-gcp-nap.yaml"
     );
     validate_yaml_manifest(&gcp_file.content).expect("gcp autoscaling yaml valid");
-    assert!(gcp_file.content.contains("autoProvisioningDefaults:"));
+    assert!(gcp_file.content.contains("apiVersion: cloud.google.com/v1"));
     assert!(gcp_file.content.contains("kind: ComputeClass"));
+    assert!(gcp_file.content.contains("priorities:"));
+    assert!(gcp_file.content.contains("nodePoolAutoCreation:"));
+    assert!(gcp_file.content.contains("activeMigration:"));
+    assert!(gcp_file.content.contains("optimizeRulePriority: true"));
+    assert!(gcp_file.content.contains("whenUnsatisfiable: ScaleUpAnyway"));
     assert!(gcp_file.content.contains("localSSDCount: 1"));
-    assert!(gcp_file.content.contains("consolidateIdleAfterSeconds: 45"));
+    assert!(!gcp_file.content.contains("autoProvisioningDefaults"));
+    assert!(!gcp_file.content.contains("resourceLimits"));
+    assert!(!gcp_file.content.contains("architectures:"));
+    assert!(!gcp_file.content.contains("consolidateIdleAfterSeconds"));
     assert!(!gcp_file.content.contains("spot: true"));
 
     // 3. Azure AKS Karpenter / NAP (`AKSNodeClass` + `NodePool`)

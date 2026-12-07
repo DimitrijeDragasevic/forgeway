@@ -157,27 +157,58 @@ variable "gcp_region" {{
 }}
 
 variable "fork_machine_type" {{
-  description = "Local-SSD Compute Engine machine type for Btrfs CoW forks"
+  description = "Local-SSD Compute Engine machine type for Btrfs/XFS CoW forks"
   type        = string
   default     = "{machine_type}"
 }}
 
 variable "control_plane_url" {{
-  description = "Outbound-only HTTPS endpoint that makefast-agent dials out to"
+  description = "Outbound-only HTTPS endpoint that makefast worker dials out to"
   type        = string
   default     = "{control_plane_url}"
+
+  validation {{
+    condition     = can(regex("^(https|wss)://[A-Za-z0-9._-]+(:[0-9]{{1,5}})?(/[A-Za-z0-9._/-]*)?$", var.control_plane_url)) && !strcontains(var.control_plane_url, "@")
+    error_message = "control_plane_url must be a valid https:// or wss:// URL without userinfo, quotes, or newlines."
+  }}
 }}
 
 variable "github_repository" {{
-  description = "GitHub org/repo bound in Workload Identity Federation OIDC conditions"
+  description = "GitHub owner/repo bound in Workload Identity Federation OIDC conditions (required)"
   type        = string
-  default     = "makefast-org/{project_name}"
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository)) && !startswith(lower(var.github_repository), "makefast-org/")
+    error_message = "github_repository must be in owner/repo format and must not use the makefast-org placeholder."
+  }}
+}}
+
+variable "github_branch" {{
+  description = "Concrete GitHub branch permitted to impersonate the OIDC planner service account"
+  type        = string
+  default     = "main"
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9._/-]+$", var.github_branch)) && !can(regex("[*?]", var.github_branch))
+    error_message = "github_branch must be a concrete branch name without wildcards."
+  }}
 }}
 {encryption_var}
 variable "subnet_cidr" {{
   description = "Private VPC subnetwork CIDR for zero-external-IP Fork VMs"
   type        = string
   default     = "10.242.0.0/20"
+}}
+
+variable "gke_master_authorized_cidr" {{
+  description = "CIDR block authorized to reach the GKE Kubernetes API server endpoint"
+  type        = string
+  default     = "10.242.0.0/20"
+
+  validation {{
+    condition     = can(cidrnetmask(var.gke_master_authorized_cidr)) && var.gke_master_authorized_cidr != "0.0.0.0/0"
+    error_message = "gke_master_authorized_cidr must be a valid CIDR and must not be 0.0.0.0/0."
+  }}
 }}
 
 variable "fork_pool_target_size" {{
@@ -224,7 +255,7 @@ resource "google_compute_router_nat" "fork_nat" {
   source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
 }
 
-# Egress-only firewall allowing HTTPS 443 dial-out to the Makefast control plane.
+# Egress-only firewall allowing HTTPS 443 dial-out + VPC/Metadata DNS 53, sealed by priority-65534 DENY ALL EGRESS.
 # Zero inbound firewall rules are defined anywhere in this VPC.
 resource "google_compute_firewall" "fork_https_egress_only" {
   name               = "${var.project_name}-fork-https-egress"
@@ -240,9 +271,41 @@ resource "google_compute_firewall" "fork_https_egress_only" {
   }
 }
 
+resource "google_compute_firewall" "fork_dns_egress" {
+  name               = "${var.project_name}-fork-dns-egress"
+  network            = google_compute_network.fork_vpc.name
+  direction          = "EGRESS"
+  priority           = 1000
+  destination_ranges = ["169.254.169.254/32", var.subnet_cidr]
+  target_tags        = ["makefast-fork-worker"]
+
+  allow {
+    protocol = "udp"
+    ports    = ["53"]
+  }
+
+  allow {
+    protocol = "tcp"
+    ports    = ["53"]
+  }
+}
+
+resource "google_compute_firewall" "fork_deny_all_egress" {
+  name               = "${var.project_name}-fork-deny-all-egress"
+  network            = google_compute_network.fork_vpc.name
+  direction          = "EGRESS"
+  priority           = 65534
+  destination_ranges = ["0.0.0.0/0"]
+  target_tags        = ["makefast-fork-worker"]
+
+  deny {
+    protocol = "all"
+  }
+}
+
 # Dedicated least-privilege Service Accounts + Workload Identity Federation OIDC Provider.
 resource "google_service_account" "fork_worker" {
-  account_id   = "mf-fork-worker"
+  account_id   = trim(substr("mf-${var.project_name}-wrk", 0, 28), "-")
   display_name = "Makefast BYOC Fork Worker (${var.project_name})"
 }
 
@@ -265,13 +328,25 @@ resource "google_project_iam_member" "fork_worker_registry" {
 }
 
 resource "google_service_account" "github_oidc_planner" {
-  account_id   = "mf-gh-oidc-plan"
+  account_id   = trim(substr("mf-${var.project_name}-plan", 0, 28), "-")
   display_name = "Makefast GitHub Actions OIDC Planner (${var.project_name})"
 }
 
+resource "google_project_iam_member" "github_oidc_planner_compute_viewer" {
+  project = var.gcp_project_id
+  role    = "roles/compute.viewer"
+  member  = "serviceAccount:${google_service_account.github_oidc_planner.email}"
+}
+
+resource "google_project_iam_member" "github_oidc_planner_iam_viewer" {
+  project = var.gcp_project_id
+  role    = "roles/iam.securityReviewer"
+  member  = "serviceAccount:${google_service_account.github_oidc_planner.email}"
+}
+
 resource "google_iam_workload_identity_pool" "github_actions" {
-  workload_identity_pool_id = "mf-gh-pool"
-  display_name              = "Makefast GitHub OIDC Pool"
+  workload_identity_pool_id = trim(substr("mf-${var.project_name}-gh-pool", 0, 32), "-")
+  display_name              = "Makefast GitHub OIDC Pool (${var.project_name})"
   description               = "Keyless OIDC Workload Identity Pool for ${var.project_name}"
 }
 
@@ -284,9 +359,10 @@ resource "google_iam_workload_identity_pool_provider" "github_actions_oidc" {
     "google.subject"       = "assertion.sub"
     "attribute.actor"      = "assertion.actor"
     "attribute.repository" = "assertion.repository"
+    "attribute.ref"        = "assertion.ref"
   }
 
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.ref == \"refs/heads/${var.github_branch}\""
 
   oidc {
     issuer_uri = "https://token.actions.githubusercontent.com"
@@ -296,15 +372,19 @@ resource "google_iam_workload_identity_pool_provider" "github_actions_oidc" {
 resource "google_service_account_iam_member" "github_oidc_impersonation" {
   service_account_id = google_service_account.github_oidc_planner.name
   role               = "roles/iam.workloadIdentityUser"
-  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github_actions.name}/attribute.repository/${var.github_repository}"
+  member             = "principal://iam.googleapis.com/${google_iam_workload_identity_pool.github_actions.name}/subject/repo:${var.github_repository}:ref:refs/heads/${var.github_branch}"
 }
 
-# Shielded VM Instance Template with bundled LOCAL_SSD NVMe scratch formatted as Btrfs.
+# Shielded VM Instance Template with bundled LOCAL_SSD NVMe scratch formatted as Btrfs/XFS.
 resource "google_compute_region_instance_template" "fork_pool" {
   name_prefix  = "${var.project_name}-fork-"
   region       = var.gcp_region
   machine_type = var.fork_machine_type
   tags         = ["makefast-fork-worker"]
+
+  lifecycle {
+    create_before_destroy = true
+  }
 
   disk {
     source_image = "debian-cloud/debian-12"
@@ -350,23 +430,35 @@ resource "google_compute_region_instance_template" "fork_pool" {
       apt-get update && apt-get install -y btrfs-progs nvme-cli
       mkdir -p /var/lib/makefast/cow-pool
 
+      ROOT_SRC="$(findmnt -n -o SOURCE /)"
+      ROOT_DISK="/dev/$(lsblk -no pkname "$ROOT_SRC" | head -n1)"
       NVME_SCRATCH="/dev/disk/by-id/google-local-nvme-ssd-0"
       if [ -b "$NVME_SCRATCH" ]; then
-        mkfs.btrfs -f -L makefast-cow "$NVME_SCRATCH"
-        mount -o noatime,compress=zstd:1,ssd,discard=async "$NVME_SCRATCH" /var/lib/makefast/cow-pool
+        NVME_REAL="$(readlink -f "$NVME_SCRATCH")"
+        if [ "$NVME_REAL" != "$ROOT_DISK" ] && ! lsblk -no MOUNTPOINT "$NVME_REAL" | grep -q '[^[:space:]]'; then
+          mkfs.btrfs -f -L makefast-cow "$NVME_REAL"
+          mount -o noatime,compress=zstd:1,ssd,discard=async "$NVME_REAL" /var/lib/makefast/cow-pool
+        fi
       fi
 
       mkdir -p /var/lib/makefast/cow-pool/golden /var/lib/makefast/cow-pool/forks
+      install -d -m 0700 /etc/makefast
 
-      cat >/etc/systemd/system/makefast-agent.service <<'UNIT'
+      INSTANCE_NAME="$(curl -fsS -H 'Metadata-Flavor: Google' 'http://metadata.google.internal/computeMetadata/v1/instance/name')"
+      WORKER_TOKEN="$(gcloud secrets versions access latest --secret="makefast-${var.project_name}-worker-token")"
+      printf 'MAKEFAST_WORKER_TOKEN=%s\nMAKEFAST_WORKER_ID=%s\n' "$WORKER_TOKEN" "${var.project_name}-$INSTANCE_NAME" >/etc/makefast/worker.env
+      chmod 0600 /etc/makefast/worker.env
+
+      cat >/etc/systemd/system/makefast-worker.service <<'UNIT'
       [Unit]
-      Description=Makefast Outbound-Only BYOC Fork Agent
+      Description=Makefast Outbound-Only BYOC Fork Worker
       After=network-online.target
       Wants=network-online.target
 
       [Service]
       Type=simple
-      ExecStart=/usr/local/bin/makefast-agent --dial-out "${var.control_plane_url}" --project "${var.project_name}" --cow-root /var/lib/makefast/cow-pool
+      EnvironmentFile=/etc/makefast/worker.env
+      ExecStart=/usr/local/bin/makefast worker --control-plane "${var.control_plane_url}" --token "$${MAKEFAST_WORKER_TOKEN}" --worker-id "$${MAKEFAST_WORKER_ID}"
       Restart=always
       RestartSec=5
 
@@ -375,7 +467,7 @@ resource "google_compute_region_instance_template" "fork_pool" {
       UNIT
 
       systemctl daemon-reload
-      systemctl enable --now makefast-agent.service
+      systemctl enable --now makefast-worker.service
     EOF
   }
 }
@@ -421,7 +513,7 @@ output "workload_identity_provider_name" {
 }
 
 output "control_plane_dial_out_url" {
-  description = "Makefast control plane URL dialed by cluster/fork agents"
+  description = "Makefast control plane URL dialed by cluster/fork workers"
   value       = var.control_plane_url
 }
 "#
@@ -457,10 +549,19 @@ resource "google_container_cluster" "main" {
   remove_default_node_pool = true
   initial_node_count       = 1
 
+  ip_allocation_policy {}
+
   private_cluster_config {
     enable_private_nodes    = true
     enable_private_endpoint = false
     master_ipv4_cidr_block  = "172.16.48.0/28"
+  }
+
+  master_authorized_networks_config {
+    cidr_blocks {
+      cidr_block   = var.gke_master_authorized_cidr
+      display_name = "${var.project_name}-authorized-control-plane"
+    }
   }
 
   workload_identity_config {
@@ -526,6 +627,8 @@ spec:
         localSSDCount: 1
   nodePoolAutoCreation:
     enabled: true
+  activeMigration:
+    optimizeRulePriority: true
   whenUnsatisfiable: ScaleUpAnyway
 "#,
         project_name = opts.project_name,

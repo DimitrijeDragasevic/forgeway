@@ -57,6 +57,7 @@ fn aws_minimal_fork_pool_plan_enforces_encryption_zero_ingress_imdsv2_and_oidc()
     assert_eq!(
         paths,
         vec![
+            "infra/aws/backend.tf",
             "infra/aws/fork_pool.tf",
             "infra/aws/outputs.tf",
             "infra/aws/variables.tf",
@@ -92,6 +93,19 @@ fn aws_minimal_fork_pool_plan_enforces_encryption_zero_ingress_imdsv2_and_oidc()
         .content;
     assert!(vars.contains(r#"default     = "i4i.xlarge""#));
     assert!(vars.contains(r#"default     = "checkout-core""#));
+    assert!(!vars.contains(r#"default     = "makefast-org/"#));
+    assert!(vars.contains(r#"!startswith(lower(var.github_repository), "makefast-org/")"#));
+    assert!(vars.contains(r#"variable "github_branch""#));
+    assert!(vars.contains(r#"!strcontains(var.control_plane_url, "@")"#));
+
+    let backend = &plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/aws/backend.tf")
+        .unwrap()
+        .content;
+    assert!(backend.contains(r#"backend "s3""#));
+    assert!(backend.contains("encrypt      = true"));
 
     let fork_pool = &plan
         .files
@@ -104,17 +118,30 @@ fn aws_minimal_fork_pool_plan_enforces_encryption_zero_ingress_imdsv2_and_oidc()
     assert!(!fork_pool.contains("aws_vpc_security_group_ingress_rule"));
     assert!(fork_pool.contains("from_port   = 443"));
     assert!(fork_pool.contains("to_port     = 443"));
-    // IMDSv2 strictly required
+    assert!(fork_pool.contains("from_port   = 53"));
+    assert!(fork_pool.contains("protocol    = \"udp\""));
+    assert!(fork_pool.contains("cidr_blocks = [var.vpc_cidr]"));
+    // IMDSv2 strictly required & encrypted gp3 root volume
     assert!(fork_pool.contains(r#"http_endpoint               = "enabled""#));
     assert!(fork_pool.contains(r#"http_tokens                 = "required""#));
-    // Ephemeral NVMe Btrfs CoW pool + outbound dial-out agent
+    assert!(fork_pool.contains("block_device_mappings {"));
+    assert!(fork_pool.contains("encrypted   = true"));
+    assert!(fork_pool.contains(r#"volume_type = "gp3""#));
+    // Scoped IAM ARNs and safe NVMe CoW pool + real `makefast worker` flags + Secrets Manager
+    assert!(fork_pool.contains("log-group:/makefast/${var.project_name}:*"));
+    assert!(fork_pool.contains("secretsmanager:GetSecretValue"));
+    assert!(fork_pool.contains("lsblk -no pkname"));
+    assert!(fork_pool.contains("mkfs.xfs"));
     assert!(fork_pool.contains("mkfs.btrfs"));
     assert!(fork_pool.contains("/var/lib/makefast/cow-pool"));
-    assert!(fork_pool.contains("makefast-agent --dial-out"));
-    // GitHub Actions OIDC workload identity
+    assert!(fork_pool.contains("makefast worker --control-plane"));
+    assert!(fork_pool.contains("--worker-id"));
+    assert!(!fork_pool.contains("makefast-agent --dial-out"));
+    // GitHub Actions OIDC workload identity scoped to concrete branch (no wildcard)
     assert!(fork_pool.contains(r#"resource "aws_iam_openid_connect_provider" "github_actions""#));
     assert!(fork_pool.contains("sts:AssumeRoleWithWebIdentity"));
-    assert!(fork_pool.contains("repo:${var.github_repository}:*"));
+    assert!(fork_pool.contains("repo:${var.github_repository}:ref:refs/heads/${var.github_branch}"));
+    assert!(!fork_pool.contains("repo:${var.github_repository}:*"));
 }
 
 #[test]
@@ -138,6 +165,7 @@ fn aws_full_plan_includes_eks_karpenter_bottlerocket_soci_and_flux_oci() {
         vec![
             flux::BASE_STACK_REL_PATH,
             flux::FLUX_OCI_SYNC_REL_PATH,
+            "infra/aws/backend.tf",
             "infra/aws/eks_karpenter.tf",
             "infra/aws/fork_pool.tf",
             "infra/aws/outputs.tf",
@@ -154,6 +182,13 @@ fn aws_full_plan_includes_eks_karpenter_bottlerocket_soci_and_flux_oci() {
         .unwrap()
         .content;
     assert!(eks_tf.contains(r#"resource "aws_eks_cluster" "main""#));
+    assert!(eks_tf.contains(r#"resource "aws_route_table_association" "fork_private_secondary""#));
+    assert!(eks_tf.contains(r#"resource "aws_eks_node_group" "system""#));
+    assert!(eks_tf.contains(r#"resource "aws_eks_access_entry" "karpenter_node""#));
+    assert!(eks_tf.contains(r#"resource "aws_kms_key" "eks_secrets""#));
+    assert!(eks_tf.contains("encryption_config {"));
+    assert!(eks_tf.contains(r#"enabled_cluster_log_types = ["api", "audit", "authenticator"]"#));
+    assert!(eks_tf.contains(r#"key         = "karpenter.sh/discovery""#));
     assert!(eks_tf.contains("bottlerocket"));
     assert!(!eks_tf.contains("ingress {"));
 
@@ -230,6 +265,10 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
         .unwrap()
         .content;
     assert!(fork_pool.contains(r#"resource "google_compute_router_nat" "fork_nat""#));
+    assert!(fork_pool.contains(r#"resource "google_compute_firewall" "fork_deny_all_egress""#));
+    assert!(fork_pool.contains("priority           = 65534"));
+    assert!(fork_pool.contains(r#"resource "google_compute_firewall" "fork_dns_egress""#));
+    assert!(fork_pool.contains("create_before_destroy = true"));
     assert!(fork_pool.contains(r#"direction          = "EGRESS""#));
     assert!(!fork_pool.contains(r#"direction = "INGRESS""#));
     assert!(!fork_pool.contains(r#"direction          = "INGRESS""#));
@@ -240,12 +279,28 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
     assert!(fork_pool.contains("enable_secure_boot          = true"));
     assert!(fork_pool.contains("enable_vtpm                 = true"));
     assert!(fork_pool.contains("mkfs.btrfs"));
-    assert!(fork_pool.contains("makefast-agent --dial-out"));
+    assert!(fork_pool.contains("makefast worker --control-plane"));
+    assert!(!fork_pool.contains("makefast-agent --dial-out"));
     assert!(fork_pool.contains(r#"resource "google_service_account" "fork_worker""#));
+    assert!(fork_pool.contains("mf-${var.project_name}-wrk"));
+    assert!(fork_pool.contains("mf-${var.project_name}-plan"));
+    assert!(fork_pool.contains("mf-${var.project_name}-gh-pool"));
+    assert!(fork_pool.contains(r#"resource "google_project_iam_member" "github_oidc_planner_compute_viewer""#));
     assert!(fork_pool.contains(r#"resource "google_iam_workload_identity_pool" "github_actions""#));
     assert!(fork_pool.contains(
         r#"resource "google_iam_workload_identity_pool_provider" "github_actions_oidc""#
     ));
+    assert!(fork_pool.contains("refs/heads/${var.github_branch}"));
+
+    let gcp_vars = &min_plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/gcp/variables.tf")
+        .unwrap()
+        .content;
+    assert!(!gcp_vars.contains(r#"default     = "makefast-org/"#));
+    assert!(gcp_vars.contains(r#"!startswith(lower(var.github_repository), "makefast-org/")"#));
+    assert!(gcp_vars.contains(r#"variable "gke_master_authorized_cidr""#));
 
     let mut full_opts = min_opts.clone();
     full_opts.include_managed_k8s = true;
@@ -261,6 +316,9 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
         .content;
     assert!(gke_tf.contains("DATAPATH_PROVIDER_ADVANCED"));
     assert!(gke_tf.contains(r#"datapath_provider = "ADVANCED_DATAPATH""#));
+    assert!(gke_tf.contains("ip_allocation_policy {}"));
+    assert!(gke_tf.contains("master_authorized_networks_config {"));
+    assert!(gke_tf.contains("cidr_block   = var.gke_master_authorized_cidr"));
     assert!(gke_tf.contains("gcfs_config {"));
     assert!(gke_tf.contains("enabled = true"));
 
@@ -427,15 +485,49 @@ fn input_validation_blocks_hcl_and_shell_injection_vectors() {
         })
     ));
 
-    let mut bad_url = base_aws_opts();
-    bad_url.control_plane_url = "https://cp.makefast.io\"; touch /tmp/pwn #".to_string();
-    assert!(matches!(
-        generator::generate_cloud_plan(&bad_url),
-        Err(CloudError::InvalidInput {
-            field: "control_plane_url",
-            ..
-        })
-    ));
+    for bad_cp in [
+        "https://cp.makefast.io\"; touch /tmp/pwn #",
+        "http://control.makefast.io",
+        "http://127.0.0.1:8080",
+        "https://user@control.makefast.io",
+        "https://control.makefast.io\nfoo",
+        "https://control.makefast.io'bar",
+    ] {
+        let mut bad_url = base_aws_opts();
+        bad_url.control_plane_url = bad_cp.to_string();
+        assert!(
+            matches!(
+                generator::generate_cloud_plan(&bad_url),
+                Err(CloudError::InvalidInput {
+                    field: "control_plane_url",
+                    ..
+                })
+            ),
+            "expected control_plane_url `{bad_cp}` to be rejected"
+        );
+    }
+
+    // Explicit loopback opt-in accepts localhost/127.0.0.1/[::1] http:// and still rejects remote http://
+    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
+        "http://127.0.0.1:8080",
+        true
+    )
+    .is_ok());
+    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
+        "http://localhost:9000/api",
+        true
+    )
+    .is_ok());
+    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
+        "http://[::1]:8080",
+        true
+    )
+    .is_ok());
+    assert!(mf_cloud::validator::validate_control_plane_url_with_options(
+        "http://example.com:8080",
+        true
+    )
+    .is_err());
 }
 
 #[test]
