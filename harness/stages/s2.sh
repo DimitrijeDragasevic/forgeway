@@ -606,12 +606,10 @@ if command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
     sudo -n "$MF_BIN" --root "$ZFS_REPO" --json fork create zf1 \
       --source "$ZFS_SRC_MNT" \
       --target-root "$ZFS_FORK_ROOT" \
-      --backend zfs \
-      --no-network-seal \
-      --no-standin \
+      --no-mask \
       >"$ZFS_JSON" 2>"$ZFS_ERR" || ZFS_RC=$?
-    ZFS_BACKEND="$(jq -r '.backend // empty' "$ZFS_JSON" 2>/dev/null || true)"
-    ZFS_FORK_DIR="$(jq -r '.fork_path // empty' "$ZFS_JSON" 2>/dev/null || true)"
+    ZFS_BACKEND="$(jq -r '.backend_used // empty' "$ZFS_JSON" 2>/dev/null || true)"
+    ZFS_FORK_DIR="$(jq -r '.fork_dir // empty' "$ZFS_JSON" 2>/dev/null || true)"
     ZFS_ISO_OK=0
     if [ "$ZFS_RC" -eq 0 ] && [ "$ZFS_BACKEND" = "zfs" ] && [ -n "$ZFS_FORK_DIR" ] && [ -f "$ZFS_FORK_DIR/marker.txt" ]; then
       sudo -n sh -c "printf 'zfs-fork-only\n' >> '${ZFS_FORK_DIR}/marker.txt'"
@@ -651,15 +649,15 @@ if command -v mkfs.xfs >/dev/null 2>&1; then
     XFS_JSON="$RUN_DIR/xfs-fork.json"
     XFS_ERR="$RUN_DIR/xfs-fork.err"
     XFS_RC=0
-    "$MF_BIN" --root "$REPO_DIR" --json fork create xf1 \
+    XFS_REPO="$RUN_DIR/xfs-repo"
+    mkdir -p "$XFS_REPO"
+    "$MF_BIN" --root "$XFS_REPO" --json fork create xf1 \
       --source "$XFS_SRC" \
       --target-root "$XFS_FORK_ROOT" \
-      --backend xfs-reflink \
-      --no-network-seal \
-      --no-standin \
+      --no-mask \
       >"$XFS_JSON" 2>"$XFS_ERR" || XFS_RC=$?
-    XFS_BACKEND="$(jq -r '.backend // empty' "$XFS_JSON" 2>/dev/null || true)"
-    XFS_FORK_DIR="$(jq -r '.fork_path // empty' "$XFS_JSON" 2>/dev/null || true)"
+    XFS_BACKEND="$(jq -r '.backend_used // empty' "$XFS_JSON" 2>/dev/null || true)"
+    XFS_FORK_DIR="$(jq -r '.fork_dir // empty' "$XFS_JSON" 2>/dev/null || true)"
     XFS_ISO_OK=0
     if [ "$XFS_RC" -eq 0 ] && [ "$XFS_BACKEND" = "xfs_reflink" ] && [ -n "$XFS_FORK_DIR" ] && [ -f "$XFS_FORK_DIR/marker.txt" ]; then
       printf 'xfs-fork-only\n' >> "$XFS_FORK_DIR/marker.txt"
@@ -668,7 +666,7 @@ if command -v mkfs.xfs >/dev/null 2>&1; then
       fi
     fi
     XFS_DESTROY_RC=0
-    "$MF_BIN" --root "$REPO_DIR" fork destroy xf1 >/dev/null 2>&1 || XFS_DESTROY_RC=$?
+    "$MF_BIN" --root "$XFS_REPO" fork destroy xf1 >/dev/null 2>&1 || XFS_DESTROY_RC=$?
     sudo -n umount -l "$XFS_MNT" >/dev/null 2>&1 || true
     MOUNTED_XFS=0
     if [ "$XFS_RC" -eq 0 ] && [ "$XFS_ISO_OK" -eq 1 ] && [ "$XFS_DESTROY_RC" -eq 0 ]; then
@@ -706,7 +704,7 @@ assert blocked
 open(\"sandbox-ok.txt\", \"w\").write(\"ok\")
 print(\"bwrap-verified\")"' >"$BWRAP_JSON" 2>"$BWRAP_ERR" || BWRAP_RC=$?
   if [ "$BWRAP_RC" -eq 0 ] && [ -f "$BWRAP_WT/sandbox-ok.txt" ] && \
-     jq -e '.exit_code == 0 and (.stdout | contains("bwrap-verified"))' "$BWRAP_JSON" >/dev/null 2>&1; then
+     jq -e '.exit_code == 0 and (.stdout_utf8 | contains("bwrap-verified"))' "$BWRAP_JSON" >/dev/null 2>&1; then
     emit "S2-16" "PASS" "Linux bubblewrap sandbox blocked outbound TCP, scrubbed AWS_SECRET_ACCESS_KEY, and isolated worktree writes"
   else
     emit "S2-16" "FAIL" "Linux bubblewrap sandbox failed (rc=$BWRAP_RC err=$(head -c 180 "$BWRAP_ERR") out=$(head -c 180 "$BWRAP_JSON"))"

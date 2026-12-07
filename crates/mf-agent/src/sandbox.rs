@@ -210,7 +210,7 @@ pub fn build_sandbox_command(
             })
         }
         AgentSandboxBackend::LinuxBubblewrap => {
-            let mut args = Vec::with_capacity(16 + inner_cmd.len());
+            let mut args = Vec::with_capacity(32 + inner_cmd.len());
             args.extend([
                 "--unshare-all".to_string(),
                 "--die-with-parent".to_string(),
@@ -220,6 +220,21 @@ pub fn build_sandbox_command(
                 "--ro-bind".to_string(),
                 "/bin".to_string(),
                 "/bin".to_string(),
+                "--ro-bind-try".to_string(),
+                "/lib".to_string(),
+                "/lib".to_string(),
+                "--ro-bind-try".to_string(),
+                "/lib64".to_string(),
+                "/lib64".to_string(),
+                "--ro-bind-try".to_string(),
+                "/etc/alternatives".to_string(),
+                "/etc/alternatives".to_string(),
+                "--proc".to_string(),
+                "/proc".to_string(),
+                "--dev".to_string(),
+                "/dev".to_string(),
+                "--tmpfs".to_string(),
+                "/tmp".to_string(),
                 "--bind".to_string(),
                 canonical_wt,
                 "/workspace".to_string(),
