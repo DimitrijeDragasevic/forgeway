@@ -2668,6 +2668,7 @@ dependencies = [
  "mf-telemetry",
  "mime_guess",
  "p256",
+ "proptest",
  "rand 0.8.8",
  "ratatui",
  "rcgen",
@@ -2701,6 +2702,8 @@ dependencies = [
  "mf-incident",
  "mf-protocol",
  "mf-replay",
+ "proptest",
+ "rcgen",
  "reqwest",
  "rustls",
  "serde",
@@ -2708,6 +2711,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
