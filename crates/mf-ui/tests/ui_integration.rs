@@ -326,7 +326,14 @@ async fn web_console_server_serves_pwa_assets_strict_csp_and_live_snapshot_json(
         .unwrap_or_default()
         .contains("javascript"));
     assert!(!sw_body.contains("http://") && !sw_body.contains("https://"));
-    assert!(sw_body.contains("/api/snapshot"));
+    assert!(
+        sw_body.contains("url.pathname.startsWith('/api/')"),
+        "service worker must explicitly bypass caching /api/* responses"
+    );
+    assert!(
+        !sw_body.contains("cache.put(req, clone)\n      }\n      return res;\n    })\n    .catch(() => caches.match(req))"),
+        "service worker must never cache authenticated /api/* responses"
+    );
 
     // 4. GET /icon.svg
     let (status, headers, icon_body) = http_request(addr, Method::GET, "/icon.svg").await;
