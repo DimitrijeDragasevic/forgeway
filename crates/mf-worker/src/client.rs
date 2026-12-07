@@ -5,6 +5,7 @@
 //! both `https://` and `http://` origins plus custom PEM root certificates) with
 //! `Authorization: Bearer <token>` and strict 16 MiB streaming response body caps.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -92,6 +93,15 @@ impl ParsedHttpOrigin {
             return Err(WorkerError::InvalidUri {
                 uri: raw.to_string(),
                 reason: "host must not be empty".to_string(),
+            });
+        }
+
+        if scheme == "http" && !host_is_loopback(&connect_host) {
+            return Err(WorkerError::InvalidUri {
+                uri: raw.to_string(),
+                reason: format!(
+                    "cleartext `http://` control-plane origin is forbidden for non-loopback host `{connect_host}`; use `https://`"
+                ),
             });
         }
 
@@ -453,6 +463,15 @@ impl ControlPlaneClient {
     }
 }
 
+pub(crate) fn host_is_loopback(host: &str) -> bool {
+    let clean = host.trim_matches(|c| c == '[' || c == ']');
+    let lower = clean.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    clean.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 pub(crate) fn build_control_plane_reqwest_client(
     extra_root_certs_pem: &[Vec<u8>],
 ) -> Result<reqwest::Client, WorkerError> {
@@ -460,6 +479,7 @@ pub(crate) fn build_control_plane_reqwest_client(
 
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .timeout(DEFAULT_CONTROL_PLANE_TIMEOUT);
 

@@ -843,9 +843,13 @@ struct PgMockDatabase {
 
 #[derive(Debug, Clone)]
 enum PgStmtKind {
+    HealthCheck,
     InsertJob,
     ClaimNextJob,
     CompleteJob,
+    GetJob,
+    FailJob,
+    ReclaimStaleLeases,
     ListJobs,
     InsertAudit,
     ListAudits,
@@ -968,7 +972,17 @@ fn classify_pg_statement(sql: &str, db: &Arc<Mutex<PgMockDatabase>>) -> PgPrepar
     let norm = sql.split_whitespace().collect::<Vec<_>>().join(" ");
     let lower = norm.to_ascii_lowercase();
 
-    if lower.contains("for update skip locked") {
+    if lower == "select 1" {
+        PgPreparedStmt {
+            kind: PgStmtKind::HealthCheck,
+            param_oids: Vec::new(),
+            cols: vec![PgColSpec {
+                name: "?column?",
+                oid: PG_OID_INT4,
+                size: 4,
+            }],
+        }
+    } else if lower.contains("for update skip locked") {
         db.lock().unwrap().saw_for_update_skip_locked = true;
         PgPreparedStmt {
             kind: PgStmtKind::ClaimNextJob,
@@ -1000,6 +1014,27 @@ fn classify_pg_statement(sql: &str, db: &Arc<Mutex<PgMockDatabase>>) -> PgPrepar
             kind: PgStmtKind::CompleteJob,
             param_oids: vec![PG_OID_TEXT, PG_OID_TEXT, PG_OID_TEXT],
             cols: Vec::new(),
+        }
+    } else if lower.starts_with("update control_jobs set status = 'failed'") {
+        PgPreparedStmt {
+            kind: PgStmtKind::FailJob,
+            param_oids: vec![PG_OID_TEXT, PG_OID_TEXT, PG_OID_TEXT, PG_OID_TEXT],
+            cols: Vec::new(),
+        }
+    } else if lower.starts_with("update control_jobs set status = 'pending'") {
+        PgPreparedStmt {
+            kind: PgStmtKind::ReclaimStaleLeases,
+            param_oids: vec![PG_OID_TEXT, PG_OID_TEXT],
+            cols: Vec::new(),
+        }
+    } else if lower.contains("from control_jobs")
+        && lower.starts_with("select")
+        && lower.contains("where job_id = $1")
+    {
+        PgPreparedStmt {
+            kind: PgStmtKind::GetJob,
+            param_oids: vec![PG_OID_TEXT],
+            cols: job_result_cols(),
         }
     } else if lower.contains("from control_jobs") && lower.starts_with("select") {
         PgPreparedStmt {
@@ -1298,6 +1333,57 @@ fn execute_pg_portal(portal: &PgPortal, db: &Arc<Mutex<PgMockDatabase>>, out: &m
     let p = &portal.params;
 
     match portal.stmt.kind {
+        PgStmtKind::HealthCheck => {
+            pg_push_data_row(out, &[PgVal::Int4(1)], &portal.result_formats);
+            pg_push_command_complete(out, "SELECT 1");
+        }
+        PgStmtKind::GetJob => {
+            let job_id = val_str(&p[0]);
+            if let Some(row) = guard.jobs.iter().find(|j| j.job_id == job_id) {
+                let vals = job_row_to_pg_vals(row);
+                pg_push_data_row(out, &vals, &portal.result_formats);
+                pg_push_command_complete(out, "SELECT 1");
+            } else {
+                pg_push_command_complete(out, "SELECT 0");
+            }
+        }
+        PgStmtKind::FailJob => {
+            let err_msg = val_str(&p[0]);
+            let now_utc = val_str(&p[1]);
+            let job_id = val_str(&p[2]);
+            let worker_id = val_str(&p[3]);
+            let mut updated = 0;
+            for row in &mut guard.jobs {
+                if row.job_id == job_id
+                    && row.worker_id.as_deref() == Some(worker_id.as_str())
+                    && row.status == "running"
+                {
+                    row.status = "failed".to_string();
+                    row.last_error = Some(err_msg.clone());
+                    row.updated_at_utc = now_utc.clone();
+                    updated = 1;
+                    break;
+                }
+            }
+            pg_push_command_complete(out, &format!("UPDATE {updated}"));
+        }
+        PgStmtKind::ReclaimStaleLeases => {
+            let now_utc = val_str(&p[0]);
+            let cutoff_utc = val_str(&p[1]);
+            let mut updated = 0;
+            for row in &mut guard.jobs {
+                if row.status == "running" && row.updated_at_utc < cutoff_utc {
+                    row.status = "pending".to_string();
+                    row.worker_id = None;
+                    row.updated_at_utc = now_utc.clone();
+                    if row.last_error.is_none() {
+                        row.last_error = Some("lease expired and reclaimed".to_string());
+                    }
+                    updated += 1;
+                }
+            }
+            pg_push_command_complete(out, &format!("UPDATE {updated}"));
+        }
         PgStmtKind::InsertJob => {
             let delivery_id = val_str(&p[1]);
             let job_id = val_str(&p[0]);
@@ -2467,23 +2553,40 @@ async fn prod_p1_send_sync_dual_oidc_mode_and_429_retry_backoff() {
         email: None,
         roles: Vec::new(),
     };
+    // Strict JWKS precedence on ControlPlaneServer: when `OidcJwksVerifier` is configured,
+    // valid JWKS ES256 tokens succeed while HS256 tokens must NOT silently fall back!
     let es_tok = mint_es256_oidc_jwt(&p256_sign, Some("dual-es256"), &claims).unwrap();
     let hs_tok = mint_hs256_oidc_jwt(&hs_secret, &claims).unwrap();
 
-    for tok in [es_tok, hs_tok] {
-        let r = http_client
-            .request(
-                Request::builder()
-                    .method(Method::GET)
-                    .uri(format!("http://{cp_addr}/api/v1/audit"))
-                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
-                    .body(Full::new(Bytes::new()))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.status(), StatusCode::OK);
-    }
+    let ok_resp = http_client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("http://{cp_addr}/api/v1/audit"))
+                .header(header::AUTHORIZATION, format!("Bearer {es_tok}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    let hs_resp = http_client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("http://{cp_addr}/api/v1/audit"))
+                .header(header::AUTHORIZATION, format!("Bearer {hs_tok}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        hs_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "JWKS verifier must never silently fall back to HS256"
+    );
 
     cp_handle.shutdown().await;
 }

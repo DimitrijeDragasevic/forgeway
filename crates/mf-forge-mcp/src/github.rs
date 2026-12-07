@@ -57,9 +57,9 @@ pub fn render_pr_proof_comment_with_council(
     let _ = writeln!(
         md,
         "**Repo:** `{repo}`{pr_label} | **Commits:** `{base}..{cand}` | **Mode:** `{mode}` | **Risk:** `{risk}` | **Action:** `{action}`\n",
-        repo = input.repo,
-        base = input.base_commit,
-        cand = input.candidate_commit,
+        repo = escape_code_span(&input.repo),
+        base = escape_code_span(&input.base_commit),
+        cand = escape_code_span(&input.candidate_commit),
     );
 
     let _ = writeln!(md, "| Subsystem | Status | Proof Summary |");
@@ -105,7 +105,7 @@ pub fn render_pr_proof_comment_with_council(
             .iter()
             .map(|s| {
                 let state = if s.passed { "ok" } else { "fail" };
-                format!("`{}` ({state})", s.source)
+                format!("`{}` ({state})", escape_code_span(&s.source))
             })
             .collect();
         let _ = writeln!(
@@ -120,7 +120,7 @@ pub fn render_pr_proof_comment_with_council(
         let _ = writeln!(md, "- All configured checks and policy gates satisfied.");
     } else {
         for reason in &decision.reasons {
-            let _ = writeln!(md, "- {reason}");
+            let _ = writeln!(md, "- {}", escape_markdown_text(reason));
         }
     }
 
@@ -183,11 +183,40 @@ pub fn plan_marked_comment_upsert(
     marker: &str,
     rendered_body: &str,
 ) -> CommentUpsertPlan {
-    let found = existing_comments
+    let with_authors: Vec<(u64, Option<String>, String)> = existing_comments
         .iter()
-        .find(|(_, body)| body.trim_start().starts_with(marker));
+        .map(|(id, body)| (*id, None, body.clone()))
+        .collect();
+    plan_marked_comment_upsert_for_author(&with_authors, marker, None, rendered_body)
+}
+
+/// Picks the comment to update for a marked comment while optionally verifying the comment's
+/// `author_login` against `expected_author` (case-insensitive) so untrusted users cannot hijack
+/// Makefast's single comment by posting a comment prefixed with `marker`.
+pub fn plan_marked_comment_upsert_for_author(
+    existing_comments: &[(u64, Option<String>, String)],
+    marker: &str,
+    expected_author: Option<&str>,
+    rendered_body: &str,
+) -> CommentUpsertPlan {
+    let expected_norm = expected_author
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let found = existing_comments.iter().find(|(_, author, body)| {
+        if !body.trim_start().starts_with(marker) {
+            return false;
+        }
+        match expected_norm.as_deref() {
+            Some(req_author) => author
+                .as_deref()
+                .map(|a| a.trim().to_ascii_lowercase())
+                .is_some_and(|a| a == req_author),
+            None => true,
+        }
+    });
     match found {
-        Some((comment_id, _)) => CommentUpsertPlan::Update {
+        Some((comment_id, _, _)) => CommentUpsertPlan::Update {
             comment_id: *comment_id,
             body: rendered_body.to_string(),
         },
@@ -332,7 +361,7 @@ fn format_tri_fork_row(report: Option<&TriForkProofReport>) -> (&'static str, St
         let joined = tf
             .auto_masked_noise_paths
             .iter()
-            .map(|p| format!("`{p}`"))
+            .map(|p| format!("`{}`", escape_code_span(p)))
             .collect::<Vec<_>>()
             .join(", ");
         format!("auto-masked noise: {joined}")
@@ -380,7 +409,7 @@ fn format_iac_row(report: Option<&IacBlastRadiusReport>) -> (&'static str, Strin
     let usd = format_usd_delta(iac.estimated_monthly_delta_usd);
     let summary = format!(
         "engine `{}`: create `{}`, update `{}`, replace `{}`, delete `{}`, monthly delta `{usd}` (risk floor: `{}`)",
-        iac.engine,
+        escape_code_span(&iac.engine),
         iac.actions.create,
         iac.actions.update,
         iac.actions.replace,
@@ -401,7 +430,7 @@ fn format_sql_lint_row(report: Option<&SqlMigrationLintReport>) -> (&'static str
         let rules = sql
             .findings
             .iter()
-            .map(|f| format!("`{}`", f.rule_id))
+            .map(|f| format!("`{}`", escape_code_span(&f.rule_id)))
             .collect::<Vec<_>>()
             .join(", ");
         format!(" [{rules}]")
@@ -433,4 +462,32 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
         end -= 1;
     }
     &s[..end]
+}
+
+fn escape_code_span(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        match c {
+            '\r' | '\n' | '`' | '|' => out.push(' '),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other if other.is_control() => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn escape_markdown_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }

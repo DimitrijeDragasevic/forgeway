@@ -5,21 +5,24 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
 use bytes::Bytes;
 use http::{header, Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_forge_mcp::StateStore;
 use mf_protocol::{
-    now_utc_rfc3339, ApprovalMode, ControlEvent, ControlJob, DashboardSnapshot, ForkHandle,
-    ProofRunSummary, SignedAuditReceipt,
+    now_utc_rfc3339, sha256_hex, ApprovalMode, ControlEvent, ControlJob, DashboardSnapshot,
+    ForkHandle, ProofRunSummary, SignedAuditReceipt,
 };
 use mf_ui::{
     ConsoleDistAssets, ConsoleExtendedSnapshot, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
@@ -30,13 +33,14 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch, Semaphore};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::envelope::{sign_job_envelope, ClusterJobSigner};
 use crate::error::ControlError;
 use crate::github_webhook::{
-    handle_github_webhook_event, parse_github_webhook_job, verify_github_signature,
+    handle_github_webhook_event_with_delivery, parse_github_webhook_job, verify_github_signature,
+    WebhookIngestOutcome,
 };
 use crate::oidc_audit::{
     build_openapi_v3_1_spec, verify_oidc_jwt, ActionAuditStore, AuditSurface,
@@ -44,15 +48,22 @@ use crate::oidc_audit::{
 };
 use crate::pg_store::PostgresControlStore;
 use crate::queue::{CompletedJobResult, JobQueue};
-use mf_gate::ReceiptSigner;
+use mf_gate::{verify_receipt, ReceiptSigner};
 
 /// Maximum permitted HTTP POST request body size (16 MiB).
 pub const MAX_POST_BODY_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum concurrent HTTP connections served simultaneously.
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+/// Timeout applied while reading HTTP/1.1 request headers (slowloris defense).
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 
+const DEFAULT_LEASE_REAPER_INTERVAL: Duration = Duration::from_secs(30);
+const DEFAULT_LEASE_TIMEOUT_SECS: i64 = 300;
 const EVENT_RING_CAPACITY: usize = 256;
 const EVENT_BROADCAST_CAPACITY: usize = 256;
 const DEFAULT_LIST_LIMIT: usize = 100;
 const MAX_LIST_LIMIT: usize = 1_000;
+const PROOF_PREDICATE_TYPE_V1: &str = "https://makefast.dev/attestation/proof/v1";
 
 /// Authentication and webhook verification settings for [`ControlPlaneServer`].
 #[derive(Clone, Default)]
@@ -132,6 +143,11 @@ pub struct ControlPlaneServer {
     config: ControlPlaneConfig,
     project_name: String,
     approval_mode: ApprovalMode,
+    allow_unauthenticated_loopback: bool,
+    bound_is_loopback: AtomicBool,
+    trusted_receipt_pubkeys: Vec<String>,
+    lease_reaper_interval: Duration,
+    lease_timeout_secs: i64,
     oidc_config: Option<OidcConfig>,
     jwks_verifier: Option<Arc<OidcJwksVerifier>>,
     pg_store: Option<Arc<PostgresControlStore>>,
@@ -176,6 +192,11 @@ impl ControlPlaneServer {
             config,
             project_name: "makefast-control-plane".to_string(),
             approval_mode: ApprovalMode::Ask,
+            allow_unauthenticated_loopback: true,
+            bound_is_loopback: AtomicBool::new(true),
+            trusted_receipt_pubkeys: Vec::new(),
+            lease_reaper_interval: DEFAULT_LEASE_REAPER_INTERVAL,
+            lease_timeout_secs: DEFAULT_LEASE_TIMEOUT_SECS,
             oidc_config: None,
             jwks_verifier: None,
             pg_store: None,
@@ -185,6 +206,31 @@ impl ControlPlaneServer {
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
         }
+    }
+
+    /// Configures whether unauthenticated `/api/*` reads are permitted when bound to a loopback
+    /// address and OIDC/JWKS is not configured. Non-loopback binds always reject unauthenticated
+    /// operation regardless of this flag.
+    pub fn with_allow_unauthenticated_loopback(mut self, allow: bool) -> Self {
+        self.allow_unauthenticated_loopback = allow;
+        self
+    }
+
+    /// Registers a trusted Ed25519 receipt verifying public key (hex) used to cryptographically
+    /// validate worker-submitted `SignedAuditReceipt`s on `POST /api/v1/jobs/complete`.
+    pub fn with_trusted_receipt_pubkey(mut self, pubkey_hex: impl Into<String>) -> Self {
+        let clean = pubkey_hex.into().trim().to_string();
+        if !clean.is_empty() {
+            self.trusted_receipt_pubkeys.push(clean);
+        }
+        self
+    }
+
+    /// Configures the background stale-lease reaper interval and lease expiration timeout.
+    pub fn with_lease_reaper(mut self, interval: Duration, lease_timeout_secs: i64) -> Self {
+        self.lease_reaper_interval = interval.max(Duration::from_millis(10));
+        self.lease_timeout_secs = lease_timeout_secs.max(1);
+        self
     }
 
     /// Configures the project name and default approval mode reported on `/api/snapshot`.
@@ -261,15 +307,33 @@ impl ControlPlaneServer {
         detail: Value,
     ) {
         if let Some((store, signer)) = &self.audit_target {
-            let _ = store.record_signed_action(
-                signer,
-                AuditSurface::ControlPlane,
-                actor,
-                action,
-                target,
-                allowed,
-                &detail,
-            );
+            let store_clone = Arc::clone(store);
+            let signer_clone = signer.clone();
+            let actor_s = actor.to_string();
+            let action_s = action.to_string();
+            let target_s = target.to_string();
+            let detail_clone = detail.clone();
+            match tokio::task::spawn_blocking(move || {
+                store_clone.record_signed_action(
+                    &signer_clone,
+                    AuditSurface::ControlPlane,
+                    &actor_s,
+                    &action_s,
+                    &target_s,
+                    allowed,
+                    &detail_clone,
+                )
+            })
+            .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    eprintln!("mf-control: failed writing SQLite action audit entry: {err}");
+                }
+                Err(join_err) => {
+                    eprintln!("mf-control: SQLite action audit task panicked: {join_err}");
+                }
+            }
         }
         if let Some(pg) = &self.pg_store {
             let signer_opt = self
@@ -277,7 +341,7 @@ impl ControlPlaneServer {
                 .as_ref()
                 .or_else(|| self.audit_target.as_ref().map(|(_, s)| s));
             if let Some(signer) = signer_opt {
-                let _ = pg
+                if let Err(err) = pg
                     .record_signed_action(
                         signer,
                         AuditSurface::ControlPlane,
@@ -287,7 +351,10 @@ impl ControlPlaneServer {
                         allowed,
                         &detail,
                     )
-                    .await;
+                    .await
+                {
+                    eprintln!("mf-control: failed writing Postgres action audit entry: {err}");
+                }
             }
         }
     }
@@ -359,14 +426,72 @@ impl ControlPlaneServer {
         self: Arc<Self>,
         bind_addr: SocketAddr,
     ) -> Result<ControlServerHandle, ControlError> {
+        let is_loopback = bind_addr.ip().is_loopback();
+        let has_auth = self.jwks_verifier.is_some()
+            || self.oidc_config.is_some()
+            || self
+                .config
+                .agent_bearer_token
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        if !is_loopback && !has_auth {
+            return Err(ControlError::InvalidInput(format!(
+                "refusing to bind control plane to non-loopback address {bind_addr} without OIDC/JWKS or bearer authentication configured"
+            )));
+        }
+        self.bound_is_loopback.store(is_loopback, Ordering::Relaxed);
+
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
 
+        let reaper_server = Arc::clone(&self);
+        let mut reaper_shutdown_rx = conn_shutdown_rx.clone();
+        let reaper_handle = tokio::spawn(async move {
+            let interval = reaper_server.lease_reaper_interval;
+            let lease_timeout_secs = reaper_server.lease_timeout_secs;
+            loop {
+                tokio::select! {
+                    changed = reaper_shutdown_rx.changed() => {
+                        if changed.is_err() || *reaper_shutdown_rx.borrow() {
+                            break;
+                        }
+                    }
+                    _ = tokio::time::sleep(interval) => {
+                        if let Some(pg) = reaper_server.postgres_store() {
+                            if let Err(err) = pg.reclaim_stale_leases(lease_timeout_secs).await {
+                                eprintln!("mf-control: postgres stale-lease reaper error: {err}");
+                            }
+                        } else {
+                            let queue = Arc::clone(&reaper_server.queue);
+                            let cutoff = (chrono::Utc::now()
+                                - chrono::Duration::seconds(lease_timeout_secs.max(1)))
+                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                            match tokio::task::spawn_blocking(move || {
+                                queue.reclaim_stale_leases(&cutoff, 5)
+                            })
+                            .await
+                            {
+                                Ok(Ok(_)) => {}
+                                Ok(Err(err)) => {
+                                    eprintln!("mf-control: sqlite stale-lease reaper error: {err}");
+                                }
+                                Err(join_err) => {
+                                    eprintln!("mf-control: sqlite stale-lease reaper panicked: {join_err}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
+            let conn_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
 
             loop {
                 tokio::select! {
@@ -374,8 +499,13 @@ impl ControlPlaneServer {
                         let _ = conn_shutdown_tx.send(true);
                         break;
                     }
+                    Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                     accept_res = listener.accept() => {
                         let Ok((stream, _peer)) = accept_res else {
+                            continue;
+                        };
+                        let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+                            drop(stream);
                             continue;
                         };
                         let _ = stream.set_nodelay(true);
@@ -385,6 +515,7 @@ impl ControlPlaneServer {
                         let svc_shutdown_rx = conn_shutdown_rx.clone();
 
                         conn_tasks.spawn(async move {
+                            let _permit = permit;
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let server = Arc::clone(&server);
                                 let shutdown_rx = svc_shutdown_rx.clone();
@@ -395,7 +526,10 @@ impl ControlPlaneServer {
                                 }
                             });
 
-                            let conn = http1::Builder::new().serve_connection(io, svc);
+                            let conn = http1::Builder::new()
+                                .timer(TokioTimer::new())
+                                .header_read_timeout(HEADER_READ_TIMEOUT)
+                                .serve_connection(io, svc);
                             tokio::pin!(conn);
 
                             loop {
@@ -418,6 +552,7 @@ impl ControlPlaneServer {
                 }
             }
 
+            let _ = reaper_handle.await;
             while conn_tasks.join_next().await.is_some() {}
         });
 
@@ -515,11 +650,16 @@ async fn handle_http_request(
             }),
         ),
 
+        (Method::GET, "/readyz") => handle_get_readyz(server).await,
+
         (Method::GET, "/openapi.json") => json_response(StatusCode::OK, &build_openapi_v3_1_spec()),
 
         (Method::POST, "/webhooks/github") => handle_post_github_webhook(server, req).await,
 
         (Method::GET, "/api/v1/jobs") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
             let limit = parse_query_usize(query.as_deref(), "limit")
                 .unwrap_or(DEFAULT_LIST_LIMIT)
                 .min(MAX_LIST_LIMIT);
@@ -548,6 +688,9 @@ async fn handle_http_request(
         (Method::POST, "/api/v1/jobs/complete") => handle_post_complete(server, req).await,
 
         (Method::GET, "/api/v1/state") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
             let limit = parse_query_usize(query.as_deref(), "limit")
                 .unwrap_or(DEFAULT_LIST_LIMIT)
                 .min(MAX_LIST_LIMIT);
@@ -579,13 +722,26 @@ async fn handle_http_request(
             }
         }
 
-        (Method::GET, "/api/snapshot") => handle_get_snapshot(server, query.as_deref()).await,
+        (Method::GET, "/api/snapshot") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_snapshot(server, query.as_deref()).await
+        }
 
         (Method::GET, "/api/extended-snapshot") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
             handle_get_extended_snapshot(server, query.as_deref()).await
         }
 
-        (Method::GET, "/api/v1/events") => handle_get_events(server, query.as_deref(), shutdown_rx),
+        (Method::GET, "/api/v1/events") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_events(server, query.as_deref(), shutdown_rx)
+        }
 
         (Method::GET, "/api/v1/audit") => handle_get_audit(server, req, query.as_deref()).await,
 
@@ -601,56 +757,136 @@ async fn handle_http_request(
     }
 }
 
+async fn handle_get_readyz(server: Arc<ControlPlaneServer>) -> Response<ControlBody> {
+    if let Some(pg) = server.postgres_store() {
+        match pg.health_check().await {
+            Ok(()) => json_response(
+                StatusCode::OK,
+                &json!({
+                    "status": "ready",
+                    "backend": "postgres",
+                }),
+            ),
+            Err(err) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({
+                    "status": "not_ready",
+                    "backend": "postgres",
+                    "error": err.to_string(),
+                }),
+            ),
+        }
+    } else {
+        let queue = Arc::clone(&server.queue);
+        match tokio::task::spawn_blocking(move || queue.health_check()).await {
+            Ok(Ok(())) => json_response(
+                StatusCode::OK,
+                &json!({
+                    "status": "ready",
+                    "backend": "sqlite",
+                }),
+            ),
+            Ok(Err(err)) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({
+                    "status": "not_ready",
+                    "backend": "sqlite",
+                    "error": err.to_string(),
+                }),
+            ),
+            Err(join_err) => json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &json!({
+                    "status": "not_ready",
+                    "backend": "sqlite",
+                    "error": format!("task join error: {join_err}"),
+                }),
+            ),
+        }
+    }
+}
+
+async fn authorize_api_request(
+    server: &ControlPlaneServer,
+    req: &Request<Incoming>,
+) -> Result<Option<AuthenticatedPrincipal>, Box<Response<ControlBody>>> {
+    if let Some(jwks_v) = server.jwks_verifier() {
+        let token = extract_bearer_token(req.headers().get(header::AUTHORIZATION))?;
+        // Never silently fall back from JWKS failure to static HS256/OidcConfig.
+        return jwks_v
+            .verify_bearer_token(token)
+            .await
+            .map(Some)
+            .map_err(|err| Box::new(error_response(StatusCode::UNAUTHORIZED, err.to_string())));
+    }
+
+    if let Some(oidc_cfg) = server.oidc_config() {
+        let token = extract_bearer_token(req.headers().get(header::AUTHORIZATION))?;
+        return verify_oidc_jwt(token, oidc_cfg)
+            .map(Some)
+            .map_err(|err| Box::new(error_response(StatusCode::UNAUTHORIZED, err.to_string())));
+    }
+
+    let allow_loopback_unauth =
+        server.allow_unauthenticated_loopback && server.bound_is_loopback.load(Ordering::Relaxed);
+    if allow_loopback_unauth {
+        return Ok(None);
+    }
+
+    match server
+        .config
+        .agent_bearer_token
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(expected) => {
+            if verify_bearer_auth(Some(expected), req.headers().get(header::AUTHORIZATION)) {
+                Ok(None)
+            } else {
+                Err(Box::new(error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid Authorization Bearer token",
+                )))
+            }
+        }
+        None => Err(Box::new(error_response(
+            StatusCode::UNAUTHORIZED,
+            "authentication required on API endpoints",
+        ))),
+    }
+}
+
+fn extract_bearer_token(
+    auth_header: Option<&header::HeaderValue>,
+) -> Result<&str, Box<Response<ControlBody>>> {
+    let Some(raw_auth) = auth_header.and_then(|v| v.to_str().ok()) else {
+        return Err(Box::new(error_response(
+            StatusCode::UNAUTHORIZED,
+            "missing OIDC Authorization Bearer header",
+        )));
+    };
+    let trimmed = raw_auth.trim();
+    trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            Box::new(error_response(
+                StatusCode::UNAUTHORIZED,
+                "malformed Authorization Bearer header",
+            ))
+        })
+}
+
 async fn handle_get_audit(
     server: Arc<ControlPlaneServer>,
     req: Request<Incoming>,
     query: Option<&str>,
 ) -> Response<ControlBody> {
-    let auth_required = server.jwks_verifier().is_some() || server.oidc_config().is_some();
-    let principal = if auth_required {
-        let Some(raw_auth) = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-        else {
-            return error_response(
-                StatusCode::UNAUTHORIZED,
-                "missing OIDC Authorization Bearer header",
-            );
-        };
-        let trimmed = raw_auth.trim();
-        let Some(token) = trimmed
-            .strip_prefix("Bearer ")
-            .or_else(|| trimmed.strip_prefix("bearer "))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        else {
-            return error_response(
-                StatusCode::UNAUTHORIZED,
-                "malformed Authorization Bearer header",
-            );
-        };
-
-        match (server.jwks_verifier(), server.oidc_config()) {
-            (Some(jwks_v), Some(oidc_cfg)) => match jwks_v.verify_bearer_token(token).await {
-                Ok(p) => Some(p),
-                Err(_) => match verify_oidc_jwt(token, oidc_cfg) {
-                    Ok(p) => Some(p),
-                    Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
-                },
-            },
-            (Some(jwks_v), None) => match jwks_v.verify_bearer_token(token).await {
-                Ok(p) => Some(p),
-                Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
-            },
-            (None, Some(oidc_cfg)) => match verify_oidc_jwt(token, oidc_cfg) {
-                Ok(p) => Some(p),
-                Err(err) => return error_response(StatusCode::UNAUTHORIZED, err.to_string()),
-            },
-            (None, None) => None,
-        }
-    } else {
-        None
+    let principal = match authorize_api_request(&server, &req).await {
+        Ok(p) => p,
+        Err(resp) => return *resp,
     };
 
     let limit = parse_query_usize(query, "limit")
@@ -844,13 +1080,19 @@ async fn handle_post_github_webhook(
 
     let queue = Arc::clone(&server.queue);
     let event_for_worker = event_name.clone();
+    let delivery_for_worker = delivery_header.clone();
     let outcome = tokio::task::spawn_blocking(move || {
-        handle_github_webhook_event(&queue, &event_for_worker, &body_bytes)
+        handle_github_webhook_event_with_delivery(
+            &queue,
+            &event_for_worker,
+            delivery_for_worker.as_deref(),
+            &body_bytes,
+        )
     })
     .await;
 
     match outcome {
-        Ok(Ok(Some(job))) => {
+        Ok(Ok(WebhookIngestOutcome::Enqueued(job))) => {
             server
                 .record_audit(
                     "github-webhook",
@@ -885,7 +1127,15 @@ async fn handle_post_github_webhook(
                 }),
             )
         }
-        Ok(Ok(None)) => {
+        Ok(Ok(WebhookIngestOutcome::Duplicate)) => json_response(
+            StatusCode::OK,
+            &json!({
+                "queued": false,
+                "duplicate": true,
+                "github_event": event_name,
+            }),
+        ),
+        Ok(Ok(WebhookIngestOutcome::Ignored)) => {
             server
                 .record_audit(
                     "github-webhook",
@@ -1073,6 +1323,66 @@ async fn handle_post_complete(
         );
     }
 
+    let mut verified_receipt: Option<SignedAuditReceipt> = None;
+    if let Some(summary) = complete_req.result_summary.as_ref() {
+        if let Some(receipt_val) = summary.get("receipt") {
+            let receipt: SignedAuditReceipt = match serde_json::from_value(receipt_val.clone()) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("malformed SignedAuditReceipt in result_summary: {err}"),
+                    );
+                }
+            };
+
+            let leased_job = if let Some(pg) = server.postgres_store() {
+                match pg.get_job(&complete_req.job_id).await {
+                    Ok(job_opt) => job_opt,
+                    Err(err) => {
+                        return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+                    }
+                }
+            } else {
+                let queue = Arc::clone(&server.queue);
+                let job_id = complete_req.job_id.clone();
+                match tokio::task::spawn_blocking(move || queue.get_job(&job_id)).await {
+                    Ok(Ok(job_opt)) => job_opt,
+                    Ok(Err(err)) => {
+                        return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string());
+                    }
+                    Err(join_err) => {
+                        return error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("task join error: {join_err}"),
+                        );
+                    }
+                }
+            };
+
+            if let Some(job) = leased_job.as_ref() {
+                if let Err(reason) =
+                    validate_submitted_receipt(&server, &receipt, job, Some(summary))
+                {
+                    server
+                        .record_audit(
+                            &complete_req.worker_id,
+                            "job.complete",
+                            &complete_req.job_id,
+                            false,
+                            json!({
+                                "reason": "receipt_verification_failed",
+                                "detail": reason,
+                            }),
+                        )
+                        .await;
+                    return error_response(StatusCode::BAD_REQUEST, reason);
+                }
+                verified_receipt = Some(receipt);
+            }
+        }
+    }
+
     let complete_res = if let Some(pg) = server.postgres_store() {
         let pg_res = pg
             .complete_job(&complete_req.job_id, &complete_req.worker_id)
@@ -1082,10 +1392,13 @@ async fn handle_post_complete(
                 let queue = Arc::clone(&server.queue);
                 let job_id = complete_req.job_id.clone();
                 let worker_id = complete_req.worker_id.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                if let Err(err) = tokio::task::spawn_blocking(move || {
                     queue.record_job_result(&job_id, &worker_id, &summary)
                 })
-                .await;
+                .await
+                {
+                    eprintln!("mf-control: failed recording job result summary: {err}");
+                }
             }
         }
         Ok(pg_res)
@@ -1103,25 +1416,44 @@ async fn handle_post_complete(
 
     match complete_res {
         Ok(Ok(true)) => {
-            if let Some(summary_for_store) = complete_req.result_summary.clone() {
+            if let Some(receipt) = verified_receipt {
+                if let Some(pg) = server.postgres_store() {
+                    if let Err(err) = pg.save_receipt(&receipt).await {
+                        eprintln!("mf-control: failed saving verified receipt to Postgres: {err}");
+                    }
+                }
                 let store = Arc::clone(&server.state_store);
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Some(receipt_val) = summary_for_store.get("receipt") {
-                        if let Ok(receipt) =
-                            serde_json::from_value::<SignedAuditReceipt>(receipt_val.clone())
-                        {
-                            let _ = store.save_receipt(&receipt);
+                let receipt_for_store = receipt.clone();
+                match tokio::task::spawn_blocking(move || store.save_receipt(&receipt_for_store))
+                    .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        eprintln!("mf-control: failed saving verified receipt to SQLite: {err}");
+                    }
+                    Err(join_err) => {
+                        eprintln!("mf-control: save_receipt task panicked: {join_err}");
+                    }
+                }
+            }
+            if let Some(summary_for_store) = complete_req.result_summary.clone() {
+                if let Some(run_val) = summary_for_store.get("proof_run").cloned() {
+                    let store = Arc::clone(&server.state_store);
+                    match tokio::task::spawn_blocking(move || {
+                        if let Ok(proof_run) = serde_json::from_value::<ProofRunSummary>(run_val) {
+                            if let Err(err) = store.record_proof_run(&proof_run) {
+                                eprintln!("mf-control: failed saving proof_run: {err}");
+                            }
+                        }
+                    })
+                    .await
+                    {
+                        Ok(()) => {}
+                        Err(join_err) => {
+                            eprintln!("mf-control: record_proof_run task panicked: {join_err}");
                         }
                     }
-                    if let Some(run_val) = summary_for_store.get("proof_run") {
-                        if let Ok(proof_run) =
-                            serde_json::from_value::<ProofRunSummary>(run_val.clone())
-                        {
-                            let _ = store.record_proof_run(&proof_run);
-                        }
-                    }
-                })
-                .await;
+                }
             }
 
             server
@@ -1190,6 +1522,142 @@ async fn handle_post_complete(
             format!("task join error: {join_err}"),
         ),
     }
+}
+
+fn validate_submitted_receipt(
+    server: &ControlPlaneServer,
+    receipt: &SignedAuditReceipt,
+    leased_job: &ControlJob,
+    summary_opt: Option<&Value>,
+) -> Result<(), String> {
+    if receipt.receipt_id.trim().is_empty() {
+        return Err("receipt_id must not be empty".to_string());
+    }
+    if receipt.envelope.signatures.is_empty() {
+        return Err("receipt DSSE envelope must contain at least one signature".to_string());
+    }
+    if receipt.envelope.payload_type != "application/vnd.in-toto+json" {
+        return Err(format!(
+            "unexpected receipt DSSE payloadType `{}`",
+            receipt.envelope.payload_type
+        ));
+    }
+
+    let payload_bytes = BASE64_STANDARD
+        .decode(receipt.envelope.payload_base64.trim())
+        .map_err(|_| "invalid base64 DSSE payload in receipt".to_string())?;
+    if sha256_hex(&payload_bytes) != receipt.statement_sha256 {
+        return Err("receipt statement_sha256 does not match DSSE payload".to_string());
+    }
+
+    let statement: Value = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| "invalid JSON in receipt DSSE payload".to_string())?;
+    let predicate_type = statement
+        .get("predicateType")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if predicate_type != PROOF_PREDICATE_TYPE_V1 {
+        return Err(format!(
+            "receipt predicateType `{predicate_type}` is not `{PROOF_PREDICATE_TYPE_V1}`"
+        ));
+    }
+
+    let predicate = statement
+        .get("predicate")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "receipt DSSE statement missing predicate object".to_string())?;
+    let receipt_repo = predicate
+        .get("repo")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "receipt predicate missing repo".to_string())?;
+    let receipt_commit = predicate
+        .get("candidate_commit")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "receipt predicate missing candidate_commit".to_string())?;
+
+    let subjects = statement
+        .get("subject")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "receipt DSSE statement missing subject array".to_string())?;
+    if subjects.len() != 1 {
+        return Err("receipt DSSE statement must bind exactly one subject".to_string());
+    }
+    let subj = &subjects[0];
+    if subj.get("name").and_then(Value::as_str) != Some(receipt_repo)
+        || subj
+            .get("digest")
+            .and_then(|d| d.get("gitCommit"))
+            .and_then(Value::as_str)
+            != Some(receipt_commit)
+    {
+        return Err("receipt DSSE subject does not match predicate repo/commit".to_string());
+    }
+
+    if receipt_repo != leased_job.repo || receipt_commit != leased_job.commit_sha {
+        return Err(format!(
+            "receipt repo/commit ({receipt_repo}@{receipt_commit}) does not match leased job ({}@{})",
+            leased_job.repo, leased_job.commit_sha
+        ));
+    }
+
+    for sig_entry in &receipt.envelope.signatures {
+        if sig_entry.keyid.trim().is_empty() {
+            return Err("receipt DSSE signature keyid must not be empty".to_string());
+        }
+        let sig_bytes = BASE64_STANDARD
+            .decode(sig_entry.sig_base64.trim())
+            .map_err(|_| "invalid base64 signature in receipt DSSE envelope".to_string())?;
+        if sig_bytes.len() != 64 {
+            return Err("invalid Ed25519 signature length in receipt DSSE envelope".to_string());
+        }
+    }
+
+    // Build list of server-known / explicitly trusted verifying keys.
+    let mut candidate_keys: Vec<String> = server.trusted_receipt_pubkeys.clone();
+    let mut matched_server_key = false;
+    let server_keys = [
+        Some((server.job_signer.key_id(), server.job_signer.public_key_hex())),
+        server
+            .pg_audit_signer
+            .as_ref()
+            .map(|s| (s.key_id(), s.public_key_hex())),
+        server
+            .audit_target
+            .as_ref()
+            .map(|(_, s)| (s.key_id(), s.public_key_hex())),
+    ];
+    for (kid, pk) in server_keys.into_iter().flatten() {
+        if receipt.envelope.signatures.iter().any(|s| s.keyid == kid) {
+            matched_server_key = true;
+            if !candidate_keys.iter().any(|k| k == &pk) {
+                candidate_keys.push(pk);
+            }
+        }
+    }
+
+    if !server.trusted_receipt_pubkeys.is_empty() || matched_server_key {
+        let verified = candidate_keys
+            .iter()
+            .any(|pk| matches!(verify_receipt(receipt, pk), Ok(true)));
+        if !verified {
+            return Err(
+                "receipt cryptographic signature verification failed against trusted verifying keys"
+                    .to_string(),
+            );
+        }
+    } else if let Some(pk_hex) = summary_opt
+        .and_then(|s| s.get("receipt_public_key_hex"))
+        .and_then(Value::as_str)
+    {
+        if !matches!(verify_receipt(receipt, pk_hex), Ok(true)) {
+            return Err(
+                "receipt cryptographic signature verification failed against declared public key"
+                    .to_string(),
+            );
+        }
+    }
+
+    Ok(())
 }
 
 fn handle_get_events(

@@ -25,7 +25,8 @@ const DEFAULT_SAFE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin";
 /// Host environment variables safe to preserve across scrubbed child processes.
 const SAFE_HOST_ENV_ALLOWLIST: &[&str] = &["PATH", "TMPDIR", "TZ", "LANG", "LC_ALL", "SYSTEMROOT"];
 
-/// Dynamic-linker and shell startup hijack variables forbidden even in explicit overrides.
+/// Dynamic-linker, runtime-injector, and shell startup hijack variables forbidden even in
+/// explicit overrides, plus sandbox-critical variables (`PATH`, `HOME`, `MAKEFAST_FORK_DIR`).
 const FORBIDDEN_ENV_OVERRIDES: &[&str] = &[
     "LD_PRELOAD",
     "LD_AUDIT",
@@ -36,6 +37,18 @@ const FORBIDDEN_ENV_OVERRIDES: &[&str] = &[
     "DYLD_FRAMEWORK_PATH",
     "BASH_ENV",
     "ENV",
+    "NODE_OPTIONS",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "RUBYOPT",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "GLIBC_TUNABLES",
+    "GCONV_PATH",
+    "PATH",
+    "HOME",
+    "MAKEFAST_FORK_DIR",
 ];
 
 /// Launch configuration for [`ManagedServiceProcess`].
@@ -195,6 +208,8 @@ impl ManagedServiceProcess {
                 cmd.stdout(Stdio::null());
                 cmd.stderr(Stdio::null());
                 cmd.kill_on_drop(true);
+                #[cfg(unix)]
+                cmd.process_group(0);
                 apply_scrubbed_environment(&mut cmd, &spec.working_dir, spec.port, &spec.env);
 
                 let spawned = cmd.spawn().map_err(|e| WorkerError::ProcessSpawn {
@@ -266,9 +281,10 @@ impl ManagedServiceProcess {
         self.child.as_ref().and_then(Child::id)
     }
 
-    /// Explicitly kills and reaps the managed child process (if any).
+    /// Explicitly kills the managed child process group and reaps the child process (if any).
     pub async fn shutdown(&mut self) -> Result<(), WorkerError> {
         if let Some(mut child) = self.child.take() {
+            kill_child_process_group(&child);
             let _ = child.kill().await;
             let _ = child.wait().await;
         }
@@ -359,6 +375,7 @@ impl ManagedServiceProcess {
 impl Drop for ManagedServiceProcess {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
+            kill_child_process_group(&child);
             let _ = child.start_kill();
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
@@ -367,6 +384,23 @@ impl Drop for ManagedServiceProcess {
             }
         }
     }
+}
+
+fn kill_child_process_group(child: &Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        if let Ok(pgid) = libc::pid_t::try_from(pid) {
+            if pgid > 0 {
+                // SAFETY: `child` was spawned into its own process group (`process_group(0)`),
+                // so `killpg(pgid, SIGKILL)` terminates only that child and its descendants.
+                unsafe {
+                    let _ = libc::killpg(pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child;
 }
 
 fn apply_scrubbed_environment(

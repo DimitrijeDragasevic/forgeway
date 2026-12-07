@@ -247,12 +247,25 @@ impl StateStore {
         Ok(())
     }
 
-    /// Lists all active fork handles ordered by creation timestamp and `fork_id`.
+/// Default upper bound for [`StateStore::list_forks`] to prevent unbounded reads.
+pub const DEFAULT_LIST_FORKS_LIMIT: usize = 1_000;
+
+    /// Lists up to [`DEFAULT_LIST_FORKS_LIMIT`] active fork handles ordered by creation timestamp and `fork_id`.
     pub fn list_forks(&self) -> Result<Vec<ForkHandle>, ForgeMcpError> {
+        self.list_forks_with_limit(Self::DEFAULT_LIST_FORKS_LIMIT)
+    }
+
+    /// Lists up to `limit` active fork handles ordered by creation timestamp and `fork_id`.
+    pub fn list_forks_with_limit(&self, limit: usize) -> Result<Vec<ForkHandle>, ForgeMcpError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = usize_to_sql_i64(limit);
         let conn = self.lock_conn()?;
-        let mut stmt = conn
-            .prepare("SELECT payload_json FROM forks ORDER BY created_at_utc ASC, fork_id ASC")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut stmt = conn.prepare(
+            "SELECT payload_json FROM forks ORDER BY created_at_utc ASC, fork_id ASC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![sql_limit], |row| row.get::<_, String>(0))?;
 
         let mut out = Vec::new();
         for row in rows {
@@ -342,13 +355,16 @@ impl StateStore {
         Ok(out)
     }
 
-    /// Saves (or updates) a `SignedAuditReceipt` by `receipt_id`.
+    /// Appends a `SignedAuditReceipt` by `receipt_id` (append-only).
+    ///
+    /// Re-inserting an identical receipt payload is idempotent (`Ok(())`), whereas attempting
+    /// to overwrite an existing `receipt_id` with a differing payload is rejected.
     pub fn save_receipt(&self, receipt: &SignedAuditReceipt) -> Result<(), ForgeMcpError> {
         let compliance_json = serde_json::to_string(&receipt.compliance_controls)?;
         let payload_json = serde_json::to_string(receipt)?;
 
         let conn = self.lock_conn()?;
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO audit_receipts (
                  receipt_id,
                  created_at_utc,
@@ -356,11 +372,7 @@ impl StateStore {
                  compliance_controls_json,
                  payload_json
              ) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(receipt_id) DO UPDATE SET
-                 created_at_utc           = excluded.created_at_utc,
-                 statement_sha256         = excluded.statement_sha256,
-                 compliance_controls_json = excluded.compliance_controls_json,
-                 payload_json             = excluded.payload_json",
+             ON CONFLICT(receipt_id) DO NOTHING",
             params![
                 receipt.receipt_id,
                 receipt.created_at_utc,
@@ -369,6 +381,21 @@ impl StateStore {
                 payload_json,
             ],
         )?;
+        if inserted == 0 {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT payload_json FROM audit_receipts WHERE receipt_id = ?1",
+                    params![receipt.receipt_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existing.as_deref() != Some(payload_json.as_str()) {
+                return Err(ForgeMcpError::InvalidInput(format!(
+                    "append-only violation: refusing to overwrite existing audit receipt `{}` with differing payload",
+                    receipt.receipt_id
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -414,7 +441,10 @@ impl StateStore {
         Ok(out)
     }
 
-    /// Saves (or updates) a signed change-log entry in `changelog_entries`.
+    /// Appends a signed change-log entry in `changelog_entries` (append-only).
+    ///
+    /// Re-inserting an identical entry payload is idempotent (`Ok(())`), whereas attempting
+    /// to overwrite an existing `entry_id` with a differing payload is rejected.
     pub fn save_changelog_entry(&self, entry: &SignedChangeLogEntry) -> Result<(), ForgeMcpError> {
         let action_json = serde_json::to_string(&entry.gate_action)?;
         let action_clean = action_json.trim_matches('"');
@@ -423,7 +453,7 @@ impl StateStore {
         let payload_json = serde_json::to_string(entry)?;
 
         let conn = self.lock_conn()?;
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO changelog_entries (
                  entry_id,
                  created_at_utc,
@@ -438,18 +468,7 @@ impl StateStore {
                  payload_sha256,
                  payload_json
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-             ON CONFLICT(entry_id) DO UPDATE SET
-                 created_at_utc    = excluded.created_at_utc,
-                 repo              = excluded.repo,
-                 pr_number         = excluded.pr_number,
-                 commit_sha        = excluded.commit_sha,
-                 approved_by       = excluded.approved_by,
-                 approval_source   = excluded.approval_source,
-                 gate_action       = excluded.gate_action,
-                 ai_council_passed = excluded.ai_council_passed,
-                 receipt_id        = excluded.receipt_id,
-                 payload_sha256    = excluded.payload_sha256,
-                 payload_json      = excluded.payload_json",
+             ON CONFLICT(entry_id) DO NOTHING",
             params![
                 entry.entry_id,
                 entry.created_at_utc,
@@ -465,6 +484,21 @@ impl StateStore {
                 payload_json,
             ],
         )?;
+        if inserted == 0 {
+            let existing: Option<String> = conn
+                .query_row(
+                    "SELECT payload_json FROM changelog_entries WHERE entry_id = ?1",
+                    params![entry.entry_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existing.as_deref() != Some(payload_json.as_str()) {
+                return Err(ForgeMcpError::InvalidInput(format!(
+                    "append-only violation: refusing to overwrite existing changelog entry `{}` with differing payload",
+                    entry.entry_id
+                )));
+            }
+        }
         Ok(())
     }
 

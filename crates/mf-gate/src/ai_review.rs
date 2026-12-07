@@ -12,14 +12,19 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use chrono::Utc;
+use hmac::{Hmac, Mac};
 use mf_protocol::{ExternalCheckSignal, ProofBundleInput, RiskLevel};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::GateError;
+
+type HmacSha256 = Hmac<Sha256>;
 
 const MAX_COUNCIL_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const DEFAULT_COUNCIL_TIMEOUT: Duration = Duration::from_secs(45);
@@ -259,12 +264,13 @@ impl AiCouncilReview {
         for rv in &self.role_verdicts {
             let role_status = if rv.passed { "PASS" } else { "FAIL" };
             let sev = risk_label(rv.max_severity);
+            let safe_summary = escape_markdown_inline(&rv.summary);
             let _ = writeln!(
                 md,
                 "| **{}** | `{role_status}` | `{sev}` | `{}` | {} |",
                 rv.role.label(),
                 rv.finding_count,
-                rv.summary
+                safe_summary
             );
         }
 
@@ -274,16 +280,18 @@ impl AiCouncilReview {
                 let sev = risk_label(f.severity);
                 let block_tag = if f.blocking { " · BLOCKING" } else { "" };
                 let target = match &f.file_or_resource {
-                    Some(loc) if !loc.is_empty() => format!(" (`{loc}`)"),
+                    Some(loc) if !loc.is_empty() => {
+                        format!(" (`{}`)", escape_markdown_code_span(loc))
+                    }
                     _ => String::new(),
                 };
                 let _ = writeln!(
                     md,
                     "- **[{} · `{sev}`{block_tag}]** `{}`{target} — **{}**: {}",
                     f.role.label(),
-                    f.rule_id,
-                    f.title,
-                    f.detail
+                    escape_markdown_code_span(&f.rule_id),
+                    escape_markdown_inline(&f.title),
+                    escape_markdown_inline(&f.detail)
                 );
             }
         }
@@ -395,6 +403,7 @@ fn build_council_reqwest_client(
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
         .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(DEFAULT_COUNCIL_TIMEOUT);
 
     if let Some(pem) = root_cert_pem {
@@ -454,6 +463,14 @@ fn resolve_council_endpoint_url(
     if !with_scheme.starts_with("https://") && !with_scheme.starts_with("http://") {
         return Err(GateError::InvalidInput(format!(
             "unsupported endpoint_url scheme in `{raw_endpoint}` (expected `https://` or `http://`)"
+        )));
+    }
+    let parsed_url = reqwest::Url::parse(&with_scheme).map_err(|e| {
+        GateError::InvalidInput(format!("invalid endpoint_url `{raw_endpoint}`: {e}"))
+    })?;
+    if parsed_url.scheme() == "http" && !is_loopback_host(parsed_url.host_str().unwrap_or("")) {
+        return Err(GateError::InvalidInput(format!(
+            "cleartext `http://` endpoint_url `{raw_endpoint}` is only permitted for loopback hosts; use `https://`"
         )));
     }
 
@@ -537,7 +554,6 @@ async fn query_specialist_role_llm(
             })
         }
         AiCouncilProviderKind::AwsBedrockConverse => {
-            req_builder = req_builder.header("authorization", format!("Bearer {api_key}"));
             json!({
                 "system": [
                     { "text": system_prompt }
@@ -582,17 +598,57 @@ async fn query_specialist_role_llm(
     };
 
     let body_bytes = serde_json::to_vec(&payload).map_err(|e| GateError::Json(e.to_string()))?;
+    let mut secrets_to_scrub: Vec<String> = vec![api_key.to_string()];
+
+    if llm_cfg.provider_kind == AiCouncilProviderKind::AwsBedrockConverse {
+        let (access_key_id, secret_access_key, session_token) = parse_bedrock_credentials(api_key);
+        secrets_to_scrub.push(secret_access_key.clone());
+        if let Some(ref st) = session_token {
+            secrets_to_scrub.push(st.clone());
+        }
+        let region = extract_aws_region_from_url(target_url);
+        let signed = sign_aws_sigv4_bedrock(
+            "POST",
+            target_url,
+            &region,
+            &access_key_id,
+            &secret_access_key,
+            session_token.as_deref(),
+            "application/json",
+            role.slug(),
+            &body_bytes,
+            Utc::now(),
+        )?;
+        req_builder = req_builder
+            .header("x-amz-date", signed.amz_date)
+            .header("x-amz-content-sha256", signed.payload_sha256)
+            .header("authorization", signed.authorization);
+        if let Some(token) = signed.security_token {
+            req_builder = req_builder.header("x-amz-security-token", token);
+        }
+    }
+
+    let scrub = |raw: String| -> String {
+        let mut s = raw;
+        for sec in &secrets_to_scrub {
+            if !sec.is_empty() {
+                s = s.replace(sec.as_str(), "[REDACTED]");
+            }
+        }
+        s
+    };
+
     let mut resp = req_builder.body(body_bytes).send().await.map_err(|e| {
-        GateError::UpstreamTransport(format!("role `{}` request failed: {e}", role.slug()))
+        GateError::UpstreamTransport(scrub(format!("role `{}` request failed: {e}", role.slug())))
     })?;
 
     let status = resp.status().as_u16();
     let mut collected = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        GateError::UpstreamTransport(format!(
+        GateError::UpstreamTransport(scrub(format!(
             "reading `{}` response body failed: {e}",
             role.slug()
-        ))
+        )))
     })? {
         if collected.len() + chunk.len() > MAX_COUNCIL_RESPONSE_BYTES {
             return Err(GateError::UpstreamTransport(format!(
@@ -605,7 +661,7 @@ async fn query_specialist_role_llm(
     }
 
     if !(200..300).contains(&status) {
-        let scrubbed = String::from_utf8_lossy(&collected).replace(api_key, "[REDACTED]");
+        let scrubbed = scrub(String::from_utf8_lossy(&collected).into_owned());
         return Err(GateError::UpstreamHttpStatus {
             status,
             body: scrubbed,
@@ -974,6 +1030,7 @@ struct SecurityRegexes {
     hardcoded_secret_assign: Regex,
     wildcard_iam: Regex,
     shell_pipe_exec: Regex,
+    unsafe_rust: Regex,
 }
 
 fn security_regexes() -> &'static SecurityRegexes {
@@ -996,6 +1053,7 @@ fn security_regexes() -> &'static SecurityRegexes {
             .expect("valid regex"),
         shell_pipe_exec: Regex::new(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b")
             .expect("valid regex"),
+        unsafe_rust: Regex::new(r"\bunsafe\b\s*(?:\{|fn\b|impl\b|trait\b)").expect("valid regex"),
     })
 }
 
@@ -1070,7 +1128,7 @@ fn evaluate_security_role(
         let mut reported_wildcard_or_cidr = false;
         let mut reported_unsafe_code = false;
 
-        for (file, line) in &diff.added_lines {
+        for (idx, (file, line)) in diff.added_lines.iter().enumerate() {
             if !reported_secret {
                 let has_key = rx.aws_access_key.is_match(line)
                     || rx.private_key_pem.is_match(line)
@@ -1098,34 +1156,46 @@ fn evaluate_security_role(
                 }
             }
 
-            if !reported_wildcard_or_cidr
-                && (rx.wildcard_iam.is_match(line)
-                    || (line.contains("0.0.0.0/0")
-                        && (line.contains("22")
-                            || line.contains("5432")
-                            || line.contains("3306")
-                            || line.to_ascii_lowercase().contains("ingress")
-                            || line.to_ascii_lowercase().contains("cidr"))))
-            {
-                reported_wildcard_or_cidr = true;
-                findings.push(AiReviewFinding {
-                    role: ReviewerRole::Security,
-                    rule_id: "MF-SEC-004".to_string(),
-                    severity: RiskLevel::High,
-                    blocking: true,
-                    title: "Overly permissive wildcard IAM or 0.0.0.0/0 network rule".to_string(),
-                    detail:
-                        "Added diff line introduces unrestricted wildcard privileges or public 0.0.0.0/0 network exposure."
+            if !reported_wildcard_or_cidr {
+                let has_open_cidr = line.contains("0.0.0.0/0") || line.contains("::/0");
+                let has_network_context = has_open_cidr && {
+                    let window_start = idx.saturating_sub(8);
+                    let window_end = (idx + 4).min(diff.added_lines.len());
+                    diff.added_lines[window_start..window_end]
+                        .iter()
+                        .filter(|(f, _)| f == file)
+                        .any(|(_, ctx_line)| {
+                            let lower = ctx_line.to_ascii_lowercase();
+                            lower.contains("22")
+                                || lower.contains("5432")
+                                || lower.contains("3306")
+                                || lower.contains("ingress")
+                                || lower.contains("cidr")
+                                || lower.contains("source_ranges")
+                                || lower.contains("firewall")
+                                || lower.contains("security_group")
+                        })
+                };
+                if rx.wildcard_iam.is_match(line) || has_network_context {
+                    reported_wildcard_or_cidr = true;
+                    findings.push(AiReviewFinding {
+                        role: ReviewerRole::Security,
+                        rule_id: "MF-SEC-004".to_string(),
+                        severity: RiskLevel::High,
+                        blocking: true,
+                        title: "Overly permissive wildcard IAM or 0.0.0.0/0 / ::/0 network rule"
                             .to_string(),
-                    file_or_resource: file.clone(),
-                    source: default_finding_source(),
-                });
+                        detail:
+                            "Added diff line introduces unrestricted wildcard privileges or public 0.0.0.0/0 or ::/0 network exposure."
+                                .to_string(),
+                        file_or_resource: file.clone(),
+                        source: default_finding_source(),
+                    });
+                }
             }
 
             if !reported_unsafe_code
-                && (line.contains("unsafe {")
-                    || line.contains("unsafe fn ")
-                    || rx.shell_pipe_exec.is_match(line))
+                && (rx.unsafe_rust.is_match(line) || rx.shell_pipe_exec.is_match(line))
             {
                 reported_unsafe_code = true;
                 findings.push(AiReviewFinding {
@@ -1136,7 +1206,7 @@ fn evaluate_security_role(
                     title: "Unsafe execution or unverified remote shell pattern in diff"
                         .to_string(),
                     detail:
-                        "Added diff line introduces an `unsafe` block or piped remote shell execution."
+                        "Added diff line introduces an `unsafe` block/item or piped remote shell execution."
                             .to_string(),
                     file_or_resource: file.clone(),
                     source: default_finding_source(),
@@ -1570,4 +1640,201 @@ fn risk_label(risk: RiskLevel) -> &'static str {
         RiskLevel::High => "high",
         RiskLevel::Critical => "critical",
     }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let clean = host.trim_matches(|c| c == '[' || c == ']');
+    clean.eq_ignore_ascii_case("localhost")
+        || clean
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn escape_markdown_inline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            '|' => out.push_str("\\|"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            '`' => out.push_str("\\`"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_markdown_code_span(raw: &str) -> String {
+    raw.chars()
+        .map(|c| match c {
+            '\r' | '\n' | '`' | '|' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+/// Signed AWS Signature Version 4 headers for AWS Bedrock Converse API calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwsSigV4Headers {
+    pub authorization: String,
+    pub amz_date: String,
+    pub payload_sha256: String,
+    pub security_token: Option<String>,
+}
+
+fn parse_bedrock_credentials(api_key: &str) -> (String, String, Option<String>) {
+    let parts: Vec<&str> = api_key.splitn(3, ':').collect();
+    match parts.as_slice() {
+        [access, secret] if !access.trim().is_empty() && !secret.trim().is_empty() => {
+            (access.trim().to_string(), secret.trim().to_string(), None)
+        }
+        [access, secret, token] if !access.trim().is_empty() && !secret.trim().is_empty() => (
+            access.trim().to_string(),
+            secret.trim().to_string(),
+            (!token.trim().is_empty()).then(|| token.trim().to_string()),
+        ),
+        _ => {
+            let access = std::env::var("AWS_ACCESS_KEY_ID")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "AKIA-MAKEFAST".to_string());
+            let session = std::env::var("AWS_SESSION_TOKEN")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+            (access, api_key.trim().to_string(), session)
+        }
+    }
+}
+
+fn extract_aws_region_from_url(url_str: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(url_str) {
+        if let Some(host) = parsed.host_str() {
+            let labels: Vec<&str> = host.split('.').collect();
+            // e.g. bedrock-runtime.us-west-2.amazonaws.com
+            if labels.len() >= 4
+                && labels[0].starts_with("bedrock")
+                && labels[2].eq_ignore_ascii_case("amazonaws")
+            {
+                return labels[1].to_string();
+            }
+        }
+    }
+    std::env::var("AWS_REGION")
+        .or_else(|_| std::env::var("AWS_DEFAULT_REGION"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "us-east-1".to_string())
+}
+
+fn sigv4_uri_encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 8);
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    if out.is_empty() {
+        "/".to_string()
+    } else {
+        out
+    }
+}
+
+fn sigv4_hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC-SHA256 accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+/// Computes authentic AWS Signature Version 4 headers (`AWS4-HMAC-SHA256`) for an AWS Bedrock
+/// `Converse` HTTP request.
+#[allow(clippy::too_many_arguments)]
+pub fn sign_aws_sigv4_bedrock(
+    method: &str,
+    target_url: &str,
+    region: &str,
+    access_key_id: &str,
+    secret_access_key: &str,
+    session_token: Option<&str>,
+    content_type: &str,
+    council_role_slug: &str,
+    body_bytes: &[u8],
+    now: chrono::DateTime<Utc>,
+) -> Result<AwsSigV4Headers, GateError> {
+    let parsed = reqwest::Url::parse(target_url)
+        .map_err(|e| GateError::InvalidInput(format!("invalid Bedrock URL `{target_url}`: {e}")))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| GateError::InvalidInput("Bedrock URL missing host".to_string()))?;
+    let host_header = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+
+    let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let date_stamp = now.format("%Y%m%d").to_string();
+    let payload_sha256 = hex::encode(Sha256::digest(body_bytes));
+
+    let canonical_uri = sigv4_uri_encode_path(parsed.path());
+    let canonical_query = parsed.query().unwrap_or("");
+
+    let mut headers: Vec<(&str, String)> = vec![
+        ("content-type", content_type.trim().to_string()),
+        ("host", host_header),
+        ("x-amz-content-sha256", payload_sha256.clone()),
+        ("x-amz-date", amz_date.clone()),
+        ("x-makefast-council-role", council_role_slug.to_string()),
+    ];
+    let security_token_owned = session_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if let Some(ref st) = security_token_owned {
+        headers.push(("x-amz-security-token", st.clone()));
+    }
+    headers.sort_by(|a, b| a.0.cmp(b.0));
+
+    let mut canonical_headers = String::new();
+    let mut signed_header_names = Vec::with_capacity(headers.len());
+    for (k, v) in &headers {
+        let _ = writeln!(canonical_headers, "{k}:{v}");
+        signed_header_names.push(*k);
+    }
+    let signed_headers = signed_header_names.join(";");
+
+    let canonical_request = format!(
+        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
+    );
+    let canonical_request_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+
+    let service = "bedrock";
+    let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
+    let string_to_sign =
+        format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_request_hash}");
+
+    let k_secret = format!("AWS4{secret_access_key}");
+    let k_date = sigv4_hmac(k_secret.as_bytes(), date_stamp.as_bytes());
+    let k_region = sigv4_hmac(&k_date, region.as_bytes());
+    let k_service = sigv4_hmac(&k_region, service.as_bytes());
+    let k_signing = sigv4_hmac(&k_service, b"aws4_request");
+    let signature = hex::encode(sigv4_hmac(&k_signing, string_to_sign.as_bytes()));
+
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={access_key_id}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    );
+
+    Ok(AwsSigV4Headers {
+        authorization,
+        amz_date,
+        payload_sha256,
+        security_token: security_token_owned,
+    })
 }

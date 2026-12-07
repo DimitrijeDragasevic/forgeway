@@ -94,7 +94,13 @@ impl JobQueue {
              );
 
              CREATE INDEX IF NOT EXISTS idx_control_job_results_seq
-                 ON control_job_results(seq DESC);",
+                 ON control_job_results(seq DESC);
+
+             CREATE TABLE IF NOT EXISTS webhook_deliveries (
+                 delivery_id     TEXT PRIMARY KEY,
+                 received_at_utc TEXT NOT NULL,
+                 job_id          TEXT
+             );",
         )?;
 
         Ok(Self {
@@ -113,6 +119,120 @@ impl JobQueue {
         let conn = self.lock_conn()?;
         let mode: String = conn.query_row("PRAGMA journal_mode;", [], |row| row.get(0))?;
         Ok(mode.to_ascii_lowercase())
+    }
+
+    /// Performs a lightweight liveness/readiness query (`SELECT 1`) against the SQLite queue.
+    pub fn health_check(&self) -> Result<(), ControlError> {
+        let conn = self.lock_conn()?;
+        let val: i64 = conn.query_row("SELECT 1;", [], |row| row.get(0))?;
+        if val != 1 {
+            return Err(ControlError::InvalidInput(
+                "unexpected SQLite health_check result".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Atomically deduplicates a webhook delivery by `delivery_id` and enqueues a `Pending` job.
+    ///
+    /// Returns `Ok(Some(job))` when newly inserted, or `Ok(None)` when `delivery_id` was already seen.
+    pub fn enqueue_with_delivery_id(
+        &self,
+        delivery_id: &str,
+        kind: JobKind,
+        repo: &str,
+        pr_number: Option<u64>,
+        commit_sha: &str,
+        payload_json: &str,
+    ) -> Result<Option<ControlJob>, ControlError> {
+        let clean_delivery = delivery_id.trim();
+        if clean_delivery.is_empty() {
+            return Err(ControlError::InvalidInput(
+                "delivery_id must not be empty".to_string(),
+            ));
+        }
+        if repo.trim().is_empty() {
+            return Err(ControlError::InvalidInput(
+                "repo must not be empty".to_string(),
+            ));
+        }
+        if commit_sha.trim().is_empty() {
+            return Err(ControlError::InvalidInput(
+                "commit_sha must not be empty".to_string(),
+            ));
+        }
+
+        let now = now_utc_rfc3339();
+        let nonce = JOB_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let id_material = format!(
+            "{}:{}:{}:{}:{}:{}",
+            job_kind_to_str(kind),
+            repo,
+            pr_number.unwrap_or(0),
+            commit_sha,
+            now,
+            nonce
+        );
+        let job_id = format!("job-{}", &sha256_hex(id_material.as_bytes())[..16]);
+
+        let job = ControlJob {
+            job_id: job_id.clone(),
+            kind,
+            status: JobStatus::Pending,
+            repo: repo.to_string(),
+            pr_number,
+            commit_sha: commit_sha.to_string(),
+            payload_json: payload_json.to_string(),
+            worker_id: None,
+            created_at_utc: now.clone(),
+            updated_at_utc: now.clone(),
+            attempts: 0,
+            last_error: None,
+        };
+
+        let sql_pr_number = pr_number.map(u64_to_sql_i64);
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO webhook_deliveries (delivery_id, received_at_utc, job_id)
+             VALUES (?1, ?2, ?3)",
+            params![clean_delivery, now, job.job_id],
+        )?;
+        if inserted == 0 {
+            tx.commit()?;
+            return Ok(None);
+        }
+
+        tx.execute(
+            "INSERT INTO control_jobs (
+                 job_id,
+                 kind,
+                 status,
+                 repo,
+                 pr_number,
+                 commit_sha,
+                 payload_json,
+                 worker_id,
+                 created_at_utc,
+                 updated_at_utc,
+                 attempts,
+                 last_error
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, 0, NULL)",
+            params![
+                job.job_id,
+                job_kind_to_str(job.kind),
+                job_status_to_str(job.status),
+                job.repo,
+                sql_pr_number,
+                job.commit_sha,
+                job.payload_json,
+                job.created_at_utc,
+                job.updated_at_utc,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Some(job))
     }
 
     /// Enqueues a new `Pending` job and persists it durably.

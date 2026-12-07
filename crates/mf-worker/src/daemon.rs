@@ -6,10 +6,12 @@
 //! scoring, asymmetric gate evaluation, and DSSE receipt signing, and tears down
 //! temporary forks on completion.
 
+use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mf_control::verify_job_envelope;
@@ -26,10 +28,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 
-use crate::client::ControlPlaneClient;
+use crate::client::{host_is_loopback, ControlPlaneClient};
 use crate::WorkerError;
 
 static FORK_NONCE: AtomicU64 = AtomicU64::new(1);
+const MAX_TRACKED_LEASES: usize = 4_096;
+const MAX_DAEMON_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Runtime configuration for [`ClusterAgentWorker`].
 #[derive(Clone, Serialize, Deserialize)]
@@ -126,6 +130,31 @@ pub struct ExecutableJobPayload {
     pub approving_actor: Option<String>,
 }
 
+#[derive(Default)]
+struct ExecutedLeaseTracker {
+    set: HashSet<(String, u32)>,
+    order: VecDeque<(String, u32)>,
+}
+
+impl ExecutedLeaseTracker {
+    fn check_and_record(&mut self, job_id: &str, attempts: u32) -> bool {
+        let key = (job_id.to_string(), attempts);
+        if self.set.contains(&key) {
+            return false;
+        }
+        while self.set.len() >= MAX_TRACKED_LEASES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.set.insert(key.clone());
+        self.order.push_back(key);
+        true
+    }
+}
+
 /// Outbound-only VPC cluster worker daemon verifying Ed25519 job envelopes and
 /// executing isolated multi-fork proofs.
 pub struct ClusterAgentWorker {
@@ -135,6 +164,9 @@ pub struct ClusterAgentWorker {
     state_store: Arc<StateStore>,
     fork_manager: ForkManager,
     forks_root: PathBuf,
+    allowed_golden_roots: Vec<PathBuf>,
+    allowed_replay_hosts: Vec<String>,
+    executed_leases: Mutex<ExecutedLeaseTracker>,
 }
 
 impl std::fmt::Debug for ClusterAgentWorker {
@@ -173,6 +205,13 @@ impl ClusterAgentWorker {
         fs::create_dir_all(&forks_root)?;
         let fork_manager = ForkManager::new(cfg.work_root.join("fork-meta"))?;
 
+        let mut allowed_golden_roots = vec![cfg.work_root.clone()];
+        if let Some(ref configured_golden) = cfg.makefast_config.fork.golden_parent_path {
+            if !configured_golden.trim().is_empty() {
+                allowed_golden_roots.push(PathBuf::from(configured_golden.trim()));
+            }
+        }
+
         Ok(Self {
             cfg,
             client,
@@ -180,7 +219,30 @@ impl ClusterAgentWorker {
             state_store,
             fork_manager,
             forks_root,
+            allowed_golden_roots,
+            allowed_replay_hosts: Vec::new(),
+            executed_leases: Mutex::new(ExecutedLeaseTracker::default()),
         })
+    }
+
+    /// Adds an allowlisted directory root from which job `golden_source_dir` paths may be forked.
+    pub fn with_allowed_golden_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.allowed_golden_roots.push(root.into());
+        self
+    }
+
+    /// Adds an explicitly allowlisted hostname or IP permitted as a live replay target origin
+    /// (in addition to loopback addresses, which are always allowed).
+    pub fn with_allowed_replay_host(mut self, host: impl Into<String>) -> Self {
+        let clean = host
+            .into()
+            .trim()
+            .trim_matches(|c| c == '[' || c == ']')
+            .to_ascii_lowercase();
+        if !clean.is_empty() {
+            self.allowed_replay_hosts.push(clean);
+        }
+        self
     }
 
     /// Attaches an additional PEM-encoded root CA certificate to this worker's
@@ -247,6 +309,44 @@ impl ClusterAgentWorker {
             }));
         }
 
+        // Verify lease binding: the signed envelope MUST be addressed to this exact worker_id.
+        if envelope.job.worker_id.as_deref() != Some(self.cfg.worker_id.as_str()) {
+            return Ok(Some(WorkerExecutionOutcome {
+                job_id: envelope.job.job_id,
+                worker_id: self.cfg.worker_id.clone(),
+                envelope_verified: false,
+                succeeded: false,
+                decision: None,
+                receipt_id: None,
+                detail: format!(
+                    "rejected SignedJobEnvelope: job.worker_id ({:?}) does not match worker `{}`",
+                    envelope.job.worker_id, self.cfg.worker_id
+                ),
+            }));
+        }
+
+        // Prevent replay of already-executed `(job_id, attempts)` leases.
+        {
+            let mut tracker = match self.executed_leases.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if !tracker.check_and_record(&envelope.job.job_id, envelope.job.attempts) {
+                return Ok(Some(WorkerExecutionOutcome {
+                    job_id: envelope.job.job_id.clone(),
+                    worker_id: self.cfg.worker_id.clone(),
+                    envelope_verified: false,
+                    succeeded: false,
+                    decision: None,
+                    receipt_id: None,
+                    detail: format!(
+                        "rejected replayed SignedJobEnvelope for `(job_id={}, attempts={})`",
+                        envelope.job.job_id, envelope.job.attempts
+                    ),
+                }));
+            }
+        }
+
         let job = envelope.job;
         let raw_value: Value = if job.payload_json.trim().is_empty() {
             Value::Object(Map::new())
@@ -272,6 +372,7 @@ impl ClusterAgentWorker {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
+                let confined_source = self.validate_golden_source_dir(source_dir)?;
                 let has_trifork_targets = payload.corpus.is_some()
                     && non_empty_opt(payload.base_a_origin.as_deref()).is_some()
                     && non_empty_opt(payload.base_b_origin.as_deref()).is_some()
@@ -284,7 +385,11 @@ impl ClusterAgentWorker {
                 };
 
                 let handles = self
-                    .create_ephemeral_forks(&job.job_id, source_dir, lanes)
+                    .create_ephemeral_forks(
+                        &job.job_id,
+                        &confined_source.to_string_lossy(),
+                        lanes,
+                    )
                     .await?;
                 for handle in handles {
                     created_fork_ids.push(handle.fork_id);
@@ -303,6 +408,9 @@ impl ClusterAgentWorker {
                 non_empty_opt(payload.base_b_origin.as_deref()),
                 non_empty_opt(payload.candidate_origin.as_deref()),
             ) {
+                self.validate_replay_origin(base_a)?;
+                self.validate_replay_origin(base_b)?;
+                self.validate_replay_origin(candidate)?;
                 Some(
                     run_trifork_proof_live(
                         corpus,
@@ -427,7 +535,8 @@ impl ClusterAgentWorker {
     }
 
     /// Runs the outbound poll-and-execute loop until `shutdown` signals `true` (or closes),
-    /// returning the total number of claimed job envelopes processed.
+    /// surviving transient poll/execution errors with bounded exponential backoff and returning
+    /// the total number of claimed job envelopes processed.
     pub async fn run_daemon_loop(
         &self,
         poll_interval: Duration,
@@ -435,20 +544,43 @@ impl ClusterAgentWorker {
     ) -> Result<usize, WorkerError> {
         let effective_interval = poll_interval.max(Duration::from_millis(1));
         let mut processed = 0usize;
+        let mut consecutive_errors = 0u32;
 
         loop {
             if *shutdown.borrow() {
                 break;
             }
 
-            match self.poll_and_execute_once().await? {
-                Some(_outcome) => {
+            match self.poll_and_execute_once().await {
+                Ok(Some(_outcome)) => {
+                    consecutive_errors = 0;
                     processed += 1;
                     tokio::task::yield_now().await;
                 }
-                None => {
+                Ok(None) => {
+                    consecutive_errors = 0;
                     tokio::select! {
                         _ = tokio::time::sleep(effective_interval) => {}
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    consecutive_errors = consecutive_errors.saturating_add(1);
+                    eprintln!(
+                        "mf-worker `{}`: transient poll/job error (attempt {}): {err}",
+                        self.cfg.worker_id, consecutive_errors
+                    );
+                    let shift = consecutive_errors.min(5);
+                    let factor = 1u32 << shift;
+                    let backoff = effective_interval
+                        .saturating_mul(factor)
+                        .min(MAX_DAEMON_BACKOFF);
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {}
                         changed = shutdown.changed() => {
                             if changed.is_err() || *shutdown.borrow() {
                                 break;
@@ -462,12 +594,89 @@ impl ClusterAgentWorker {
         Ok(processed)
     }
 
+    fn validate_golden_source_dir(&self, raw_dir: &str) -> Result<PathBuf, WorkerError> {
+        let requested = Path::new(raw_dir);
+        let canon_requested = fs::canonicalize(requested).map_err(|e| {
+            WorkerError::InvalidConfig(format!(
+                "golden_source_dir `{raw_dir}` cannot be resolved: {e}"
+            ))
+        })?;
+        if !canon_requested.is_dir() {
+            return Err(WorkerError::InvalidConfig(format!(
+                "golden_source_dir `{raw_dir}` is not a directory"
+            )));
+        }
+
+        let allowed = self.allowed_golden_roots.iter().any(|root| {
+            fs::canonicalize(root)
+                .map(|canon_root| canon_requested.starts_with(&canon_root))
+                .unwrap_or(false)
+        });
+        if !allowed {
+            return Err(WorkerError::InvalidConfig(format!(
+                "golden_source_dir `{raw_dir}` is outside worker allowlisted roots"
+            )));
+        }
+        Ok(canon_requested)
+    }
+
+    fn validate_replay_origin(&self, raw_origin: &str) -> Result<(), WorkerError> {
+        let trimmed = raw_origin.trim();
+        let parsed = reqwest::Url::parse(trimmed).map_err(|e| WorkerError::InvalidUri {
+            uri: raw_origin.to_string(),
+            reason: format!("invalid replay target origin: {e}"),
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(WorkerError::InvalidUri {
+                uri: raw_origin.to_string(),
+                reason: format!("unsupported replay target scheme `{}`", parsed.scheme()),
+            });
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(WorkerError::InvalidUri {
+                uri: raw_origin.to_string(),
+                reason: "replay target origin must not contain credentials".to_string(),
+            });
+        }
+        let host = parsed.host_str().ok_or_else(|| WorkerError::InvalidUri {
+            uri: raw_origin.to_string(),
+            reason: "replay target origin missing host".to_string(),
+        })?;
+        let clean_host = host.trim_matches(|c| c == '[' || c == ']');
+        let lower_host = clean_host.to_ascii_lowercase();
+
+        if host_is_loopback(clean_host) {
+            return Ok(());
+        }
+        if self.allowed_replay_hosts.iter().any(|h| h == &lower_host) {
+            return Ok(());
+        }
+        if let Ok(ip) = clean_host.parse::<IpAddr>() {
+            return Err(WorkerError::InvalidUri {
+                uri: raw_origin.to_string(),
+                reason: format!(
+                    "replay target IP `{ip}` is not loopback or explicitly allowlisted"
+                ),
+            });
+        }
+        Err(WorkerError::InvalidUri {
+            uri: raw_origin.to_string(),
+            reason: format!(
+                "replay target host `{clean_host}` is not loopback or explicitly allowlisted"
+            ),
+        })
+    }
+
     async fn execute_incident_repro_job(
         &self,
         job: &ControlJob,
         raw_value: Value,
     ) -> Result<Option<WorkerExecutionOutcome>, WorkerError> {
         let mut req: IncidentReproRequest = serde_json::from_value(raw_value)?;
+        self.validate_replay_origin(&req.broken_origin)?;
+        if let Some(ref fix_origin) = req.candidate_fix_origin {
+            self.validate_replay_origin(fix_origin)?;
+        }
         req.fork_target_root = self.forks_root.clone();
         if req.repo.trim().is_empty() {
             req.repo = job.repo.clone();

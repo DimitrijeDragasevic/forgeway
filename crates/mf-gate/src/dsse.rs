@@ -262,8 +262,28 @@ pub fn verify_receipt(
 
     if statement.statement_type != IN_TOTO_STATEMENT_V1_TYPE
         || statement.predicate_type != MAKEFAST_PROOF_PREDICATE_V1
-        || statement.subject.is_empty()
+        || statement.subject.len() != 1
     {
+        return Ok(false);
+    }
+
+    let subj = &statement.subject[0];
+    let expected_subject_sha256 = sha256_hex(
+        format!(
+            "{}:{}",
+            statement.predicate.repo, statement.predicate.candidate_commit
+        )
+        .as_bytes(),
+    );
+    if subj.name != statement.predicate.repo
+        || subj.digest.get("gitCommit").map(String::as_str)
+            != Some(statement.predicate.candidate_commit.as_str())
+        || subj.digest.get("sha256").map(String::as_str) != Some(expected_subject_sha256.as_str())
+    {
+        return Ok(false);
+    }
+
+    if chrono::DateTime::parse_from_rfc3339(&statement.predicate.issued_at_utc).is_err() {
         return Ok(false);
     }
 

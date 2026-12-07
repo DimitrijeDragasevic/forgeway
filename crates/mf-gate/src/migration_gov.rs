@@ -142,18 +142,26 @@ pub struct GhostExecutionPlan {
 }
 
 impl GhostExecutionPlan {
-    /// Renders a shell-quoted preview string of the `gh-ost` invocation.
+    /// Renders a strictly POSIX-shell-quoted preview string of the `gh-ost` invocation.
     pub fn command_line(&self) -> String {
         let mut parts = Vec::with_capacity(1 + self.args.len());
-        parts.push(self.binary.clone());
+        parts.push(posix_shell_quote(&self.binary));
         for arg in &self.args {
-            if arg.contains(char::is_whitespace) || arg.contains('\'') || arg.contains('"') {
-                parts.push(format!("'{}'", arg.replace('\'', "'\\''")));
-            } else {
-                parts.push(arg.clone());
-            }
+            parts.push(posix_shell_quote(arg));
         }
         parts.join(" ")
+    }
+}
+
+fn posix_shell_quote(arg: &str) -> String {
+    let is_unquoted_safe = !arg.is_empty()
+        && arg.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'.' | b'/' | b':' | b',')
+        });
+    if is_unquoted_safe {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
     }
 }
 
@@ -396,7 +404,8 @@ fn analyze_statement_governance(
         return;
     }
 
-    if tokens.len() >= 2 && tokens[0].is_kw("DROP") && tokens[1].is_kw("TABLE") {
+    if tokens.len() >= 2 && tokens[0].is_kw("DROP") && tokens[1].is_any_kw(&["TABLE", "SCHEMA", "DATABASE"]) {
+        let obj_kind = tokens[1].render_sql().to_ascii_uppercase();
         let tbl = extract_drop_table_name(tokens).unwrap_or_else(|| "<unknown>".to_string());
         violations.push(MigrationGovernanceViolation {
             file: file_name.to_string(),
@@ -407,9 +416,53 @@ fn analyze_statement_governance(
             table: tbl.clone(),
             column: None,
             message: format!(
-                "DROP TABLE `{tbl}` breaks live N-1 deployment readers and causes irreversible data loss"
+                "DROP {obj_kind} `{tbl}` breaks live N-1 deployment readers and causes irreversible data loss"
             ),
             remediation: "Retire reads/writes in application code first, wait out the canary deprecation window, then archive/drop in a separate contract release.".to_string(),
+        });
+        return;
+    }
+
+    if tokens.len() >= 2 && tokens[0].is_kw("RENAME") && tokens[1].is_kw("TABLE") {
+        let tbl = tokens
+            .get(2)
+            .and_then(GovToken::ident_or_word_raw)
+            .unwrap_or_else(|| "<unknown>".to_string());
+        violations.push(MigrationGovernanceViolation {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-GOV-005".to_string(),
+            kind: GovernanceViolationKind::DropOrRenameTableBreaksLiveReaders,
+            severity: RiskLevel::Critical,
+            table: tbl.clone(),
+            column: None,
+            message: format!("RENAME TABLE `{tbl}` immediately breaks running N-1 readers"),
+            remediation: "Expose a compatibility view or dual-write before retiring the old table name.".to_string(),
+        });
+        return;
+    }
+
+    if tokens[0].is_kw("TRUNCATE") {
+        let tbl = tokens
+            .get(1)
+            .and_then(|t| {
+                if t.is_kw("TABLE") {
+                    tokens.get(2).and_then(GovToken::ident_or_word_raw)
+                } else {
+                    t.ident_or_word_raw()
+                }
+            })
+            .unwrap_or_else(|| "<unknown>".to_string());
+        violations.push(MigrationGovernanceViolation {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-GOV-005".to_string(),
+            kind: GovernanceViolationKind::DropOrRenameTableBreaksLiveReaders,
+            severity: RiskLevel::Critical,
+            table: tbl.clone(),
+            column: None,
+            message: format!("TRUNCATE `{tbl}` wipes live data under ACCESS EXCLUSIVE lock"),
+            remediation: "Use controlled batched deletion after retiring live readers.".to_string(),
         });
         return;
     }
@@ -490,6 +543,34 @@ fn analyze_alter_action_governance(
             remediation: format!(
                 "Run `pgroll` two-phase versioned view rollout or `gh-ost --initially-drop-old-table=false` after removing `{dropped_col}` from all SELECT/INSERT projections."
             ),
+        });
+        return;
+    }
+
+    // 2b. MySQL MODIFY [COLUMN] / CHANGE [COLUMN]
+    if action[0].is_any_kw(&["MODIFY", "CHANGE"]) {
+        let col_idx = if action.get(1).is_some_and(|t| t.is_kw("COLUMN")) {
+            2
+        } else {
+            1
+        };
+        let col_name = action
+            .get(col_idx)
+            .and_then(GovToken::ident_or_word_raw)
+            .unwrap_or_else(|| "<unknown>".to_string());
+        violations.push(MigrationGovernanceViolation {
+            file: file_name.to_string(),
+            statement_index: stmt_idx,
+            rule_id: "MF-GOV-004".to_string(),
+            kind: GovernanceViolationKind::AlterColumnTypeBreaksLiveReaders,
+            severity: RiskLevel::High,
+            table: table_name.to_string(),
+            column: Some(col_name.clone()),
+            message: format!(
+                "MySQL ALTER TABLE `{table_name}` {} `{col_name}` rewrites or renames column in-place",
+                action[0].render_sql().to_ascii_uppercase()
+            ),
+            remediation: "Run via `gh-ost` online shadow-table migration or expand-contract column rollout.".to_string(),
         });
         return;
     }

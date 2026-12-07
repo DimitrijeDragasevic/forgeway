@@ -1,16 +1,22 @@
 //! Live deterministic incident reproduction and candidate fix-proof engine.
 
+use std::io::{self, ErrorKind};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use mf_fork::ForkManager;
 use mf_gate::{evaluate_gate, sign_receipt, ReceiptSigner};
 use mf_protocol::{
-    ForkSpec, GoldenSnapshotEntry, HttpMessage, IncidentAlert, IncidentReport, IncidentReproStatus,
-    MakefastConfig, ProofBundleInput, ReplayCorpus, SignedAuditReceipt, TriForkProofReport,
+    sha256_hex, ExternalCheckSignal, ForkSpec, GoldenSnapshotEntry, HttpMessage, IncidentAlert,
+    IncidentReport, IncidentReproStatus, MakefastConfig, ProofBundleInput, ReplayCorpus, RiskLevel,
+    SignedAuditReceipt,
 };
 use mf_replay::replay_corpus_against_target;
+use rand::rngs::OsRng;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::selector::select_pre_incident_snapshot;
 use crate::store::IncidentStore;
@@ -42,6 +48,11 @@ pub async fn reproduce_and_prove_incident(
     config: &MakefastConfig,
     req: IncidentReproRequest,
 ) -> Result<(IncidentReport, Option<SignedAuditReceipt>), IncidentError> {
+    validate_incident_replay_origin(&req.broken_origin, "broken_origin")?;
+    if let Some(ref fix_origin) = req.candidate_fix_origin {
+        validate_incident_replay_origin(fix_origin, "candidate_fix_origin")?;
+    }
+
     let snapshots = store.list_snapshots()?;
     let selected_snap = select_pre_incident_snapshot(
         &snapshots,
@@ -59,15 +70,39 @@ pub async fn reproduce_and_prove_incident(
             if fork_mgr.get_fork(&fork_id)?.is_some() {
                 let _ = fork_mgr.destroy_fork(&fork_id)?;
             }
+            if let Ok(root_meta) = std::fs::symlink_metadata(&req.fork_target_root) {
+                if root_meta.file_type().is_symlink() {
+                    return Err(IncidentError::Io(io::Error::new(
+                        ErrorKind::InvalidInput,
+                        format!(
+                            "refusing symlinked fork_target_root `{}`",
+                            req.fork_target_root.display()
+                        ),
+                    )));
+                }
+            }
             let stale_dir = req.fork_target_root.join(&fork_id);
-            if stale_dir.exists() {
-                std::fs::remove_dir_all(&stale_dir)?;
+            match std::fs::symlink_metadata(&stale_dir) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(IncidentError::Io(io::Error::new(
+                            ErrorKind::InvalidInput,
+                            format!(
+                                "refusing to delete symlinked stale fork directory `{}`",
+                                stale_dir.display()
+                            ),
+                        )));
+                    }
+                    std::fs::remove_dir_all(&stale_dir)?;
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(IncidentError::Io(err)),
             }
             std::fs::create_dir_all(&req.fork_target_root)?;
 
             let virtual_time_offset_sec = compute_virtual_time_offset(&req.alert.triggered_at_utc);
             let salt = if req.mask_salt.trim().is_empty() {
-                "makefast-incident-repro".to_string()
+                generate_random_mask_salt()
             } else {
                 req.mask_salt.clone()
             };
@@ -192,18 +227,20 @@ pub async fn reproduce_and_prove_incident(
     let cand_sql_total: u64 = fix_sql.iter().copied().flatten().sum();
     let total_exchanges = req.corpus.exchanges.len();
 
-    let tri_fork_summary = TriForkProofReport {
-        total_exchanges,
-        identical_count: total_exchanges.saturating_sub(before_5xx_count),
-        auto_masked_noise_paths: Vec::new(),
-        deltas: Vec::new(),
-        breaking_deltas: 0,
-        base_5xx_count: before_5xx_count,
-        candidate_5xx_count: 0,
-        base_sql_queries: base_sql_total,
-        candidate_sql_queries: cand_sql_total,
-        db_lock_proof: None,
+    // Record incident replay verification as explicit external proof evidence instead of
+    // fabricating a synthetic passing TriForkProofReport when Tri-Fork did not execute.
+    let incident_replay_signal = ExternalCheckSignal {
+        source: "incident-fix-replay".to_string(),
         passed: true,
+        raised_risk: Some(RiskLevel::Low),
+        summary: format!(
+            "Incident {} fix replay verified: {} -> 0 HTTP 5xx across {} exchange(s) (sql queries {} -> {}) with zero status or body regressions",
+            sanitize_markdown_inline(&req.alert.incident_id),
+            before_5xx_count,
+            total_exchanges,
+            base_sql_total,
+            cand_sql_total,
+        ),
     };
 
     let bundle = ProofBundleInput {
@@ -215,11 +252,11 @@ pub async fn reproduce_and_prove_incident(
         environment: None,
         triggering_actor: "makefast-incident-reproducer".to_string(),
         approving_actor: None,
-        tri_fork: Some(tri_fork_summary),
+        tri_fork: None,
         browser: None,
         iac: None,
         sql_lint: None,
-        external_signals: Vec::new(),
+        external_signals: vec![incident_replay_signal],
     };
 
     let mut decision = evaluate_gate(config, &bundle);
@@ -230,9 +267,11 @@ pub async fn reproduce_and_prove_incident(
 
     let receipt = sign_receipt(signer, &bundle, decision)?;
 
+    let safe_service = sanitize_markdown_inline(&req.alert.service);
+    let safe_incident_id = sanitize_markdown_inline(&req.alert.incident_id);
     let pr_title = format!(
         "Fix({}): resolve {} ({} -> 0 5xx proven on replay)",
-        req.alert.service, req.alert.incident_id, before_5xx_count
+        safe_service, safe_incident_id, before_5xx_count
     );
 
     let pr_body_markdown = render_pr_body_markdown(
@@ -282,21 +321,140 @@ fn evaluate_fix_responses(
         let after_status = after.status.unwrap_or(500);
 
         if is_5xx(before_status) {
-            if after_status >= 500 {
+            // Fixed exchanges MUST recover to 2xx/3xx (not 400/404/etc.).
+            if !(200..=399).contains(&after_status) {
                 return false;
             }
         } else {
-            // Previously passing (< 500) exchanges must not regress to >= 400 or change status.
+            // Previously passing (< 500) exchanges must preserve status, key headers, and body.
             if after_status >= 400 && before_status < 400 {
                 return false;
             }
             if after_status != before_status {
                 return false;
             }
+            if !headers_compatible(before, after) || !bodies_equivalent(before, after) {
+                return false;
+            }
         }
     }
 
     true
+}
+
+fn find_header_ci<'a>(msg: &'a HttpMessage, target_name: &str) -> Option<&'a str> {
+    msg.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target_name))
+        .map(|(_, v)| v.trim())
+}
+
+fn headers_compatible(before: &HttpMessage, after: &HttpMessage) -> bool {
+    for hdr in ["content-type", "location"] {
+        let b = find_header_ci(before, hdr).map(|s| s.to_ascii_lowercase());
+        let a = find_header_ci(after, hdr).map(|s| s.to_ascii_lowercase());
+        if b != a {
+            return false;
+        }
+    }
+    true
+}
+
+fn bodies_equivalent(before: &HttpMessage, after: &HttpMessage) -> bool {
+    let b = before.body_utf8.as_str();
+    let a = after.body_utf8.as_str();
+    if b == a {
+        return true;
+    }
+    match (
+        serde_json::from_str::<Value>(b),
+        serde_json::from_str::<Value>(a),
+    ) {
+        (Ok(vb), Ok(va)) => vb == va,
+        _ => false,
+    }
+}
+
+fn sanitize_markdown_inline(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            '`' | '[' | ']' | '<' | '>' | '#' | '*' | '~' | '|' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out.trim().to_string()
+}
+
+fn sanitize_markdown_code(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\t' => out.push(' '),
+            '`' => out.push('\''),
+            c if c.is_control() => {}
+            other => out.push(other),
+        }
+    }
+    out.trim().to_string()
+}
+
+fn generate_random_mask_salt() -> String {
+    let mut bytes = [0u8; 16];
+    OsRng.fill_bytes(&mut bytes);
+    format!("mf-repro-{}", hex::encode(bytes))
+}
+
+fn validate_incident_replay_origin(raw: &str, label: &str) -> Result<(), IncidentError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(IncidentError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} must not be empty"),
+        )));
+    }
+    let (scheme, rest) = trimmed.split_once("://").ok_or_else(|| {
+        IncidentError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} `{raw}` must include explicit `http://` or `https://` scheme"),
+        ))
+    })?;
+    if !matches!(scheme, "http" | "https") {
+        return Err(IncidentError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} `{raw}` uses unsupported scheme `{scheme}`"),
+        )));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(IncidentError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("{label} `{raw}` has invalid authority or embedded credentials"),
+        )));
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        after_open.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let lower = host.to_ascii_lowercase();
+    let is_loopback = lower == "localhost"
+        || lower.ends_with(".localhost")
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if !is_loopback {
+        return Err(IncidentError::Io(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!(
+                "{label} `{raw}` refuses non-loopback host `{host}` to prevent SSRF"
+            ),
+        )));
+    }
+    Ok(())
 }
 
 fn render_pr_body_markdown(
@@ -330,11 +488,16 @@ fn render_pr_body_markdown(
             continue;
         }
         let after_status = fix_responses.get(idx).and_then(|m| m.status).unwrap_or(200);
-        let method = exchange.inbound_request.method.as_deref().unwrap_or("GET");
-        let path = exchange.inbound_request.path.as_deref().unwrap_or("/");
+        let method = sanitize_markdown_code(
+            exchange.inbound_request.method.as_deref().unwrap_or("GET"),
+        );
+        let path = sanitize_markdown_code(
+            exchange.inbound_request.path.as_deref().unwrap_or("/"),
+        );
+        let safe_ex_id = sanitize_markdown_code(&exchange.exchange_id);
         fixed_lines.push_str(&format!(
             "- `{}` (`{} {}`): HTTP `{}` -> `{}`\n",
-            exchange.exchange_id, method, path, before_status, after_status
+            safe_ex_id, method, path, before_status, after_status
         ));
     }
 
@@ -352,36 +515,38 @@ fn render_pr_body_markdown(
          ### Deterministic Replay Proof\n\
          - **Pre-Incident Snapshot ID**: `{snap_id}`\n\
          - **Sealed CoW Reproduction Fork**: `{fork_id}`\n\
-         - **HTTP 5xx Error Count**: `{before_5xx}` -> `0` across `{total}` replayed exchange(s) (`0` status regressions)\n\n\
+         - **HTTP 5xx Error Count**: `{before_5xx}` -> `0` across `{total}` replayed exchange(s) (`0` status/body regressions)\n\n\
          ### Failing Request IDs Fixed ({fixed_len})\n\
          {fixed_lines}\n\
          ### DSSE / in-toto v1 Audit Attestation\n\
          - **Receipt ID**: `{receipt_id}`\n\
          - **DSSE Statement SHA-256**: `{statement_sha256}`\n\
          - **Compliance Controls**: `{controls}`\n",
-        incident_id = req.alert.incident_id,
-        service = req.alert.service,
+        incident_id = sanitize_markdown_code(&req.alert.incident_id),
+        service = sanitize_markdown_code(&req.alert.service),
         source = req.alert.source,
-        title = req.alert.title,
-        fix_commit = fix_commit,
-        snap_ts = snap_ts,
-        snap_id = snap_id,
-        snap_commit = snap_commit,
+        title = sanitize_markdown_inline(&req.alert.title),
+        fix_commit = sanitize_markdown_code(fix_commit),
+        snap_ts = sanitize_markdown_code(snap_ts),
+        snap_id = sanitize_markdown_code(snap_id),
+        snap_commit = sanitize_markdown_code(snap_commit),
         margin = req.safety_margin_secs,
-        triggered_at = req.alert.triggered_at_utc,
-        proven_at = receipt.created_at_utc,
-        fork_id = fork_id,
+        triggered_at = sanitize_markdown_code(&req.alert.triggered_at_utc),
+        proven_at = sanitize_markdown_code(&receipt.created_at_utc),
+        fork_id = sanitize_markdown_code(fork_id),
         before_5xx = failing_exchange_ids.len(),
         total = req.corpus.exchanges.len(),
         fixed_len = failing_exchange_ids.len(),
         fixed_lines = fixed_lines,
-        receipt_id = receipt.receipt_id,
-        statement_sha256 = receipt.statement_sha256,
-        controls = receipt.compliance_controls.join(", "),
+        receipt_id = sanitize_markdown_code(&receipt.receipt_id),
+        statement_sha256 = sanitize_markdown_code(&receipt.statement_sha256),
+        controls = sanitize_markdown_code(&receipt.compliance_controls.join(", ")),
     )
 }
 
-fn build_repro_fork_id(incident_id: &str) -> String {
+/// Builds a filesystem-safe, collision-resistant CoW fork identifier for `incident_id`
+/// by appending an 8-character SHA-256 hash suffix of the original unsanitized ID.
+pub fn build_repro_fork_id(incident_id: &str) -> String {
     let mut sanitized = String::with_capacity(incident_id.len());
     for ch in incident_id.chars() {
         if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-') {
@@ -391,17 +556,19 @@ fn build_repro_fork_id(incident_id: &str) -> String {
         }
     }
     let trimmed = sanitized.trim_matches('-');
-    let suffix = if trimmed.is_empty() {
+    let prefix_raw = if trimmed.is_empty() {
         "incident"
     } else {
         trimmed
     };
-    let full = format!("repro-{suffix}");
-    if full.len() > 120 {
-        full[..120].to_string()
+    let hash_suffix = &sha256_hex(incident_id.as_bytes())[..8];
+    let max_prefix_len = 120usize.saturating_sub("repro-".len() + 1 + hash_suffix.len());
+    let prefix = if prefix_raw.len() > max_prefix_len {
+        &prefix_raw[..max_prefix_len]
     } else {
-        full
-    }
+        prefix_raw
+    };
+    format!("repro-{prefix}-{hash_suffix}")
 }
 
 fn compute_virtual_time_offset(triggered_at_utc: &str) -> i64 {

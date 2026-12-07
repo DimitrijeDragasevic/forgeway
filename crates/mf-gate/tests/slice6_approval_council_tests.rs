@@ -52,7 +52,13 @@ fn clean_bundle() -> ProofBundleInput {
         tri_fork: None,
         browser: None,
         iac: None,
-        sql_lint: None,
+        sql_lint: Some(mf_protocol::SqlMigrationLintReport {
+            files_checked: 1,
+            statements_checked: 1,
+            findings: Vec::new(),
+            risk_floor: RiskLevel::Low,
+            passed: true,
+        }),
         external_signals: Vec::new(),
     }
 }

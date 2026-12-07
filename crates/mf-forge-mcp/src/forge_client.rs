@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use bytes::{Bytes, BytesMut};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use http::header::{HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use http::{Method, Uri};
 use mf_protocol::{GateAction, GateDecision, ProofBundleInput, RiskLevel};
@@ -24,7 +24,7 @@ use sha2::Sha256;
 
 use crate::error::ForgeMcpError;
 use crate::github::{
-    build_check_run_payload, plan_marked_comment_upsert, plan_pr_comment_upsert, CommentUpsertPlan,
+    build_check_run_payload, plan_marked_comment_upsert_for_author, CommentUpsertPlan,
     PROOF_COMMENT_MARKER,
 };
 
@@ -141,6 +141,7 @@ pub(crate) fn build_forge_http_client_with_timeouts(
     ensure_rustls_ring_provider();
     let mut builder = reqwest::Client::builder()
         .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
         .timeout(request_timeout);
 
@@ -150,15 +151,27 @@ pub(crate) fn build_forge_http_client_with_timeouts(
                 "root certificate PEM must not be empty".to_string(),
             ));
         }
-        let cert = reqwest::Certificate::from_pem(pem_bytes).map_err(|e| {
-            ForgeMcpError::InvalidInput(format!("invalid root certificate PEM: {e}"))
-        })?;
-        builder = builder.add_root_certificate(cert);
+        let certs = reqwest::Certificate::from_pem_bundle(pem_bytes)
+            .or_else(|_| reqwest::Certificate::from_pem(pem_bytes).map(|c| vec![c]))
+            .map_err(|e| {
+                ForgeMcpError::InvalidInput(format!("invalid root certificate PEM: {e}"))
+            })?;
+        for cert in certs {
+            builder = builder.add_root_certificate(cert);
+        }
     }
 
     builder
         .build()
         .map_err(|e| ForgeMcpError::Http(format!("failed building HTTPS client: {e}")))
+}
+
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let clean = host.trim_matches(|c| c == '[' || c == ']');
+    clean.eq_ignore_ascii_case("localhost")
+        || clean
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 #[derive(Debug, Clone)]
@@ -221,6 +234,11 @@ impl ParsedHttpOrigin {
             return Err(ForgeMcpError::InvalidInput(
                 "host must not be empty".to_string(),
             ));
+        }
+        if scheme == "http" && !is_loopback_host(connect_host) {
+            return Err(ForgeMcpError::InvalidInput(format!(
+                "cleartext `http://` forge origin `{raw}` is only permitted for loopback hosts; use `https://`"
+            )));
         }
 
         let path = uri.path().trim_end_matches('/');
@@ -572,6 +590,9 @@ pub fn build_gitlab_commit_status_payload(
 /// GitHub's page size when a list request names none.
 pub const GITHUB_DEFAULT_PAGE_SIZE: usize = 30;
 
+/// GitLab's default page size when a list request names none.
+pub const GITLAB_DEFAULT_PAGE_SIZE: usize = 20;
+
 /// Most comment pages read when looking for a marked comment (3,000 comments).
 pub const MAX_GITHUB_COMMENT_PAGES: usize = 100;
 
@@ -610,12 +631,40 @@ struct RawBranchRef {
 }
 
 #[derive(Debug, Deserialize)]
+struct RawCommentAuthor {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct RawCommentItem {
     id: u64,
     #[serde(default)]
     body: String,
     #[serde(default)]
     html_url: Option<String>,
+    #[serde(default)]
+    user: Option<RawCommentAuthor>,
+    #[serde(default)]
+    author: Option<RawCommentAuthor>,
+}
+
+impl RawCommentItem {
+    fn author_login(&self) -> Option<String> {
+        self.user
+            .as_ref()
+            .and_then(|u| u.login.as_deref().or(u.username.as_deref()))
+            .or_else(|| {
+                self.author
+                    .as_ref()
+                    .and_then(|a| a.username.as_deref().or(a.login.as_deref()))
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -628,6 +677,8 @@ struct RawCommentItem {
 pub struct GitHubRestAdapter {
     origin: ParsedHttpOrigin,
     token: String,
+    token_expires_at: Option<DateTime<Utc>>,
+    expected_bot_login: Option<String>,
     user_agent: String,
     client: reqwest::Client,
     root_cert_pem: Option<Vec<u8>>,
@@ -683,6 +734,8 @@ impl GitHubRestAdapter {
         Ok(Self {
             origin,
             token: tok,
+            token_expires_at: None,
+            expected_bot_login: None,
             user_agent: ua,
             client,
             root_cert_pem: None,
@@ -690,6 +743,31 @@ impl GitHubRestAdapter {
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_retries: DEFAULT_IDEMPOTENT_MAX_RETRIES,
         })
+    }
+
+    /// Restricts marked-comment updates to comments authored by `login` (case-insensitive).
+    pub fn with_expected_bot_login(mut self, login: impl Into<String>) -> Self {
+        let trimmed = login.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.expected_bot_login = Some(trimmed);
+        }
+        self
+    }
+
+    /// Sets an explicit UTC expiration timestamp for the adapter's bearer token.
+    pub fn with_token_expires_at(mut self, expires_at: DateTime<Utc>) -> Self {
+        self.token_expires_at = Some(expires_at);
+        self
+    }
+
+    /// Returns the tracked installation token expiration timestamp, if known.
+    pub fn token_expires_at(&self) -> Option<DateTime<Utc>> {
+        self.token_expires_at
+    }
+
+    /// Returns `true` if a tracked installation token has expired at the current UTC time.
+    pub fn is_token_expired(&self) -> bool {
+        self.token_expires_at.is_some_and(|exp| Utc::now() >= exp)
     }
 
     /// Configures a custom PEM-encoded root CA certificate for self-hosted GitHub Enterprise
@@ -766,6 +844,33 @@ impl GitHubRestAdapter {
         endpoint_path: &str,
         payload: Option<&Value>,
     ) -> Result<Value, ForgeMcpError> {
+        self.call_json_with_retries(method, endpoint_path, payload, self.max_retries)
+            .await
+    }
+
+    async fn call_json_no_retry(
+        &self,
+        method: Method,
+        endpoint_path: &str,
+        payload: Option<&Value>,
+    ) -> Result<Value, ForgeMcpError> {
+        self.call_json_with_retries(method, endpoint_path, payload, 0)
+            .await
+    }
+
+    async fn call_json_with_retries(
+        &self,
+        method: Method,
+        endpoint_path: &str,
+        payload: Option<&Value>,
+        max_retries: usize,
+    ) -> Result<Value, ForgeMcpError> {
+        if self.is_token_expired() {
+            return Err(ForgeMcpError::Http(
+                "GitHub installation access token has expired; refresh token before calling API"
+                    .to_string(),
+            ));
+        }
         let headers = self.request_headers().map_err(|e| self.redact_err(e))?;
         let (full_url, resolved_path) = self.origin.resolve_url(endpoint_path);
         let body_bytes = match payload {
@@ -782,7 +887,7 @@ impl GitHubRestAdapter {
             &resolved_path,
             &headers,
             body_bytes.as_ref(),
-            self.max_retries,
+            max_retries,
             &secrets,
         )
         .await
@@ -845,10 +950,15 @@ impl GitHubRestAdapter {
                 let items: Vec<RawCommentItem> =
                     serde_json::from_value(self.call_json(Method::GET, &path, None).await?)?;
                 let full_page = items.len() >= GITHUB_DEFAULT_PAGE_SIZE;
+                let expected_author = self.expected_bot_login.as_deref();
                 let has_marker = stop_at_marker.is_some_and(|marker| {
-                    items
-                        .iter()
-                        .any(|c| c.body.trim_start().starts_with(marker))
+                    items.iter().any(|c| {
+                        c.body.trim_start().starts_with(marker)
+                            && expected_author.is_none_or(|exp| {
+                                c.author_login()
+                                    .is_some_and(|a| a.eq_ignore_ascii_case(exp))
+                            })
+                    })
                 });
                 all.extend(items);
                 if !full_page || has_marker {
@@ -884,14 +994,22 @@ impl GitHubRestAdapter {
                 format!("{marker}\n{body}")
             };
 
-            let existing: Vec<(u64, String)> = self
+            let existing: Vec<(u64, Option<String>, String)> = self
                 .list_issue_comments(owner, name, pr_number, Some(marker))
                 .await?
                 .into_iter()
-                .map(|c| (c.id, c.body))
+                .map(|c| {
+                    let author = c.author_login();
+                    (c.id, author, c.body)
+                })
                 .collect();
 
-            match plan_marked_comment_upsert(&existing, marker, &body) {
+            match plan_marked_comment_upsert_for_author(
+                &existing,
+                marker,
+                self.expected_bot_login.as_deref(),
+                &body,
+            ) {
                 CommentUpsertPlan::Create { body } => {
                     let list_path = format!("/repos/{owner}/{name}/issues/{pr_number}/comments");
                     let create_val = self
@@ -1025,8 +1143,10 @@ impl GitHubRestAdapter {
                 "commit_title": commit_title,
                 "merge_method": "squash",
             });
-            let resp = self.call_json(Method::PUT, &path, Some(&payload)).await?;
-            let merged = resp.get("merged").and_then(Value::as_bool).unwrap_or(true);
+            let resp = self
+                .call_json_no_retry(Method::PUT, &path, Some(&payload))
+                .await?;
+            let merged = resp.get("merged").and_then(Value::as_bool).unwrap_or(false);
             Ok(merged)
         }
         .await;
@@ -1329,10 +1449,17 @@ impl GitHubAppCredentials {
                 )
             })?;
 
+        let token_expires_at = parsed
+            .get("expires_at")
+            .and_then(Value::as_str)
+            .and_then(|raw| DateTime::parse_from_rfc3339(raw.trim()).ok())
+            .map(|dt| dt.with_timezone(&Utc));
+
         let mut adapter =
             GitHubRestAdapter::new(self.origin.raw.clone(), inst_token, self.user_agent.clone())
                 .map_err(|e| redact_forge_error(e, &[app_jwt.as_str(), inst_token]))?
                 .with_max_retries(self.max_retries);
+        adapter.token_expires_at = token_expires_at;
         adapter.connect_timeout = self.connect_timeout;
         adapter.request_timeout = self.request_timeout;
         adapter.root_cert_pem = self.root_cert_pem.clone();
@@ -1351,6 +1478,7 @@ impl GitHubAppCredentials {
 pub struct GitLabRestAdapter {
     origin: ParsedHttpOrigin,
     token: String,
+    expected_bot_login: Option<String>,
     client: reqwest::Client,
     root_cert_pem: Option<Vec<u8>>,
     connect_timeout: Duration,
@@ -1391,12 +1519,22 @@ impl GitLabRestAdapter {
         Ok(Self {
             origin,
             token: tok,
+            expected_bot_login: None,
             client,
             root_cert_pem: None,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_retries: DEFAULT_IDEMPOTENT_MAX_RETRIES,
         })
+    }
+
+    /// Restricts marked-note updates to notes authored by `username` (case-insensitive).
+    pub fn with_expected_bot_login(mut self, username: impl Into<String>) -> Self {
+        let trimmed = username.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.expected_bot_login = Some(trimmed);
+        }
+        self
     }
 
     /// Configures a custom PEM-encoded root CA certificate for self-hosted GitLab instances
@@ -1469,6 +1607,27 @@ impl GitLabRestAdapter {
         endpoint_path: &str,
         payload: Option<&Value>,
     ) -> Result<Value, ForgeMcpError> {
+        self.call_json_with_retries(method, endpoint_path, payload, self.max_retries)
+            .await
+    }
+
+    async fn call_json_no_retry(
+        &self,
+        method: Method,
+        endpoint_path: &str,
+        payload: Option<&Value>,
+    ) -> Result<Value, ForgeMcpError> {
+        self.call_json_with_retries(method, endpoint_path, payload, 0)
+            .await
+    }
+
+    async fn call_json_with_retries(
+        &self,
+        method: Method,
+        endpoint_path: &str,
+        payload: Option<&Value>,
+        max_retries: usize,
+    ) -> Result<Value, ForgeMcpError> {
         let headers = self.request_headers().map_err(|e| self.redact_err(e))?;
         let (full_url, resolved_path) = self.origin.resolve_url(endpoint_path);
         let body_bytes = match payload {
@@ -1485,7 +1644,7 @@ impl GitLabRestAdapter {
             &resolved_path,
             &headers,
             body_bytes.as_ref(),
-            self.max_retries,
+            max_retries,
             &secrets,
         )
         .await
@@ -1498,7 +1657,43 @@ impl GitLabRestAdapter {
         }
     }
 
-    /// Lists MR notes (`GET /api/v4/projects/{id}/merge_requests/{iid}/notes`) and either
+    async fn list_mr_notes(
+        &self,
+        encoded_project: &str,
+        pr_number: u64,
+        stop_at_marker: Option<&str>,
+    ) -> Result<Vec<RawCommentItem>, ForgeMcpError> {
+        let notes_path =
+            format!("/api/v4/projects/{encoded_project}/merge_requests/{pr_number}/notes");
+        let mut all = Vec::new();
+        let expected_author = self.expected_bot_login.as_deref();
+        for page in 1..=MAX_GITHUB_COMMENT_PAGES {
+            let path = if page == 1 {
+                notes_path.clone()
+            } else {
+                format!("{notes_path}?page={page}")
+            };
+            let list_val = self.call_json(Method::GET, &path, None).await?;
+            let items: Vec<RawCommentItem> = serde_json::from_value(list_val)?;
+            let full_page = items.len() >= GITLAB_DEFAULT_PAGE_SIZE;
+            let has_marker = stop_at_marker.is_some_and(|marker| {
+                items.iter().any(|c| {
+                    c.body.trim_start().starts_with(marker)
+                        && expected_author.is_none_or(|exp| {
+                            c.author_login()
+                                .is_some_and(|a| a.eq_ignore_ascii_case(exp))
+                        })
+                })
+            });
+            all.extend(items);
+            if !full_page || has_marker {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// Lists MR notes (`GET /api/v4/projects/{id}/merge_requests/{iid}/notes`) across pages and either
     /// creates (`POST`) or updates (`PUT .../notes/{note_id}`) the single Makefast proof note.
     pub async fn upsert_pr_proof_comment(
         &self,
@@ -1515,12 +1710,24 @@ impl GitLabRestAdapter {
             };
             let notes_path =
                 format!("/api/v4/projects/{encoded_project}/merge_requests/{pr_number}/notes");
-            let list_val = self.call_json(Method::GET, &notes_path, None).await?;
-            let raw_notes: Vec<RawCommentItem> = serde_json::from_value(list_val)?;
+            let raw_notes = self
+                .list_mr_notes(&encoded_project, pr_number, Some(PROOF_COMMENT_MARKER))
+                .await?;
 
-            let pairs: Vec<(u64, String)> = raw_notes.into_iter().map(|n| (n.id, n.body)).collect();
+            let existing: Vec<(u64, Option<String>, String)> = raw_notes
+                .into_iter()
+                .map(|n| {
+                    let author = n.author_login();
+                    (n.id, author, n.body)
+                })
+                .collect();
 
-            match plan_pr_comment_upsert(&pairs, &body) {
+            match plan_marked_comment_upsert_for_author(
+                &existing,
+                PROOF_COMMENT_MARKER,
+                self.expected_bot_login.as_deref(),
+                &body,
+            ) {
                 CommentUpsertPlan::Create { body } => {
                     let create_val = self
                         .call_json(Method::POST, &notes_path, Some(&json!({ "body": body })))
@@ -1653,10 +1860,12 @@ impl GitLabRestAdapter {
                 "squash_commit_message": commit_title,
                 "merge_commit_message": commit_title,
             });
-            let resp = self.call_json(Method::PUT, &path, Some(&payload)).await?;
+            let resp = self
+                .call_json_no_retry(Method::PUT, &path, Some(&payload))
+                .await?;
             let merged = match resp.get("state").and_then(Value::as_str) {
                 Some(st) => st == "merged",
-                None => resp.get("merged").and_then(Value::as_bool).unwrap_or(true),
+                None => resp.get("merged").and_then(Value::as_bool).unwrap_or(false),
             };
             Ok(merged)
         }
