@@ -3,8 +3,9 @@
 # and "Makefast Tests Makefast" Self-Hosting UI / SSE / CSRF Gate.
 #
 # CHECK: S12-01 new — makefast profile hardware reports real host CPU model, positive cores, positive RAM GiB, and finite positive compute_power_index
-# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands, signs verified Ed25519 DSSE receipt, emits 4 strictly monotonic AWS tiers, and persists to profile list
+# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands with emulated target, signs verified Ed25519 DSSE receipt, emits 4 strictly monotonic AWS tiers cheaper than Vercel, and persists to profile list
 # CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
+# CHECK: S12-04 new — makefast profile sandbox-run enforces cheapest-AWS target resource caps on a real child process
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -119,6 +120,7 @@ run_cmd S12_COMPARE "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile compar
   --concurrency 2 \
   --baseline-build-cmd "echo baseline-build-ok" \
   --candidate-build-cmd "echo candidate-build-ok" \
+  --emulate-target aws-fargate-nano \
   --fork-ms 12 \
   --ci-step "unit-tests:passed:320" \
   --out "$S12_DIR/profile.json"
@@ -151,7 +153,11 @@ if [ "$S12_COMPARE_RC" -eq 0 ] && [ "$S12_LIST_RC" -eq 0 ] && [ -n "$PROFILE_ID"
      (.recommendations[2].target_rpm < .recommendations[3].target_rpm) and
      (.recommendations[0].monthly_total_usd < .recommendations[1].monthly_total_usd) and
      (.recommendations[1].monthly_total_usd < .recommendations[2].monthly_total_usd) and
-     (.recommendations[2].monthly_total_usd < .recommendations[3].monthly_total_usd)
+     (.recommendations[2].monthly_total_usd < .recommendations[3].monthly_total_usd) and
+     all(.recommendations[]; .monthly_total_usd < .vercel_equivalent_monthly_usd and .aws_savings_vs_vercel_usd > 0 and .aws_savings_vs_vercel_pct > 0) and
+     (.emulated_target.preset_name == "aws-fargate-nano") and
+     (.emulated_target.target_ram_mb == 512) and
+     (.emulated_target.target_vcpus == 0.5)
    ' <<<"$S12_COMPARE_OUT" >/dev/null 2>&1 && \
    jq -e --arg pid "$PROFILE_ID" 'any(.[]; .profile_id == $pid)' <<<"$S12_LIST_OUT" >/dev/null 2>&1; then
   compare_ok=1
@@ -249,4 +255,18 @@ if [ "$ui_ready" -eq 1 ] && [ "$unauth_code" = "401" ] && \
   pass_check "S12-03" "makefast ui self-test verified 401 unauth fail-closed, 200 profiles & extended-snapshot, 200 SSE stream, 403 cross-port Origin CSRF block, and clean shutdown"
 else
   fail_check "S12-03" "makefast ui self-test failed (ready=$ui_ready unauth=$unauth_code prof=$auth_prof_code/$prof_ok snap=$auth_snap_code/$snap_ok sse=$sse_code/$sse_ok csrf=$csrf_code stopped=$ui_stopped)"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-04: Constrained target-machine sandbox execution (cheap AWS / Vercel cap)
+# ---------------------------------------------------------------------------
+run_cmd S12_SANDBOX "$MAKEFAST_BIN" --root "$S12_DIR/repo" profile sandbox-run \
+  --target aws-fargate-nano -- sh -c 'printf "NODE_OPTIONS=%s\nUV_THREADPOOL_SIZE=%s\n" "${NODE_OPTIONS:-}" "${UV_THREADPOOL_SIZE:-}"'
+
+if [ "$S12_SANDBOX_RC" -eq 0 ] && \
+   grep -q -- '--max-old-space-size=' <<<"$S12_SANDBOX_OUT" && \
+   grep -q -- 'UV_THREADPOOL_SIZE=1' <<<"$S12_SANDBOX_OUT"; then
+  pass_check "S12-04" "profile sandbox-run enforced aws-fargate-nano (0.5 vCPU / 512 MiB) heap and thread caps on a live child process"
+else
+  fail_check "S12-04" "profile sandbox-run failed (rc=$S12_SANDBOX_RC out=${S12_SANDBOX_OUT:0:220})"
 fi
