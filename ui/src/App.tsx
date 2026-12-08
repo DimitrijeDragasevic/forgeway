@@ -18,6 +18,8 @@ import { CommandPalette } from './components/CommandPalette';
 import { FeatureProfileView } from './components/FeatureProfileView';
 import { FiringAlarmBanner } from './components/FiringAlarmBanner';
 import { ForksView } from './components/ForksView';
+import { HoloHudStrip } from './components/HoloHudStrip';
+import { HolographicBackdrop } from './components/HolographicBackdrop';
 import { JourneyContextBar } from './components/JourneyContextBar';
 import { ObservabilityView } from './components/ObservabilityView';
 import { OverviewView } from './components/OverviewView';
@@ -696,6 +698,7 @@ export function App() {
 
   return (
     <div className="console-shell" data-theme={theme} data-accent={accent}>
+      <HolographicBackdrop />
       <header className="topbar">
         <div className="brand">
           <button
@@ -943,6 +946,8 @@ export function App() {
         </aside>
 
         <main className="main-stage">
+          <HoloHudStrip data={data} sseState={sseState} navigator={consoleNavigator} />
+
           <FiringAlarmBanner
             alarms={data.active_alarms}
             audibleEnabled={audibleEnabled}

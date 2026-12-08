@@ -285,7 +285,8 @@ export function TriForkProofGraph({
         </div>
       </div>
 
-      <div className="kinetic-svg-stage">
+      <div className="kinetic-svg-stage holo-graph-stage">
+        <div className="holo-graph-scanline" aria-hidden="true" />
         <svg
           key={runSeq}
           viewBox="0 0 1136 340"
@@ -294,6 +295,27 @@ export function TriForkProofGraph({
           aria-label={`Animated Tri-Fork CoW execution graph for ${profile.app_name}`}
         >
           <defs>
+            <pattern
+              id={`tf-hex-grid-${runSeq}`}
+              width="36"
+              height="31.18"
+              patternUnits="userSpaceOnUse"
+            >
+              <polygon
+                points="18,1 35,8.5 35,23.5 18,30.5 1,23.5 1,8.5"
+                fill="none"
+                stroke="rgba(0, 229, 255, 0.075)"
+                strokeWidth="0.7"
+              />
+            </pattern>
+            <radialGradient id={`tf-halo-cyan-${runSeq}`} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#00e5ff" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#00e5ff" stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id={`tf-halo-gold-${runSeq}`} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#f5c518" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#f5c518" stopOpacity="0" />
+            </radialGradient>
             <path id={`tf-snap-a-${runSeq}`} d="M 218 170 C 275 170, 290 62, 355 62" />
             <path id={`tf-snap-b-${runSeq}`} d="M 218 170 L 355 170" />
             <path id={`tf-snap-c-${runSeq}`} d="M 218 170 C 275 170, 290 278, 355 278" />
@@ -302,6 +324,22 @@ export function TriForkProofGraph({
             <path id={`tf-c-sub-${runSeq}`} d="M 595 278 C 655 278, 660 190, 718 181" />
             <path id={`tf-sub-gate-${runSeq}`} d="M 884 170 L 936 170" />
           </defs>
+
+          {/* Protoss Hex Power-Field + Orbital Node Reticles */}
+          <rect x="0" y="0" width="1136" height="340" fill={`url(#tf-hex-grid-${runSeq})`} />
+          <circle cx="118" cy="170" r="106" fill={`url(#tf-halo-gold-${runSeq})`} />
+          <circle cx="801" cy="170" r="96" fill={`url(#tf-halo-cyan-${runSeq})`} />
+          <circle cx="1027" cy="170" r="118" fill={`url(#tf-halo-cyan-${runSeq})`} />
+          <g transform="translate(118, 170)" className="holo-node-reticle">
+            <circle r="86" className="holo-reticle-ring holo-reticle-gold" />
+          </g>
+          <g transform="translate(801, 170)" className="holo-node-reticle">
+            <circle r="78" className="holo-reticle-ring holo-reticle-cyan" />
+          </g>
+          <g transform="translate(1027, 170)" className="holo-node-reticle">
+            <circle r="94" className="holo-reticle-ring holo-reticle-cyan" />
+            <circle r="76" className="holo-reticle-ring holo-reticle-gold-rev" />
+          </g>
 
           {/* Animated Dotted Flow Lines */}
           <use href={`#tf-snap-a-${runSeq}`} className="kinetic-edge-base" />
@@ -344,34 +382,39 @@ export function TriForkProofGraph({
             className={`kinetic-edge-beam ${stage >= 4 ? 'kinetic-edge-beam-firing' : ''}`}
           />
 
-          {/* Travelling Packets Along Dotted Bezier Curves */}
-          <circle r="3.4" className="kinetic-packet-muted">
+          {/* Travelling Photon Packets Along Dotted Bezier Curves */}
+          <circle r="3.6" className="kinetic-packet-muted">
             <animateMotion dur="2.1s" repeatCount="indefinite" begin="0s">
               <mpath href={`#tf-snap-a-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="3.4" className="kinetic-packet-muted">
+          <circle r="3.6" className="kinetic-packet-muted">
             <animateMotion dur="2.1s" repeatCount="indefinite" begin="0.35s">
               <mpath href={`#tf-snap-b-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="4.2" className="kinetic-packet">
-            <animateMotion dur="1.65s" repeatCount="indefinite" begin="0.1s">
+          <circle r="4.8" className="kinetic-packet kinetic-packet-psionic">
+            <animateMotion dur="1.55s" repeatCount="indefinite" begin="0.1s">
               <mpath href={`#tf-snap-c-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="3.2" className="kinetic-packet-muted">
+          <circle r="2.8" className="kinetic-packet kinetic-packet-psionic">
+            <animateMotion dur="1.55s" repeatCount="indefinite" begin="0.88s">
+              <mpath href={`#tf-snap-c-${runSeq}`} />
+            </animateMotion>
+          </circle>
+          <circle r="3.4" className="kinetic-packet-muted">
             <animateMotion dur="2.0s" repeatCount="indefinite" begin="0.5s">
               <mpath href={`#tf-a-sub-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="4.2" className="kinetic-packet">
-            <animateMotion dur="1.55s" repeatCount="indefinite" begin="0.2s">
+          <circle r="4.8" className="kinetic-packet kinetic-packet-psionic">
+            <animateMotion dur="1.45s" repeatCount="indefinite" begin="0.2s">
               <mpath href={`#tf-c-sub-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="4" className="kinetic-packet">
-            <animateMotion dur="1.15s" repeatCount="indefinite" begin="0s">
+          <circle r="4.5" className="kinetic-packet kinetic-packet-psionic">
+            <animateMotion dur="1.1s" repeatCount="indefinite" begin="0s">
               <mpath href={`#tf-sub-gate-${runSeq}`} />
             </animateMotion>
           </circle>

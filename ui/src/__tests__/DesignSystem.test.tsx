@@ -214,6 +214,10 @@ describe('Makefast Kinetic Design System Enforcement', () => {
       expect(screen.getByTestId('trifork-kinetic-graph')).toBeInTheDocument();
     });
 
+    expect(screen.getByTestId('holo-galaxy-backdrop')).toBeInTheDocument();
+    expect(screen.getByTestId('holo-hud-strip')).toBeInTheDocument();
+    expect(screen.getByTestId('holo-hud-strip')).toHaveTextContent('WARPGRID // 4033');
+
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
     expect(shell).toHaveAttribute('data-accent', 'gold');
