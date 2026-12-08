@@ -740,7 +740,10 @@ impl AwsLiveDiscoveryClient {
         for fn_name in function_names {
             let encoded = aws_uri_encode_bytes(fn_name.as_bytes(), true);
             let url = format!("{endpoint}/2021-10-31/functions/{encoded}/url");
-            if let Some(body) = self.signed_get_optional_404(&url, "lambda", &self.region).await? {
+            if let Some(body) = self
+                .signed_get_optional_404(&url, "lambda", &self.region)
+                .await?
+            {
                 if let Some(url_snap) = parse_aws_lambda_function_url_response(&fn_name, &body)? {
                     all.push(url_snap);
                 }
@@ -769,7 +772,9 @@ impl AwsLiveDiscoveryClient {
                 ),
                 None => format!("{endpoint}/2020-05-31/distribution"),
             };
-            let body = self.signed_get_in_region(&url, "cloudfront", "us-east-1").await?;
+            let body = self
+                .signed_get_in_region(&url, "cloudfront", "us-east-1")
+                .await?;
             let (snaps, next_marker) = parse_aws_cloudfront_distributions_response(&body)?;
             all.extend(snaps);
             marker = next_marker;
@@ -1525,8 +1530,8 @@ fn parse_aws_cloudfront_distributions_response(
     }
 
     // Standard CloudFront XML `<DistributionList><Items><DistributionSummary>...</DistributionSummary></Items></DistributionList>`
-    let is_truncated = extract_xml_leaf(trimmed, "IsTruncated")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let is_truncated =
+        extract_xml_leaf(trimmed, "IsTruncated").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let next_marker = if is_truncated {
         extract_xml_leaf(trimmed, "NextMarker")
     } else {
@@ -1674,8 +1679,8 @@ fn parse_aws_iam_roles_response(
         return Ok((out, next_marker));
     }
 
-    let is_truncated = extract_xml_leaf(trimmed, "IsTruncated")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let is_truncated =
+        extract_xml_leaf(trimmed, "IsTruncated").is_some_and(|v| v.eq_ignore_ascii_case("true"));
     let next_marker = if is_truncated {
         extract_xml_leaf(trimmed, "Marker")
     } else {
@@ -1838,18 +1843,12 @@ fn parse_aws_acm_certificates_response(
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
     let mut out = Vec::new();
-    if let Some(certs) = val
-        .get("CertificateSummaryList")
-        .and_then(Value::as_array)
-    {
+    if let Some(certs) = val.get("CertificateSummaryList").and_then(Value::as_array) {
         for c in certs {
             let Some(arn) = c.get("CertificateArn").and_then(Value::as_str) else {
                 continue;
             };
-            let domain = c
-                .get("DomainName")
-                .and_then(Value::as_str)
-                .unwrap_or(arn);
+            let domain = c.get("DomainName").and_then(Value::as_str).unwrap_or(arn);
             let mut attrs = BTreeMap::new();
             attrs.insert("domain_name".to_string(), json!(domain));
             attrs.insert("arn".to_string(), json!(arn));

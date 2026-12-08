@@ -38,7 +38,8 @@ use tokio::sync::oneshot;
 
 const BIN: &str = env!("CARGO_BIN_EXE_makefast");
 
-async fn start_edge_demo_server() -> (SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+async fn start_edge_demo_server() -> (SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<()>)
+{
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();

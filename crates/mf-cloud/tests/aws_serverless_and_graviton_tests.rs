@@ -210,11 +210,17 @@ fn aws_fork_pool_supports_graviton_ami_scale_to_zero_and_dual_github_oidc() {
 #[test]
 fn aws_cost_estimator_prices_graviton_serverless_and_eks_system_node_accurately() {
     // Serverless ARM64 Lambda ~$2.68/mo with zero NAT Gateway
-    assert!((estimate_base_monthly_usd(CloudProvider::Aws, "lambda-arm64-512m", false) - 2.68).abs() < 0.01);
+    assert!(
+        (estimate_base_monthly_usd(CloudProvider::Aws, "lambda-arm64-512m", false) - 2.68).abs()
+            < 0.01
+    );
 
     // Graviton SKUs do NOT fall through to $250.39 + $32.85 NAT = $283.24
     let t4g_nano = estimate_base_monthly_usd(CloudProvider::Aws, "t4g.nano", false);
-    assert!((t4g_nano - (3.40 + 32.85)).abs() < 0.01, "t4g.nano + NAT: {t4g_nano}");
+    assert!(
+        (t4g_nano - (3.40 + 32.85)).abs() < 0.01,
+        "t4g.nano + NAT: {t4g_nano}"
+    );
     assert!((estimate_aws_spot_monthly_usd("t4g.nano") - 1.15).abs() < 0.01);
 
     let t4g_micro = estimate_base_monthly_usd(CloudProvider::Aws, "t4g.micro", false);
@@ -256,7 +262,9 @@ fn karpenter_autoscaling_emits_graviton_families_for_arm64_only_specs() {
     let general_file = render_node_autoscaling_manifest(&arm_general).expect("arm64 general");
     validate_yaml_manifest(&general_file.content).expect("valid yaml");
     assert!(general_file.content.contains(r#"values: ["arm64"]"#));
-    assert!(general_file.content.contains(r#"values: ["c7g", "m7g", "r7g", "t4g"]"#));
+    assert!(general_file
+        .content
+        .contains(r#"values: ["c7g", "m7g", "r7g", "t4g"]"#));
     assert!(!general_file.content.contains("c7i"));
     assert!(!general_file.content.contains("m7i"));
 
@@ -266,7 +274,9 @@ fn karpenter_autoscaling_emits_graviton_families_for_arm64_only_specs() {
     };
     let nvme_file = render_node_autoscaling_manifest(&arm_nvme).expect("arm64 nvme");
     validate_yaml_manifest(&nvme_file.content).expect("valid yaml");
-    assert!(nvme_file.content.contains(r#"values: ["i4g", "c6gd", "m6gd"]"#));
+    assert!(nvme_file
+        .content
+        .contains(r#"values: ["i4g", "c6gd", "m6gd"]"#));
     assert!(!nvme_file.content.contains("i4i"));
 }
 

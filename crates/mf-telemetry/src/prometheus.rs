@@ -653,10 +653,12 @@ async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
             if literal_ip.is_none() {
                 client_builder = client_builder.resolve_to_addrs(&connect_host, &resolved_addrs);
             }
-            let client = client_builder.build().map_err(|e| TelemetryError::Upstream {
-                target: raw_url.to_string(),
-                reason: format!("failed building rustls HTTPS client: {e}"),
-            })?;
+            let client = client_builder
+                .build()
+                .map_err(|e| TelemetryError::Upstream {
+                    target: raw_url.to_string(),
+                    reason: format!("failed building rustls HTTPS client: {e}"),
+                })?;
             let target_url = format!("https://{authority}{path_and_query}");
             let mut resp = client
                 .get(&target_url)

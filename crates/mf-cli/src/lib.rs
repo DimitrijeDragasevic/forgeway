@@ -365,24 +365,28 @@ impl MakefastEngine {
             .as_ref()
             .map(|b| b.route_proofs.iter().map(|r| r.diff_pixels).sum::<u64>());
 
-        let profile_p99_delta = self
-            .telemetry_store
-            .list_feature_profiles(5)
-            .ok()
-            .and_then(|profiles| {
-                profiles
-                    .into_iter()
-                    .find(|p| {
-                        p.candidate_ref == bundle.candidate_commit
-                            || p.app_name == bundle.repo
-                            || p.app_name == self.config.project.name
-                    })
-                    .map(|p| p.delta.p99_delta_ms)
-            });
+        let profile_p99_delta =
+            self.telemetry_store
+                .list_feature_profiles(5)
+                .ok()
+                .and_then(|profiles| {
+                    profiles
+                        .into_iter()
+                        .find(|p| {
+                            p.candidate_ref == bundle.candidate_commit
+                                || p.app_name == bundle.repo
+                                || p.app_name == self.config.project.name
+                        })
+                        .map(|p| p.delta.p99_delta_ms)
+                });
 
         let tri_fork_p99_delta_ms = if let Some(ref tf) = bundle.tri_fork {
             profile_p99_delta
-                .or_else(|| tf.db_lock_proof.as_ref().map(|l| l.max_access_exclusive_ms as f64))
+                .or_else(|| {
+                    tf.db_lock_proof
+                        .as_ref()
+                        .map(|l| l.max_access_exclusive_ms as f64)
+                })
                 .or(Some(0.0))
         } else {
             profile_p99_delta

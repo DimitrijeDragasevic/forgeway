@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fork_cmd::ForkCommands;
-use profile_cmd::{run_profile_command, ProfileCommands};
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
     build_sandbox_command, default_host_sandbox_backend, quarantine_untrusted_data,
@@ -85,6 +84,7 @@ use mf_ui::{
     start_interactive_ui_server_with_vapid, InteractiveConsoleHandler, TuiTab, WebPushClient,
 };
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
+use profile_cmd::{run_profile_command, ProfileCommands};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -3968,10 +3968,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         .filter(|s| !s.trim().is_empty())
                 })
                 .unwrap_or_else(|| "us-east-1".to_string());
-            let status_file = cli
-                .root
-                .join(".makefast")
-                .join("aws-emulator-status.json");
+            let status_file = cli.root.join(".makefast").join("aws-emulator-status.json");
             let emu_server = match &state_dir {
                 Some(dir) if dir.join("s3_manifest.json").is_file() => {
                     AwsEmulatorServer::open_from_dir(dir)?

@@ -21,9 +21,7 @@ use mf_protocol::{
     now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, DashboardSnapshot,
     FeatureComparisonProfile, FeaturePortfolioAggregate, ProtocolError, TelemetryConsoleSummary,
 };
-use mf_telemetry::{
-    parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec,
-};
+use mf_telemetry::{parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -194,11 +192,7 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
     }
 
     /// Evaluates an instant PromQL expression (`GET /api/v1/query`).
-    fn query_promql_instant(
-        &self,
-        _query: &str,
-        _time_sec: Option<f64>,
-    ) -> Result<Value, UiError> {
+    fn query_promql_instant(&self, _query: &str, _time_sec: Option<f64>) -> Result<Value, UiError> {
         Ok(json!({
             "status": "success",
             "data": {
@@ -2583,19 +2577,20 @@ fn is_allowed_loopback_origin(origin: &str, bound_addr: SocketAddr) -> bool {
         return false;
     }
 
-    let (host, port_opt): (&str, Option<&str>) = if let Some(after_bracket) = host_port.strip_prefix("[::1]") {
-        if after_bracket.is_empty() {
-            ("[::1]", None)
-        } else if let Some(p) = after_bracket.strip_prefix(':') {
-            ("[::1]", Some(p))
+    let (host, port_opt): (&str, Option<&str>) =
+        if let Some(after_bracket) = host_port.strip_prefix("[::1]") {
+            if after_bracket.is_empty() {
+                ("[::1]", None)
+            } else if let Some(p) = after_bracket.strip_prefix(':') {
+                ("[::1]", Some(p))
+            } else {
+                return false;
+            }
+        } else if let Some((h, p)) = host_port.rsplit_once(':') {
+            (h, Some(p))
         } else {
-            return false;
-        }
-    } else if let Some((h, p)) = host_port.rsplit_once(':') {
-        (h, Some(p))
-    } else {
-        (host_port, None)
-    };
+            (host_port, None)
+        };
 
     if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
         return false;
@@ -2737,14 +2732,7 @@ mod design_system_tests {
     use super::*;
 
     const BANNED_LEGACY_BLUE_TOKENS: &[&str] = &[
-        "#090d16",
-        "#0b1220",
-        "#0f1523",
-        "#151e30",
-        "#1c2840",
-        "#5b8cff",
-        "#38bdf8",
-        "#2563eb",
+        "#090d16", "#0b1220", "#0f1523", "#151e30", "#1c2840", "#5b8cff", "#38bdf8", "#2563eb",
         "#0284c7",
     ];
 
@@ -2793,6 +2781,9 @@ mod design_system_tests {
                 }
             }
         }
-        assert!(saw_css, "embedded ConsoleDistAssets must contain a compiled CSS bundle");
+        assert!(
+            saw_css,
+            "embedded ConsoleDistAssets must contain a compiled CSS bundle"
+        );
     }
 }

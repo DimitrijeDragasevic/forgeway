@@ -600,9 +600,7 @@ fn estimate_aws_eks_node_group_monthly_usd(obj: &serde_json::Map<String, Value>)
         .and_then(|arr| arr.first())
         .and_then(Value::as_str);
 
-    let per_node_usd = instance_type
-        .map(score_aws_instance_type)
-        .unwrap_or(70.00);
+    let per_node_usd = instance_type.map(score_aws_instance_type).unwrap_or(70.00);
 
     let desired_size = extract_first_object(obj.get("scaling_config"))
         .and_then(|sc| {
@@ -625,10 +623,7 @@ fn estimate_aws_ecs_service_monthly_usd(obj: &serde_json::Map<String, Value>) ->
         .max(1) as f64;
 
     // Optional explicit Fargate CPU units (256..4096) / memory (MiB) if present; else baseline 0.5 vCPU / 1 GiB (~$18.14/mo).
-    let per_task_usd = match (
-        extract_f64(obj.get("cpu")),
-        extract_f64(obj.get("memory")),
-    ) {
+    let per_task_usd = match (extract_f64(obj.get("cpu")), extract_f64(obj.get("memory"))) {
         (Some(cpu_units), Some(mem_mib)) if cpu_units > 0.0 && mem_mib > 0.0 => {
             let vcpus = cpu_units / 1024.0;
             let mem_gib = mem_mib / 1024.0;

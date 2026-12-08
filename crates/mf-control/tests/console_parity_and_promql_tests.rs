@@ -45,7 +45,9 @@ async fn send_req(
     body: Bytes,
 ) -> (StatusCode, Value) {
     let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
-    let mut b = Request::builder().method(method).uri(format!("{base}{path}"));
+    let mut b = Request::builder()
+        .method(method)
+        .uri(format!("{base}{path}"));
     if let Some(tok) = bearer {
         b = b.header(header::AUTHORIZATION, format!("Bearer {tok}"));
     }
@@ -187,8 +189,12 @@ async fn control_plane_full_console_promql_and_action_parity() {
 
     // Persist an AWS emulator status file under tmp/.makefast/aws-emulator-status.json
     let emu = AwsEmulatorServer::new().with_region("eu-central-1");
-    emu.save_status_file(&tmp.path().join(".makefast").join("aws-emulator-status.json"))
-        .unwrap();
+    emu.save_status_file(
+        &tmp.path()
+            .join(".makefast")
+            .join("aws-emulator-status.json"),
+    )
+    .unwrap();
 
     let mut cfg = MakefastConfig::named("reassistant-web");
     cfg.project.cloud = Some(CloudProvider::Aws);
@@ -231,7 +237,16 @@ async fn control_plane_full_console_promql_and_action_parity() {
     let base = format!("http://{}", handle.local_addr());
 
     // 1. `/api/snapshot` carries `cloud: Aws` and `recent_incidents`
-    let (st, snap_val) = send_req(&base, Method::GET, "/api/snapshot", Some(token), None, None, Bytes::new()).await;
+    let (st, snap_val) = send_req(
+        &base,
+        Method::GET,
+        "/api/snapshot",
+        Some(token),
+        None,
+        None,
+        Bytes::new(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let snap: DashboardSnapshot = serde_json::from_value(snap_val).unwrap();
     assert_eq!(snap.cloud, Some(CloudProvider::Aws));
@@ -256,10 +271,7 @@ async fn control_plane_full_console_promql_and_action_parity() {
     assert!(!ext.dashboards.is_empty());
     assert_eq!(ext.telemetry_summary.total_spans, 1);
     assert_eq!(ext.telemetry_summary.total_metrics, 2);
-    assert_eq!(
-        ext.aws_emulator.as_ref().map(|e| e.services.len()),
-        Some(9)
-    );
+    assert_eq!(ext.aws_emulator.as_ref().map(|e| e.services.len()), Some(9));
     assert_eq!(
         ext.aws_live.as_ref().and_then(|a| a.live_url.as_deref()),
         Some("https://reassistant.ai")
@@ -300,7 +312,16 @@ async fn control_plane_full_console_promql_and_action_parity() {
     assert_eq!(qr_val["data"]["resultType"], "matrix");
     assert!(!qr_val["data"]["result"].as_array().unwrap().is_empty());
 
-    let (st, lbl_val) = send_req(&base, Method::GET, "/api/v1/labels", Some(token), None, None, Bytes::new()).await;
+    let (st, lbl_val) = send_req(
+        &base,
+        Method::GET,
+        "/api/v1/labels",
+        Some(token),
+        None,
+        None,
+        Bytes::new(),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(lbl_val["status"], "success");
     let labels = lbl_val["data"].as_array().unwrap();

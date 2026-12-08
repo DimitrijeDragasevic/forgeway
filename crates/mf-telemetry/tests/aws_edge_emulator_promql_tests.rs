@@ -28,8 +28,8 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-async fn start_mock_aws_edge_server() -> (SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<()>)
-{
+async fn start_mock_aws_edge_server(
+) -> (SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().unwrap();
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
@@ -108,15 +108,10 @@ async fn live_aws_edge_headers_health_json_presets_and_telemetry_ingestion() {
         HttpBenchmarkTarget::get("/"),
     ];
 
-    let mut measured = measure_http_workload(
-        "aws-edge-live",
-        &format!("http://{addr}"),
-        &targets,
-        4,
-        1,
-    )
-    .await
-    .expect("measure AWS edge workload");
+    let mut measured =
+        measure_http_workload("aws-edge-live", &format!("http://{addr}"), &targets, 4, 1)
+            .await
+            .expect("measure AWS edge workload");
     measured.workload.peak_rss_mb = 184.5;
 
     let edge = measured
@@ -221,7 +216,10 @@ async fn live_aws_edge_headers_health_json_presets_and_telemetry_ingestion() {
 #[tokio::test]
 async fn aws_emulator_tracks_all_9_services_status_endpoint_and_persists_status_file() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let status_path = dir.path().join(".makefast").join("aws-emulator-status.json");
+    let status_path = dir
+        .path()
+        .join(".makefast")
+        .join("aws-emulator-status.json");
     let snap_dir = dir.path().join("emu-snap");
 
     let server = Arc::new(

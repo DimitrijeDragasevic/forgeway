@@ -26,9 +26,7 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, AwsEmulatorServiceMetric, AwsEmulatorStatus,
-};
+use mf_protocol::{now_utc_rfc3339, sha256_hex, AwsEmulatorServiceMetric, AwsEmulatorStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
@@ -979,7 +977,10 @@ async fn handle_aws_request(
     let body = match read_limited_aws_body(req.into_body()).await {
         Ok(b) => b,
         Err(resp) => {
-            server.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
+            server
+                .metrics
+                .total_requests
+                .fetch_add(1, Ordering::Relaxed);
             server.metrics.total_errors.fetch_add(1, Ordering::Relaxed);
             return resp;
         }

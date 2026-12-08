@@ -206,7 +206,11 @@ async fn cross_port_csrf_content_type_strict_csp_sse_events_and_profiles_api() {
     }
 
     // 3. Missing or non-JSON Content-Type on state-changing POST -> 415 Unsupported Media Type!
-    for bad_ct in [None, Some("text/plain"), Some("application/x-www-form-urlencoded")] {
+    for bad_ct in [
+        None,
+        Some("text/plain"),
+        Some("application/x-www-form-urlencoded"),
+    ] {
         let mut builder = Request::builder()
             .method(Method::POST)
             .uri(format!("http://{addr}/api/actions/ack-alarm"))
@@ -290,11 +294,12 @@ async fn cross_port_csrf_content_type_strict_csp_sse_events_and_profiles_api() {
     assert_eq!(live_sse_resp.status(), StatusCode::OK);
 
     // Read initial connected chunk.
-    let first_frame = tokio::time::timeout(Duration::from_secs(3), live_sse_resp.body_mut().frame())
-        .await
-        .expect("connected SSE frame timeout")
-        .expect("stream open")
-        .expect("frame ok");
+    let first_frame =
+        tokio::time::timeout(Duration::from_secs(3), live_sse_resp.body_mut().frame())
+            .await
+            .expect("connected SSE frame timeout")
+            .expect("stream open")
+            .expect("frame ok");
     let first_txt = String::from_utf8(first_frame.into_data().unwrap().to_vec()).unwrap();
     assert!(first_txt.contains("\"connected\""));
 
@@ -353,11 +358,20 @@ async fn web_push_ssrf_ip_rejection_bounded_error_body_store_caps_and_atomic_vap
         );
     }
     // Public internet IP allowed
-    assert!(!is_forbidden_push_ip("93.184.216.34".parse().unwrap(), false));
-    assert!(!is_forbidden_push_ip("2606:2800:220:1:248:1893:25c8:1946".parse().unwrap(), false));
+    assert!(!is_forbidden_push_ip(
+        "93.184.216.34".parse().unwrap(),
+        false
+    ));
+    assert!(!is_forbidden_push_ip(
+        "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap(),
+        false
+    ));
     // Loopback allowed ONLY with explicit test opt-in, while private/metadata remain blocked!
     assert!(!is_forbidden_push_ip("127.0.0.1".parse().unwrap(), true));
-    assert!(is_forbidden_push_ip("169.254.169.254".parse().unwrap(), true));
+    assert!(is_forbidden_push_ip(
+        "169.254.169.254".parse().unwrap(),
+        true
+    ));
     assert!(is_forbidden_push_ip("10.0.0.1".parse().unwrap(), true));
 
     // 2. Live WebPushClient rejects loopback and private IPs before connecting!
@@ -422,7 +436,10 @@ async fn web_push_ssrf_ip_rejection_bounded_error_body_store_caps_and_atomic_vap
 
     // 4. PushSubscriptionStore endpoint length limit (<= 2048 bytes) & 1024 row cap
     let store = PushSubscriptionStore::open_in_memory().unwrap();
-    let oversized_ep = format!("https://push.example/{}", "x".repeat(MAX_PUSH_ENDPOINT_BYTES));
+    let oversized_ep = format!(
+        "https://push.example/{}",
+        "x".repeat(MAX_PUSH_ENDPOINT_BYTES)
+    );
     assert!(
         store
             .upsert(&sub_keys.to_subscription_request(oversized_ep))
@@ -432,9 +449,7 @@ async fn web_push_ssrf_ip_rejection_bounded_error_body_store_caps_and_atomic_vap
 
     for i in 0..(MAX_PUSH_STORE_ROWS + 8) {
         let ep = format!("https://push.example/sub/{i:05}");
-        let count = store
-            .upsert(&sub_keys.to_subscription_request(ep))
-            .unwrap();
+        let count = store.upsert(&sub_keys.to_subscription_request(ep)).unwrap();
         assert!(count <= MAX_PUSH_STORE_ROWS);
     }
     assert_eq!(store.len().unwrap(), MAX_PUSH_STORE_ROWS);

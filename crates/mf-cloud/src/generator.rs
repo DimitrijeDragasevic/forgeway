@@ -81,8 +81,8 @@ pub fn estimate_base_monthly_usd(
 
     let nat_monthly = match provider {
         CloudProvider::Aws if instance_sku.starts_with("lambda-") => 0.0, // Serverless Lambda + CloudFront uses zero NAT Gateways
-        CloudProvider::Aws => 32.85,   // AWS NAT Gateway ~$0.045/hr * 730h
-        CloudProvider::Gcp => 32.12,   // Cloud NAT ~$0.044/hr * 730h
+        CloudProvider::Aws => 32.85, // AWS NAT Gateway ~$0.045/hr * 730h
+        CloudProvider::Gcp => 32.12, // Cloud NAT ~$0.044/hr * 730h
         CloudProvider::Azure => 32.85, // Azure NAT Gateway Standard ~$0.045/hr * 730h
     };
 

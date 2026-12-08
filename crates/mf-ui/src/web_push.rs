@@ -185,9 +185,7 @@ fn extract_push_origin_with_policy(
 }
 
 /// Validates a [`PushSubscriptionRequest`] prior to persisting or registering it in memory.
-pub fn validate_push_subscription_request(
-    sub: &PushSubscriptionRequest,
-) -> Result<(), UiError> {
+pub fn validate_push_subscription_request(sub: &PushSubscriptionRequest) -> Result<(), UiError> {
     let ep = sub.endpoint.trim();
     if ep.is_empty() {
         return Err(UiError::WebPush(
@@ -1074,10 +1072,9 @@ impl WebPushClient {
     ) -> Result<(String, Vec<SocketAddr>), UiError> {
         let _origin =
             extract_push_origin_with_policy(endpoint, self.allow_insecure_http_for_tests)?;
-        let uri: http::Uri = endpoint
-            .trim()
-            .parse()
-            .map_err(|e| UiError::WebPush(format!("invalid push endpoint URI `{endpoint}`: {e}")))?;
+        let uri: http::Uri = endpoint.trim().parse().map_err(|e| {
+            UiError::WebPush(format!("invalid push endpoint URI `{endpoint}`: {e}"))
+        })?;
         let scheme = uri.scheme_str().unwrap_or("https");
         let authority = uri.authority().ok_or_else(|| {
             UiError::WebPush(format!("push endpoint `{endpoint}` missing host authority"))
@@ -1132,9 +1129,11 @@ impl WebPushClient {
         let origin =
             extract_push_origin_with_policy(&sub.endpoint, self.allow_insecure_http_for_tests)?;
         let now_secs = Utc::now().timestamp().max(0) as u64;
-        let jwt = self
-            .vapid
-            .mint_jwt(&origin, &self.subject, now_secs + DEFAULT_VAPID_EXP_WINDOW_SECS)?;
+        let jwt = self.vapid.mint_jwt(
+            &origin,
+            &self.subject,
+            now_secs + DEFAULT_VAPID_EXP_WINDOW_SECS,
+        )?;
         let auth_hdr = format!("vapid t={jwt}, k={}", self.vapid.public_key_base64url());
 
         let pinned_client =

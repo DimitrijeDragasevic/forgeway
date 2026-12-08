@@ -29,9 +29,8 @@ use mf_protocol::{
 use mf_telemetry::{
     build_aws_live_overview_with_cached_edge, compute_feature_portfolio_aggregate,
     evaluate_promql_instant, evaluate_promql_range, generate_service_observability,
-    list_prometheus_labels, load_emulator_status_file, load_live_aws_edge_file,
-    parse_prom_step_ms, parse_prom_timestamp_ms, AlarmEngine, AlarmStore, TelemetryError,
-    TelemetryStore,
+    list_prometheus_labels, load_emulator_status_file, load_live_aws_edge_file, parse_prom_step_ms,
+    parse_prom_timestamp_ms, AlarmEngine, AlarmStore, TelemetryError, TelemetryStore,
 };
 use mf_ui::{
     validate_push_subscription_request, AckAlarmRequest, ApprovePrRequest, ConsoleDistAssets,
@@ -861,9 +860,11 @@ async fn handle_http_request(
             }
             let profiles = if let Some(tel_store) = server.telemetry_store.as_ref() {
                 let tel = Arc::clone(tel_store);
-                tokio::task::spawn_blocking(move || tel.list_feature_profiles(100).unwrap_or_default())
-                    .await
-                    .unwrap_or_default()
+                tokio::task::spawn_blocking(move || {
+                    tel.list_feature_profiles(100).unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -2038,7 +2039,10 @@ async fn build_dashboard_snapshot(
     Ok(DashboardSnapshot {
         project_name: server.project_name.clone(),
         approval_mode: server.approval_mode,
-        cloud: server.makefast_config.as_ref().and_then(|c| c.project.cloud),
+        cloud: server
+            .makefast_config
+            .as_ref()
+            .and_then(|c| c.project.cloud),
         public_key_hex: server.public_key_hex(),
         active_forks,
         recent_runs,
@@ -2139,16 +2143,17 @@ async fn handle_get_extended_snapshot(
         store_count.max(server.push_registry.len())
     };
 
-    let aws_emulator = server
-        .repo_root
-        .as_ref()
-        .and_then(|root| load_emulator_status_file(&root.join(".makefast").join("aws-emulator-status.json")));
-    let cached_aws_edge = server
-        .repo_root
-        .as_ref()
-        .and_then(|root| load_live_aws_edge_file(&root.join(".makefast").join("aws-edge-live.json")));
-    let aws_live =
-        build_aws_live_overview_with_cached_edge(&effective_cfg, &feature_profiles, cached_aws_edge);
+    let aws_emulator = server.repo_root.as_ref().and_then(|root| {
+        load_emulator_status_file(&root.join(".makefast").join("aws-emulator-status.json"))
+    });
+    let cached_aws_edge = server.repo_root.as_ref().and_then(|root| {
+        load_live_aws_edge_file(&root.join(".makefast").join("aws-edge-live.json"))
+    });
+    let aws_live = build_aws_live_overview_with_cached_edge(
+        &effective_cfg,
+        &feature_profiles,
+        cached_aws_edge,
+    );
     let feature_aggregate = compute_feature_portfolio_aggregate(&feature_profiles);
 
     let extended = ConsoleExtendedSnapshot {
@@ -2184,7 +2189,10 @@ fn console_error_response(status: StatusCode, message: impl Into<String>) -> Res
     console_json_response(status, &json!({ "error": message.into() }))
 }
 
-fn prom_api_error_response(status: StatusCode, message: impl Into<String>) -> Response<ControlBody> {
+fn prom_api_error_response(
+    status: StatusCode,
+    message: impl Into<String>,
+) -> Response<ControlBody> {
     console_json_response(
         status,
         &json!({
@@ -2568,7 +2576,10 @@ async fn handle_post_console_action(
                         .await;
                     server.publish_event(
                         "alarm.acknowledged",
-                        format!("Alarm `{}` acknowledged by {}", alarm.alarm_id, parsed.actor),
+                        format!(
+                            "Alarm `{}` acknowledged by {}",
+                            alarm.alarm_id, parsed.actor
+                        ),
                         json!({ "alarm_id": alarm.alarm_id, "actor": parsed.actor }),
                     );
                     console_json_response(
@@ -2641,7 +2652,11 @@ async fn handle_post_console_action(
                         "pr.approval_recorded",
                         format!(
                             "PR {target} {} by {}",
-                            if record.approved { "approved" } else { "rejected" },
+                            if record.approved {
+                                "approved"
+                            } else {
+                                "rejected"
+                            },
                             record.actor_handle
                         ),
                         json!({
@@ -2789,7 +2804,9 @@ async fn handle_get_profiles(
         let tel = Arc::clone(tel_store);
         match tokio::task::spawn_blocking(move || tel.list_feature_profiles(limit)).await {
             Ok(Ok(p)) => p,
-            Ok(Err(err)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+            Ok(Err(err)) => {
+                return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+            }
             Err(join_err) => {
                 return error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,

@@ -181,8 +181,14 @@ fn normalizes_aws_serverless_cfn_types_and_strips_read_only_import_attributes() 
             attributes: BTreeMap::from([
                 ("function_name".to_string(), json!("reassistant-web")),
                 ("memory_size".to_string(), json!(512)),
-                ("arn".to_string(), json!("arn:aws:lambda:us-east-1:123:function:reassistant-web")),
-                ("function_arn".to_string(), json!("arn:aws:lambda:us-east-1:123:function:reassistant-web")),
+                (
+                    "arn".to_string(),
+                    json!("arn:aws:lambda:us-east-1:123:function:reassistant-web"),
+                ),
+                (
+                    "function_arn".to_string(),
+                    json!("arn:aws:lambda:us-east-1:123:function:reassistant-web"),
+                ),
                 ("creation_date".to_string(), json!("2026-01-01T00:00:00Z")),
                 ("last_modified".to_string(), json!("2026-02-01T00:00:00Z")),
                 ("etag".to_string(), json!("etag-123")),
@@ -196,8 +202,14 @@ fn normalizes_aws_serverless_cfn_types_and_strips_read_only_import_attributes() 
             attributes: BTreeMap::from([
                 ("name".to_string(), json!("reassistant-web")),
                 ("image_tag_mutability".to_string(), json!("IMMUTABLE")),
-                ("repository_url".to_string(), json!("123456789012.dkr.ecr.us-east-1.amazonaws.com/reassistant-web")),
-                ("arn".to_string(), json!("arn:aws:ecr:us-east-1:123456789012:repository/reassistant-web")),
+                (
+                    "repository_url".to_string(),
+                    json!("123456789012.dkr.ecr.us-east-1.amazonaws.com/reassistant-web"),
+                ),
+                (
+                    "arn".to_string(),
+                    json!("arn:aws:ecr:us-east-1:123456789012:repository/reassistant-web"),
+                ),
             ]),
         },
         CloudResourceSnapshot {
@@ -207,7 +219,10 @@ fn normalizes_aws_serverless_cfn_types_and_strips_read_only_import_attributes() 
             attributes: BTreeMap::from([
                 ("enabled".to_string(), json!(true)),
                 ("price_class".to_string(), json!("PriceClass_100")),
-                ("domain_name".to_string(), json!("d111111abcdef8.cloudfront.net")),
+                (
+                    "domain_name".to_string(),
+                    json!("d111111abcdef8.cloudfront.net"),
+                ),
                 ("hosted_zone_id".to_string(), json!("Z2FDTNDATAQYW2")),
                 ("status".to_string(), json!("Deployed")),
             ]),

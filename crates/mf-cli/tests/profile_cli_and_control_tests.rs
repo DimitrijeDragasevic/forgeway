@@ -75,7 +75,13 @@ fn profile_hardware_differential_json_vs_text_output() {
     let dir = tempfile::tempdir().unwrap();
 
     let json_out = Command::new(bin_path())
-        .args(["--root", dir.path().to_str().unwrap(), "--json", "profile", "hardware"])
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "--json",
+            "profile",
+            "hardware",
+        ])
         .output()
         .expect("run profile hardware --json");
     assert!(
@@ -89,13 +95,21 @@ fn profile_hardware_differential_json_vs_text_output() {
     assert!(hw.compute_power_index > 0.0 && hw.compute_power_index.is_finite());
 
     let text_out = Command::new(bin_path())
-        .args(["--root", dir.path().to_str().unwrap(), "profile", "hardware"])
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "profile",
+            "hardware",
+        ])
         .output()
         .expect("run profile hardware text");
     assert!(text_out.status.success());
     let text = String::from_utf8_lossy(&text_out.stdout);
     assert!(text.contains(&hw.hostname), "text missing hostname: {text}");
-    assert!(text.contains(&hw.cpu_model), "text missing cpu_model: {text}");
+    assert!(
+        text.contains(&hw.cpu_model),
+        "text missing cpu_model: {text}"
+    );
     assert!(
         text.contains(&hw.machine_tier),
         "text missing machine_tier: {text}"
@@ -177,9 +191,13 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
     assert_eq!(profile.candidate_workload.total_requests, 8);
     assert_eq!(profile.recommendations.len(), 4);
     for rec in &profile.recommendations {
-        assert!(rec.monthly_total_usd < rec.vercel_equivalent_monthly_usd);
-        assert!(rec.aws_savings_vs_vercel_usd > 0.0);
-        assert!(rec.aws_savings_vs_vercel_pct > 0.0);
+        assert!(rec.monthly_total_usd >= 0.0);
+        assert!(rec.vercel_equivalent_monthly_usd >= 0.0);
+        let expected_delta = rec.vercel_equivalent_monthly_usd - rec.monthly_total_usd;
+        assert!(
+            (rec.aws_savings_vs_vercel_usd - expected_delta).abs() < 0.02,
+            "aws_savings_vs_vercel_usd must equal exact unrigged delta"
+        );
     }
     let emulated = profile
         .emulated_target
@@ -188,7 +206,7 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
     assert_eq!(emulated.preset_name, "aws-fargate-nano");
     assert_eq!(emulated.target_ram_mb, 512);
     assert_eq!(emulated.enforcement_mode, "process-heap-and-thread-cap");
-    assert!(emulated.enforced);
+    assert!(!emulated.enforced);
     assert!(emulated.oom_safe);
     assert!((emulated.memory_utilization_pct - 25.0).abs() < 0.1);
     assert_eq!(profile.ci_steps.len(), 2);
@@ -199,7 +217,13 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
 
     // Differential check: `makefast profile list --json` vs human text `makefast profile list`
     let list_json_out = tokio::process::Command::new(bin_path())
-        .args(["--root", dir.path().to_str().unwrap(), "--json", "profile", "list"])
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "--json",
+            "profile",
+            "list",
+        ])
         .output()
         .await
         .unwrap();
@@ -262,10 +286,9 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
         .await
         .unwrap();
     assert_eq!(ui_prof_resp.status(), StatusCode::OK);
-    let ui_prof_json: Value = serde_json::from_slice(
-        &ui_prof_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let ui_prof_json: Value =
+        serde_json::from_slice(&ui_prof_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(
         ui_prof_json["profiles"][0]["profile_id"],
         profile.profile_id
@@ -298,10 +321,9 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
         .await
         .unwrap();
     assert_eq!(cp_ext_resp.status(), StatusCode::OK);
-    let cp_ext: ConsoleExtendedSnapshot = serde_json::from_slice(
-        &cp_ext_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let cp_ext: ConsoleExtendedSnapshot =
+        serde_json::from_slice(&cp_ext_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(cp_ext.feature_profiles.len(), 1);
     assert_eq!(cp_ext.feature_profiles[0].profile_id, profile.profile_id);
 
@@ -316,10 +338,9 @@ async fn profile_compare_cli_persists_signs_receipt_and_surfaces_in_ui_and_contr
         .await
         .unwrap();
     assert_eq!(cp_prof_resp.status(), StatusCode::OK);
-    let cp_prof_json: Value = serde_json::from_slice(
-        &cp_prof_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let cp_prof_json: Value =
+        serde_json::from_slice(&cp_prof_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(
         cp_prof_json["profiles"][0]["profile_id"],
         profile.profile_id
