@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatDeltaMs, formatDeltaPct, formatDurationMs } from '../../formatters';
 import type { WorkloadProfile } from '../../types';
+import { WinampPixelBar } from './WinampHoloSpectrum';
 
 interface LatencyComparisonChartProps {
   baseline: WorkloadProfile;
@@ -226,38 +227,40 @@ export function LatencyComparisonChart({
                   }
                 />
 
-                <rect
+                <WinampPixelBar
                   x={xBase}
                   y={yBase}
                   width={barW}
                   height={hBase}
-                  rx={4}
-                  className="svg-bar-baseline"
-                >
-                  <title>{`${pair.label} ${baselineLabel}: ${formatDurationMs(pair.baseVal)}`}</title>
-                </rect>
+                  palette="baseline"
+                  title={`${pair.label} ${baselineLabel}: ${formatDurationMs(pair.baseVal)}`}
+                />
                 <text
                   x={xBase + barW / 2}
-                  y={Math.max(13, yBase - 6)}
+                  y={Math.max(13, yBase - 8)}
                   textAnchor="middle"
                   className="svg-bar-value tabular"
                 >
                   {formatBarLabel(pair.baseVal)}
                 </text>
 
-                <rect
+                <WinampPixelBar
                   x={xCand}
                   y={yCand}
                   width={barW}
                   height={hCand}
-                  rx={4}
-                  className={candClass}
-                >
-                  <title>{`${pair.label} ${candidateLabel}: ${formatDurationMs(pair.candVal)} (${formatDeltaPct(deltaPct)})`}</title>
-                </rect>
+                  palette={
+                    candClass === 'svg-bar-regressed'
+                      ? 'regressed'
+                      : candClass === 'svg-bar-warn'
+                        ? 'warn'
+                        : 'candidate'
+                  }
+                  title={`${pair.label} ${candidateLabel}: ${formatDurationMs(pair.candVal)} (${formatDeltaPct(deltaPct)})`}
+                />
                 <text
                   x={xCand + barW / 2}
-                  y={Math.max(13, yCand - 6)}
+                  y={Math.max(13, yCand - 8)}
                   textAnchor="middle"
                   className="svg-bar-value-strong tabular"
                 >

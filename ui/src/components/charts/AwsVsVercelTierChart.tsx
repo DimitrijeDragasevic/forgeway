@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formatNumber, formatUsd } from '../../formatters';
 import type { TrafficTierRecommendation } from '../../types';
+import { WinampPixelBar } from './WinampHoloSpectrum';
 
 interface AwsVsVercelTierChartProps {
   recommendations: TrafficTierRecommendation[];
@@ -207,38 +208,34 @@ export function AwsVsVercelTierChart({
                   </g>
                 )}
 
-                <rect
+                <WinampPixelBar
                   x={xAws}
                   y={yAws}
                   width={barW}
                   height={hAws}
-                  rx={4}
-                  className="svg-bar-candidate"
-                >
-                  <title>{`${row.tier.tier_name} AWS Direct: ${formatUsd(row.awsUsd)}/mo`}</title>
-                </rect>
+                  palette="candidate"
+                  title={`${row.tier.tier_name} AWS Direct: ${formatUsd(row.awsUsd)}/mo`}
+                />
                 <text
                   x={xAws + barW / 2}
-                  y={Math.max(25, yAws - 5)}
+                  y={Math.max(25, yAws - 7)}
                   textAnchor="middle"
                   className="svg-bar-value-strong tabular"
                 >
                   {formatShortUsd(row.awsUsd)}
                 </text>
 
-                <rect
+                <WinampPixelBar
                   x={xVercel}
                   y={yVercel}
                   width={barW}
                   height={hVercel}
-                  rx={4}
-                  className="svg-bar-baseline"
-                >
-                  <title>{`${row.tier.tier_name} Vercel Pro + Neon: ${formatUsd(row.vercelUsd)}/mo`}</title>
-                </rect>
+                  palette="baseline"
+                  title={`${row.tier.tier_name} Vercel Pro + Neon: ${formatUsd(row.vercelUsd)}/mo`}
+                />
                 <text
                   x={xVercel + barW / 2}
-                  y={Math.max(25, yVercel - 5)}
+                  y={Math.max(25, yVercel - 7)}
                   textAnchor="middle"
                   className="svg-bar-value tabular"
                 >

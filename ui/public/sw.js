@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'makefast-console-pwa-v4';
+const CACHE_NAME = 'makefast-console-pwa-v5';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

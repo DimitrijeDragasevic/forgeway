@@ -41,6 +41,8 @@ import {
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
 import { FeaturePortfolioView } from './FeaturePortfolioView';
 import { HoloDepthPod, type ConsoleDepthLevel } from './HoloDepthPod';
+import { ThreeFlowMap } from './three/ThreeFlowMap';
+import { ThreeSankeyFlow } from './three/ThreeSankeyFlow';
 import { TriForkProofGraph } from './TriForkGraph';
 
 type EndpointFilter = EndpointFilterKind;
@@ -1197,6 +1199,12 @@ export function FeatureProfileView({
         navigator={navigator}
         onJumpSection={jumpToSection}
       />
+
+      {/* Interactive 3D Three.js Sankey & 3D Tactical Flow Map Deck (L1 Holographic Visualizers) */}
+      <div className="holo-3d-deck" data-testid="holo-3d-viz-deck">
+        <ThreeSankeyFlow profile={activeProfile} selectedTier={selectedTier} />
+        <ThreeFlowMap profile={activeProfile} />
+      </div>
 
       {/* L3 Forensics Pod: Host Machine Power & Hardware Calibration */}
       <HoloDepthPod

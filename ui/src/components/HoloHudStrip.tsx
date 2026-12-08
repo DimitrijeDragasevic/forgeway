@@ -1,5 +1,6 @@
 import type { ConsoleNavigator } from '../navigation';
 import type { ConsoleExtendedSnapshot, SseConnectionState } from '../types';
+import { WinampHoloSpectrum } from './charts/WinampHoloSpectrum';
 import type { ConsoleDepthLevel } from './HoloDepthPod';
 import { ThreeNexusCore } from './three/ThreeNexusCore';
 
@@ -172,45 +173,14 @@ export function HoloHudStrip({
         </div>
       </div>
 
-      {/* Center: Dotted Moving Telemetry Stream + Progressive Depth Dial */}
+      {/* Center: Live 32-Band Pixelized Winamp Holographic Spectrum + Progressive Depth Dial */}
       <div className="holo-center-column">
-        <div className="holo-wave-block" aria-hidden="true">
-          <div className="holo-wave-header mono">
-            <span>PSIONIC TELEMETRY // DUAL-PLANE ORACLE</span>
-            <span className="holo-wave-freq">
-              {latestProfile
-                ? `${Math.round(latestProfile.candidate_workload.throughput_rps)} RPS • p99 ${latestProfile.candidate_workload.p99_ms.toFixed(1)}ms`
-                : 'SEALED EGRESS 599'}
-            </span>
-          </div>
-          <svg viewBox="0 0 420 56" className="holo-wave-svg" preserveAspectRatio="none">
-            <defs>
-              <path
-                id="holo-wave-gold"
-                d="M 0 34 C 42 34, 58 16, 102 20 C 146 24, 168 42, 212 32 C 256 22, 282 14, 326 24 C 370 34, 392 26, 420 26"
-              />
-              <path
-                id="holo-wave-cyan"
-                d="M 0 40 C 36 22, 68 44, 112 26 C 156 10, 184 36, 228 18 C 272 4, 304 38, 348 16 C 384 4, 404 20, 420 14"
-              />
-            </defs>
-            <line x1="0" y1="14" x2="420" y2="14" className="holo-grid-rail" />
-            <line x1="0" y1="28" x2="420" y2="28" className="holo-grid-rail" />
-            <line x1="0" y1="42" x2="420" y2="42" className="holo-grid-rail" />
-            <use href="#holo-wave-gold" className="holo-wave-line-gold" />
-            <use href="#holo-wave-cyan" className="holo-wave-line-cyan" />
-            <circle r="3.2" className="holo-photon-gold">
-              <animateMotion dur="3.4s" repeatCount="indefinite" begin="0s">
-                <mpath href="#holo-wave-gold" />
-              </animateMotion>
-            </circle>
-            <circle r="3.6" className="holo-photon-cyan">
-              <animateMotion dur="2.4s" repeatCount="indefinite" begin="0.15s">
-                <mpath href="#holo-wave-cyan" />
-              </animateMotion>
-            </circle>
-          </svg>
-        </div>
+        <WinampHoloSpectrum
+          rps={latestProfile?.candidate_workload.throughput_rps ?? 940}
+          p99Ms={latestProfile?.candidate_workload.p99_ms ?? 28}
+          alertMode={firingAlarms > 0}
+          label="WINAMP PSIONIC SPECTRUM // DUAL-PLANE ORACLE"
+        />
 
         {/* Programmatic Progressive Disclosure Depth Dial */}
         <div
