@@ -24,6 +24,9 @@ pub const STATEFUL_RESOURCE_TYPES: &[&str] = &[
     "aws_secretsmanager_secret",
     "aws_kms_key",
     "aws_kms_replica_key",
+    "aws_ecr_repository",
+    "aws_cloudfront_distribution",
+    "aws_route53_zone",
     "google_sql_database_instance",
     "google_storage_bucket",
     "google_spanner_instance",
@@ -114,6 +117,13 @@ pub fn is_stateful_resource_type(resource_type: &str) -> bool {
 pub fn is_iam_or_network_resource_type(resource_type: &str) -> bool {
     resource_type.starts_with("aws_iam_")
         || resource_type.starts_with("aws_s3_bucket_policy")
+        || resource_type == "aws_s3_bucket_public_access_block"
+        || resource_type == "aws_lambda_permission"
+        || resource_type == "aws_lambda_function_url"
+        || resource_type == "aws_cloudfront_distribution"
+        || resource_type == "aws_cloudfront_origin_access_control"
+        || resource_type == "aws_ecr_repository_policy"
+        || resource_type == "aws_acm_certificate"
         || resource_type.starts_with("aws_kms_key")
         || resource_type.starts_with("aws_eks_access_")
         || resource_type.starts_with("aws_security_group")
@@ -395,13 +405,36 @@ fn estimate_resource_monthly_usd(resource_type: &str, state: Option<&Value>) -> 
 
     let mut total = 0.0_f64;
 
-    // 1. Fixed baseline infrastructure services (NAT Gateway & LoadBalancers).
+    // 1. Fixed baseline infrastructure services (NAT Gateway, LoadBalancers, EKS, Serverless, EIP).
     match resource_type {
         "aws_nat_gateway" | "google_compute_router_nat" | "azurerm_nat_gateway" => {
             total += 32.85;
         }
         "aws_lb" | "aws_alb" | "aws_elb" | "google_compute_forwarding_rule" | "azurerm_lb" => {
             total += 22.50;
+        }
+        "aws_eks_cluster" => {
+            total += 73.00;
+        }
+        "aws_eks_node_group" => {
+            total += estimate_aws_eks_node_group_monthly_usd(obj);
+        }
+        "aws_ecs_service" => {
+            total += estimate_aws_ecs_service_monthly_usd(obj);
+        }
+        "aws_lambda_function" => {
+            let mem_mb = extract_f64(obj.get("memory_size")).unwrap_or(512.0);
+            total += if mem_mb <= 512.0 {
+                1.50
+            } else {
+                (mem_mb / 512.0) * 1.50
+            };
+        }
+        "aws_cloudfront_distribution" => {
+            total += 0.50;
+        }
+        "aws_eip" => {
+            total += 3.65;
         }
         "kubernetes_service" | "kubernetes_service_v1" if is_k8s_load_balancer(obj) => {
             total += 22.50;
@@ -560,6 +593,54 @@ fn extract_f64(val: Option<&Value>) -> Option<f64> {
     parsed.is_finite().then_some(parsed)
 }
 
+fn estimate_aws_eks_node_group_monthly_usd(obj: &serde_json::Map<String, Value>) -> f64 {
+    let instance_type = obj
+        .get("instance_types")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(Value::as_str);
+
+    let per_node_usd = instance_type
+        .map(score_aws_instance_type)
+        .unwrap_or(70.00);
+
+    let desired_size = extract_first_object(obj.get("scaling_config"))
+        .and_then(|sc| {
+            sc.get("desired_size")
+                .or_else(|| sc.get("min_size"))
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| obj.get("desired_size").and_then(Value::as_u64))
+        .unwrap_or(1)
+        .max(1) as f64;
+
+    per_node_usd * desired_size
+}
+
+fn estimate_aws_ecs_service_monthly_usd(obj: &serde_json::Map<String, Value>) -> f64 {
+    let desired_count = obj
+        .get("desired_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .max(1) as f64;
+
+    // Optional explicit Fargate CPU units (256..4096) / memory (MiB) if present; else baseline 0.5 vCPU / 1 GiB (~$18.14/mo).
+    let per_task_usd = match (
+        extract_f64(obj.get("cpu")),
+        extract_f64(obj.get("memory")),
+    ) {
+        (Some(cpu_units), Some(mem_mib)) if cpu_units > 0.0 && mem_mib > 0.0 => {
+            let vcpus = cpu_units / 1024.0;
+            let mem_gib = mem_mib / 1024.0;
+            // AWS Fargate Linux/x86_64 (~$0.04048/vCPU-hr + $0.004445/GB-hr) * 730h
+            (vcpus * 29.55) + (mem_gib * 3.24)
+        }
+        _ => 18.14,
+    };
+
+    per_task_usd * desired_count
+}
+
 fn score_aws_db_class(class: &str) -> f64 {
     let stripped = class
         .trim()
@@ -570,16 +651,50 @@ fn score_aws_db_class(class: &str) -> f64 {
 
 fn score_aws_instance_type(instance_type: &str) -> f64 {
     let lower = instance_type.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        // Graviton ARM64 exact monthly On-Demand pricing (730h/mo, us-east-1)
+        "t4g.nano" => return 3.40,
+        "t4g.micro" => return 6.81,
+        "t4g.small" => return 13.62,
+        "t4g.medium" => return 27.24,
+        "t4g.large" => return 54.48,
+        "t4g.xlarge" => return 108.96,
+        "t4g.2xlarge" => return 217.92,
+        "c7g.medium" => return 26.35,
+        "c7g.large" => return 52.71,
+        "c7g.xlarge" => return 105.41,
+        "c7g.2xlarge" => return 210.82,
+        "c7g.4xlarge" => return 421.65,
+        "c7g.8xlarge" => return 843.30,
+        "m7g.medium" => return 29.78,
+        "m7g.large" => return 59.57,
+        "m7g.xlarge" => return 119.14,
+        "m7g.2xlarge" => return 238.27,
+        "m7g.4xlarge" => return 476.54,
+        "m7g.8xlarge" => return 953.09,
+        _ => {}
+    }
+
     let Some((family, size)) = lower.split_once('.') else {
         return 70.0;
     };
 
-    let base_large_usd = if family.starts_with('t') {
+    let base_large_usd = if family == "t4g" {
+        54.48
+    } else if family.starts_with('t') {
         60.0
+    } else if family == "c7g" || family == "c6g" || family == "c6gd" {
+        52.71
     } else if family.starts_with('c') {
         62.0
+    } else if family == "m7g" || family == "m6g" || family == "m6gd" {
+        59.57
+    } else if family == "r7g" || family == "r6g" {
+        77.96
     } else if family.starts_with('r') || family.starts_with('x') {
         92.0
+    } else if family == "i4g" {
+        112.68
     } else if family.starts_with('i') || family.starts_with('d') {
         115.0
     } else if family.starts_with('g') {

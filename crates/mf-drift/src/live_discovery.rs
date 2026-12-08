@@ -360,7 +360,7 @@ fn trim_sigv4_header_value(raw: &str) -> String {
 }
 
 // ===========================================================================
-// 2. AWS Read-Only Live Discovery Client (EC2 Instances/VPCs + S3 Buckets)
+// 2. AWS Read-Only Live Discovery Client (EC2, S3, Lambda, CloudFront, ECR, IAM, CFN, ACM, SQS)
 // ===========================================================================
 
 /// Read-only AWS live discovery client signing HTTPS requests with [`sign_aws_sigv4_headers`].
@@ -372,6 +372,13 @@ pub struct AwsLiveDiscoveryClient {
     region: String,
     ec2_endpoint: String,
     s3_endpoint: String,
+    lambda_endpoint: Option<String>,
+    cloudfront_endpoint: Option<String>,
+    ecr_endpoint: Option<String>,
+    iam_endpoint: Option<String>,
+    cloudformation_endpoint: Option<String>,
+    acm_endpoint: Option<String>,
+    sqs_endpoint: Option<String>,
 }
 
 impl std::fmt::Debug for AwsLiveDiscoveryClient {
@@ -380,6 +387,13 @@ impl std::fmt::Debug for AwsLiveDiscoveryClient {
             .field("region", &self.region)
             .field("ec2_endpoint", &self.ec2_endpoint)
             .field("s3_endpoint", &self.s3_endpoint)
+            .field("lambda_endpoint", &self.lambda_endpoint)
+            .field("cloudfront_endpoint", &self.cloudfront_endpoint)
+            .field("ecr_endpoint", &self.ecr_endpoint)
+            .field("iam_endpoint", &self.iam_endpoint)
+            .field("cloudformation_endpoint", &self.cloudformation_endpoint)
+            .field("acm_endpoint", &self.acm_endpoint)
+            .field("sqs_endpoint", &self.sqs_endpoint)
             .finish_non_exhaustive()
     }
 }
@@ -389,6 +403,14 @@ impl AwsLiveDiscoveryClient {
         let region = region.into();
         let ec2_endpoint = format!("https://ec2.{region}.amazonaws.com");
         let s3_endpoint = format!("https://s3.{region}.amazonaws.com");
+        let lambda_endpoint = Some(format!("https://lambda.{region}.amazonaws.com"));
+        let cloudfront_endpoint = Some("https://cloudfront.amazonaws.com".to_string());
+        let ecr_endpoint = Some(format!("https://api.ecr.{region}.amazonaws.com"));
+        let iam_endpoint = Some("https://iam.amazonaws.com".to_string());
+        let cloudformation_endpoint =
+            Some(format!("https://cloudformation.{region}.amazonaws.com"));
+        let acm_endpoint = Some("https://acm.us-east-1.amazonaws.com".to_string());
+        let sqs_endpoint = Some(format!("https://sqs.{region}.amazonaws.com"));
         Self {
             http: build_rustls_client(&[]).expect("default rustls client"),
             root_certs_pem: Vec::new(),
@@ -396,9 +418,19 @@ impl AwsLiveDiscoveryClient {
             region,
             ec2_endpoint,
             s3_endpoint,
+            lambda_endpoint,
+            cloudfront_endpoint,
+            ecr_endpoint,
+            iam_endpoint,
+            cloudformation_endpoint,
+            acm_endpoint,
+            sqs_endpoint,
         }
     }
 
+    /// Configures custom EC2 and S3 endpoints (e.g. for local mock/emulator testing) and
+    /// clears unconfigured optional serverless endpoints unless explicitly enabled via
+    /// `with_*_endpoint` or `with_serverless_endpoints`.
     pub fn with_endpoints(
         mut self,
         ec2_endpoint: impl Into<String>,
@@ -406,7 +438,70 @@ impl AwsLiveDiscoveryClient {
     ) -> Self {
         self.ec2_endpoint = ec2_endpoint.into().trim_end_matches('/').to_string();
         self.s3_endpoint = s3_endpoint.into().trim_end_matches('/').to_string();
+        self.lambda_endpoint = None;
+        self.cloudfront_endpoint = None;
+        self.ecr_endpoint = None;
+        self.iam_endpoint = None;
+        self.cloudformation_endpoint = None;
+        self.acm_endpoint = None;
+        self.sqs_endpoint = None;
         self
+    }
+
+    pub fn with_lambda_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.lambda_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    pub fn with_cloudfront_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.cloudfront_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    pub fn with_ecr_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.ecr_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    pub fn with_iam_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.iam_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    pub fn with_cloudformation_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.cloudformation_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    pub fn with_acm_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.acm_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    pub fn with_sqs_endpoint(mut self, endpoint: impl Into<String>) -> Self {
+        self.sqs_endpoint = Some(endpoint.into().trim_end_matches('/').to_string());
+        self
+    }
+
+    /// Configures all optional AWS serverless discovery endpoints at once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_serverless_endpoints(
+        self,
+        lambda_endpoint: impl Into<String>,
+        cloudfront_endpoint: impl Into<String>,
+        ecr_endpoint: impl Into<String>,
+        iam_endpoint: impl Into<String>,
+        cloudformation_endpoint: impl Into<String>,
+        acm_endpoint: impl Into<String>,
+        sqs_endpoint: impl Into<String>,
+    ) -> Self {
+        self.with_lambda_endpoint(lambda_endpoint)
+            .with_cloudfront_endpoint(cloudfront_endpoint)
+            .with_ecr_endpoint(ecr_endpoint)
+            .with_iam_endpoint(iam_endpoint)
+            .with_cloudformation_endpoint(cloudformation_endpoint)
+            .with_acm_endpoint(acm_endpoint)
+            .with_sqs_endpoint(sqs_endpoint)
     }
 
     pub fn with_root_certificate_pem(mut self, pem: &[u8]) -> Result<Self, DriftError> {
@@ -415,12 +510,121 @@ impl AwsLiveDiscoveryClient {
         Ok(self)
     }
 
-    /// Queries EC2 `DescribeVpcs`, EC2 `DescribeInstances`, and S3 `ListBuckets` over SigV4 HTTPS.
+    /// Queries EC2, S3, and all configured AWS Serverless services (Lambda + Function URLs,
+    /// CloudFront, ECR, IAM Roles + OIDC Providers, CloudFormation, ACM, SQS) over SigV4 HTTPS.
+    ///
+    /// Non-core optional service calls gracefully skip on HTTP 403/404/405/501 (e.g., scoped IAM
+    /// roles or partial local emulators). Fails closed if EVERY discovery call fails.
     pub async fn discover_all(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
         let mut all = Vec::new();
-        all.extend(self.discover_ec2_vpcs().await?);
-        all.extend(self.discover_ec2_instances().await?);
-        all.extend(self.discover_s3_buckets().await?);
+        let mut succeeded_calls = 0usize;
+        let mut first_error: Option<DriftError> = None;
+
+        // Core calls: EC2 VPCs, EC2 Instances, S3 Buckets
+        let core_results = [
+            self.discover_ec2_vpcs().await,
+            self.discover_ec2_instances().await,
+            self.discover_s3_buckets().await,
+        ];
+        for res in core_results {
+            match res {
+                Ok(snaps) => {
+                    succeeded_calls += 1;
+                    all.extend(snaps);
+                }
+                Err(err) => {
+                    if !is_skippable_optional_discovery_error(&err) {
+                        // Non-auth/non-404 hard error on core discovery still records error,
+                        // and fails immediately if no serverless endpoints are configured.
+                        let has_optional = self.lambda_endpoint.is_some()
+                            || self.cloudfront_endpoint.is_some()
+                            || self.ecr_endpoint.is_some()
+                            || self.iam_endpoint.is_some()
+                            || self.cloudformation_endpoint.is_some()
+                            || self.acm_endpoint.is_some()
+                            || self.sqs_endpoint.is_some();
+                        if !has_optional {
+                            return Err(err);
+                        }
+                    }
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+            }
+        }
+
+        // Optional serverless & account-level calls
+        if self.lambda_endpoint.is_some() {
+            record_optional_result(
+                self.discover_lambda_functions().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+        if self.cloudfront_endpoint.is_some() {
+            record_optional_result(
+                self.discover_cloudfront_distributions().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+        if self.ecr_endpoint.is_some() {
+            record_optional_result(
+                self.discover_ecr_repositories().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+        if self.iam_endpoint.is_some() {
+            record_optional_result(
+                self.discover_iam_roles().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+            record_optional_result(
+                self.discover_iam_oidc_providers().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+        if self.cloudformation_endpoint.is_some() {
+            record_optional_result(
+                self.discover_cloudformation_stacks().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+        if self.acm_endpoint.is_some() {
+            record_optional_result(
+                self.discover_acm_certificates().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+        if self.sqs_endpoint.is_some() {
+            record_optional_result(
+                self.discover_sqs_queues().await,
+                &mut all,
+                &mut succeeded_calls,
+                &mut first_error,
+            );
+        }
+
+        // Fail closed when ALL discovery calls failed.
+        if succeeded_calls == 0 {
+            return Err(first_error.unwrap_or_else(|| {
+                DriftError::LiveDiscovery("all AWS discovery calls failed".to_string())
+            }));
+        }
+
         Ok(all)
     }
 
@@ -495,7 +699,298 @@ impl AwsLiveDiscoveryClient {
         parse_aws_s3_buckets_response(&body)
     }
 
+    /// Queries Lambda `GET /2015-03-31/functions` and probes `GET /2021-10-31/functions/{name}/url`
+    /// for each discovered function.
+    pub async fn discover_lambda_functions(
+        &self,
+    ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.lambda_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let mut all = Vec::new();
+        let mut function_names = Vec::new();
+        let mut marker: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &marker {
+                Some(tok) => format!(
+                    "{endpoint}/2015-03-31/functions?Marker={}",
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!("{endpoint}/2015-03-31/functions"),
+            };
+            let body = self.signed_get(&url, "lambda").await?;
+            let (snaps, next_marker) = parse_aws_lambda_functions_response(&body)?;
+            for snap in &snaps {
+                function_names.push(snap.resource_id.clone());
+            }
+            all.extend(snaps);
+            marker = next_marker;
+            if marker.is_none() {
+                break;
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS Lambda ListFunctions pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+
+        for fn_name in function_names {
+            let encoded = aws_uri_encode_bytes(fn_name.as_bytes(), true);
+            let url = format!("{endpoint}/2021-10-31/functions/{encoded}/url");
+            if let Some(body) = self.signed_get_optional_404(&url, "lambda", &self.region).await? {
+                if let Some(url_snap) = parse_aws_lambda_function_url_response(&fn_name, &body)? {
+                    all.push(url_snap);
+                }
+            }
+        }
+
+        Ok(all)
+    }
+
+    /// Queries CloudFront `GET /2020-05-31/distribution` (always signed for region `us-east-1`).
+    pub async fn discover_cloudfront_distributions(
+        &self,
+    ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.cloudfront_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let mut all = Vec::new();
+        let mut marker: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &marker {
+                Some(tok) => format!(
+                    "{endpoint}/2020-05-31/distribution?Marker={}",
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!("{endpoint}/2020-05-31/distribution"),
+            };
+            let body = self.signed_get_in_region(&url, "cloudfront", "us-east-1").await?;
+            let (snaps, next_marker) = parse_aws_cloudfront_distributions_response(&body)?;
+            all.extend(snaps);
+            marker = next_marker;
+            if marker.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS CloudFront ListDistributions pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Queries ECR `POST /` with target `AmazonEC2ContainerRegistry_V20150921.DescribeRepositories`.
+    pub async fn discover_ecr_repositories(
+        &self,
+    ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.ecr_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let url = format!("{endpoint}/");
+        let mut all = Vec::new();
+        let mut next_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let payload = match &next_token {
+                Some(tok) => serde_json::to_vec(&json!({ "nextToken": tok }))
+                    .map_err(|e| DriftError::LiveDiscovery(e.to_string()))?,
+                None => b"{}".to_vec(),
+            };
+            let body = self
+                .signed_json_rpc_post(
+                    &url,
+                    "ecr",
+                    &self.region,
+                    "AmazonEC2ContainerRegistry_V20150921.DescribeRepositories",
+                    &payload,
+                )
+                .await?;
+            let (snaps, next_tok) = parse_aws_ecr_repositories_response(&body)?;
+            all.extend(snaps);
+            next_token = next_tok;
+            if next_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS ECR DescribeRepositories pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Queries IAM `Action=ListRoles` (always signed for region `us-east-1`).
+    pub async fn discover_iam_roles(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.iam_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let mut all = Vec::new();
+        let mut marker: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &marker {
+                Some(tok) => format!(
+                    "{endpoint}/?Action=ListRoles&Version=2010-05-08&Marker={}",
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!("{endpoint}/?Action=ListRoles&Version=2010-05-08"),
+            };
+            let body = self.signed_get_in_region(&url, "iam", "us-east-1").await?;
+            let (snaps, next_marker) = parse_aws_iam_roles_response(&body)?;
+            all.extend(snaps);
+            marker = next_marker;
+            if marker.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS IAM ListRoles pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Queries IAM `Action=ListOpenIDConnectProviders` (always signed for region `us-east-1`).
+    pub async fn discover_iam_oidc_providers(
+        &self,
+    ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.iam_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let url = format!("{endpoint}/?Action=ListOpenIDConnectProviders&Version=2010-05-08");
+        let body = self.signed_get_in_region(&url, "iam", "us-east-1").await?;
+        parse_aws_iam_oidc_providers_response(&body)
+    }
+
+    /// Queries CloudFormation `Action=DescribeStacks`.
+    pub async fn discover_cloudformation_stacks(
+        &self,
+    ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.cloudformation_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let mut all = Vec::new();
+        let mut next_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &next_token {
+                Some(tok) => format!(
+                    "{endpoint}/?Action=DescribeStacks&Version=2010-05-15&NextToken={}",
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!("{endpoint}/?Action=DescribeStacks&Version=2010-05-15"),
+            };
+            let body = self.signed_get(&url, "cloudformation").await?;
+            all.extend(parse_aws_cloudformation_stacks_response(&body)?);
+            next_token = extract_aws_next_token(&body);
+            if next_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS CloudFormation DescribeStacks pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Queries ACM `POST /` with target `CertificateManager.ListCertificates` (signed for `us-east-1`).
+    pub async fn discover_acm_certificates(
+        &self,
+    ) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.acm_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let url = format!("{endpoint}/");
+        let mut all = Vec::new();
+        let mut next_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let payload = match &next_token {
+                Some(tok) => serde_json::to_vec(&json!({ "NextToken": tok }))
+                    .map_err(|e| DriftError::LiveDiscovery(e.to_string()))?,
+                None => b"{}".to_vec(),
+            };
+            let body = self
+                .signed_json_rpc_post(
+                    &url,
+                    "acm",
+                    "us-east-1",
+                    "CertificateManager.ListCertificates",
+                    &payload,
+                )
+                .await?;
+            let (snaps, next_tok) = parse_aws_acm_certificates_response(&body)?;
+            all.extend(snaps);
+            next_token = next_tok;
+            if next_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS ACM ListCertificates pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
+    /// Queries SQS `Action=ListQueues`.
+    pub async fn discover_sqs_queues(&self) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+        let Some(endpoint) = self.sqs_endpoint.as_deref() else {
+            return Ok(Vec::new());
+        };
+        validate_discovery_endpoint(endpoint)?;
+        let mut all = Vec::new();
+        let mut next_token: Option<String> = None;
+
+        for page in 0..MAX_DISCOVERY_PAGES {
+            let url = match &next_token {
+                Some(tok) => format!(
+                    "{endpoint}/?Action=ListQueues&Version=2012-11-05&NextToken={}",
+                    aws_uri_encode_bytes(tok.as_bytes(), true)
+                ),
+                None => format!("{endpoint}/?Action=ListQueues&Version=2012-11-05"),
+            };
+            let body = self.signed_get(&url, "sqs").await?;
+            all.extend(parse_aws_sqs_queues_response(&body)?);
+            next_token = extract_aws_next_token(&body);
+            if next_token.is_none() {
+                return Ok(all);
+            }
+            if page + 1 == MAX_DISCOVERY_PAGES {
+                return Err(DriftError::LiveDiscovery(format!(
+                    "AWS SQS ListQueues pagination exceeded maximum of {MAX_DISCOVERY_PAGES} pages"
+                )));
+            }
+        }
+        Ok(all)
+    }
+
     async fn signed_get(&self, url: &str, service: &str) -> Result<String, DriftError> {
+        self.signed_get_in_region(url, service, &self.region).await
+    }
+
+    async fn signed_get_in_region(
+        &self,
+        url: &str,
+        service: &str,
+        signing_region: &str,
+    ) -> Result<String, DriftError> {
         validate_discovery_endpoint(url)?;
         let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
         let signed = sign_aws_sigv4_headers(
@@ -504,7 +999,7 @@ impl AwsLiveDiscoveryClient {
             &BTreeMap::new(),
             b"",
             &self.credentials,
-            &self.region,
+            signing_region,
             service,
             &amz_date,
         )?;
@@ -526,6 +1021,122 @@ impl AwsLiveDiscoveryClient {
         }
 
         read_text_bounded(resp).await
+    }
+
+    async fn signed_get_optional_404(
+        &self,
+        url: &str,
+        service: &str,
+        signing_region: &str,
+    ) -> Result<Option<String>, DriftError> {
+        validate_discovery_endpoint(url)?;
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let signed = sign_aws_sigv4_headers(
+            "GET",
+            url,
+            &BTreeMap::new(),
+            b"",
+            &self.credentials,
+            signing_region,
+            service,
+            &amz_date,
+        )?;
+        let header_map = btreemap_to_headermap(&signed)?;
+        let resp = self
+            .http
+            .get(url)
+            .headers(header_map)
+            .send()
+            .await
+            .map_err(|e| DriftError::LiveDiscovery(format!("AWS GET `{url}` failed: {e}")))?;
+
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if resp.status() != StatusCode::OK {
+            let status = resp.status();
+            let err_body = read_error_snippet(resp).await;
+            return Err(DriftError::LiveDiscovery(format!(
+                "AWS `{service}` endpoint `{url}` returned HTTP {status}: {err_body}"
+            )));
+        }
+
+        read_text_bounded(resp).await.map(Some)
+    }
+
+    async fn signed_json_rpc_post(
+        &self,
+        url: &str,
+        service: &str,
+        signing_region: &str,
+        amz_target: &str,
+        payload: &[u8],
+    ) -> Result<String, DriftError> {
+        validate_discovery_endpoint(url)?;
+        let amz_date = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let mut extra = BTreeMap::new();
+        extra.insert(
+            "content-type".to_string(),
+            "application/x-amz-json-1.1".to_string(),
+        );
+        extra.insert("x-amz-target".to_string(), amz_target.to_string());
+
+        let signed = sign_aws_sigv4_headers(
+            "POST",
+            url,
+            &extra,
+            payload,
+            &self.credentials,
+            signing_region,
+            service,
+            &amz_date,
+        )?;
+        let header_map = btreemap_to_headermap(&signed)?;
+        let resp = self
+            .http
+            .post(url)
+            .headers(header_map)
+            .body(payload.to_vec())
+            .send()
+            .await
+            .map_err(|e| DriftError::LiveDiscovery(format!("AWS POST `{url}` failed: {e}")))?;
+
+        if resp.status() != StatusCode::OK {
+            let status = resp.status();
+            let err_body = read_error_snippet(resp).await;
+            return Err(DriftError::LiveDiscovery(format!(
+                "AWS `{service}` endpoint `{url}` returned HTTP {status}: {err_body}"
+            )));
+        }
+
+        read_text_bounded(resp).await
+    }
+}
+
+fn is_skippable_optional_discovery_error(err: &DriftError) -> bool {
+    let msg = err.to_string();
+    msg.contains("HTTP 403")
+        || msg.contains("HTTP 404")
+        || msg.contains("HTTP 405")
+        || msg.contains("HTTP 501")
+}
+
+fn record_optional_result(
+    res: Result<Vec<CloudResourceSnapshot>, DriftError>,
+    all: &mut Vec<CloudResourceSnapshot>,
+    succeeded_calls: &mut usize,
+    first_error: &mut Option<DriftError>,
+) {
+    match res {
+        Ok(snaps) => {
+            *succeeded_calls += 1;
+            all.extend(snaps);
+        }
+        Err(err) => {
+            if first_error.is_none() {
+                *first_error = Some(err);
+            }
+        }
     }
 }
 
@@ -736,6 +1347,561 @@ fn parse_aws_s3_buckets_response(body: &str) -> Result<Vec<CloudResourceSnapshot
             resource_id: name.clone(),
             suggested_name: Some(name.clone()),
             attributes: BTreeMap::from([("bucket".to_string(), json!(name))]),
+        });
+    }
+    Ok(out)
+}
+
+fn parse_aws_lambda_functions_response(
+    body: &str,
+) -> Result<(Vec<CloudResourceSnapshot>, Option<String>), DriftError> {
+    let val: Value = serde_json::from_str(body.trim())
+        .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+    let next_marker = val
+        .get("NextMarker")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let mut out = Vec::new();
+    if let Some(funcs) = val.get("Functions").and_then(Value::as_array) {
+        for f in funcs {
+            let Some(fn_name) = f
+                .get("FunctionName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let mut attrs = BTreeMap::new();
+            attrs.insert("function_name".to_string(), json!(fn_name));
+            if let Some(pkg) = f.get("PackageType").and_then(Value::as_str) {
+                attrs.insert("package_type".to_string(), json!(pkg));
+            }
+            if let Some(rt) = f.get("Runtime").and_then(Value::as_str) {
+                attrs.insert("runtime".to_string(), json!(rt));
+            }
+            if let Some(mem) = f.get("MemorySize").and_then(Value::as_u64) {
+                attrs.insert("memory_size".to_string(), json!(mem));
+            }
+            if let Some(timeout) = f.get("Timeout").and_then(Value::as_u64) {
+                attrs.insert("timeout".to_string(), json!(timeout));
+            }
+            if let Some(role) = f.get("Role").and_then(Value::as_str) {
+                attrs.insert("role".to_string(), json!(role));
+            }
+            if let Some(archs) = f.get("Architectures").and_then(Value::as_array) {
+                let arch_strs: Vec<Value> = archs
+                    .iter()
+                    .filter_map(|a| a.as_str().map(|s| json!(s)))
+                    .collect();
+                if !arch_strs.is_empty() {
+                    attrs.insert("architectures".to_string(), Value::Array(arch_strs));
+                }
+            }
+            if let Some(arn) = f.get("FunctionArn").and_then(Value::as_str) {
+                attrs.insert("function_arn".to_string(), json!(arn));
+            }
+            if let Some(lm) = f.get("LastModified").and_then(Value::as_str) {
+                attrs.insert("last_modified".to_string(), json!(lm));
+            }
+            out.push(CloudResourceSnapshot {
+                resource_type: "aws_lambda_function".to_string(),
+                resource_id: fn_name.to_string(),
+                suggested_name: Some(fn_name.to_string()),
+                attributes: attrs,
+            });
+        }
+    }
+    Ok((out, next_marker))
+}
+
+fn parse_aws_lambda_function_url_response(
+    fn_name: &str,
+    body: &str,
+) -> Result<Option<CloudResourceSnapshot>, DriftError> {
+    let val: Value = serde_json::from_str(body.trim())
+        .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+    let Some(function_url) = val
+        .get("FunctionUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let mut attrs = BTreeMap::new();
+    attrs.insert("function_name".to_string(), json!(fn_name));
+    if let Some(auth) = val.get("AuthType").and_then(Value::as_str) {
+        attrs.insert("authorization_type".to_string(), json!(auth));
+    }
+    if let Some(mode) = val.get("InvokeMode").and_then(Value::as_str) {
+        attrs.insert("invoke_mode".to_string(), json!(mode));
+    }
+    if let Some(arn) = val.get("FunctionArn").and_then(Value::as_str) {
+        attrs.insert("function_arn".to_string(), json!(arn));
+    }
+    attrs.insert("function_url".to_string(), json!(function_url));
+
+    Ok(Some(CloudResourceSnapshot {
+        resource_type: "aws_lambda_function_url".to_string(),
+        resource_id: fn_name.to_string(),
+        suggested_name: Some(format!("{fn_name}_url")),
+        attributes: attrs,
+    }))
+}
+
+fn parse_aws_cloudfront_distributions_response(
+    body: &str,
+) -> Result<(Vec<CloudResourceSnapshot>, Option<String>), DriftError> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+        let dist_list = val.get("DistributionList").unwrap_or(&val);
+        let is_truncated = dist_list
+            .get("IsTruncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next_marker = if is_truncated {
+            dist_list
+                .get("NextMarker")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        let mut out = Vec::new();
+        if let Some(items) = dist_list.get("Items").and_then(Value::as_array) {
+            for item in items {
+                let Some(id) = item.get("Id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let mut attrs = BTreeMap::new();
+                if let Some(enabled) = item.get("Enabled").and_then(Value::as_bool) {
+                    attrs.insert("enabled".to_string(), json!(enabled));
+                }
+                if let Some(pc) = item.get("PriceClass").and_then(Value::as_str) {
+                    attrs.insert("price_class".to_string(), json!(pc));
+                }
+                if let Some(hv) = item.get("HttpVersion").and_then(Value::as_str) {
+                    attrs.insert("http_version".to_string(), json!(hv));
+                }
+                if let Some(dn) = item.get("DomainName").and_then(Value::as_str) {
+                    attrs.insert("domain_name".to_string(), json!(dn));
+                }
+                if let Some(arn) = item.get("ARN").and_then(Value::as_str) {
+                    attrs.insert("arn".to_string(), json!(arn));
+                }
+                if let Some(st) = item.get("Status").and_then(Value::as_str) {
+                    attrs.insert("status".to_string(), json!(st));
+                }
+                let aliases: Vec<String> = item
+                    .get("Aliases")
+                    .and_then(|a| a.get("Items"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let suggested = aliases.first().cloned().unwrap_or_else(|| id.to_string());
+                if !aliases.is_empty() {
+                    attrs.insert("aliases".to_string(), json!(aliases));
+                }
+                out.push(CloudResourceSnapshot {
+                    resource_type: "aws_cloudfront_distribution".to_string(),
+                    resource_id: id.to_string(),
+                    suggested_name: Some(suggested),
+                    attributes: attrs,
+                });
+            }
+        }
+        return Ok((out, next_marker));
+    }
+
+    // Standard CloudFront XML `<DistributionList><Items><DistributionSummary>...</DistributionSummary></Items></DistributionList>`
+    let is_truncated = extract_xml_leaf(trimmed, "IsTruncated")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let next_marker = if is_truncated {
+        extract_xml_leaf(trimmed, "NextMarker")
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    for summary_xml in extract_xml_blocks_matching(trimmed, "DistributionSummary") {
+        let Some(id) = extract_xml_leaf(summary_xml, "Id") else {
+            continue;
+        };
+        let mut attrs = BTreeMap::new();
+        if let Some(enabled) = extract_xml_leaf(summary_xml, "Enabled") {
+            attrs.insert(
+                "enabled".to_string(),
+                json!(enabled.eq_ignore_ascii_case("true")),
+            );
+        }
+        if let Some(pc) = extract_xml_leaf(summary_xml, "PriceClass") {
+            attrs.insert("price_class".to_string(), json!(pc));
+        }
+        if let Some(hv) = extract_xml_leaf(summary_xml, "HttpVersion") {
+            attrs.insert("http_version".to_string(), json!(hv));
+        }
+        if let Some(dn) = extract_xml_leaf(summary_xml, "DomainName") {
+            attrs.insert("domain_name".to_string(), json!(dn));
+        }
+        if let Some(arn) = extract_xml_leaf(summary_xml, "ARN") {
+            attrs.insert("arn".to_string(), json!(arn));
+        }
+        if let Some(st) = extract_xml_leaf(summary_xml, "Status") {
+            attrs.insert("status".to_string(), json!(st));
+        }
+        let aliases: Vec<String> = extract_first_xml_block(summary_xml, "Aliases")
+            .map(|aliases_xml| {
+                extract_xml_blocks_matching(aliases_xml, "CNAME")
+                    .into_iter()
+                    .map(|s| unescape_xml_entities(s.trim()))
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let suggested = aliases.first().cloned().unwrap_or_else(|| id.clone());
+        if !aliases.is_empty() {
+            attrs.insert("aliases".to_string(), json!(aliases));
+        }
+        out.push(CloudResourceSnapshot {
+            resource_type: "aws_cloudfront_distribution".to_string(),
+            resource_id: id,
+            suggested_name: Some(suggested),
+            attributes: attrs,
+        });
+    }
+    Ok((out, next_marker))
+}
+
+fn parse_aws_ecr_repositories_response(
+    body: &str,
+) -> Result<(Vec<CloudResourceSnapshot>, Option<String>), DriftError> {
+    let val: Value = serde_json::from_str(body.trim())
+        .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+    let next_token = val
+        .get("nextToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let mut out = Vec::new();
+    if let Some(repos) = val.get("repositories").and_then(Value::as_array) {
+        for r in repos {
+            let Some(name) = r
+                .get("repositoryName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let mut attrs = BTreeMap::new();
+            attrs.insert("name".to_string(), json!(name));
+            if let Some(mutability) = r.get("imageTagMutability").and_then(Value::as_str) {
+                attrs.insert("image_tag_mutability".to_string(), json!(mutability));
+            }
+            if let Some(arn) = r.get("repositoryArn").and_then(Value::as_str) {
+                attrs.insert("arn".to_string(), json!(arn));
+            }
+            if let Some(uri) = r.get("repositoryUri").and_then(Value::as_str) {
+                attrs.insert("repository_url".to_string(), json!(uri));
+            }
+            out.push(CloudResourceSnapshot {
+                resource_type: "aws_ecr_repository".to_string(),
+                resource_id: name.to_string(),
+                suggested_name: Some(name.to_string()),
+                attributes: attrs,
+            });
+        }
+    }
+    Ok((out, next_token))
+}
+
+fn parse_aws_iam_roles_response(
+    body: &str,
+) -> Result<(Vec<CloudResourceSnapshot>, Option<String>), DriftError> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+        let is_truncated = val
+            .get("IsTruncated")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let next_marker = if is_truncated {
+            val.get("Marker")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        let mut out = Vec::new();
+        if let Some(roles) = val.get("Roles").and_then(Value::as_array) {
+            for r in roles {
+                let Some(name) = r.get("RoleName").and_then(Value::as_str) else {
+                    continue;
+                };
+                let mut attrs = BTreeMap::new();
+                attrs.insert("name".to_string(), json!(name));
+                if let Some(path) = r.get("Path").and_then(Value::as_str) {
+                    attrs.insert("path".to_string(), json!(path));
+                }
+                if let Some(arn) = r.get("Arn").and_then(Value::as_str) {
+                    attrs.insert("arn".to_string(), json!(arn));
+                }
+                if let Some(cd) = r.get("CreateDate").and_then(Value::as_str) {
+                    attrs.insert("creation_date".to_string(), json!(cd));
+                }
+                out.push(CloudResourceSnapshot {
+                    resource_type: "aws_iam_role".to_string(),
+                    resource_id: name.to_string(),
+                    suggested_name: Some(name.to_string()),
+                    attributes: attrs,
+                });
+            }
+        }
+        return Ok((out, next_marker));
+    }
+
+    let is_truncated = extract_xml_leaf(trimmed, "IsTruncated")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let next_marker = if is_truncated {
+        extract_xml_leaf(trimmed, "Marker")
+    } else {
+        None
+    };
+    let roles_scope = extract_first_xml_block(trimmed, "Roles").unwrap_or(trimmed);
+    let mut out = Vec::new();
+    for member_xml in extract_xml_blocks_matching(roles_scope, "member") {
+        let Some(name) = extract_xml_leaf(member_xml, "RoleName") else {
+            continue;
+        };
+        let mut attrs = BTreeMap::new();
+        attrs.insert("name".to_string(), json!(name));
+        if let Some(path) = extract_xml_leaf(member_xml, "Path") {
+            attrs.insert("path".to_string(), json!(path));
+        }
+        if let Some(arn) = extract_xml_leaf(member_xml, "Arn") {
+            attrs.insert("arn".to_string(), json!(arn));
+        }
+        if let Some(cd) = extract_xml_leaf(member_xml, "CreateDate") {
+            attrs.insert("creation_date".to_string(), json!(cd));
+        }
+        out.push(CloudResourceSnapshot {
+            resource_type: "aws_iam_role".to_string(),
+            resource_id: name.clone(),
+            suggested_name: Some(name),
+            attributes: attrs,
+        });
+    }
+    Ok((out, next_marker))
+}
+
+fn parse_aws_iam_oidc_providers_response(
+    body: &str,
+) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+    let trimmed = body.trim();
+    let mut arns = Vec::new();
+    if trimmed.starts_with('{') {
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+        if let Some(list) = val
+            .get("OpenIDConnectProviderList")
+            .and_then(Value::as_array)
+        {
+            for item in list {
+                if let Some(arn) = item.get("Arn").and_then(Value::as_str) {
+                    arns.push(arn.to_string());
+                }
+            }
+        }
+    } else {
+        let list_scope =
+            extract_first_xml_block(trimmed, "OpenIDConnectProviderList").unwrap_or(trimmed);
+        for member_xml in extract_xml_blocks_matching(list_scope, "member") {
+            if let Some(arn) = extract_xml_leaf(member_xml, "Arn") {
+                arns.push(arn);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(arns.len());
+    for arn in arns {
+        let provider_host = arn
+            .split_once("oidc-provider/")
+            .map(|(_, host)| host)
+            .unwrap_or(&arn);
+        let url = format!("https://{provider_host}");
+        let mut attrs = BTreeMap::new();
+        attrs.insert("url".to_string(), json!(url));
+        attrs.insert("arn".to_string(), json!(arn));
+        out.push(CloudResourceSnapshot {
+            resource_type: "aws_iam_openid_connect_provider".to_string(),
+            resource_id: arn.clone(),
+            suggested_name: Some(provider_host.to_string()),
+            attributes: attrs,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_aws_cloudformation_stacks_response(
+    body: &str,
+) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+        let mut out = Vec::new();
+        if let Some(stacks) = val.get("Stacks").and_then(Value::as_array) {
+            for s in stacks {
+                let Some(name) = s.get("StackName").and_then(Value::as_str) else {
+                    continue;
+                };
+                let status = s.get("StackStatus").and_then(Value::as_str).unwrap_or("");
+                if status == "DELETE_COMPLETE" {
+                    continue;
+                }
+                let mut attrs = BTreeMap::new();
+                attrs.insert("name".to_string(), json!(name));
+                if !status.is_empty() {
+                    attrs.insert("status".to_string(), json!(status));
+                }
+                if let Some(id) = s.get("StackId").and_then(Value::as_str) {
+                    attrs.insert("arn".to_string(), json!(id));
+                }
+                if let Some(ct) = s.get("CreationTime").and_then(Value::as_str) {
+                    attrs.insert("creation_date".to_string(), json!(ct));
+                }
+                out.push(CloudResourceSnapshot {
+                    resource_type: "aws_cloudformation_stack".to_string(),
+                    resource_id: name.to_string(),
+                    suggested_name: Some(name.to_string()),
+                    attributes: attrs,
+                });
+            }
+        }
+        return Ok(out);
+    }
+
+    let stacks_scope = extract_first_xml_block(trimmed, "Stacks").unwrap_or(trimmed);
+    let mut out = Vec::new();
+    for member_xml in extract_xml_blocks_matching(stacks_scope, "member") {
+        let Some(name) = extract_xml_leaf(member_xml, "StackName") else {
+            continue;
+        };
+        let status = extract_xml_leaf(member_xml, "StackStatus").unwrap_or_default();
+        if status == "DELETE_COMPLETE" {
+            continue;
+        }
+        let mut attrs = BTreeMap::new();
+        attrs.insert("name".to_string(), json!(name));
+        if !status.is_empty() {
+            attrs.insert("status".to_string(), json!(status));
+        }
+        if let Some(id) = extract_xml_leaf(member_xml, "StackId") {
+            attrs.insert("arn".to_string(), json!(id));
+        }
+        if let Some(ct) = extract_xml_leaf(member_xml, "CreationTime") {
+            attrs.insert("creation_date".to_string(), json!(ct));
+        }
+        out.push(CloudResourceSnapshot {
+            resource_type: "aws_cloudformation_stack".to_string(),
+            resource_id: name.clone(),
+            suggested_name: Some(name),
+            attributes: attrs,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_aws_acm_certificates_response(
+    body: &str,
+) -> Result<(Vec<CloudResourceSnapshot>, Option<String>), DriftError> {
+    let val: Value = serde_json::from_str(body.trim())
+        .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+    let next_token = val
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let mut out = Vec::new();
+    if let Some(certs) = val
+        .get("CertificateSummaryList")
+        .and_then(Value::as_array)
+    {
+        for c in certs {
+            let Some(arn) = c.get("CertificateArn").and_then(Value::as_str) else {
+                continue;
+            };
+            let domain = c
+                .get("DomainName")
+                .and_then(Value::as_str)
+                .unwrap_or(arn);
+            let mut attrs = BTreeMap::new();
+            attrs.insert("domain_name".to_string(), json!(domain));
+            attrs.insert("arn".to_string(), json!(arn));
+            if let Some(st) = c.get("Status").and_then(Value::as_str) {
+                attrs.insert("status".to_string(), json!(st));
+            }
+            if let Some(alg) = c.get("KeyAlgorithm").and_then(Value::as_str) {
+                attrs.insert("key_algorithm".to_string(), json!(alg));
+            }
+            out.push(CloudResourceSnapshot {
+                resource_type: "aws_acm_certificate".to_string(),
+                resource_id: arn.to_string(),
+                suggested_name: Some(domain.to_string()),
+                attributes: attrs,
+            });
+        }
+    }
+    Ok((out, next_token))
+}
+
+fn parse_aws_sqs_queues_response(body: &str) -> Result<Vec<CloudResourceSnapshot>, DriftError> {
+    let trimmed = body.trim();
+    let mut queue_urls = Vec::new();
+    if trimmed.starts_with('{') {
+        let val: Value = serde_json::from_str(trimmed)
+            .map_err(|e| DriftError::InvalidInventoryJson(e.to_string()))?;
+        if let Some(urls) = val.get("QueueUrls").and_then(Value::as_array) {
+            for u in urls {
+                if let Some(s) = u.as_str() {
+                    queue_urls.push(s.to_string());
+                }
+            }
+        }
+    } else {
+        for q_xml in extract_xml_blocks_matching(trimmed, "QueueUrl") {
+            let url = unescape_xml_entities(q_xml.trim());
+            if !url.is_empty() {
+                queue_urls.push(url);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(queue_urls.len());
+    for url in queue_urls {
+        let q_name = url.rsplit('/').next().unwrap_or(&url).to_string();
+        let mut attrs = BTreeMap::new();
+        attrs.insert("name".to_string(), json!(q_name));
+        out.push(CloudResourceSnapshot {
+            resource_type: "aws_sqs_queue".to_string(),
+            resource_id: url,
+            suggested_name: Some(q_name),
+            attributes: attrs,
         });
     }
     Ok(out)

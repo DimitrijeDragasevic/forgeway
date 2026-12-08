@@ -25,12 +25,30 @@ pub struct CloudResourceSnapshot {
 const STATE_METADATA_KEYS: &[&str] = &[
     "id",
     "arn",
+    "function_arn",
+    "creation_date",
+    "last_modified",
     "self_link",
     "etag",
     "timeouts",
     "tags_all",
     "provisioning_state",
     "resource_guid",
+];
+
+/// Computed / read-only AWS provider attributes stripped from generated `import`
+/// resource HCL stubs so `tofu plan` does not fail on read-only attribute assignments.
+const READ_ONLY_IMPORT_ATTRIBUTES: &[&str] = &[
+    "id",
+    "arn",
+    "function_arn",
+    "creation_date",
+    "last_modified",
+    "etag",
+    "repository_url",
+    "domain_name",
+    "hosted_zone_id",
+    "status",
 ];
 
 /// Parses a raw brownfield cloud inventory JSON payload into normalized
@@ -447,6 +465,9 @@ pub fn normalize_aws_resource_type(raw: &str) -> String {
         "AWS::EKS::Nodegroup" => return "aws_eks_node_group".to_string(),
         "AWS::Logs::LogGroup" => return "aws_cloudwatch_log_group".to_string(),
         "AWS::Route53::HostedZone" => return "aws_route53_zone".to_string(),
+        "AWS::IAM::OIDCProvider" => return "aws_iam_openid_connect_provider".to_string(),
+        "AWS::Lambda::Url" => return "aws_lambda_function_url".to_string(),
+        "AWS::CertificateManager::Certificate" => return "aws_acm_certificate".to_string(),
         _ => {}
     }
 
@@ -1171,7 +1192,7 @@ fn render_import_and_resource_hcl(
     ));
     let mut rendered_any = false;
     for (raw_key, val) in &snap.attributes {
-        if raw_key == "id" || val.is_null() {
+        if READ_ONLY_IMPORT_ATTRIBUTES.contains(&raw_key.as_str()) || val.is_null() {
             continue;
         }
         let attr_key = sanitize_hcl_attr_key(raw_key)?;

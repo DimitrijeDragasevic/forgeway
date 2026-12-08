@@ -122,10 +122,15 @@ fn render_aws_karpenter_manifest(spec: &NodeAutoscalingSpec, archs: &[String]) -
     } else {
         r#"["on-demand"]"#
     };
-    let families = if spec.local_nvme_required {
-        r#"["i4i", "c6id", "m6id"]"#
-    } else {
-        r#"["c7i", "m7i", "r7i"]"#
+    let has_arm64 = archs.iter().any(|a| a == "arm64");
+    let has_amd64 = archs.iter().any(|a| a == "amd64");
+    let families = match (has_arm64, has_amd64, spec.local_nvme_required) {
+        (true, false, true) => r#"["i4g", "c6gd", "m6gd"]"#,
+        (true, false, false) => r#"["c7g", "m7g", "r7g", "t4g"]"#,
+        (true, true, true) => r#"["i4i", "i4g", "c6id", "c6gd", "m6id", "m6gd"]"#,
+        (true, true, false) => r#"["c7i", "c7g", "m7i", "m7g", "r7i", "r7g"]"#,
+        (_, _, true) => r#"["i4i", "c6id", "m6id"]"#,
+        (_, _, false) => r#"["c7i", "m7i", "r7i"]"#,
     };
     let store_policy_line = if spec.local_nvme_required {
         "  instanceStorePolicy: RAID0\n"

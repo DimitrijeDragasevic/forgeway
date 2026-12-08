@@ -308,7 +308,7 @@ pub fn validate_hcl_syntax_balance(source: &str) -> Result<(), CloudError> {
     validate_hcl_with_context(source, "")
 }
 
-pub(crate) fn validate_hcl_with_context(source: &str, file_ctx: &str) -> Result<(), CloudError> {
+pub fn validate_hcl_with_context(source: &str, file_ctx: &str) -> Result<(), CloudError> {
     let context = if file_ctx.is_empty() {
         String::new()
     } else {
@@ -816,6 +816,85 @@ pub(crate) fn validate_yaml_with_context(source: &str, file_ctx: &str) -> Result
             "YAML manifest contains zero Kubernetes documents".to_string()
         ));
     }
+    Ok(())
+}
+
+/// Returns `true` when `source` declares an AWS CloudFormation template header.
+pub(crate) fn is_cloudformation_template(source: &str) -> bool {
+    source
+        .lines()
+        .map(str::trim)
+        .any(|l| l.starts_with("AWSTemplateFormatVersion:"))
+}
+
+/// Validates a single-file AWS CloudFormation YAML template: rejects empty content,
+/// tab indentation, unescaped template placeholders, unbalanced quotes, and missing
+/// `AWSTemplateFormatVersion` / `Resources` root keys.
+pub fn validate_cloudformation_yaml(source: &str) -> Result<(), CloudError> {
+    validate_cloudformation_yaml_with_context(source, "")
+}
+
+pub(crate) fn validate_cloudformation_yaml_with_context(
+    source: &str,
+    file_ctx: &str,
+) -> Result<(), CloudError> {
+    let context = if file_ctx.is_empty() {
+        String::new()
+    } else {
+        format!(" in `{file_ctx}`")
+    };
+    let err = |reason: String| CloudError::YamlValidation {
+        context: context.clone(),
+        reason,
+    };
+
+    if source.trim().is_empty() {
+        return Err(err("CloudFormation YAML template is empty".to_string()));
+    }
+    check_no_unescaped_placeholders(source).map_err(&err)?;
+
+    let mut in_block_scalar = false;
+    let mut block_indent = 0usize;
+    for (idx, line) in source.lines().enumerate() {
+        let line_no = idx + 1;
+        if line.starts_with('\t') || line.contains("\n\t") {
+            return Err(err(format!(
+                "line {line_no}: tab indentation is invalid in YAML"
+            )));
+        }
+        let trimmed = line.trim();
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if in_block_scalar {
+            if !trimmed.is_empty() && indent <= block_indent {
+                in_block_scalar = false;
+            } else {
+                continue;
+            }
+        }
+        let code_part = strip_yaml_comment_and_check_quotes(line, line_no).map_err(&err)?;
+        let code_trimmed = code_part.trim_end();
+        if code_trimmed.ends_with(": |")
+            || code_trimmed.ends_with(": |-")
+            || code_trimmed.ends_with(": |+")
+            || code_trimmed.ends_with(": >")
+            || code_trimmed.ends_with(": >-")
+        {
+            in_block_scalar = true;
+            block_indent = indent;
+        }
+    }
+
+    let has_format_version = source
+        .lines()
+        .any(|l| l.starts_with("AWSTemplateFormatVersion:"));
+    let has_resources = source.lines().any(|l| l.starts_with("Resources:"));
+    if !has_format_version || !has_resources {
+        return Err(err(
+            "CloudFormation template is missing required `AWSTemplateFormatVersion` or `Resources` section"
+                .to_string(),
+        ));
+    }
+
     Ok(())
 }
 

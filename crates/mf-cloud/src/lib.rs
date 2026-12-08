@@ -14,13 +14,22 @@ pub mod plan_reader;
 pub mod validator;
 
 pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
+pub use aws::{
+    render_aws_serverless_files, render_aws_serverless_files_for_engine, AwsArchitecture,
+    DEFAULT_AWS_FORK_INSTANCE_TYPE, DEFAULT_AWS_SERVERLESS_SKU,
+};
 pub use generator::{
-    estimate_base_monthly_usd, generate_cloud_plan, generate_cloud_plan_for_engine,
-    write_cloud_plan, CloudUpOptions,
+    estimate_aws_spot_monthly_usd, estimate_base_monthly_usd, generate_aws_serverless_stack,
+    generate_aws_serverless_stack_for_engine, generate_cloud_plan,
+    generate_cloud_plan_for_architecture, generate_cloud_plan_for_engine, write_cloud_plan,
+    CloudUpOptions,
 };
 pub use iac_driver::*;
 pub use plan_reader::*;
-pub use validator::{validate_hcl_syntax_balance, validate_yaml_manifest};
+pub use validator::{
+    validate_cloudformation_yaml, validate_hcl_syntax_balance, validate_hcl_with_context,
+    validate_yaml_manifest,
+};
 
 /// Errors produced by the `mf-cloud` OpenTofu & GitOps generation subsystem.
 #[derive(Debug, thiserror::Error)]

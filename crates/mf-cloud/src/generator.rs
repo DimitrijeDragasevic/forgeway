@@ -7,11 +7,15 @@ use std::path::{Component, Path, PathBuf};
 use mf_protocol::{sha256_hex, CloudGenerationPlan, CloudProvider, GeneratedFile, IacEngineKind};
 use serde::{Deserialize, Serialize};
 
-use crate::aws::{render_aws_files_for_engine, DEFAULT_AWS_FORK_INSTANCE_TYPE};
+use crate::aws::{
+    render_aws_files_for_engine, render_aws_serverless_files_for_engine, AwsArchitecture,
+    DEFAULT_AWS_FORK_INSTANCE_TYPE, DEFAULT_AWS_SERVERLESS_SKU,
+};
 use crate::azure::{render_azure_files_for_engine, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
 use crate::flux::{render_base_stack_manifest, render_flux_oci_sync};
 use crate::gcp::{render_gcp_files_for_engine, DEFAULT_GCP_FORK_INSTANCE_TYPE};
 use crate::validator::{
+    is_cloudformation_template, validate_cloudformation_yaml_with_context,
     validate_control_plane_url, validate_hcl_with_context, validate_instance_type,
     validate_project_name, validate_region, validate_yaml_with_context,
 };
@@ -76,15 +80,16 @@ pub fn estimate_base_monthly_usd(
     };
 
     let nat_monthly = match provider {
+        CloudProvider::Aws if instance_sku.starts_with("lambda-") => 0.0, // Serverless Lambda + CloudFront uses zero NAT Gateways
         CloudProvider::Aws => 32.85,   // AWS NAT Gateway ~$0.045/hr * 730h
         CloudProvider::Gcp => 32.12,   // Cloud NAT ~$0.044/hr * 730h
         CloudProvider::Azure => 32.85, // Azure NAT Gateway Standard ~$0.045/hr * 730h
     };
 
-    // Managed EKS / GKE / AKS Standard control plane ($0.10/hr * 730h = $73.00/mo) + baseline node.
+    // Managed EKS / GKE / AKS Standard control plane ($0.10/hr * 730h = $73.00/mo) + baseline system node.
     let k8s_monthly = if include_managed_k8s {
         match provider {
-            CloudProvider::Aws => 73.00,
+            CloudProvider::Aws => 143.08, // EKS control plane ($73.00) + m6i.large system node ($70.08)
             CloudProvider::Gcp => 170.82, // GKE control plane ($73.00) + e2-standard-4 sys node ($97.82)
             CloudProvider::Azure => 239.44, // AKS Standard tier ($73.00) + Standard_D4ds_v5 sys node ($166.44)
         }
@@ -96,8 +101,60 @@ pub fn estimate_base_monthly_usd(
     (raw * 100.0).round() / 100.0
 }
 
+/// Estimates AWS Spot monthly USD (`730` hrs/month) for an EC2 SKU (e.g. `t4g.nano` ~$1.15/mo).
+pub fn estimate_aws_spot_monthly_usd(sku: &str) -> f64 {
+    let raw = match sku {
+        "t4g.nano" => 1.15,
+        "t4g.micro" => 2.31,
+        "t4g.small" => 4.63,
+        "t4g.medium" => 9.26,
+        "t4g.large" => 18.52,
+        "c7g.medium" => 9.22,
+        "c7g.large" => 18.45,
+        "c7g.xlarge" => 36.89,
+        "m7g.large" => 20.85,
+        "m7g.xlarge" => 41.70,
+        other => estimate_aws_sku_monthly(other) * 0.35,
+    };
+    (raw * 100.0).round() / 100.0
+}
+
 fn estimate_aws_sku_monthly(sku: &str) -> f64 {
     match sku {
+        // Serverless ARM64 Lambda + CloudFront Free Tier baseline
+        "lambda-arm64-256m" => 1.80,
+        "lambda-arm64-512m" | "lambda-arm64" => 2.68,
+        "lambda-arm64-1024m" => 4.85,
+        // Graviton ARM64 burstable / compute / general / memory / NVMe families
+        "t4g.nano" => 3.40,
+        "t4g.micro" => 6.81,
+        "t4g.small" => 13.62,
+        "t4g.medium" => 27.24,
+        "t4g.large" => 54.48,
+        "t4g.xlarge" => 108.96,
+        "t4g.2xlarge" => 217.92,
+        "c7g.medium" => 26.35,
+        "c7g.large" => 52.71,
+        "c7g.xlarge" => 105.41,
+        "c7g.2xlarge" => 210.82,
+        "c7g.4xlarge" => 421.65,
+        "m7g.medium" => 29.78,
+        "m7g.large" => 59.57,
+        "m7g.xlarge" => 119.14,
+        "m7g.2xlarge" => 238.27,
+        "r7g.medium" => 38.98,
+        "r7g.large" => 77.96,
+        "r7g.xlarge" => 155.93,
+        "i4g.large" => 112.68,
+        "i4g.xlarge" => 225.35,
+        "i4g.2xlarge" => 450.70,
+        "c6gd.large" => 66.22,
+        "c6gd.xlarge" => 132.45,
+        "m6gd.large" => 77.98,
+        "m6gd.xlarge" => 155.97,
+        // x86_64 general & local NVMe families
+        "m6i.large" => 70.08,
+        "m6i.xlarge" => 140.16,
         "i4i.large" => 125.20,
         "i4i.xlarge" => 250.39,
         "i4i.2xlarge" => 500.78,
@@ -112,6 +169,9 @@ fn estimate_aws_sku_monthly(sku: &str) -> f64 {
         "m6id.xlarge" => 173.30,
         "m6id.2xlarge" => 346.60,
         other => match other.rsplit('.').next().unwrap_or("") {
+            "nano" => 3.40,
+            "micro" => 7.59,
+            "small" => 15.18,
             "medium" => 40.00,
             "large" => 110.00,
             "xlarge" => 220.00,
@@ -187,10 +247,46 @@ pub fn generate_cloud_plan_for_engine(
     opts: &CloudUpOptions,
     engine: IacEngineKind,
 ) -> Result<CloudGenerationPlan, CloudError> {
+    generate_cloud_plan_for_architecture(opts, engine, AwsArchitecture::ForkPool)
+}
+
+/// Generates a validated AWS Serverless Web stack (`~$2–$4/mo`: ARM64 Lambda container +
+/// `RESPONSE_STREAM` Function URL, CloudFront `PriceClass_100` + S3 OAC, immutable ECR,
+/// GitHub OIDC with both thumbprints, and single-file CloudFormation bootstrap) targeting OpenTofu.
+pub fn generate_aws_serverless_stack(
+    opts: &CloudUpOptions,
+) -> Result<CloudGenerationPlan, CloudError> {
+    generate_aws_serverless_stack_for_engine(opts, IacEngineKind::OpenTofu)
+}
+
+/// Generates a validated AWS Serverless Web stack targeting `engine` (`OpenTofu` or `Terraform`).
+pub fn generate_aws_serverless_stack_for_engine(
+    opts: &CloudUpOptions,
+    engine: IacEngineKind,
+) -> Result<CloudGenerationPlan, CloudError> {
+    if opts.provider != CloudProvider::Aws {
+        return Err(CloudError::InvalidInput {
+            field: "provider",
+            reason: "AWS serverless stack generation requires CloudProvider::Aws".to_string(),
+        });
+    }
+    generate_cloud_plan_for_architecture(opts, engine, AwsArchitecture::ServerlessWeb)
+}
+
+/// Generates a deterministic, validated `CloudGenerationPlan` selecting `AwsArchitecture`
+/// (`ServerlessWeb` vs `ForkPool`) when `opts.provider == CloudProvider::Aws`.
+pub fn generate_cloud_plan_for_architecture(
+    opts: &CloudUpOptions,
+    engine: IacEngineKind,
+    aws_arch: AwsArchitecture,
+) -> Result<CloudGenerationPlan, CloudError> {
     opts.validate()?;
 
     let mut raw_files = match opts.provider {
-        CloudProvider::Aws => render_aws_files_for_engine(opts, engine),
+        CloudProvider::Aws => match aws_arch {
+            AwsArchitecture::ServerlessWeb => render_aws_serverless_files_for_engine(opts, engine),
+            AwsArchitecture::ForkPool => render_aws_files_for_engine(opts, engine),
+        },
         CloudProvider::Gcp => render_gcp_files_for_engine(opts, engine),
         CloudProvider::Azure => render_azure_files_for_engine(opts, engine),
     };
@@ -209,10 +305,14 @@ pub fn generate_cloud_plan_for_engine(
     for (relative_path, content) in raw_files {
         validate_relative_path(&relative_path)?;
 
-        if relative_path.ends_with(".tf") {
+        if relative_path.ends_with(".tf") || relative_path.ends_with(".tofu") {
             validate_hcl_with_context(&content, &relative_path)?;
         } else if relative_path.ends_with(".yaml") || relative_path.ends_with(".yml") {
-            validate_yaml_with_context(&content, &relative_path)?;
+            if is_cloudformation_template(&content) {
+                validate_cloudformation_yaml_with_context(&content, &relative_path)?;
+            } else {
+                validate_yaml_with_context(&content, &relative_path)?;
+            }
         }
 
         let sha256 = sha256_hex(content.as_bytes());
@@ -223,11 +323,15 @@ pub fn generate_cloud_plan_for_engine(
         });
     }
 
-    let estimated_base_monthly_usd = estimate_base_monthly_usd(
-        opts.provider,
-        opts.resolved_fork_instance_type(),
-        opts.include_managed_k8s,
-    );
+    let resolved_sku = match (opts.provider, aws_arch) {
+        (CloudProvider::Aws, AwsArchitecture::ServerlessWeb) => opts
+            .fork_instance_type
+            .as_deref()
+            .unwrap_or(DEFAULT_AWS_SERVERLESS_SKU),
+        _ => opts.resolved_fork_instance_type(),
+    };
+    let estimated_base_monthly_usd =
+        estimate_base_monthly_usd(opts.provider, resolved_sku, opts.include_managed_k8s);
 
     Ok(CloudGenerationPlan {
         provider: opts.provider,
