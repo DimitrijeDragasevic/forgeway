@@ -280,6 +280,105 @@ export interface EndpointLatencyStats {
   json_diff_summary?: string | null;
 }
 
+export interface AwsEdgeTelemetry {
+  cloudfront_detected: boolean;
+  http3_advertised: boolean;
+  edge_pops: string[];
+  cache_hits: number;
+  cache_misses: number;
+  cache_hit_rate_pct: number;
+  cold_start_ms?: number | null;
+  warm_p50_ms?: number | null;
+  runtime_platform?: string | null;
+  runtime_region?: string | null;
+  db_health_latency_ms?: number | null;
+}
+
+export interface TelemetryServiceOverview {
+  service: string;
+  total_spans: number;
+  error_spans: number;
+  error_rate: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  top_failing_route?: string | null;
+}
+
+export interface TelemetryConsoleSummary {
+  total_spans: number;
+  total_metrics: number;
+  total_logs: number;
+  services: TelemetryServiceOverview[];
+}
+
+export interface AwsEmulatorServiceStatus {
+  service: string;
+  resources: number;
+  requests: number;
+  detail: string;
+}
+
+export interface AwsEmulatorStatus {
+  running: boolean;
+  endpoint: string;
+  region: string;
+  updated_at_utc: string;
+  total_requests: number;
+  total_errors: number;
+  snapshot_count: number;
+  services: AwsEmulatorServiceStatus[];
+}
+
+export interface AwsLiveDeploymentOverview {
+  account_id?: string | null;
+  region: string;
+  architecture: string;
+  live_url?: string | null;
+  cloudfront_distribution_id?: string | null;
+  cloudfront_domain?: string | null;
+  lambda_function_name?: string | null;
+  s3_assets_bucket?: string | null;
+  ecr_repository?: string | null;
+  cloudformation_stack?: string | null;
+  acm_certificate_arn?: string | null;
+  edge_telemetry?: AwsEdgeTelemetry | null;
+}
+
+export interface PromqlVectorSample {
+  metric: Record<string, string>;
+  value: [number, string];
+}
+
+export interface PromqlInstantResponse {
+  status: string;
+  data: {
+    resultType: 'vector' | string;
+    result: PromqlVectorSample[];
+  };
+  error?: string;
+}
+
+export interface PromqlMatrixSeries {
+  metric: Record<string, string>;
+  values: [number, string][];
+}
+
+export interface PromqlRangeResponse {
+  status: string;
+  data: {
+    resultType: 'matrix' | string;
+    result: PromqlMatrixSeries[];
+  };
+  error?: string;
+}
+
+export interface PromqlLabelsResponse {
+  status: string;
+  data: string[];
+  error?: string;
+}
+
 export interface WorkloadProfile {
   label: string;
   origin: string;
@@ -295,6 +394,7 @@ export interface WorkloadProfile {
   estimated_cpu_cores_used: number;
   sql_queries_total: number;
   endpoints: EndpointLatencyStats[];
+  aws_edge_metrics?: AwsEdgeTelemetry | null;
 }
 
 export interface CiStepReport {
@@ -380,10 +480,6 @@ export interface FeatureComparisonProfile {
   emulated_target?: EmulatedTargetSpec | null;
 }
 
-export interface FeatureProfilesResponse {
-  profiles: FeatureComparisonProfile[];
-}
-
 export interface ConsoleExtendedSnapshot {
   snapshot: DashboardSnapshot;
   active_alarms: ActiveAlarm[];
@@ -391,6 +487,9 @@ export interface ConsoleExtendedSnapshot {
   changelog: SignedChangeLogEntry[];
   push_subscriptions_count: number;
   feature_profiles?: FeatureComparisonProfile[];
+  telemetry_summary?: TelemetryConsoleSummary;
+  aws_emulator?: AwsEmulatorStatus | null;
+  aws_live?: AwsLiveDeploymentOverview | null;
 }
 
 export interface AckAlarmRequest {
@@ -447,6 +546,7 @@ export interface PushSubscribeResponse {
 
 export type ConsoleTabId =
   | 'profiles'
+  | 'aws'
   | 'overview'
   | 'alarms'
   | 'forks'

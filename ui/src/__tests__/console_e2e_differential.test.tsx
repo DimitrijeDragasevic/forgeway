@@ -528,18 +528,20 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(screen.getByText('Unsealed')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(2);
 
-    // Destroy the first fork -> only the second remains
+    // Destroy the first fork (2-click confirmation) -> only the second remains
     const rows = screen.getAllByRole('row');
     const firstForkRow = rows.find((r) => r.textContent?.includes('fork-pr-201'))!;
     fireEvent.click(within(firstForkRow).getByRole('button', { name: 'Destroy Fork' }));
+    fireEvent.click(within(firstForkRow).getByRole('button', { name: 'Confirm Destroy' }));
 
     await waitFor(() => {
       expect(screen.queryByText('fork-pr-201')).not.toBeInTheDocument();
     });
     expect(screen.getByText('fork-pr-209')).toBeInTheDocument();
 
-    // Destroy the remaining fork -> empty state rendered
+    // Destroy the remaining fork (2-click confirmation) -> empty state rendered
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
     await waitFor(() => {
       expect(screen.getByText('No active CoW system forks.')).toBeInTheDocument();
     });
@@ -658,6 +660,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     };
     fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
     await waitFor(() => {
       expect(screen.getByTestId('console-status')).toHaveTextContent(
         'Destroy fork error: apfs volume busy'
@@ -671,6 +674,15 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       body: { error: 'database write locked' },
     };
     fireEvent.click(screen.getByRole('tab', { name: 'Approvals & Change Log' }));
+    fireEvent.change(screen.getByLabelText('Repository'), {
+      target: { value: 'acme/checkout' },
+    });
+    fireEvent.change(screen.getByLabelText('PR Number'), {
+      target: { value: '201' },
+    });
+    fireEvent.change(screen.getByLabelText('Commit SHA'), {
+      target: { value: 'abcdef123456' },
+    });
     fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
     await waitFor(() => {
       expect(screen.getByTestId('console-status')).toHaveTextContent(

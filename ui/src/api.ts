@@ -7,8 +7,9 @@ import type {
   DashboardSnapshot,
   DestroyForkRequest,
   DestroyForkResponse,
-  FeatureComparisonProfile,
-  FeatureProfilesResponse,
+  PromqlInstantResponse,
+  PromqlLabelsResponse,
+  PromqlRangeResponse,
   PushSubscribeResponse,
   PushSubscriptionRequest,
   SseConnectionState,
@@ -73,14 +74,48 @@ export async function fetchExtendedSnapshot(token?: string): Promise<ConsoleExte
   return parseJsonOrError<ConsoleExtendedSnapshot>(res);
 }
 
-export async function fetchFeatureProfiles(token?: string): Promise<FeatureComparisonProfile[]> {
-  const res = await fetch('/api/v1/profiles', {
+export async function queryPromqlInstant(
+  query: string,
+  token?: string
+): Promise<PromqlInstantResponse> {
+  const params = new URLSearchParams({ query });
+  const res = await fetch(`/api/v1/query?${params.toString()}`, {
     method: 'GET',
     cache: 'no-store',
     headers: buildHeaders(token),
   });
-  const payload = await parseJsonOrError<FeatureProfilesResponse>(res);
-  return Array.isArray(payload.profiles) ? payload.profiles : [];
+  return parseJsonOrError<PromqlInstantResponse>(res);
+}
+
+export async function queryPromqlRange(
+  query: string,
+  startSec: number,
+  endSec: number,
+  stepSec: number,
+  token?: string
+): Promise<PromqlRangeResponse> {
+  const params = new URLSearchParams({
+    query,
+    start: String(Math.floor(startSec)),
+    end: String(Math.floor(endSec)),
+    step: String(Math.max(1, Math.floor(stepSec))),
+  });
+  const res = await fetch(`/api/v1/query_range?${params.toString()}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: buildHeaders(token),
+  });
+  return parseJsonOrError<PromqlRangeResponse>(res);
+}
+
+export async function fetchPromqlLabels(token?: string): Promise<string[]> {
+  const res = await fetch('/api/v1/labels', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: buildHeaders(token),
+  });
+  const payload = await parseJsonOrError<PromqlLabelsResponse>(res);
+  return Array.isArray(payload.data) ? payload.data : [];
 }
 
 export async function ackAlarm(
@@ -164,10 +199,166 @@ export function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-export function subscribeLiveEvents(
+function handleSsePayload(
+  rawData: string,
+  onUpdate: () => void,
+  onStateChange?: (state: SseConnectionState) => void
+): void {
+  onStateChange?.('live');
+  if (rawData.length > 0) {
+    try {
+      const parsed = JSON.parse(rawData) as { event_type?: string };
+      if (parsed && parsed.event_type === 'connected') {
+        return;
+      }
+    } catch {
+      // Non-JSON payload: still trigger snapshot sync.
+    }
+  }
+  onUpdate();
+}
+
+function dispatchSseFrame(
+  rawFrame: string,
+  onUpdate: () => void,
+  onStateChange?: (state: SseConnectionState) => void
+): void {
+  const lines = rawFrame.split(/\r?\n/);
+  const dataLines: string[] = [];
+  for (const line of lines) {
+    if (line.length === 0 || line.startsWith(':')) {
+      continue;
+    }
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''));
+    }
+  }
+  if (dataLines.length > 0) {
+    handleSsePayload(dataLines.join('\n'), onUpdate, onStateChange);
+  }
+}
+
+function subscribeAuthenticatedSse(
+  token: string,
   onUpdate: () => void,
   onStateChange?: (state: SseConnectionState) => void
 ): () => void {
+  let closed = false;
+  let backoffMs = 1000;
+  let retryTimer: number | null = null;
+  let controller: AbortController | null = null;
+
+  const scheduleReconnect = () => {
+    if (closed) return;
+    onStateChange?.('reconnecting');
+    const delay = backoffMs;
+    backoffMs = Math.min(backoffMs * 2, 10000);
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      void connect();
+    }, delay);
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    controller = new AbortController();
+    onStateChange?.('connecting');
+    try {
+      const headers = buildHeaders(token);
+      headers['Accept'] = 'text/event-stream';
+      const res = await fetch('/api/v1/events', {
+        method: 'GET',
+        cache: 'no-store',
+        headers,
+        signal: controller.signal,
+      });
+
+      if (closed) return;
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          onStateChange?.('unavailable');
+          return;
+        }
+        scheduleReconnect();
+        return;
+      }
+
+      backoffMs = 1000;
+      onStateChange?.('live');
+
+      const body = res.body;
+      if (!body || typeof body.getReader !== 'function') {
+        // Fallback for non-streaming environments (e.g. basic test Response bodies)
+        const text = await res.text();
+        if (closed) return;
+        const frames = text.split(/\r?\n\r?\n/);
+        for (const frame of frames) {
+          if (frame.trim().length > 0) {
+            dispatchSseFrame(frame, onUpdate, onStateChange);
+          }
+        }
+        return;
+      }
+
+      const reader = body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() ?? '';
+        for (const frame of parts) {
+          if (frame.trim().length > 0) {
+            dispatchSseFrame(frame, onUpdate, onStateChange);
+          }
+        }
+      }
+
+      if (!closed && buffer.trim().length > 0) {
+        dispatchSseFrame(buffer, onUpdate, onStateChange);
+      }
+
+      if (!closed) {
+        scheduleReconnect();
+      }
+    } catch {
+      if (!closed) {
+        scheduleReconnect();
+      }
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (retryTimer !== null) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (controller) {
+      controller.abort();
+      controller = null;
+    }
+  };
+}
+
+export function subscribeLiveEvents(
+  onUpdate: () => void,
+  onStateChange?: (state: SseConnectionState) => void,
+  token?: string
+): () => void {
+  const trimmedToken = (token ?? '').trim();
+  if (trimmedToken.length > 0 && typeof fetch === 'function') {
+    return subscribeAuthenticatedSse(trimmedToken, onUpdate, onStateChange);
+  }
+
   if (typeof EventSource === 'undefined') {
     onStateChange?.('unavailable');
     return () => {};
@@ -177,18 +368,7 @@ export function subscribeLiveEvents(
     const source = new EventSource('/api/v1/events');
 
     const handleEvent = (ev: MessageEvent) => {
-      onStateChange?.('live');
-      if (typeof ev.data === 'string' && ev.data.length > 0) {
-        try {
-          const parsed = JSON.parse(ev.data) as { event_type?: string };
-          if (parsed && parsed.event_type === 'connected') {
-            return;
-          }
-        } catch {
-          // Non-JSON payload: still trigger snapshot sync.
-        }
-      }
-      onUpdate();
+      handleSsePayload(typeof ev.data === 'string' ? ev.data : '', onUpdate, onStateChange);
     };
 
     source.onopen = () => {

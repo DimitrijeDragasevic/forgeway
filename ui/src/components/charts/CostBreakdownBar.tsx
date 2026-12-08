@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { formatUsd } from '../../formatters';
 import type { TrafficTierRecommendation } from '../../types';
 
@@ -6,6 +7,9 @@ interface CostBreakdownBarProps {
 }
 
 export function CostBreakdownBar({ tier }: CostBreakdownBarProps) {
+  const uniqueClipId = useId();
+  const clipId = `cost-clip-${uniqueClipId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
   const segments = [
     { key: 'compute', label: 'Compute', value: tier.monthly_compute_usd, cls: 'cost-seg-compute' },
     { key: 'database', label: 'Database', value: tier.monthly_database_usd, cls: 'cost-seg-db' },
@@ -41,10 +45,10 @@ export function CostBreakdownBar({ tier }: CostBreakdownBarProps) {
         role="img"
         aria-label={`Monthly AWS cost breakdown totaling ${formatUsd(tier.monthly_total_usd)}`}
       >
-        <clipPath id={`cost-clip-${tier.tier_name.replace(/[^a-zA-Z0-9]/g, '')}`}>
+        <clipPath id={clipId}>
           <rect x="0" y="3" width={svgW} height="20" rx="6" />
         </clipPath>
-        <g clipPath={`url(#cost-clip-${tier.tier_name.replace(/[^a-zA-Z0-9]/g, '')})`}>
+        <g clipPath={`url(#${clipId})`}>
           {segments.map((seg) => {
             const width = (Math.max(0, seg.value) / sum) * svgW;
             const x = cursor;

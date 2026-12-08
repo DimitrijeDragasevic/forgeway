@@ -13,6 +13,7 @@ import {
 import { playAlarmChime } from './audio';
 import { AlarmsView } from './components/AlarmsView';
 import { ApprovalsView } from './components/ApprovalsView';
+import { AwsCloudView } from './components/AwsCloudView';
 import { CommandPalette } from './components/CommandPalette';
 import { FeatureProfileView } from './components/FeatureProfileView';
 import { FiringAlarmBanner } from './components/FiringAlarmBanner';
@@ -57,6 +58,7 @@ const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
 
 const TABS: Array<{ id: ConsoleTabId; label: string; short: string }> = [
   { id: 'profiles', label: 'Feature Lab', short: 'Lab' },
+  { id: 'aws', label: 'AWS Cloud & Edge', short: 'AWS' },
   { id: 'overview', label: 'Fleet Overview', short: 'Fleet' },
   { id: 'alarms', label: 'Alarms & On-Call', short: 'Alarms' },
   { id: 'forks', label: 'System Forks', short: 'Forks' },
@@ -76,6 +78,19 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
             stroke="currentColor"
             strokeWidth="1.7"
             strokeLinecap="round"
+          />
+        </svg>
+      );
+    case 'aws':
+      return (
+        <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
+          <path
+            d="M6 14.5h8.2a3.3 3.3 0 0 0 .5-6.56A4.5 4.5 0 0 0 6.1 6.7a3.2 3.2 0 0 0-.1 7.8Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       );
@@ -176,6 +191,7 @@ export function App() {
   bearerTokenRef.current = bearerTokenInput;
 
   const userPickedTabRef = useRef(false);
+  const seenFiringAlarmIdsRef = useRef<Set<string>>(new Set());
 
   // Debounce Bearer token changes (350ms) so typing never triggers a network/SSE storm (NEW-25).
   useEffect(() => {
@@ -212,10 +228,17 @@ export function App() {
         setActiveTab('profiles');
       }
 
-      if (
-        audibleRef.current &&
-        next.active_alarms.some((alarm) => alarm.state === 'firing')
-      ) {
+      const currentFiringIds = new Set(
+        next.active_alarms
+          .filter((alarm) => alarm.state === 'firing')
+          .map((alarm) => alarm.alarm_id)
+      );
+      const hasNewFiringAlarm = [...currentFiringIds].some(
+        (id) => !seenFiringAlarmIdsRef.current.has(id)
+      );
+      seenFiringAlarmIdsRef.current = currentFiringIds;
+
+      if (audibleRef.current && hasNewFiringAlarm) {
         playAlarmChime();
       }
     } catch (err) {
@@ -243,7 +266,7 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [pollIntervalMs]);
 
-  // Single persistent SSE subscription to GET /api/v1/events (no reconnect storm on token typing).
+  // Single persistent SSE subscription to GET /api/v1/events (uses authenticated fetch stream when Bearer token is set).
   useEffect(() => {
     return subscribeLiveEvents(
       () => {
@@ -251,9 +274,10 @@ export function App() {
       },
       (state) => {
         setSseState(state);
-      }
+      },
+      debouncedBearerToken
     );
-  }, []);
+  }, [debouncedBearerToken]);
 
   const selectTab = (tab: ConsoleTabId) => {
     userPickedTabRef.current = true;
@@ -394,6 +418,8 @@ export function App() {
     switch (id) {
       case 'profiles':
         return featureProfiles.length > 0 ? featureProfiles.length : null;
+      case 'aws':
+        return data.aws_emulator?.running ? 9 : null;
       case 'alarms':
         return firingCount > 0 ? firingCount : null;
       case 'forks':
@@ -601,6 +627,17 @@ export function App() {
                 onSelectProfile={(id) => setSelectedProfileId(id)}
               />
             )}
+            {activeTab === 'aws' && (
+              <AwsCloudView
+                awsLive={data.aws_live}
+                awsEmulator={data.aws_emulator}
+                latestProfile={featureProfiles[0] ?? null}
+                onOpenFeatureLab={(profileId) => {
+                  setSelectedProfileId(profileId);
+                  selectTab('profiles');
+                }}
+              />
+            )}
             {activeTab === 'overview' && (
               <OverviewView
                 data={data}
@@ -630,6 +667,7 @@ export function App() {
               <ApprovalsView
                 changelog={data.changelog}
                 recentRuns={snapshot.recent_runs}
+                actor={actor}
                 onSubmitApproval={(params) => void handleSubmitApproval(params)}
               />
             )}
@@ -637,6 +675,8 @@ export function App() {
               <ObservabilityView
                 dashboards={data.dashboards}
                 defaultService={data.active_alarms[0]?.service ?? snapshot.project_name}
+                telemetrySummary={data.telemetry_summary}
+                bearerToken={debouncedBearerToken}
               />
             )}
           </div>

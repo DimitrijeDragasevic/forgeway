@@ -354,10 +354,12 @@ describe('Makefast Air-Gapped React Console', () => {
       approved: true,
     });
 
-    // Tear down CoW fork
+    // Tear down CoW fork (2-click safe confirmation)
     fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
     expect(screen.getByText('fork-pr-108')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
+    expect(calls.some((c) => c.url === '/api/actions/destroy-fork')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
 
     await waitFor(() => {
       expect(
