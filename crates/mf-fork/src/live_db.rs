@@ -2,7 +2,7 @@
 //! cloning, post-fork connection reset retry helpers, and optional native
 //! PostgreSQL (`pg_ctl`) daemon supervision.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,13 @@ use regex::{Captures, Regex};
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{params_from_iter, Connection, OpenFlags, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use tokio_postgres::types::ToSql;
 
-use crate::masker::{is_already_scrubbed, ShadowMasker, SEEDED_ADMIN_EMAIL, SEEDED_MEMBER_EMAIL};
+use crate::masker::{
+    is_already_masked_email_value, is_already_masked_phone, is_already_masked_pii_tag,
+    is_already_masked_ssn, is_already_scrubbed, is_already_scrubbed_token, ShadowMasker,
+    SEEDED_ADMIN_EMAIL, SEEDED_MEMBER_EMAIL,
+};
 use crate::postgres::prepare_postgres_fork;
 use crate::storage::{
     clone_directory_cow, compute_delta_bytes_against_parent, write_file_cow_safe,
@@ -1643,4 +1648,1162 @@ fn validate_safe_neon_segment(value: &str, field: &str) -> Result<(), ForkError>
         });
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Live PostgreSQL PK/FK-Preserving PII & Secret Masking
+// ---------------------------------------------------------------------------
+
+/// Sensitivity classification derived from PostgreSQL column or JSON key names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SensitiveColumnKind {
+    None,
+    Email,
+    Phone,
+    Ssn,
+    PersonName,
+    Address,
+    Secret,
+}
+
+/// Foreign key constraint metadata inspected from `pg_catalog.pg_constraint`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgForeignKeyConstraint {
+    pub constraint_name: String,
+    pub child_schema: String,
+    pub child_table: String,
+    pub child_columns: Vec<String>,
+    pub parent_schema: String,
+    pub parent_table: String,
+    pub parent_columns: Vec<String>,
+    pub deferrable: bool,
+    pub initially_deferred: bool,
+    pub constraint_def: String,
+}
+
+/// Execution plan for foreign key constraints touched by deterministic column updates.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PgFkMaskingPlan {
+    pub deferrable_fks: Vec<PgForeignKeyConstraint>,
+    pub drop_and_recreate_fks: Vec<PgForeignKeyConstraint>,
+}
+
+#[derive(Debug, Clone)]
+struct PgCandidateColumn {
+    name: String,
+    data_type: String,
+    udt_schema: String,
+    udt_name: String,
+    max_len: Option<i32>,
+    is_generated: bool,
+}
+
+#[derive(Debug)]
+struct PendingPgRowUpdate {
+    ctid: String,
+    /// `(column_name, sql_cast_suffix, masked_value)`
+    updated_columns: Vec<(String, String, String)>,
+}
+
+/// Quotes a PostgreSQL identifier safely (`"` -> `""`).
+pub fn quote_pg_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+/// Formats a safely double-quoted `schema.table` reference for PostgreSQL SQL.
+pub fn quote_pg_qualified_table(schema: &str, table: &str) -> String {
+    format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(table))
+}
+
+/// Classifies a PostgreSQL column name into a [`SensitiveColumnKind`] aligned
+/// with [`ShadowMasker`] heuristics.
+pub fn classify_sensitive_pg_column(col_name: &str) -> SensitiveColumnKind {
+    classify_sensitive_identifier(col_name, true)
+}
+
+fn classify_sensitive_json_key(key: &str) -> SensitiveColumnKind {
+    classify_sensitive_identifier(key, false)
+}
+
+fn classify_sensitive_identifier(name: &str, match_bare_name: bool) -> SensitiveColumnKind {
+    let lower = name.trim().to_ascii_lowercase().replace('-', "_");
+    if lower.is_empty() {
+        return SensitiveColumnKind::None;
+    }
+
+    // 1. Secrets / credentials / tokens (highest priority so e.g. `email_token` is a secret).
+    if matches!(
+        lower.as_str(),
+        "password"
+            | "passwd"
+            | "pass_hash"
+            | "password_hash"
+            | "pass_digest"
+            | "password_digest"
+            | "encrypted_password"
+            | "hashed_password"
+            | "secret"
+            | "api_key"
+            | "apikey"
+            | "private_key"
+            | "secret_key"
+            | "access_key"
+            | "signing_key"
+            | "encryption_key"
+            | "master_key"
+            | "ssh_key"
+            | "gpg_key"
+            | "token"
+            | "credential"
+            | "credentials"
+            | "authorization"
+            | "auth_header"
+            | "cookie"
+            | "session_cookie"
+    ) || lower.ends_with("_password")
+        || lower.ends_with("_passwd")
+        || lower.ends_with("_secret")
+        || lower.starts_with("secret_")
+        || lower.ends_with("_api_key")
+        || lower.ends_with("_apikey")
+        || lower.ends_with("_private_key")
+        || lower.ends_with("_secret_key")
+        || lower.ends_with("_access_key")
+        || lower.ends_with("_token")
+        || lower.starts_with("token_")
+        || lower.ends_with("_credential")
+        || lower.ends_with("_credentials")
+    {
+        return SensitiveColumnKind::Secret;
+    }
+
+    // 2. Email columns (before Address so `email_address` classifies as Email).
+    if matches!(
+        lower.as_str(),
+        "email" | "e_mail" | "mail_address" | "email_addr"
+    ) || lower.ends_with("_email")
+        || lower.starts_with("email_")
+        || lower.ends_with("_e_mail")
+    {
+        return SensitiveColumnKind::Email;
+    }
+
+    // 3. Phone columns.
+    if matches!(
+        lower.as_str(),
+        "phone" | "mobile" | "telephone" | "cell_phone" | "fax" | "fax_number"
+    ) || lower.ends_with("_phone")
+        || lower.starts_with("phone_")
+        || lower.ends_with("_mobile")
+        || lower.starts_with("mobile_")
+        || lower.ends_with("_telephone")
+    {
+        return SensitiveColumnKind::Phone;
+    }
+
+    // 4. SSN / government tax & national ID columns.
+    if matches!(
+        lower.as_str(),
+        "ssn"
+            | "social_security"
+            | "social_security_number"
+            | "tax_id"
+            | "national_id"
+            | "passport_number"
+            | "driver_license"
+            | "drivers_license"
+    ) || lower.ends_with("_ssn")
+        || lower.starts_with("ssn_")
+    {
+        return SensitiveColumnKind::Ssn;
+    }
+
+    // 5. Personal name columns (avoids technical `*_name` like `table_name`, `product_name`, etc.).
+    if (match_bare_name && lower == "name")
+        || matches!(
+            lower.as_str(),
+            "full_name"
+                | "first_name"
+                | "last_name"
+                | "given_name"
+                | "family_name"
+                | "middle_name"
+                | "surname"
+                | "maiden_name"
+                | "legal_name"
+                | "display_name"
+                | "real_name"
+                | "preferred_name"
+                | "nick_name"
+                | "nickname"
+                | "username"
+                | "user_name"
+                | "customer_name"
+                | "contact_name"
+                | "person_name"
+                | "account_name"
+                | "member_name"
+                | "employee_name"
+                | "patient_name"
+                | "holder_name"
+                | "cardholder_name"
+                | "recipient_name"
+                | "billing_name"
+                | "shipping_name"
+                | "owner_name"
+                | "author_name"
+        )
+    {
+        return SensitiveColumnKind::PersonName;
+    }
+
+    // 6. Postal/physical address columns (excludes technical bind/host/socket addresses).
+    if !matches!(
+        lower.as_str(),
+        "bind_address"
+            | "listen_address"
+            | "server_address"
+            | "host_address"
+            | "socket_address"
+            | "mac_address"
+            | "network_address"
+            | "remote_address"
+            | "local_address"
+    ) && (matches!(
+        lower.as_str(),
+        "address"
+            | "street"
+            | "street_address"
+            | "street_line1"
+            | "street_line2"
+            | "address_line1"
+            | "address_line2"
+            | "home_address"
+            | "mailing_address"
+            | "billing_address"
+            | "shipping_address"
+            | "postal_address"
+            | "residential_address"
+    ) || lower.ends_with("_address")
+        || lower.starts_with("address_"))
+    {
+        return SensitiveColumnKind::Address;
+    }
+
+    SensitiveColumnKind::None
+}
+
+/// Propagates [`SensitiveColumnKind`] and minimum `character_maximum_length`
+/// across foreign key pairs so parent and child columns always receive identical
+/// deterministic masked values even when their column names differ.
+pub fn propagate_sensitive_kinds_across_fks(
+    col_kinds: &mut HashMap<(String, String, String), SensitiveColumnKind>,
+    col_max_lens: &mut HashMap<(String, String, String), Option<i32>>,
+    fks: &[PgForeignKeyConstraint],
+) {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for fk in fks {
+            for (child_col, parent_col) in fk.child_columns.iter().zip(fk.parent_columns.iter()) {
+                let child_key = (
+                    fk.child_schema.clone(),
+                    fk.child_table.clone(),
+                    child_col.clone(),
+                );
+                let parent_key = (
+                    fk.parent_schema.clone(),
+                    fk.parent_table.clone(),
+                    parent_col.clone(),
+                );
+                let child_kind = col_kinds
+                    .get(&child_key)
+                    .copied()
+                    .unwrap_or(SensitiveColumnKind::None);
+                let parent_kind = col_kinds
+                    .get(&parent_key)
+                    .copied()
+                    .unwrap_or(SensitiveColumnKind::None);
+
+                let unified_kind = match (parent_kind, child_kind) {
+                    (SensitiveColumnKind::None, other) => other,
+                    (parent_non_none, _) => parent_non_none,
+                };
+                if unified_kind != child_kind {
+                    col_kinds.insert(child_key.clone(), unified_kind);
+                    changed = true;
+                }
+                if unified_kind != parent_kind {
+                    col_kinds.insert(parent_key.clone(), unified_kind);
+                    changed = true;
+                }
+
+                let child_max = col_max_lens.get(&child_key).copied().flatten();
+                let parent_max = col_max_lens.get(&parent_key).copied().flatten();
+                let unified_max = match (child_max, parent_max) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                if unified_max != child_max {
+                    col_max_lens.insert(child_key, unified_max);
+                    changed = true;
+                }
+                if unified_max != parent_max {
+                    col_max_lens.insert(parent_key, unified_max);
+                    changed = true;
+                }
+            }
+        }
+    }
+}
+
+/// Partitions foreign key constraints affected by `masked_columns` into deferrable
+/// constraints (handled via `SET CONSTRAINTS ALL DEFERRED`) and non-deferrable
+/// constraints (temporarily dropped and re-added with full validation inside the
+/// same atomic transaction).
+pub fn plan_fk_constraints_for_masked_columns(
+    fks: &[PgForeignKeyConstraint],
+    masked_columns: &HashSet<(String, String, String)>,
+) -> PgFkMaskingPlan {
+    let mut plan = PgFkMaskingPlan::default();
+    for fk in fks {
+        let touches_child = fk.child_columns.iter().any(|col| {
+            masked_columns.contains(&(fk.child_schema.clone(), fk.child_table.clone(), col.clone()))
+        });
+        let touches_parent = fk.parent_columns.iter().any(|col| {
+            masked_columns.contains(&(
+                fk.parent_schema.clone(),
+                fk.parent_table.clone(),
+                col.clone(),
+            ))
+        });
+        if touches_child || touches_parent {
+            if fk.deferrable {
+                plan.deferrable_fks.push(fk.clone());
+            } else {
+                plan.drop_and_recreate_fks.push(fk.clone());
+            }
+        }
+    }
+    plan
+}
+
+/// Deterministically masks PII and secrets across every non-template database
+/// inside an already-running, isolated forked PostgreSQL instance at `(host, port)`.
+///
+/// Refuses non-local hosts to guarantee remote/production servers can never be touched.
+pub async fn mask_postgres_instance_in_fork(
+    host: &str,
+    port: u16,
+    user: &str,
+    masker: &ShadowMasker,
+) -> Result<MaskingReport, ForkError> {
+    mask_postgres_instance_in_fork_with_password(host, port, user, None, masker).await
+}
+
+/// Same as [`mask_postgres_instance_in_fork`], with an optional password when the
+/// forked PostgreSQL instance requires password authentication.
+pub async fn mask_postgres_instance_in_fork_with_password(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: Option<&str>,
+    masker: &ShadowMasker,
+) -> Result<MaskingReport, ForkError> {
+    if !is_local_pg_host(host) {
+        return Err(ForkError::PostgresMasking {
+            reason: format!(
+                "refusing to mask PostgreSQL on non-local host `{host}` (only loopback or local Unix socket allowed)"
+            ),
+        });
+    }
+    if port == 0 {
+        return Err(ForkError::PostgresMasking {
+            reason: "PostgreSQL fork port must be non-zero".to_string(),
+        });
+    }
+    if user.trim().is_empty() {
+        return Err(ForkError::PostgresMasking {
+            reason: "PostgreSQL user must not be empty".to_string(),
+        });
+    }
+
+    let (mut maint_client, maint_task) =
+        connect_pg_fork_client(host, port, user, password, "postgres").await?;
+
+    let db_rows = maint_client
+        .query(
+            "SELECT datname \
+             FROM pg_database \
+             WHERE datistemplate = false AND datallowconn = true \
+             ORDER BY datname",
+            &[],
+        )
+        .await
+        .map_err(|e| ForkError::PostgresMasking {
+            reason: format!("failed to enumerate non-template PostgreSQL databases: {e}"),
+        })?;
+
+    let db_names: Vec<String> = db_rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
+
+    let mut total = MaskingReport {
+        files_scanned: 0,
+        fields_masked: 0,
+        secrets_scrubbed: 0,
+        seeded_accounts: vec![
+            SEEDED_ADMIN_EMAIL.to_string(),
+            SEEDED_MEMBER_EMAIL.to_string(),
+        ],
+    };
+
+    for db_name in db_names {
+        let sub_report = if db_name == "postgres" {
+            mask_postgres_database(&mut maint_client, masker).await?
+        } else {
+            let (mut db_client, db_task) =
+                connect_pg_fork_client(host, port, user, password, &db_name).await?;
+            let res = mask_postgres_database(&mut db_client, masker).await;
+            drop(db_client);
+            let _ = db_task.await;
+            res?
+        };
+        total.files_scanned += sub_report.files_scanned;
+        total.fields_masked += sub_report.fields_masked;
+        total.secrets_scrubbed += sub_report.secrets_scrubbed;
+    }
+
+    drop(maint_client);
+    let _ = maint_task.await;
+
+    Ok(total)
+}
+
+/// Deterministically masks PII and secrets across all user tables in a single
+/// PostgreSQL database connection inside an atomic transaction, preserving PK/FK
+/// referential integrity and running a fail-closed post-mask verification scan
+/// before committing.
+pub async fn mask_postgres_database(
+    client: &mut tokio_postgres::Client,
+    masker: &ShadowMasker,
+) -> Result<MaskingReport, ForkError> {
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| ForkError::PostgresMasking {
+            reason: format!("failed to start PostgreSQL masking transaction: {e}"),
+        })?;
+
+    // 1. Discover all ordinary user base tables (excludes pg_catalog, information_schema,
+    //    pg_toast, temp schemas, and partitioned parent stubs whose leaf partitions hold rows).
+    let table_rows = tx
+        .query(
+            "SELECT t.table_schema, t.table_name \
+             FROM information_schema.tables t \
+             JOIN pg_catalog.pg_namespace n ON n.nspname = t.table_schema \
+             JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.table_name \
+             WHERE t.table_schema NOT IN ('pg_catalog', 'information_schema') \
+               AND t.table_schema NOT LIKE 'pg_toast%' \
+               AND t.table_schema NOT LIKE 'pg_temp_%' \
+               AND t.table_type = 'BASE TABLE' \
+               AND c.relkind = 'r' \
+             ORDER BY t.table_schema, t.table_name",
+            &[],
+        )
+        .await
+        .map_err(|e| ForkError::PostgresMasking {
+            reason: format!("failed to enumerate user tables: {e}"),
+        })?;
+
+    let user_tables: Vec<(String, String)> = table_rows
+        .into_iter()
+        .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+        .collect();
+    let tables_scanned = user_tables.len();
+    let user_table_set: HashSet<(String, String)> = user_tables.iter().cloned().collect();
+
+    // 2. Discover candidate text-like columns (including generated flag so we skip
+    //    generated columns during updates while still scanning them during verification).
+    let col_rows = tx
+        .query(
+            "SELECT \
+                 c.table_schema, \
+                 c.table_name, \
+                 c.column_name, \
+                 c.data_type, \
+                 c.udt_schema, \
+                 c.udt_name, \
+                 c.character_maximum_length, \
+                 COALESCE(c.is_generated, 'NEVER') = 'ALWAYS' AS is_gen \
+             FROM information_schema.columns c \
+             JOIN information_schema.tables t \
+               ON t.table_schema = c.table_schema AND t.table_name = c.table_name \
+             WHERE t.table_schema NOT IN ('pg_catalog', 'information_schema') \
+               AND t.table_schema NOT LIKE 'pg_toast%' \
+               AND t.table_schema NOT LIKE 'pg_temp_%' \
+               AND t.table_type = 'BASE TABLE' \
+               AND ( \
+                   c.data_type IN ('character varying', 'text', 'character', 'json', 'jsonb') \
+                   OR (c.data_type = 'USER-DEFINED' AND c.udt_name = 'citext') \
+               ) \
+             ORDER BY c.table_schema, c.table_name, c.ordinal_position",
+            &[],
+        )
+        .await
+        .map_err(|e| ForkError::PostgresMasking {
+            reason: format!("failed to inspect candidate columns: {e}"),
+        })?;
+
+    let mut table_columns: BTreeMap<(String, String), Vec<PgCandidateColumn>> = BTreeMap::new();
+    let mut col_kinds: HashMap<(String, String, String), SensitiveColumnKind> = HashMap::new();
+    let mut col_max_lens: HashMap<(String, String, String), Option<i32>> = HashMap::new();
+
+    for row in col_rows {
+        let schema: String = row.get(0);
+        let table: String = row.get(1);
+        if !user_table_set.contains(&(schema.clone(), table.clone())) {
+            continue;
+        }
+        let name: String = row.get(2);
+        let data_type: String = row.get(3);
+        let udt_schema: String = row.get(4);
+        let udt_name: String = row.get(5);
+        let max_len: Option<i32> = row.get(6);
+        let is_generated: bool = row.get(7);
+
+        let key = (schema.clone(), table.clone(), name.clone());
+        let kind = if data_type == "json" || data_type == "jsonb" {
+            SensitiveColumnKind::None
+        } else {
+            classify_sensitive_pg_column(&name)
+        };
+        col_kinds.insert(key.clone(), kind);
+        col_max_lens.insert(key, max_len);
+
+        table_columns
+            .entry((schema, table))
+            .or_default()
+            .push(PgCandidateColumn {
+                name,
+                data_type,
+                udt_schema,
+                udt_name,
+                max_len,
+                is_generated,
+            });
+    }
+
+    // 3. Load all foreign key constraints in user schemas and propagate sensitivity + max_len.
+    let fk_rows = tx
+        .query(
+            "SELECT \
+                 c.conname, \
+                 ns_child.nspname AS child_schema, \
+                 rel_child.relname AS child_table, \
+                 ns_parent.nspname AS parent_schema, \
+                 rel_parent.relname AS parent_table, \
+                 c.condeferrable, \
+                 c.condeferred, \
+                 pg_catalog.pg_get_constraintdef(c.oid, true) AS constraint_def, \
+                 ARRAY( \
+                     SELECT a.attname::text \
+                     FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) \
+                     JOIN pg_catalog.pg_attribute a \
+                       ON a.attrelid = c.conrelid AND a.attnum = k.attnum \
+                     ORDER BY k.ord \
+                 ) AS child_cols, \
+                 ARRAY( \
+                     SELECT a.attname::text \
+                     FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord) \
+                     JOIN pg_catalog.pg_attribute a \
+                       ON a.attrelid = c.confrelid AND a.attnum = k.attnum \
+                     ORDER BY k.ord \
+                 ) AS parent_cols \
+             FROM pg_catalog.pg_constraint c \
+             JOIN pg_catalog.pg_class rel_child ON rel_child.oid = c.conrelid \
+             JOIN pg_catalog.pg_namespace ns_child ON ns_child.oid = rel_child.relnamespace \
+             JOIN pg_catalog.pg_class rel_parent ON rel_parent.oid = c.confrelid \
+             JOIN pg_catalog.pg_namespace ns_parent ON ns_parent.oid = rel_parent.relnamespace \
+             WHERE c.contype = 'f' \
+               AND ns_child.nspname NOT IN ('pg_catalog', 'information_schema') \
+               AND ns_child.nspname NOT LIKE 'pg_toast%' \
+               AND ns_child.nspname NOT LIKE 'pg_temp_%' \
+             ORDER BY ns_child.nspname, rel_child.relname, c.conname",
+            &[],
+        )
+        .await
+        .map_err(|e| ForkError::PostgresMasking {
+            reason: format!("failed to inspect foreign key constraints: {e}"),
+        })?;
+
+    let fks: Vec<PgForeignKeyConstraint> = fk_rows
+        .into_iter()
+        .map(|r| PgForeignKeyConstraint {
+            constraint_name: r.get(0),
+            child_schema: r.get(1),
+            child_table: r.get(2),
+            parent_schema: r.get(3),
+            parent_table: r.get(4),
+            deferrable: r.get(5),
+            initially_deferred: r.get(6),
+            constraint_def: r.get(7),
+            child_columns: r.get(8),
+            parent_columns: r.get(9),
+        })
+        .collect();
+
+    propagate_sensitive_kinds_across_fks(&mut col_kinds, &mut col_max_lens, &fks);
+
+    // 4. Compute deterministic masked updates across all non-generated candidate columns.
+    let mut table_plans: Vec<(String, String, Vec<PendingPgRowUpdate>)> = Vec::new();
+    let mut masked_columns: HashSet<(String, String, String)> = HashSet::new();
+    let mut total_fields_masked = 0usize;
+    let mut total_secrets_scrubbed = 0usize;
+
+    for ((schema, table), cols) in &table_columns {
+        let writable_cols: Vec<&PgCandidateColumn> =
+            cols.iter().filter(|c| !c.is_generated).collect();
+        if writable_cols.is_empty() {
+            continue;
+        }
+
+        let qualified_table = quote_pg_qualified_table(schema, table);
+        let select_exprs = writable_cols
+            .iter()
+            .map(|c| format!("{}::text", quote_pg_ident(&c.name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let non_blank_predicates = writable_cols
+            .iter()
+            .map(|c| {
+                format!(
+                    "NULLIF(btrim({}::text), '') IS NOT NULL",
+                    quote_pg_ident(&c.name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+
+        let select_sql = format!(
+            "SELECT ctid::text, {select_exprs} FROM {qualified_table} WHERE ({non_blank_predicates})"
+        );
+
+        let rows = tx
+            .query(&select_sql, &[])
+            .await
+            .map_err(|e| ForkError::PostgresMasking {
+                reason: format!("failed to scan table {qualified_table}: {e}"),
+            })?;
+
+        let mut row_updates = Vec::new();
+        for row in rows {
+            let ctid: String = row.get(0);
+            let mut updated_columns = Vec::new();
+
+            for (idx, col) in writable_cols.iter().enumerate() {
+                let Some(raw_val) = row.get::<_, Option<String>>(idx + 1) else {
+                    continue;
+                };
+                if raw_val.trim().is_empty() {
+                    continue;
+                }
+
+                let key = (schema.clone(), table.clone(), col.name.clone());
+                let kind = col_kinds
+                    .get(&key)
+                    .copied()
+                    .unwrap_or(SensitiveColumnKind::None);
+                let max_len = col_max_lens.get(&key).copied().flatten().or(col.max_len);
+
+                let (masked_val, changed, fields, secrets) =
+                    if col.data_type == "json" || col.data_type == "jsonb" {
+                        mask_pg_json_cell(&raw_val, masker)?
+                    } else {
+                        let (m, f, s) = mask_text_for_column(&raw_val, kind, max_len, masker);
+                        let dirty = m != raw_val;
+                        (m, dirty, f, s)
+                    };
+
+                total_fields_masked += fields;
+                total_secrets_scrubbed += secrets;
+
+                if changed {
+                    masked_columns.insert(key);
+                    updated_columns.push((col.name.clone(), pg_param_cast_suffix(col), masked_val));
+                }
+            }
+
+            if !updated_columns.is_empty() {
+                row_updates.push(PendingPgRowUpdate {
+                    ctid,
+                    updated_columns,
+                });
+            }
+        }
+
+        if !row_updates.is_empty() {
+            table_plans.push((schema.clone(), table.clone(), row_updates));
+        }
+    }
+
+    // 5. Apply updates atomically while preserving 100% FK referential integrity.
+    if !table_plans.is_empty() {
+        let fk_plan = plan_fk_constraints_for_masked_columns(&fks, &masked_columns);
+
+        if !fk_plan.deferrable_fks.is_empty() {
+            tx.batch_execute("SET CONSTRAINTS ALL DEFERRED")
+                .await
+                .map_err(|e| ForkError::PostgresMasking {
+                    reason: format!("failed to defer foreign key constraints: {e}"),
+                })?;
+        }
+
+        for fk in &fk_plan.drop_and_recreate_fks {
+            let child_qualified = quote_pg_qualified_table(&fk.child_schema, &fk.child_table);
+            let drop_sql = format!(
+                "ALTER TABLE {child_qualified} DROP CONSTRAINT {}",
+                quote_pg_ident(&fk.constraint_name)
+            );
+            tx.batch_execute(&drop_sql)
+                .await
+                .map_err(|e| ForkError::PostgresMasking {
+                    reason: format!(
+                        "failed to drop non-deferrable FK `{}` on {child_qualified} inside masking transaction: {e}",
+                        fk.constraint_name
+                    ),
+                })?;
+        }
+
+        for (schema, table, updates) in &table_plans {
+            let qualified_table = quote_pg_qualified_table(schema, table);
+            for row_upd in updates {
+                let set_clause = row_upd
+                    .updated_columns
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (col_name, cast_suffix, _))| {
+                        format!("{} = ${}{}", quote_pg_ident(col_name), i + 1, cast_suffix)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ctid_param_idx = row_upd.updated_columns.len() + 1;
+                let update_sql = format!(
+                    "UPDATE {qualified_table} SET {set_clause} WHERE ctid = ${ctid_param_idx}::text::tid"
+                );
+
+                let mut params: Vec<&(dyn ToSql + Sync)> =
+                    Vec::with_capacity(row_upd.updated_columns.len() + 1);
+                for (_, _, val) in &row_upd.updated_columns {
+                    params.push(val);
+                }
+                params.push(&row_upd.ctid);
+
+                let affected = tx.execute(&update_sql, &params).await.map_err(|e| {
+                    ForkError::PostgresMasking {
+                        reason: format!("failed updating masked row in {qualified_table}: {e}"),
+                    }
+                })?;
+                if affected != 1 {
+                    return Err(ForkError::PostgresMasking {
+                        reason: format!(
+                            "expected 1 row updated in {qualified_table} for ctid {}, got {affected}",
+                            row_upd.ctid
+                        ),
+                    });
+                }
+            }
+        }
+
+        for fk in &fk_plan.drop_and_recreate_fks {
+            let child_qualified = quote_pg_qualified_table(&fk.child_schema, &fk.child_table);
+            let add_sql = format!(
+                "ALTER TABLE {child_qualified} ADD CONSTRAINT {} {}",
+                quote_pg_ident(&fk.constraint_name),
+                fk.constraint_def
+            );
+            tx.batch_execute(&add_sql)
+                .await
+                .map_err(|e| ForkError::PostgresMasking {
+                    reason: format!(
+                        "FK integrity re-validation failed recreating `{}` on {child_qualified}: {e}",
+                        fk.constraint_name
+                    ),
+                })?;
+        }
+
+        if !fk_plan.deferrable_fks.is_empty() {
+            tx.batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+                .await
+                .map_err(|e| ForkError::PostgresMasking {
+                    reason: format!("deferred FK integrity validation failed before commit: {e}"),
+                })?;
+        }
+    }
+
+    // 6. Fail-closed post-mask verification scan across every user table before COMMIT.
+    verify_postgres_database_masked(&tx, &table_columns, &col_kinds, masker).await?;
+
+    tx.commit().await.map_err(|e| ForkError::PostgresMasking {
+        reason: format!("failed to commit PostgreSQL masking transaction: {e}"),
+    })?;
+
+    Ok(MaskingReport {
+        files_scanned: tables_scanned,
+        fields_masked: total_fields_masked,
+        secrets_scrubbed: total_secrets_scrubbed,
+        seeded_accounts: vec![
+            SEEDED_ADMIN_EMAIL.to_string(),
+            SEEDED_MEMBER_EMAIL.to_string(),
+        ],
+    })
+}
+
+async fn verify_postgres_database_masked(
+    tx: &tokio_postgres::Transaction<'_>,
+    table_columns: &BTreeMap<(String, String), Vec<PgCandidateColumn>>,
+    col_kinds: &HashMap<(String, String, String), SensitiveColumnKind>,
+    masker: &ShadowMasker,
+) -> Result<(), ForkError> {
+    for ((schema, table), cols) in table_columns {
+        if cols.is_empty() {
+            continue;
+        }
+        let qualified_table = quote_pg_qualified_table(schema, table);
+        let select_exprs = cols
+            .iter()
+            .map(|c| format!("{}::text", quote_pg_ident(&c.name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let non_blank_predicates = cols
+            .iter()
+            .map(|c| {
+                format!(
+                    "NULLIF(btrim({}::text), '') IS NOT NULL",
+                    quote_pg_ident(&c.name)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let verify_sql =
+            format!("SELECT {select_exprs} FROM {qualified_table} WHERE ({non_blank_predicates})");
+
+        let rows = tx
+            .query(&verify_sql, &[])
+            .await
+            .map_err(|e| ForkError::PostgresMasking {
+                reason: format!("post-mask verification query failed on {qualified_table}: {e}"),
+            })?;
+
+        for row in rows {
+            for (idx, col) in cols.iter().enumerate() {
+                let Some(val) = row.get::<_, Option<String>>(idx) else {
+                    continue;
+                };
+                let trimmed = val.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                if col.data_type == "json" || col.data_type == "jsonb" {
+                    let (_, changed, fields, secrets) = mask_pg_json_cell(&val, masker)?;
+                    if changed || fields > 0 || secrets > 0 {
+                        return Err(ForkError::PostgresMasking {
+                            reason: format!(
+                                "post-mask verification failed: unmasked PII or secret remained in {qualified_table}.{}",
+                                quote_pg_ident(&col.name)
+                            ),
+                        });
+                    }
+                    continue;
+                }
+
+                let (re_masked, fields, secrets) = masker.mask_str(&val);
+                if fields > 0 || secrets > 0 || re_masked != val {
+                    return Err(ForkError::PostgresMasking {
+                        reason: format!(
+                            "post-mask verification failed: raw PII or secret pattern remained in {qualified_table}.{}",
+                            quote_pg_ident(&col.name)
+                        ),
+                    });
+                }
+
+                if !col.is_generated {
+                    let key = (schema.clone(), table.clone(), col.name.clone());
+                    let kind = col_kinds
+                        .get(&key)
+                        .copied()
+                        .unwrap_or(SensitiveColumnKind::None);
+                    if kind != SensitiveColumnKind::None
+                        && !is_already_masked_for_kind(trimmed, kind)
+                    {
+                        return Err(ForkError::PostgresMasking {
+                            reason: format!(
+                                "post-mask verification failed: unmasked sensitive `{kind:?}` value remained in {qualified_table}.{}",
+                                quote_pg_ident(&col.name)
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn pg_param_cast_suffix(col: &PgCandidateColumn) -> String {
+    if col.data_type == "json" {
+        "::text::json".to_string()
+    } else if col.data_type == "jsonb" {
+        "::text::jsonb".to_string()
+    } else if col.data_type == "USER-DEFINED" && col.udt_name == "citext" {
+        format!(
+            "::text::{}.{}",
+            quote_pg_ident(&col.udt_schema),
+            quote_pg_ident(&col.udt_name)
+        )
+    } else {
+        "::text".to_string()
+    }
+}
+
+fn mask_pg_json_cell(
+    raw_json: &str,
+    masker: &ShadowMasker,
+) -> Result<(String, bool, usize, usize), ForkError> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| ForkError::PostgresMasking {
+            reason: format!("failed to parse JSON/JSONB value during PostgreSQL masking: {e}"),
+        })?;
+    let mut fields = 0usize;
+    let mut secrets = 0usize;
+    let masked_val = mask_json_value_recursive(&parsed, None, masker, &mut fields, &mut secrets);
+    let changed = fields > 0 || secrets > 0 || masked_val != parsed;
+    if !changed {
+        return Ok((raw_json.to_string(), false, 0, 0));
+    }
+    let encoded = serde_json::to_string(&masked_val)?;
+    Ok((encoded, true, fields, secrets))
+}
+
+fn mask_json_value_recursive(
+    val: &serde_json::Value,
+    parent_key: Option<&str>,
+    masker: &ShadowMasker,
+    fields: &mut usize,
+    secrets: &mut usize,
+) -> serde_json::Value {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(
+                    k.clone(),
+                    mask_json_value_recursive(v, Some(k.as_str()), masker, fields, secrets),
+                );
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.iter()
+                .map(|item| mask_json_value_recursive(item, parent_key, masker, fields, secrets))
+                .collect(),
+        ),
+        serde_json::Value::String(s) => {
+            let kind = parent_key
+                .map(classify_sensitive_json_key)
+                .unwrap_or(SensitiveColumnKind::None);
+            let (masked, f, sc) = mask_text_for_column(s, kind, None, masker);
+            *fields += f;
+            *secrets += sc;
+            serde_json::Value::String(masked)
+        }
+        other => other.clone(),
+    }
+}
+
+fn mask_text_for_column(
+    raw: &str,
+    kind: SensitiveColumnKind,
+    max_len: Option<i32>,
+    masker: &ShadowMasker,
+) -> (String, usize, usize) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (raw.to_string(), 0, 0);
+    }
+
+    let (pattern_masked, mut fields, mut secrets) = masker.mask_str(raw);
+
+    if kind == SensitiveColumnKind::None {
+        let fitted = fit_masked_to_max_len(pattern_masked, kind, max_len);
+        return (fitted, fields, secrets);
+    }
+
+    // If the column already holds a scrubbed/masked/seeded value and `mask_str`
+    // found zero embedded raw PII/secrets, keep it strictly idempotent.
+    if fields == 0 && secrets == 0 && is_already_masked_for_kind(trimmed, kind) {
+        return (raw.to_string(), 0, 0);
+    }
+
+    // If `mask_str` already produced a fully masked value for this column's kind
+    // (e.g. `"alice@corp.com"` -> `"u_<hex>@masked.invalid"`, or `"sk_live_..."` -> `"SCRUBBED_..."`),
+    // keep that exact output so SQL/JSON/text fixtures remain 100% join-consistent.
+    if is_already_masked_for_kind(pattern_masked.trim(), kind) {
+        let fitted = fit_masked_to_max_len(pattern_masked, kind, max_len);
+        return (fitted, fields, secrets);
+    }
+
+    // Otherwise deterministically replace the entire sensitive cell according to `kind`.
+    let replaced = match kind {
+        SensitiveColumnKind::Secret => {
+            if secrets == 0 {
+                secrets += 1;
+            }
+            masker.scrub_token(trimmed)
+        }
+        SensitiveColumnKind::Email => {
+            if fields == 0 {
+                fields += 1;
+            }
+            masker.mask_email_value(trimmed)
+        }
+        SensitiveColumnKind::Phone => {
+            if fields == 0 {
+                fields += 1;
+            }
+            masker.mask_phone_value(trimmed)
+        }
+        SensitiveColumnKind::Ssn => {
+            if fields == 0 {
+                fields += 1;
+            }
+            masker.mask_ssn_value(trimmed)
+        }
+        SensitiveColumnKind::PersonName => {
+            if fields == 0 {
+                fields += 1;
+            }
+            masker.mask_name_value(trimmed)
+        }
+        SensitiveColumnKind::Address => {
+            if fields == 0 {
+                fields += 1;
+            }
+            masker.mask_address_value(trimmed)
+        }
+        SensitiveColumnKind::None => unreachable!(),
+    };
+
+    (
+        fit_masked_to_max_len(replaced, kind, max_len),
+        fields,
+        secrets,
+    )
+}
+
+fn is_already_masked_for_kind(trimmed: &str, kind: SensitiveColumnKind) -> bool {
+    if is_already_scrubbed_token(trimmed) {
+        return true;
+    }
+    match kind {
+        SensitiveColumnKind::None => true,
+        SensitiveColumnKind::Email => is_already_masked_email_value(trimmed),
+        SensitiveColumnKind::Phone => is_already_masked_phone(trimmed),
+        SensitiveColumnKind::Ssn => is_already_masked_ssn(trimmed),
+        SensitiveColumnKind::PersonName | SensitiveColumnKind::Address => {
+            is_already_masked_pii_tag(trimmed)
+        }
+        SensitiveColumnKind::Secret => is_already_masked_secret_value(trimmed),
+    }
+}
+
+fn is_already_masked_secret_value(trimmed: &str) -> bool {
+    if is_already_scrubbed_token(trimmed) {
+        return true;
+    }
+    // Accept `"Bearer SCRUBBED_<hex>"` (case-insensitive `Bearer`).
+    if trimmed.len() > 7
+        && trimmed[..6].eq_ignore_ascii_case("bearer")
+        && trimmed.as_bytes()[6].is_ascii_whitespace()
+    {
+        return is_already_scrubbed_token(trimmed[6..].trim());
+    }
+    // Accept scrubbed database/service URIs like `postgres://user:SCRUBBED_<hex>@host/db`.
+    if let Some((_, after_scheme)) = trimmed.split_once("://") {
+        if let Some((userinfo, _)) = after_scheme.split_once('@') {
+            if let Some((_, pw)) = userinfo.split_once(':') {
+                return is_already_scrubbed_token(pw);
+            }
+        }
+    }
+    false
+}
+
+fn fit_masked_to_max_len(
+    masked: String,
+    kind: SensitiveColumnKind,
+    max_len: Option<i32>,
+) -> String {
+    let Some(limit) = max_len.filter(|&n| n > 0).map(|n| n as usize) else {
+        return masked;
+    };
+    if masked.chars().count() <= limit {
+        return masked;
+    }
+    if kind == SensitiveColumnKind::Email {
+        if let Some(hex_part) = masked
+            .strip_prefix("u_")
+            .and_then(|s| s.strip_suffix("@masked.invalid"))
+        {
+            const FIXED: usize = "u_@masked.invalid".len();
+            if limit > FIXED {
+                let keep = (limit - FIXED).min(hex_part.len());
+                return format!("u_{}@masked.invalid", &hex_part[..keep]);
+            }
+        }
+    }
+    masked.chars().take(limit).collect()
+}
+
+fn is_local_pg_host(host: &str) -> bool {
+    let trimmed = host.trim();
+    trimmed == "127.0.0.1"
+        || trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed == "::1"
+        || trimmed.starts_with('/')
+}
+
+async fn connect_pg_fork_client(
+    host: &str,
+    port: u16,
+    user: &str,
+    password: Option<&str>,
+    dbname: &str,
+) -> Result<(tokio_postgres::Client, tokio::task::JoinHandle<()>), ForkError> {
+    let outcome = connect_with_fork_retry_async(|| async {
+        let mut cfg = tokio_postgres::Config::new();
+        cfg.host(host);
+        cfg.port(port);
+        cfg.user(user);
+        cfg.dbname(dbname);
+        if let Some(pw) = password {
+            cfg.password(pw);
+        }
+        let (client, connection) =
+            cfg.connect(tokio_postgres::NoTls)
+                .await
+                .map_err(|e| ForkError::PostgresMasking {
+                    reason: format!(
+                        "failed to connect to forked PostgreSQL database `{dbname}` on {host}:{port}: {e}"
+                    ),
+                })?;
+        let conn_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        Ok::<_, ForkError>((client, conn_task))
+    })
+    .await?;
+
+    Ok(outcome.connection)
 }

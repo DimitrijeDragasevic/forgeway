@@ -68,6 +68,9 @@ pub enum ForkError {
     #[error("PostgreSQL live probe failed: {reason}")]
     PostgresConnect { reason: String },
 
+    #[error("PostgreSQL PII masking failed: {reason}")]
+    PostgresMasking { reason: String },
+
     #[error("network isolation failed: {reason}")]
     IsolationFailed { reason: String },
 
