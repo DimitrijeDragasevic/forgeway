@@ -22,11 +22,19 @@ import { OverviewView } from './components/OverviewView';
 import { ProofRunsView } from './components/ProofRunsView';
 import { Badge } from './formatters';
 import type {
+  ConsoleAccent,
   ConsoleExtendedSnapshot,
   ConsoleTabId,
   ConsoleTheme,
   SseConnectionState,
 } from './types';
+
+const ACCENT_OPTIONS: Array<{ id: ConsoleAccent; label: string }> = [
+  { id: 'ember', label: 'Ember' },
+  { id: 'gold', label: 'Gold' },
+  { id: 'mono', label: 'Noir' },
+  { id: 'crimson', label: 'Crimson' },
+];
 
 const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
   snapshot: {
@@ -153,6 +161,7 @@ export function App() {
   const [pollIntervalMs, setPollIntervalMs] = useState(5000);
   const [audibleEnabled, setAudibleEnabled] = useState(false);
   const [theme, setTheme] = useState<ConsoleTheme>('dark');
+  const [accent, setAccent] = useState<ConsoleAccent>('ember');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [sseState, setSseState] = useState<SseConnectionState>('connecting');
@@ -406,7 +415,7 @@ export function App() {
           : 'Polling';
 
   return (
-    <div className="console-shell" data-theme={theme}>
+    <div className="console-shell" data-theme={theme} data-accent={accent}>
       <header className="topbar">
         <div className="brand">
           <button
@@ -424,10 +433,10 @@ export function App() {
               />
             </svg>
           </button>
-          <svg viewBox="0 0 64 64" width="26" height="26" className="brand-logo" aria-hidden="true">
-            <rect x="4" y="4" width="56" height="56" rx="14" fill="#0b1220" stroke="#38bdf8" strokeWidth="3" />
-            <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="#f8fafc" />
-            <circle cx="49" cy="15" r="4" fill="#22c55e" />
+          <svg viewBox="0 0 64 64" width="28" height="28" className="brand-logo" aria-hidden="true">
+            <rect x="4" y="4" width="56" height="56" rx="14" fill="var(--surface-0)" stroke="var(--accent)" strokeWidth="3.2" />
+            <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="var(--text-primary)" />
+            <circle cx="49" cy="15" r="4" fill="var(--accent)" />
           </svg>
           <div className="brand-title">{snapshot.project_name}</div>
           <div className="meta-pills">
@@ -498,6 +507,20 @@ export function App() {
           <button type="button" onClick={handleManualRefresh}>
             Refresh Now
           </button>
+          <div className="accent-switcher" role="group" aria-label="Accent Palette">
+            {ACCENT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`accent-btn ${accent === opt.id ? 'accent-btn-active' : ''}`}
+                aria-pressed={accent === opt.id}
+                onClick={() => setAccent(opt.id)}
+              >
+                <span className={`accent-swatch accent-swatch-${opt.id}`} aria-hidden="true" />
+                <span>{opt.label}</span>
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             className="theme-toggle"
@@ -626,9 +649,11 @@ export function App() {
         tabs={TABS}
         profiles={featureProfiles}
         theme={theme}
+        accent={accent}
         onSelectTab={selectTab}
         onSelectProfile={(id) => setSelectedProfileId(id)}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+        onSelectAccent={(next) => setAccent(next)}
         onRefresh={handleManualRefresh}
       />
     </div>

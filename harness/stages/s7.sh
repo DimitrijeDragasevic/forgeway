@@ -3,6 +3,7 @@
 #
 # CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
 # CHECK: S7-02 new — makefast mcp serves 16 platform tools over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
+# CHECK: S7-03 new — embedded Web Console enforces Kinetic Design System tokens (#070709, #ff5a1f, kineticMarch) with zero legacy blue tokens
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -26,6 +27,12 @@ done
 
 SPA_HTML="$(curl -fsS "http://127.0.0.1:${CP_PORT}/" 2>/dev/null || true)"
 MANIFEST_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/manifest.webmanifest" 2>/dev/null || true)"
+ICON_SVG="$(curl -fsS "http://127.0.0.1:${CP_PORT}/icon.svg" 2>/dev/null || true)"
+CSS_HREF="$(printf '%s' "$SPA_HTML" | grep -oE '/assets/console-[^"]+\.css' | head -n 1 || true)"
+SPA_CSS=""
+if [ -n "$CSS_HREF" ]; then
+  SPA_CSS="$(curl -fsS "http://127.0.0.1:${CP_PORT}${CSS_HREF}" 2>/dev/null || true)"
+fi
 SNAP_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/api/snapshot" 2>/dev/null || true)"
 OPENAPI_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/openapi.json" 2>/dev/null || true)"
 
@@ -39,6 +46,17 @@ if [[ "$SPA_HTML" == *"<!doctype html>"* || "$SPA_HTML" == *"<!DOCTYPE html>"* ]
   pass_check "S7-01" "makefast serve exposed unified embedded React console, PWA manifest, OpenAPI 3.1, and live /api/snapshot"
 else
   fail_check "S7-01" "unified control plane check failed"
+fi
+
+DESIGN_BUNDLE="${SPA_HTML}${MANIFEST_JSON}${ICON_SVG}${SPA_CSS}"
+if jq -e '.theme_color == "#070709" and .background_color == "#070709"' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
+   printf '%s' "$ICON_SVG" | grep -qi '#ff5a1f' && \
+   printf '%s' "$SPA_CSS" | grep -q 'kineticMarch' && \
+   printf '%s' "$SPA_CSS" | grep -qi '#ff5a1f' && \
+   ! printf '%s' "$DESIGN_BUNDLE" | grep -qiE '#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb'; then
+  pass_check "S7-03" "embedded Web Console enforced Kinetic Design System (#070709, #ff5a1f, kineticMarch) with zero legacy blue tokens"
+else
+  fail_check "S7-03" "embedded Web Console design system enforcement failed (css_href=${CSS_HREF:-none})"
 fi
 
 MCP_REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"harness","version":"1.0"}}}

@@ -20,6 +20,7 @@ import { BuildProfileChart } from './charts/BuildProfileChart';
 import { CiWaterfallChart } from './charts/CiWaterfallChart';
 import { CostBreakdownBar, HeadroomGauge } from './charts/CostBreakdownBar';
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
+import { TriForkProofGraph } from './TriForkGraph';
 
 type EndpointFilter = 'all' | 'added' | 'changed' | 'regressed' | 'identical';
 
@@ -527,6 +528,9 @@ export function FeatureProfileView({
           </div>
         </div>
       </div>
+
+      {/* Kinetic CoW Tri-Fork Execution Graph */}
+      <TriForkProofGraph profile={activeProfile} />
 
       {/* Host Machine Power & Hardware Telemetry Card */}
       <div className="panel-card hardware-card" data-testid="hardware-telemetry-card">

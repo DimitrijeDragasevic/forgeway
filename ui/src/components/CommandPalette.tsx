@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ConsoleTabId, ConsoleTheme, FeatureComparisonProfile } from '../types';
+import type {
+  ConsoleAccent,
+  ConsoleTabId,
+  ConsoleTheme,
+  FeatureComparisonProfile,
+} from '../types';
 
 export interface CommandItem {
   id: string;
@@ -15,9 +20,11 @@ interface CommandPaletteProps {
   tabs: Array<{ id: ConsoleTabId; label: string }>;
   profiles: FeatureComparisonProfile[];
   theme: ConsoleTheme;
+  accent?: ConsoleAccent;
   onSelectTab: (tab: ConsoleTabId) => void;
   onSelectProfile: (profileId: string) => void;
   onToggleTheme: () => void;
+  onSelectAccent?: (accent: ConsoleAccent) => void;
   onRefresh: () => void;
 }
 
@@ -27,9 +34,11 @@ export function CommandPalette({
   tabs,
   profiles,
   theme,
+  accent = 'ember',
   onSelectTab,
   onSelectProfile,
   onToggleTheme,
+  onSelectAccent,
   onRefresh,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
@@ -83,13 +92,32 @@ export function CommandPalette({
         label:
           theme === 'dark'
             ? 'Switch to Alabaster Light Theme'
-            : 'Switch to Obsidian Dark Theme',
+            : 'Switch to Carbon Dark Theme',
         hint: theme === 'dark' ? 'Light' : 'Dark',
         action: () => {
           onToggleTheme();
           onClose();
         },
       },
+      ...(onSelectAccent
+        ? (
+            [
+              { id: 'ember', label: 'Accent: Ember Forge (Orange)' },
+              { id: 'gold', label: 'Accent: Stealth Gold (Yellow)' },
+              { id: 'mono', label: 'Accent: Monochrome Noir (White)' },
+              { id: 'crimson', label: 'Accent: Crimson Noir (Red)' },
+            ] as Array<{ id: ConsoleAccent; label: string }>
+          ).map((a) => ({
+            id: `accent:${a.id}`,
+            group: 'Appearance',
+            label: a.label,
+            hint: accent === a.id ? 'Active' : 'Apply',
+            action: () => {
+              onSelectAccent(a.id);
+              onClose();
+            },
+          }))
+        : []),
     ];
 
     const q = query.trim().toLowerCase();
@@ -100,7 +128,19 @@ export function CommandPalette({
         item.group.toLowerCase().includes(q) ||
         (item.hint ?? '').toLowerCase().includes(q)
     );
-  }, [tabs, profiles, theme, query, onSelectTab, onSelectProfile, onToggleTheme, onRefresh, onClose]);
+  }, [
+    tabs,
+    profiles,
+    theme,
+    accent,
+    query,
+    onSelectTab,
+    onSelectProfile,
+    onToggleTheme,
+    onSelectAccent,
+    onRefresh,
+    onClose,
+  ]);
 
   useEffect(() => {
     setActiveIndex(0);

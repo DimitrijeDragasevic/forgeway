@@ -1,5 +1,6 @@
 import { Badge, formatBackend, formatBytes } from '../formatters';
 import type { ForkHandle } from '../types';
+import { LiveForkTopologyGraph } from './TriForkGraph';
 
 interface ForksViewProps {
   forks: ForkHandle[];
@@ -9,6 +10,7 @@ interface ForksViewProps {
 export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
   return (
     <section aria-label="System Forks">
+      {forks.length > 0 && <LiveForkTopologyGraph forks={forks} />}
       <div className="section-header">
         <h2 className="section-title">Active Copy-on-Write System Forks</h2>
       </div>

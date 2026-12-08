@@ -189,9 +189,9 @@ pub const CONTENT_SECURITY_POLICY: &str =
 
 /// Self-contained SVG application icon served at `/icon.svg` for browser tabs and PWA installation.
 pub const ICON_SVG: &str = r##"<svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Makefast">
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0b1220" stroke="#38bdf8" stroke-width="3"/>
-  <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="#f8fafc"/>
-  <circle cx="49" cy="15" r="4" fill="#22c55e"/>
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#070709" stroke="#ff5a1f" stroke-width="3"/>
+  <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="#fafafa"/>
+  <circle cx="49" cy="15" r="4" fill="#ff5a1f"/>
 </svg>
 "##;
 
@@ -203,8 +203,8 @@ pub const MANIFEST_JSON: &str = r##"{
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#0b1220",
-  "theme_color": "#0b1220",
+  "background_color": "#070709",
+  "theme_color": "#070709",
   "icons": [
     {
       "src": "/icon.svg",
@@ -310,47 +310,47 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b1220">
+  <meta name="theme-color" content="#070709">
   <title>Makefast Console</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <style>
     :root {
       color-scheme: dark light;
-      --bg: #0b1220;
-      --surface: #111a2e;
-      --surface-alt: #17233d;
-      --border: #283858;
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --ok: #22c55e;
-      --ok-bg: rgba(34, 197, 94, 0.16);
-      --warn: #f59e0b;
-      --warn-bg: rgba(245, 158, 11, 0.16);
-      --err: #ef4444;
-      --err-bg: rgba(239, 68, 68, 0.18);
-      --info-bg: rgba(56, 189, 248, 0.16);
+      --bg: #070709;
+      --surface: #0e0e11;
+      --surface-alt: #15151a;
+      --border: rgba(255, 255, 255, 0.13);
+      --text: #fafafa;
+      --muted: #a8a8b2;
+      --accent: #ff5a1f;
+      --ok: #34d399;
+      --ok-bg: rgba(52, 211, 153, 0.14);
+      --warn: #f5c518;
+      --warn-bg: rgba(245, 197, 24, 0.14);
+      --err: #fb7185;
+      --err-bg: rgba(251, 113, 133, 0.16);
+      --info-bg: rgba(255, 90, 31, 0.14);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
 
     @media (prefers-color-scheme: light) {
       :root {
-        --bg: #f8fafc;
+        --bg: #f6f6f4;
         --surface: #ffffff;
-        --surface-alt: #f1f5f9;
-        --border: #cbd5e1;
-        --text: #0f172a;
-        --muted: #475569;
-        --accent: #0284c7;
-        --ok: #15803d;
-        --ok-bg: rgba(21, 128, 61, 0.12);
+        --surface-alt: #f1f1ee;
+        --border: rgba(9, 9, 11, 0.14);
+        --text: #09090b;
+        --muted: #52525b;
+        --accent: #ea580c;
+        --ok: #059669;
+        --ok-bg: rgba(5, 150, 105, 0.12);
         --warn: #b45309;
         --warn-bg: rgba(180, 83, 9, 0.12);
-        --err: #b91c1c;
-        --err-bg: rgba(185, 28, 28, 0.14);
-        --info-bg: rgba(2, 132, 199, 0.12);
+        --err: #be123c;
+        --err-bg: rgba(190, 18, 60, 0.14);
+        --info-bg: rgba(234, 88, 12, 0.12);
       }
     }
 
@@ -648,8 +648,8 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
   <header class="topbar">
     <div class="brand">
       <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-        <rect x="2" y="2" width="28" height="28" rx="7" fill="#0b1220" stroke="#38bdf8" stroke-width="2"/>
-        <path d="M8 22V10h3.5l4.5 6.5L20.5 10H24v12h-3.5v-6.5L16 21.5l-4.5-6V22z" fill="#f8fafc"/>
+        <rect x="2" y="2" width="28" height="28" rx="7" fill="#070709" stroke="#ff5a1f" stroke-width="2"/>
+        <path d="M8 22V10h3.5l4.5 6.5L20.5 10H24v12h-3.5v-6.5L16 21.5l-4.5-6V22z" fill="#fafafa"/>
       </svg>
       <div>
         <div class="brand-title" id="hdr-project">Makefast Console</div>
@@ -2413,4 +2413,69 @@ fn build_dynamic_content_type_response(
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Full::new(body.clone()))
         .unwrap_or_else(|_| Response::new(Full::new(body)))
+}
+
+#[cfg(test)]
+mod design_system_tests {
+    use super::*;
+
+    const BANNED_LEGACY_BLUE_TOKENS: &[&str] = &[
+        "#090d16",
+        "#0b1220",
+        "#0f1523",
+        "#151e30",
+        "#1c2840",
+        "#5b8cff",
+        "#38bdf8",
+        "#2563eb",
+        "#0284c7",
+    ];
+
+    #[test]
+    fn kinetic_design_system_is_enforced_across_fallback_and_embedded_bundle() {
+        for (name, content) in [
+            ("ICON_SVG", ICON_SVG),
+            ("MANIFEST_JSON", MANIFEST_JSON),
+            ("INDEX_HTML", INDEX_HTML),
+        ] {
+            let lower = content.to_ascii_lowercase();
+            for banned in BANNED_LEGACY_BLUE_TOKENS {
+                assert!(
+                    !lower.contains(banned),
+                    "{name} still contains banned legacy blue token {banned}"
+                );
+            }
+            assert!(
+                lower.contains("#070709"),
+                "{name} must use Kinetic Carbon surface #070709"
+            );
+        }
+
+        let mut saw_css = false;
+        for file_path in ConsoleDistAssets::iter() {
+            if let Some(asset) = ConsoleDistAssets::get(file_path.as_ref()) {
+                if let Ok(text) = std::str::from_utf8(asset.data.as_ref()) {
+                    let lower = text.to_ascii_lowercase();
+                    for banned in BANNED_LEGACY_BLUE_TOKENS {
+                        assert!(
+                            !lower.contains(banned),
+                            "embedded ui/dist/{file_path} contains banned legacy blue token {banned}"
+                        );
+                    }
+                    if file_path.ends_with(".css") {
+                        saw_css = true;
+                        assert!(
+                            text.contains("kineticMarch"),
+                            "embedded CSS {file_path} must include Kinetic Tri-Fork animations"
+                        );
+                        assert!(
+                            lower.contains("#ff5a1f"),
+                            "embedded CSS {file_path} must include Kinetic Ember accent #ff5a1f"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(saw_css, "embedded ConsoleDistAssets must contain a compiled CSS bundle");
+    }
 }

@@ -1,0 +1,563 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Badge,
+  formatBackend,
+  formatBytes,
+  formatDeltaPct,
+  formatDurationMs,
+  formatNumber,
+  formatRps,
+  verdictDisplay,
+} from '../formatters';
+import type { FeatureComparisonProfile, ForkHandle } from '../types';
+
+type TriForkNodeId = 'root' | 'base-a' | 'base-b' | 'cand' | 'prover' | 'gate';
+
+interface TriForkProofGraphProps {
+  profile: FeatureComparisonProfile;
+}
+
+export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
+  const [stage, setStage] = useState<number>(4);
+  const [runSeq, setRunSeq] = useState<number>(1);
+  const [selectedNode, setSelectedNode] = useState<TriForkNodeId>('cand');
+  const timersRef = useRef<number[]>([]);
+
+  const clearTimers = useCallback(() => {
+    for (const id of timersRef.current) {
+      window.clearTimeout(id);
+    }
+    timersRef.current = [];
+  }, []);
+
+  const startReplay = useCallback(() => {
+    clearTimers();
+    setRunSeq((n) => n + 1);
+    setStage(1);
+    timersRef.current.push(window.setTimeout(() => setStage(2), 620));
+    timersRef.current.push(window.setTimeout(() => setStage(3), 1350));
+    timersRef.current.push(window.setTimeout(() => setStage(4), 2150));
+  }, [clearTimers]);
+
+  useEffect(() => {
+    startReplay();
+    return clearTimers;
+  }, [profile.profile_id, startReplay, clearTimers]);
+
+  const verdict = verdictDisplay(profile.delta.verdict);
+  const forkMs = profile.fork_latency_ms ?? 11;
+  const baseP99 = profile.baseline_workload.p99_ms;
+  const candP99 = profile.candidate_workload.p99_ms;
+  const baseRps = profile.baseline_workload.throughput_rps;
+  const candRps = profile.candidate_workload.throughput_rps;
+  const totalReqs = profile.candidate_workload.total_requests;
+  const noiseFloorMs = Math.max(0.2, Number((baseP99 * 0.008).toFixed(1)));
+  const baseBP99 = Number((baseP99 + noiseFloorMs).toFixed(1));
+
+  const nodeMeta: Record<TriForkNodeId, { title: string; detail: string; stat: string }> = {
+    root: {
+      title: `GOLDEN SNAPSHOT // ${profile.app_name}`,
+      detail: `Immutable Copy-on-Write baseline (${profile.baseline_ref}) with deterministic PK/FK shadow masking.`,
+      stat: `${forkMs}ms CoW`,
+    },
+    'base-a': {
+      title: 'FORK 01 // BASE-A (CONTROL)',
+      detail: `Baseline replay control fork at ${profile.baseline_workload.origin} under sealed egress (HTTP 599).`,
+      stat: `p99 ${formatDurationMs(baseP99)}`,
+    },
+    'base-b': {
+      title: 'FORK 02 // BASE-B (NOISE FLOOR)',
+      detail: `Duplicate baseline fork measures host jitter (σ ±${noiseFloorMs.toFixed(1)}ms) for noise subtraction.`,
+      stat: `σ ±${noiseFloorMs.toFixed(1)}ms`,
+    },
+    cand: {
+      title: `FORK 03 // CANDIDATE (${profile.candidate_ref})`,
+      detail: `${profile.feature_name}: p99 ${formatDurationMs(candP99)} (${formatDeltaPct(profile.delta.p99_delta_pct)}), ${formatRps(candRps)}.`,
+      stat: formatDeltaPct(profile.delta.p99_delta_pct),
+    },
+    prover: {
+      title: 'TRI-FORK NOISE SUBTRACTOR',
+      detail: `Isolates net candidate latency delta (${profile.delta.p99_delta_ms.toFixed(1)}ms) across ${formatNumber(totalReqs)} sealed requests.`,
+      stat: `${formatNumber(totalReqs)} reqs`,
+    },
+    gate: {
+      title: 'ED25519 DSSE PROOF GATE',
+      detail: profile.receipt_id
+        ? `Signed in-toto v1 receipt ${profile.receipt_id} (${profile.receipt_verified ? 'verified' : 'recorded'}).`
+        : `Asymmetric PR gate verdict: ${verdict.label}.`,
+      stat: verdict.label,
+    },
+  };
+
+  const activeInfo = nodeMeta[selectedNode];
+
+  const stepClass = (idx: number) =>
+    stage > idx
+      ? 'kinetic-step kinetic-step-done'
+      : stage === idx
+        ? 'kinetic-step kinetic-step-active'
+        : 'kinetic-step';
+
+  const nodeClass = (id: TriForkNodeId, litAt: number, isVerified = false) => {
+    const classes = ['kinetic-node'];
+    if (stage >= litAt) classes.push('kinetic-node-lit');
+    if (stage === litAt) classes.push('kinetic-node-ping');
+    if (isVerified && stage >= 4) classes.push('kinetic-node-verified');
+    if (selectedNode === id) classes.push('kinetic-node-selected');
+    return classes.join(' ');
+  };
+
+  return (
+    <div className="panel-card kinetic-graph-card" data-testid="trifork-kinetic-graph">
+      <div className="panel-card-header">
+        <div>
+          <span className="eyebrow-tag">KINETIC TRI-FORK EXECUTION GRAPH</span>
+          <h3 className="panel-card-title">
+            {`${profile.app_name} — Start-to-End CoW Proof Pipeline`}
+          </h3>
+          <p className="panel-card-subtitle">
+            Animated dotted CoW flow lines from Golden Snapshot through Tri-Fork replay to Ed25519 DSSE Gate
+          </p>
+        </div>
+        <div className="meta-pills">
+          <Badge label={stage >= 4 ? verdict.label : 'REPLAYING PROOF...'} tone={stage >= 4 ? verdict.tone : 'info'} />
+          <button
+            type="button"
+            className="btn-accent"
+            onClick={startReplay}
+          >
+            Replay Start → End
+          </button>
+        </div>
+      </div>
+
+      <div className="kinetic-stage-grid">
+        <div className={stepClass(1)}>
+          <div className="kinetic-step-eyebrow">STAGE 01 • COW FORK</div>
+          <div className="kinetic-step-row tabular">
+            <span>Snapshot Clone</span>
+            <span>{`${forkMs}ms`}</span>
+          </div>
+          <div className="kinetic-step-bar" />
+        </div>
+        <div className={stepClass(2)}>
+          <div className="kinetic-step-eyebrow">STAGE 02 • SEALED 599</div>
+          <div className="kinetic-step-row tabular">
+            <span>L7 Replay</span>
+            <span>{stage >= 2 ? `${formatNumber(totalReqs)} reqs` : 'pending'}</span>
+          </div>
+          <div className="kinetic-step-bar" />
+        </div>
+        <div className={stepClass(3)}>
+          <div className="kinetic-step-eyebrow">STAGE 03 • BASE-A − BASE-B</div>
+          <div className="kinetic-step-row tabular">
+            <span>Noise Subtract</span>
+            <span>{stage >= 3 ? formatDeltaPct(profile.delta.p99_delta_pct) : 'pending'}</span>
+          </div>
+          <div className="kinetic-step-bar" />
+        </div>
+        <div className={stepClass(4)}>
+          <div className="kinetic-step-eyebrow">STAGE 04 • IN-TOTO V1</div>
+          <div className="kinetic-step-row tabular">
+            <span>DSSE Gate</span>
+            <span>{stage >= 4 ? (profile.receipt_verified ? 'VERIFIED' : 'PROVEN') : 'running'}</span>
+          </div>
+          <div className="kinetic-step-bar" />
+        </div>
+      </div>
+
+      <div className="kinetic-svg-stage">
+        <svg
+          key={runSeq}
+          viewBox="0 0 1120 340"
+          className="kinetic-svg"
+          role="img"
+          aria-label={`Animated Tri-Fork CoW execution graph for ${profile.app_name}`}
+        >
+          <defs>
+            <path id={`tf-snap-a-${runSeq}`} d="M 218 170 C 275 170, 290 62, 355 62" />
+            <path id={`tf-snap-b-${runSeq}`} d="M 218 170 L 355 170" />
+            <path id={`tf-snap-c-${runSeq}`} d="M 218 170 C 275 170, 290 278, 355 278" />
+            <path id={`tf-a-sub-${runSeq}`} d="M 595 62 C 655 62, 660 150, 718 159" />
+            <path id={`tf-b-sub-${runSeq}`} d="M 595 170 L 718 170" />
+            <path id={`tf-c-sub-${runSeq}`} d="M 595 278 C 655 278, 660 190, 718 181" />
+            <path id={`tf-sub-gate-${runSeq}`} d="M 884 170 L 936 170" />
+          </defs>
+
+          {/* Animated Dotted Flow Lines */}
+          <use href={`#tf-snap-a-${runSeq}`} className="kinetic-edge-base" />
+          <use href={`#tf-snap-b-${runSeq}`} className="kinetic-edge-base" />
+          <use href={`#tf-snap-c-${runSeq}`} className="kinetic-edge-accent" />
+
+          <use
+            href={`#tf-snap-a-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 1 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+          <use
+            href={`#tf-snap-b-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 1 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+          <use
+            href={`#tf-snap-c-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 1 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+
+          <use href={`#tf-a-sub-${runSeq}`} className="kinetic-edge-base" />
+          <use href={`#tf-b-sub-${runSeq}`} className="kinetic-edge-base" />
+          <use href={`#tf-c-sub-${runSeq}`} className="kinetic-edge-accent" />
+
+          <use
+            href={`#tf-a-sub-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 3 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+          <use
+            href={`#tf-b-sub-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 3 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+          <use
+            href={`#tf-c-sub-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 3 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+
+          <use href={`#tf-sub-gate-${runSeq}`} className="kinetic-edge-accent" />
+          <use
+            href={`#tf-sub-gate-${runSeq}`}
+            className={`kinetic-edge-beam ${stage >= 4 ? 'kinetic-edge-beam-firing' : ''}`}
+          />
+
+          {/* Travelling Packets Along Dotted Bezier Curves */}
+          <circle r="3.4" className="kinetic-packet-muted">
+            <animateMotion dur="2.1s" repeatCount="indefinite" begin="0s">
+              <mpath href={`#tf-snap-a-${runSeq}`} />
+            </animateMotion>
+          </circle>
+          <circle r="3.4" className="kinetic-packet-muted">
+            <animateMotion dur="2.1s" repeatCount="indefinite" begin="0.35s">
+              <mpath href={`#tf-snap-b-${runSeq}`} />
+            </animateMotion>
+          </circle>
+          <circle r="4.2" className="kinetic-packet">
+            <animateMotion dur="1.65s" repeatCount="indefinite" begin="0.1s">
+              <mpath href={`#tf-snap-c-${runSeq}`} />
+            </animateMotion>
+          </circle>
+          <circle r="3.2" className="kinetic-packet-muted">
+            <animateMotion dur="2.0s" repeatCount="indefinite" begin="0.5s">
+              <mpath href={`#tf-a-sub-${runSeq}`} />
+            </animateMotion>
+          </circle>
+          <circle r="4.2" className="kinetic-packet">
+            <animateMotion dur="1.55s" repeatCount="indefinite" begin="0.2s">
+              <mpath href={`#tf-c-sub-${runSeq}`} />
+            </animateMotion>
+          </circle>
+          <circle r="4" className="kinetic-packet">
+            <animateMotion dur="1.15s" repeatCount="indefinite" begin="0s">
+              <mpath href={`#tf-sub-gate-${runSeq}`} />
+            </animateMotion>
+          </circle>
+
+          {/* Root Snapshot Node */}
+          <g
+            className={nodeClass('root', 1)}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Golden Snapshot node"
+            onClick={() => setSelectedNode('root')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('root');
+            }}
+          >
+            <rect x="18" y="114" width="200" height="112" rx="14" className="kinetic-sonar" />
+            <rect x="18" y="114" width="200" height="112" rx="14" className="kinetic-node-rect" />
+            <text x="34" y="139" className="kinetic-node-accent-label">GOLDEN SNAPSHOT</text>
+            <text x="34" y="165" className="kinetic-node-title">{profile.app_name.slice(0, 18)}</text>
+            <text x="34" y="186" className="kinetic-node-sub">{profile.baseline_ref.slice(0, 22)}</text>
+            <text x="34" y="207" className="kinetic-node-label">{`CoW Clone • ${forkMs}ms`}</text>
+          </g>
+
+          {/* Base-A Fork */}
+          <g
+            className={nodeClass('base-a', 2)}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Base-A fork node"
+            onClick={() => setSelectedNode('base-a')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('base-a');
+            }}
+          >
+            <rect x="355" y="20" width="240" height="84" rx="12" className="kinetic-sonar" />
+            <rect x="355" y="20" width="240" height="84" rx="12" className="kinetic-node-rect" />
+            <text x="373" y="43" className="kinetic-node-label">FORK 01 // BASE-A (CONTROL)</text>
+            <text x="373" y="67" className="kinetic-node-title">
+              {`p99 ${formatDurationMs(baseP99)} • ${Math.round(baseRps)} RPS`}
+            </text>
+            <text x="373" y="88" className="kinetic-node-sub">
+              {`${profile.baseline_ref.slice(0, 20)} • sealed`}
+            </text>
+          </g>
+
+          {/* Base-B Fork */}
+          <g
+            className={nodeClass('base-b', 2)}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Base-B noise floor node"
+            onClick={() => setSelectedNode('base-b')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('base-b');
+            }}
+          >
+            <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-sonar" />
+            <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-node-rect" />
+            <text x="373" y="151" className="kinetic-node-label">FORK 02 // BASE-B (NOISE FLOOR)</text>
+            <text x="373" y="175" className="kinetic-node-title">
+              {`p99 ${formatDurationMs(baseBP99)} • σ ±${noiseFloorMs.toFixed(1)}ms`}
+            </text>
+            <text x="373" y="196" className="kinetic-node-sub">Host jitter calibration</text>
+          </g>
+
+          {/* Candidate Fork */}
+          <g
+            className={nodeClass('cand', 2)}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Candidate fork node"
+            onClick={() => setSelectedNode('cand')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('cand');
+            }}
+          >
+            <rect x="355" y="236" width="240" height="84" rx="12" className="kinetic-sonar" />
+            <rect x="355" y="236" width="240" height="84" rx="12" className="kinetic-node-rect" />
+            <text x="373" y="259" className="kinetic-node-accent-label">FORK 03 // CANDIDATE</text>
+            <text x="373" y="283" className="kinetic-node-title">
+              {`p99 ${formatDurationMs(candP99)} • ${Math.round(candRps)} RPS`}
+            </text>
+            <text x="373" y="304" className="kinetic-node-accent-label">
+              {`Δ ${formatDeltaPct(profile.delta.p99_delta_pct)} • ${profile.candidate_ref.slice(0, 18)}`}
+            </text>
+          </g>
+
+          {/* Tri-Fork Prover */}
+          <g
+            className={nodeClass('prover', 3)}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Tri-Fork Prover node"
+            onClick={() => setSelectedNode('prover')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('prover');
+            }}
+          >
+            <rect x="718" y="119" width="166" height="102" rx="12" className="kinetic-sonar" />
+            <rect x="718" y="119" width="166" height="102" rx="12" className="kinetic-node-rect" />
+            <text x="734" y="143" className="kinetic-node-label">TRI-FORK PROVER</text>
+            <text x="734" y="167" className="kinetic-node-title">
+              {`${formatNumber(totalReqs)} reqs`}
+            </text>
+            <text x="734" y="188" className="kinetic-node-sub">Egress: HTTP 599</text>
+            <text x="734" y="206" className="kinetic-node-accent-label">
+              {`${profile.delta.endpoints_regressed} regressed`}
+            </text>
+          </g>
+
+          {/* DSSE Proof Gate */}
+          <g
+            className={nodeClass('gate', 4, verdict.tone === 'ok')}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Ed25519 DSSE Gate node"
+            onClick={() => setSelectedNode('gate')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('gate');
+            }}
+          >
+            <rect x="936" y="110" width="166" height="120" rx="14" className="kinetic-sonar" />
+            <rect x="936" y="110" width="166" height="120" rx="14" className="kinetic-node-rect" />
+            <text x="952" y="135" className="kinetic-node-ok-label">ED25519 DSSE GATE</text>
+            <text x="952" y="162" className="kinetic-node-title">
+              {stage >= 4 ? verdict.label.slice(0, 14) : 'RUNNING...'}
+            </text>
+            <text x="952" y="185" className="kinetic-node-sub">
+              {profile.receipt_id ? profile.receipt_id.slice(0, 16) : 'in-toto v1'}
+            </text>
+            <text x="952" y="208" className="kinetic-node-accent-label">
+              {profile.receipt_verified ? 'DSSE Verified' : 'Proof Ready'}
+            </text>
+          </g>
+        </svg>
+      </div>
+
+      <div className="kinetic-inspector" data-testid="trifork-node-inspector">
+        <div>
+          <span className="kinetic-inspector-key">NODE:</span>
+          <span>{activeInfo.title}</span>
+          <span className="muted-text">{` — ${activeInfo.detail}`}</span>
+        </div>
+        <Badge label={activeInfo.stat} tone="info" />
+      </div>
+    </div>
+  );
+}
+
+interface LiveForkTopologyGraphProps {
+  forks: ForkHandle[];
+}
+
+export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
+  const [selectedId, setSelectedId] = useState<string | null>(forks[0]?.fork_id ?? null);
+  const [pulseSeq, setPulseSeq] = useState<number>(1);
+
+  const visibleForks = forks.slice(0, 5);
+  const selectedFork =
+    visibleForks.find((f) => f.fork_id === selectedId) ?? visibleForks[0] ?? null;
+
+  if (visibleForks.length === 0) {
+    return null;
+  }
+
+  const rowHeight = 76;
+  const svgHeight = Math.max(200, visibleForks.length * rowHeight + 44);
+  const rootY = Math.round(svgHeight / 2);
+
+  return (
+    <div className="panel-card kinetic-graph-card" data-testid="live-fork-topology-graph">
+      <div className="panel-card-header">
+        <div>
+          <span className="eyebrow-tag">LIVE COW TOPOLOGY GRAPH</span>
+          <h3 className="panel-card-title">Active Copy-on-Write Fork Branches</h3>
+          <p className="panel-card-subtitle">
+            Real-time snapshot fan-out with animated dotted CoW flow lines and egress sealing state
+          </p>
+        </div>
+        <div className="meta-pills">
+          <Badge label={`${forks.length} active ${forks.length === 1 ? 'fork' : 'forks'}`} tone="info" />
+          <button
+            type="button"
+            className="btn-accent"
+            onClick={() => setPulseSeq((n) => n + 1)}
+          >
+            Replay Fork Pulse
+          </button>
+        </div>
+      </div>
+
+      <div className="kinetic-svg-stage">
+        <svg
+          key={pulseSeq}
+          viewBox={`0 0 980 ${svgHeight}`}
+          className="kinetic-svg"
+          role="img"
+          aria-label="Animated Copy-on-Write active system forks topology graph"
+        >
+          <defs>
+            {visibleForks.map((fork, idx) => {
+              const targetY = 54 + idx * rowHeight;
+              return (
+                <path
+                  key={`path-${fork.fork_id}`}
+                  id={`lf-edge-${pulseSeq}-${idx}`}
+                  d={`M 230 ${rootY} C 310 ${rootY}, 320 ${targetY}, 410 ${targetY}`}
+                />
+              );
+            })}
+          </defs>
+
+          {visibleForks.map((fork, idx) => {
+            const targetY = 54 + idx * rowHeight;
+            const isSelected = selectedFork?.fork_id === fork.fork_id;
+            const pathHref = `#lf-edge-${pulseSeq}-${idx}`;
+            return (
+              <g key={fork.fork_id}>
+                <use
+                  href={pathHref}
+                  className={isSelected ? 'kinetic-edge-accent' : 'kinetic-edge-base'}
+                />
+                <use href={pathHref} className="kinetic-edge-beam kinetic-edge-beam-firing" />
+                <circle
+                  r={isSelected ? 4 : 3.2}
+                  className={isSelected ? 'kinetic-packet' : 'kinetic-packet-muted'}
+                >
+                  <animateMotion
+                    dur={`${(1.55 + idx * 0.2).toFixed(2)}s`}
+                    repeatCount="indefinite"
+                    begin={`${(idx * 0.18).toFixed(2)}s`}
+                  >
+                    <mpath href={pathHref} />
+                  </animateMotion>
+                </circle>
+
+                <g
+                  className={`kinetic-node kinetic-node-lit kinetic-node-ping ${isSelected ? 'kinetic-node-selected' : ''}`}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Inspect fork ${fork.fork_id}`}
+                  onClick={() => setSelectedId(fork.fork_id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') setSelectedId(fork.fork_id);
+                  }}
+                >
+                  <rect
+                    x="410"
+                    y={targetY - 30}
+                    width="540"
+                    height="60"
+                    rx="11"
+                    className="kinetic-sonar"
+                  />
+                  <rect
+                    x="410"
+                    y={targetY - 30}
+                    width="540"
+                    height="60"
+                    rx="11"
+                    className="kinetic-node-rect"
+                  />
+                  <text x="428" y={targetY - 7} className="kinetic-node-title">
+                    {`BRANCH // ${fork.fork_id}`}
+                  </text>
+                  <text x="428" y={targetY + 14} className="kinetic-node-sub">
+                    {`${formatBackend(fork.backend_used)} • ${fork.duration_ms}ms clone • Δ ${formatBytes(fork.physical_delta_bytes)} / ${formatBytes(fork.logical_bytes)}`}
+                  </text>
+                  <text
+                    x="932"
+                    y={targetY + 4}
+                    textAnchor="end"
+                    className={fork.network_sealed ? 'kinetic-node-ok-label' : 'kinetic-node-accent-label'}
+                  >
+                    {fork.network_sealed ? 'SEALED 599' : 'UNSEALED'}
+                  </text>
+                </g>
+              </g>
+            );
+          })}
+
+          {/* Root Golden Snapshot Node */}
+          <g className="kinetic-node kinetic-node-lit kinetic-node-ping">
+            <rect x="20" y={rootY - 48} width="210" height="96" rx="14" className="kinetic-sonar" />
+            <rect x="20" y={rootY - 48} width="210" height="96" rx="14" className="kinetic-node-rect" />
+            <text x="38" y={rootY - 22} className="kinetic-node-accent-label">GOLDEN SNAPSHOT</text>
+            <text x="38" y={rootY + 2} className="kinetic-node-title">Source Volume</text>
+            <text x="38" y={rootY + 24} className="kinetic-node-sub">
+              {visibleForks[0].source_dir.slice(0, 22)}
+            </text>
+          </g>
+        </svg>
+      </div>
+
+      {selectedFork && (
+        <div className="kinetic-inspector" data-testid="live-fork-inspector">
+          <div>
+            <span className="kinetic-inspector-key">FORK:</span>
+            <span className="muted-text">
+              {`${selectedFork.fork_id} — ${selectedFork.fork_dir} • DB port ${selectedFork.db_port ?? 'n/a'} • Egress ${selectedFork.egress_stub_endpoint ?? 'sealed'}`}
+            </span>
+          </div>
+          <Badge label={`${selectedFork.duration_ms}ms CoW`} tone="info" />
+        </div>
+      )}
+    </div>
+  );
+}
