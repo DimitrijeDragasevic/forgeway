@@ -466,6 +466,7 @@ button:disabled {
 .main-stage {
   max-width: 1440px;
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
   padding: 1.25rem 1.5rem 2.75rem;
 }
@@ -727,6 +728,20 @@ button:disabled {
   border-color: var(--border-subtle);
 }
 
+.table-wrap-flush table {
+  font-size: 0.78rem;
+}
+
+.table-wrap-flush th,
+.table-wrap-flush td {
+  padding: 0.52rem 0.54rem;
+}
+
+.table-wrap-flush th {
+  font-size: 0.66rem;
+  letter-spacing: 0.04em;
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -783,6 +798,7 @@ tr:last-child td {
 .feature-lab {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .feature-lab-empty-state {
