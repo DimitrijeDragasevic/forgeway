@@ -40,6 +40,7 @@ import {
 } from './charts/EndpointLatencyDeltaChart';
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
 import { FeaturePortfolioView } from './FeaturePortfolioView';
+import { HoloDepthPod, type ConsoleDepthLevel } from './HoloDepthPod';
 import { TriForkProofGraph } from './TriForkGraph';
 
 type EndpointFilter = EndpointFilterKind;
@@ -62,6 +63,7 @@ interface FeatureProfileViewProps {
   recentRuns?: ProofRunSummary[];
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'profiles' }> | null;
+  depthLevel?: ConsoleDepthLevel;
 }
 
 function pickPrimaryStatus(ep: EndpointLatencyStats): number | null {
@@ -398,6 +400,7 @@ export function FeatureProfileView({
   recentRuns = [],
   navigator,
   intent,
+  depthLevel = 1,
 }: FeatureProfileViewProps) {
   const sortedProfiles = useMemo(() => {
     return [...profiles].sort((a, b) =>
@@ -419,6 +422,7 @@ export function FeatureProfileView({
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
   const [selectedEndpointKey, setSelectedEndpointKey] = useState<string | null>(null);
   const [selectedTierName, setSelectedTierName] = useState<string>('');
+  const [forcedPod, setForcedPod] = useState<FeatureLabSection | null>(null);
 
   const activeProfileId =
     selectedProfileId && sortedProfiles.some((p) => p.profile_id === selectedProfileId)
@@ -451,6 +455,7 @@ export function FeatureProfileView({
   }, [activeProfile, activeProfileKey]);
 
   const jumpToSection = (section: FeatureLabSection, nextEndpointFilter?: EndpointFilter) => {
+    setForcedPod(section);
     if (nextEndpointFilter) {
       setEndpointFilter(nextEndpointFilter);
     }
@@ -1143,6 +1148,19 @@ export function FeatureProfileView({
 
       {/* Live AWS Edge Telemetry Strip/Card when populated */}
       {activeEdgeTelemetry && (
+        <HoloDepthPod
+          layer="L3"
+          title="Live AWS CloudFront Edge Telemetry"
+          summary={`POP ${activeEdgeTelemetry.edge_pops[0] ?? 'global'} • Warm p50 ${
+            activeEdgeTelemetry.warm_p50_ms != null
+              ? `${activeEdgeTelemetry.warm_p50_ms.toFixed(1)}ms`
+              : 'n/a'
+          } • Cache ${activeEdgeTelemetry.cache_hit_rate_pct.toFixed(0)}%`}
+          metricBadge={activeEdgeTelemetry.cloudfront_detected ? 'CLOUDFRONT LIVE' : 'EDGE LIVE'}
+          metricTone="cyan"
+          depthLevel={depthLevel}
+          testId="depth-pod-edge"
+        >
         <AwsEdgeTelemetryCard
           edge={activeEdgeTelemetry}
           sourceLabel={edgeSourceLabel}
@@ -1170,16 +1188,26 @@ export function FeatureProfileView({
               : undefined
           }
         />
+        </HoloDepthPod>
       )}
 
-      {/* Kinetic CoW Tri-Fork Execution Graph */}
+      {/* Kinetic CoW Tri-Fork Execution Graph (Always Visible — L1 Holographic Stage) */}
       <TriForkProofGraph
         profile={activeProfile}
         navigator={navigator}
         onJumpSection={jumpToSection}
       />
 
-      {/* Host Machine Power & Hardware Telemetry Card */}
+      {/* L3 Forensics Pod: Host Machine Power & Hardware Calibration */}
+      <HoloDepthPod
+        layer="L3"
+        title="Host Machine Power & Hardware Calibration"
+        summary={`${hardware.cpu_model} • ${hardware.physical_cores}P/${hardware.logical_cores}L cores • ${hardware.total_ram_gib.toFixed(0)} GiB RAM • ${hardware.compute_power_index.toFixed(2)}x m7g.xlarge`}
+        metricBadge={hardware.machine_tier.toUpperCase()}
+        metricTone="gold"
+        depthLevel={depthLevel}
+        testId="depth-pod-hardware"
+      >
       <div className="panel-card hardware-card" data-testid="hardware-telemetry-card">
         <div className="panel-card-header">
           <div>
@@ -1334,7 +1362,24 @@ export function FeatureProfileView({
           </div>
         )}
       </div>
+      </HoloDepthPod>
 
+      {/* L2 Analysis Pod: Latency, Build Speed & CI Waterfall */}
+      <HoloDepthPod
+        layer="L2"
+        title="Latency Distribution, Build Speed & CI Waterfall"
+        summary={`p99 ${formatDurationMs(candW.p99_ms)} (${formatDeltaPct(delta.p99_delta_pct)}) • ${formatRps(candW.throughput_rps)} • ${(activeProfile.ci_steps ?? []).length} CI stages`}
+        metricBadge={formatDeltaPct(delta.p99_delta_pct)}
+        metricTone={delta.p99_delta_pct <= 0 ? 'emerald' : 'crimson'}
+        depthLevel={depthLevel}
+        forceOpen={
+          forcedPod === 'latency' ||
+          forcedPod === 'build' ||
+          intent?.focusSection === 'latency' ||
+          intent?.focusSection === 'build'
+        }
+        testId="depth-pod-latency"
+      >
       {/* 2-Column Visual Telemetry Grid */}
       <div id="feature-lab-latency" className="charts-two-col">
         <LatencyComparisonChart
@@ -1356,8 +1401,23 @@ export function FeatureProfileView({
 
       {/* CI Pipeline Waterfall Timeline */}
       <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
+      </HoloDepthPod>
 
-      {/* Interactive Endpoint Behavioral & Performance Diff Explorer */}
+      {/* L2 Analysis Pod: Interactive Endpoint Behavioral & Performance Diff Explorer */}
+      <HoloDepthPod
+        layer="L2"
+        title="Endpoint Behavioral & Performance Diffs"
+        summary={`${classifiedEndpoints.length} routes • +${delta.endpoints_added} added • ${delta.endpoints_changed} changed • ${delta.endpoints_regressed} regressed`}
+        metricBadge={
+          delta.endpoints_regressed > 0
+            ? `${delta.endpoints_regressed} REGRESSED`
+            : '0 REGRESSED'
+        }
+        metricTone={delta.endpoints_regressed > 0 ? 'crimson' : 'emerald'}
+        depthLevel={depthLevel}
+        forceOpen={forcedPod === 'endpoints' || intent?.focusSection === 'endpoints'}
+        testId="depth-pod-endpoints"
+      >
       <div id="feature-lab-endpoints" className="panel-card" data-testid="endpoint-diff-explorer">
         <div className="panel-card-header">
           <div>
@@ -1572,8 +1632,23 @@ export function FeatureProfileView({
           )}
         </div>
       </div>
+      </HoloDepthPod>
 
-      {/* AWS Machine & Cost Recommendation Studio */}
+      {/* L2 Analysis Pod: AWS Machine & Cost Recommendation Studio */}
+      <HoloDepthPod
+        layer="L2"
+        title="AWS Machine & Cost Recommendation Studio"
+        summary={`${activeProfile.recommendations.length} traffic tiers • ${
+          selectedTier
+            ? `${selectedTier.tier_name} ${formatUsd(selectedTier.monthly_total_usd)}/mo`
+            : 'right-sized AWS vs Vercel'
+        }`}
+        metricBadge={formatDeltaUsd(delta.prod_monthly_cost_delta_usd)}
+        metricTone={delta.prod_monthly_cost_delta_usd <= 0 ? 'emerald' : 'gold'}
+        depthLevel={depthLevel}
+        forceOpen={forcedPod === 'cost' || intent?.focusSection === 'cost'}
+        testId="depth-pod-cost"
+      >
       <div id="feature-lab-cost" className="panel-card aws-studio-card" data-testid="aws-cost-studio">
         <div className="panel-card-header">
           <div>
@@ -1880,6 +1955,7 @@ export function FeatureProfileView({
           </>
         )}
       </div>
+      </HoloDepthPod>
     </section>
   );
 }

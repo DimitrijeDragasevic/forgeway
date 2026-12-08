@@ -2513,8 +2513,8 @@ fn content_type_for_asset_path(rel_path: &str) -> String {
 fn cache_control_for_asset_path(rel_path: &str) -> &'static str {
     if rel_path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
-    } else if rel_path == "icon.svg" {
-        "public, max-age=3600"
+    } else if rel_path == "icon.svg" || rel_path.starts_with("holo/") {
+        "public, max-age=86400"
     } else {
         "no-cache"
     }

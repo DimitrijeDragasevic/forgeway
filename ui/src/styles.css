@@ -5202,3 +5202,400 @@ tr:last-child td {
     animation: none !important;
   }
 }
+
+
+/* ==========================================================================
+   YEAR 4033 VOLUMETRIC HOLOGRAMS, SYSTEM DECK & PROGRESSIVE DEPTH PODS
+   ========================================================================== */
+
+@keyframes cosmosFloat {
+  0%,
+  100% {
+    transform: scale(1.04) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-0.8%, 0.9%, 0);
+  }
+}
+
+@keyframes holoLevitating {
+  0%,
+  100% {
+    transform: translateY(0px) scale(1);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.035);
+  }
+}
+
+/* Bespoke Rendered Galaxy Bridge Backdrop */
+.holo-galaxy-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  opacity: 0.62;
+  filter: saturate(1.18) contrast(1.08);
+  animation: cosmosFloat 34s ease-in-out infinite;
+  will-change: transform;
+}
+
+.holo-galaxy-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 68% 66% at 50% 54%, rgba(5, 5, 6, 0.78) 0%, rgba(5, 5, 6, 0.34) 68%, rgba(5, 5, 6, 0.72) 100%),
+    linear-gradient(180deg, rgba(5, 5, 6, 0.38) 0%, rgba(5, 5, 6, 0.16) 40%, rgba(5, 5, 6, 0.82) 100%);
+}
+
+[data-theme='light'] .holo-galaxy-art {
+  opacity: 0.14;
+  filter: saturate(0.75) brightness(1.35);
+}
+
+[data-theme='light'] .holo-galaxy-vignette {
+  background: radial-gradient(ellipse 75% 75% at 50% 50%, rgba(246, 246, 244, 0.88), rgba(246, 246, 244, 0.62));
+}
+
+/* Volumetric 3D Rendered Protoss Khaydarin Nexus Core in Holo HUD */
+.holo-nexus-stage {
+  position: relative;
+  width: 90px;
+  height: 90px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
+.holo-nexus-img {
+  width: 88px;
+  height: 88px;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  filter: drop-shadow(0 0 14px rgba(var(--psionic-rgb), 0.75)) contrast(1.12);
+  animation: holoLevitating 4.2s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.holo-nexus-img-alert {
+  filter: hue-rotate(155deg) saturate(1.6) drop-shadow(0 0 16px rgba(255, 59, 92, 0.88));
+}
+
+[data-theme='light'] .holo-nexus-img {
+  mix-blend-mode: normal;
+  border-radius: 50%;
+  background: #050506;
+  padding: 2px;
+}
+
+.holo-nexus-reticle {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  pointer-events: none;
+}
+
+/* Center Column: Waveform + Progressive Depth Dial */
+.holo-center-column {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+  min-width: 0;
+}
+
+.holo-depth-dial {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  padding: 0.24rem 0.45rem;
+  background: rgba(5, 6, 10, 0.68);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
+  clip-path: var(--clip-chamfer-sm);
+  align-self: flex-start;
+}
+
+[data-theme='light'] .holo-depth-dial {
+  background: rgba(255, 255, 255, 0.85);
+}
+
+.holo-depth-dial-label {
+  font-size: 0.64rem;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  padding: 0 0.32rem;
+}
+
+.holo-depth-dial-btn {
+  padding: 0.22rem 0.56rem;
+  font-size: 0.67rem;
+  letter-spacing: 0.06em;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  clip-path: var(--clip-chamfer-sm);
+  cursor: pointer;
+  transition: all 180ms ease;
+}
+
+.holo-depth-dial-btn:hover {
+  color: var(--text-primary);
+  border-color: rgba(var(--psionic-rgb), 0.36);
+}
+
+.holo-depth-dial-btn-active {
+  color: var(--psionic-bright);
+  background: rgba(var(--psionic-rgb), 0.16);
+  border-color: rgba(var(--psionic-rgb), 0.55);
+  box-shadow: 0 0 12px -4px rgba(var(--psionic-rgb), 0.65);
+}
+
+/* Volumetric 3D Phase-Prism Hologram Underlay inside Tri-Fork Execution Stage */
+.holo-warp-prism-underlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  mix-blend-mode: screen;
+  opacity: 0.34;
+  pointer-events: none;
+  filter: saturate(1.22) contrast(1.14);
+}
+
+[data-theme='light'] .holo-warp-prism-underlay {
+  opacity: 0.08;
+  mix-blend-mode: multiply;
+}
+
+/* Volumetric 3D Crystal Seal Artifact inside DSSE Receipt Inspector */
+.crystal-seal-holo {
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.crystal-seal-img {
+  width: 54px;
+  height: 54px;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  animation: holoLevitating 3.8s ease-in-out infinite;
+}
+
+[data-theme='light'] .crystal-seal-img {
+  mix-blend-mode: normal;
+  border-radius: 10px;
+  background: #050506;
+  padding: 2px;
+}
+
+/* Collapsible Topbar System Control Deck (Declutters Topbar by 75%) */
+.cmd-trigger-active {
+  border-color: rgba(var(--psionic-rgb), 0.55);
+  color: var(--psionic-bright);
+  background: rgba(var(--psionic-rgb), 0.12);
+}
+
+.topbar-deck {
+  flex-basis: 100%;
+  display: grid;
+  transition: grid-template-rows 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease, margin 200ms ease;
+}
+
+.topbar-deck-collapsed {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-top: 0;
+  pointer-events: none;
+}
+
+.topbar-deck-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-top: 0.45rem;
+  pointer-events: auto;
+}
+
+.topbar-deck-inner {
+  overflow: hidden;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0;
+}
+
+.topbar-deck-open .topbar-deck-inner {
+  padding: 0.55rem 0.75rem;
+  border-top: 1px solid rgba(var(--psionic-rgb), 0.22);
+  background: rgba(6, 8, 14, 0.72);
+  clip-path: var(--clip-chamfer-sm);
+}
+
+[data-theme='light'] .topbar-deck-open .topbar-deck-inner {
+  background: rgba(246, 246, 244, 0.9);
+}
+
+/* Programmatic Progressive Disclosure Depth Pods (L2 / L3) */
+.holo-depth-pod {
+  margin-bottom: 0.95rem;
+  border-radius: var(--radius-md);
+}
+
+.holo-depth-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.72rem 1rem;
+  text-align: left;
+  color: var(--text-primary);
+  background:
+    linear-gradient(90deg, rgba(var(--accent-rgb), 0.06), rgba(var(--psionic-rgb), 0.04) 55%, transparent),
+    rgba(9, 11, 18, 0.76);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
+  clip-path: var(--clip-chamfer-sm);
+  backdrop-filter: blur(18px) saturate(140%);
+  cursor: pointer;
+  transition: border-color 180ms ease, box-shadow 220ms ease, transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme='light'] .holo-depth-trigger {
+  background: rgba(255, 255, 255, 0.86);
+}
+
+.holo-depth-trigger:hover {
+  border-color: rgba(var(--psionic-rgb), 0.52);
+  box-shadow: 0 0 22px -10px rgba(var(--psionic-rgb), 0.45);
+  transform: translateY(-1px);
+}
+
+.holo-depth-pod-open > .holo-depth-trigger {
+  border-color: rgba(var(--psionic-rgb), 0.42);
+  margin-bottom: 0.65rem;
+}
+
+.holo-depth-trigger-left {
+  display: flex;
+  align-items: center;
+  gap: 0.72rem;
+  min-width: 0;
+}
+
+.holo-layer-chip {
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  padding: 0.18rem 0.46rem;
+  clip-path: var(--clip-chamfer-sm);
+  flex-shrink: 0;
+}
+
+.holo-layer-l2 {
+  color: var(--psionic-bright);
+  background: rgba(var(--psionic-rgb), 0.14);
+  border: 1px solid rgba(var(--psionic-rgb), 0.42);
+}
+
+.holo-layer-l3 {
+  color: var(--accent-bright);
+  background: rgba(var(--accent-rgb), 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.42);
+}
+
+.holo-depth-trigger-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.holo-depth-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--text-primary);
+}
+
+.holo-depth-summary {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.holo-depth-trigger-right {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-shrink: 0;
+}
+
+.holo-depth-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 0.16rem 0.5rem;
+  clip-path: var(--clip-chamfer-sm);
+}
+
+.holo-depth-badge-cyan {
+  color: var(--psionic-bright);
+  background: rgba(var(--psionic-rgb), 0.14);
+  border: 1px solid rgba(var(--psionic-rgb), 0.36);
+}
+
+.holo-depth-badge-gold {
+  color: var(--accent-bright);
+  background: rgba(var(--accent-rgb), 0.14);
+  border: 1px solid rgba(var(--accent-rgb), 0.36);
+}
+
+.holo-depth-badge-emerald {
+  color: var(--accent-emerald);
+  background: var(--ok-bg);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+}
+
+.holo-depth-badge-crimson {
+  color: #fff;
+  background: rgba(255, 59, 92, 0.24);
+  border: 1px solid rgba(255, 59, 92, 0.52);
+}
+
+.holo-depth-action {
+  font-size: 0.67rem;
+  letter-spacing: 0.1em;
+  color: var(--psionic);
+}
+
+.holo-depth-body {
+  display: grid;
+  transition: grid-template-rows 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+
+.holo-depth-pod-collapsed > .holo-depth-body {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.holo-depth-pod-open > .holo-depth-body {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.holo-depth-body-inner {
+  overflow: hidden;
+  min-height: 0;
+}

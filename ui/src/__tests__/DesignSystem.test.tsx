@@ -218,6 +218,17 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     expect(screen.getByTestId('holo-hud-strip')).toBeInTheDocument();
     expect(screen.getByTestId('holo-hud-strip')).toHaveTextContent('WARPGRID // 4033');
 
+    // Progressive disclosure: starts condensed in L1 Bridge, expands programmatically via Depth Dial
+    expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'false');
+    expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'L2 · Analysis' }));
+    expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'true');
+    expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'false');
+    fireEvent.click(screen.getByRole('button', { name: 'L3 · Forensics' }));
+    expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: 'L1 · Bridge' }));
+    expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'false');
+
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
     expect(shell).toHaveAttribute('data-accent', 'gold');

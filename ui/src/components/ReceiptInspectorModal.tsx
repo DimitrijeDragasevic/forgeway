@@ -76,31 +76,21 @@ export function ReceiptInspectorModal({
       <div className="receipt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="panel-card-header">
           <div className="receipt-header-brand" style={{ minWidth: 0 }}>
-            <svg
-              viewBox="0 0 36 36"
-              width="32"
-              height="32"
-              className={`crystal-seal ${
+            <div
+              className={`crystal-seal-holo ${
                 receipt || profile?.receipt_verified
                   ? 'crystal-seal-verified'
                   : 'crystal-seal-unverified'
               }`}
               aria-hidden="true"
             >
-              <polygon
-                points="18,2 32,10 32,26 18,34 4,26 4,10"
-                fill="var(--surface-0)"
-                stroke="var(--accent)"
-                strokeWidth="1.6"
+              <img
+                src="/holo/crystal-seal-emblem.jpg"
+                alt=""
+                className="crystal-seal-img"
+                decoding="async"
               />
-              <polygon
-                points="18,6 25,18 18,30 11,18"
-                fill={
-                  receipt || profile?.receipt_verified ? 'var(--psionic)' : 'var(--accent-rose)'
-                }
-              />
-              <polygon points="18,6 25,18 18,18" fill="#ffffff" opacity="0.45" />
-            </svg>
+            </div>
             <div style={{ minWidth: 0 }}>
               <span className="eyebrow-tag">
                 {sourceLabel

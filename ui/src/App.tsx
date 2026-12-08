@@ -18,6 +18,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { FeatureProfileView } from './components/FeatureProfileView';
 import { FiringAlarmBanner } from './components/FiringAlarmBanner';
 import { ForksView } from './components/ForksView';
+import type { ConsoleDepthLevel } from './components/HoloDepthPod';
 import { HoloHudStrip } from './components/HoloHudStrip';
 import { HolographicBackdrop } from './components/HolographicBackdrop';
 import { JourneyContextBar } from './components/JourneyContextBar';
@@ -271,6 +272,8 @@ export function App() {
   const [theme, setTheme] = useState<ConsoleTheme>('dark');
   const [accent, setAccent] = useState<ConsoleAccent>('gold');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [depthLevel, setDepthLevel] = useState<ConsoleDepthLevel>(1);
+  const [deckOpen, setDeckOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [sseState, setSseState] = useState<SseConnectionState>('connecting');
   const [statusMessage, setStatusMessage] = useState(
@@ -821,61 +824,15 @@ export function App() {
             <span>Quick Jump</span>
             <kbd className="kbd-chip">⌘K</kbd>
           </button>
-          <input
-            type="password"
-            aria-label="Bearer token"
-            placeholder="OIDC / Bearer token"
-            value={bearerTokenInput}
-            onChange={(e) => setBearerTokenInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                handleManualRefresh();
-              }
-            }}
-            className="topbar-input-token"
-          />
-          <input
-            type="text"
-            aria-label="Operator handle"
-            placeholder="Operator handle"
-            value={actor}
-            onChange={(e) => setActor(e.target.value)}
-            className="topbar-input-actor"
-          />
           <button
             type="button"
-            className="btn-accent"
-            onClick={() => void handleSubscribePush()}
+            className={`cmd-trigger ${deckOpen ? 'cmd-trigger-active' : ''}`}
+            aria-expanded={deckOpen}
+            aria-label="Toggle System Control Deck"
+            onClick={() => setDeckOpen((prev) => !prev)}
           >
-            Enable Push Alerts
+            <span>{deckOpen ? 'Hide Deck ▴' : 'Controls ⚙'}</span>
           </button>
-          <select
-            aria-label="Auto refresh interval"
-            value={String(pollIntervalMs)}
-            onChange={(e) => setPollIntervalMs(Number(e.target.value))}
-          >
-            <option value="2000">2s</option>
-            <option value="5000">5s</option>
-            <option value="15000">15s</option>
-            <option value="0">Paused</option>
-          </select>
-          <button type="button" onClick={handleManualRefresh}>
-            Refresh Now
-          </button>
-          <div className="accent-switcher" role="group" aria-label="Accent Palette">
-            {ACCENT_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                className={`accent-btn ${accent === opt.id ? 'accent-btn-active' : ''}`}
-                aria-pressed={accent === opt.id}
-                onClick={() => setAccent(opt.id)}
-              >
-                <span className={`accent-swatch accent-swatch-${opt.id}`} aria-hidden="true" />
-                <span>{opt.label}</span>
-              </button>
-            ))}
-          </div>
           <button
             type="button"
             className="theme-toggle"
@@ -884,6 +841,69 @@ export function App() {
           >
             {theme === 'dark' ? '☀ Light' : '☾ Dark'}
           </button>
+        </div>
+
+        <div
+          className={`topbar-deck ${deckOpen ? 'topbar-deck-open' : 'topbar-deck-collapsed'}`}
+          data-testid="topbar-system-deck"
+        >
+          <div className="topbar-deck-inner">
+            <input
+              type="password"
+              aria-label="Bearer token"
+              placeholder="OIDC / Bearer token"
+              value={bearerTokenInput}
+              onChange={(e) => setBearerTokenInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  handleManualRefresh();
+                }
+              }}
+              className="topbar-input-token"
+            />
+            <input
+              type="text"
+              aria-label="Operator handle"
+              placeholder="Operator handle"
+              value={actor}
+              onChange={(e) => setActor(e.target.value)}
+              className="topbar-input-actor"
+            />
+            <button
+              type="button"
+              className="btn-accent"
+              onClick={() => void handleSubscribePush()}
+            >
+              Enable Push Alerts
+            </button>
+            <select
+              aria-label="Auto refresh interval"
+              value={String(pollIntervalMs)}
+              onChange={(e) => setPollIntervalMs(Number(e.target.value))}
+            >
+              <option value="2000">2s</option>
+              <option value="5000">5s</option>
+              <option value="15000">15s</option>
+              <option value="0">Paused</option>
+            </select>
+            <button type="button" onClick={handleManualRefresh}>
+              Refresh Now
+            </button>
+            <div className="accent-switcher" role="group" aria-label="Accent Palette">
+              {ACCENT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`accent-btn ${accent === opt.id ? 'accent-btn-active' : ''}`}
+                  aria-pressed={accent === opt.id}
+                  onClick={() => setAccent(opt.id)}
+                >
+                  <span className={`accent-swatch accent-swatch-${opt.id}`} aria-hidden="true" />
+                  <span>{opt.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </header>
 
@@ -946,7 +966,13 @@ export function App() {
         </aside>
 
         <main className="main-stage">
-          <HoloHudStrip data={data} sseState={sseState} navigator={consoleNavigator} />
+          <HoloHudStrip
+            data={data}
+            sseState={sseState}
+            navigator={consoleNavigator}
+            depthLevel={depthLevel}
+            onChangeDepth={setDepthLevel}
+          />
 
           <FiringAlarmBanner
             alarms={data.active_alarms}
@@ -996,6 +1022,7 @@ export function App() {
                 recentRuns={snapshot.recent_runs}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
+                depthLevel={depthLevel}
               />
             )}
             {activeTab === 'aws' && (

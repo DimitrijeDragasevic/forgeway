@@ -140,10 +140,29 @@ async fn console_dist_assets_serves_compiled_vite_react_bundle_air_gapped_and_va
         "ConsoleDistAssets must include compiled Vite /assets/*.css stylesheet"
     );
 
-    // Audit every embedded asset for zero external CDN / https:// URLs.
+    // Audit every embedded asset for zero external CDN / https:// URLs (and valid binary headers for images).
     for rel_path in &embedded_paths {
         let asset = ConsoleDistAssets::get(rel_path).expect("embedded asset");
-        let text = std::str::from_utf8(asset.data.as_ref()).expect("UTF-8 static asset");
+        let bytes = asset.data.as_ref();
+        if rel_path.ends_with(".jpg") || rel_path.ends_with(".jpeg") {
+            assert!(
+                bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+                "embedded JPEG asset `{rel_path}` must start with valid JPEG magic bytes"
+            );
+            assert!(
+                !bytes.windows(8).any(|w| w == b"https://"),
+                "embedded JPEG asset `{rel_path}` must not embed external https:// URLs"
+            );
+            continue;
+        }
+        if rel_path.ends_with(".png") {
+            assert!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                "embedded PNG asset `{rel_path}` must start with valid PNG magic bytes"
+            );
+            continue;
+        }
+        let text = std::str::from_utf8(bytes).expect("UTF-8 static asset");
         assert!(
             !text.contains("https://"),
             "embedded asset `{rel_path}` must not contain any external https:// URL"

@@ -286,6 +286,13 @@ export function TriForkProofGraph({
       </div>
 
       <div className="kinetic-svg-stage holo-graph-stage">
+        <img
+          src="/holo/warp-prism-core.jpg"
+          alt=""
+          aria-hidden="true"
+          className="holo-warp-prism-underlay"
+          decoding="async"
+        />
         <div className="holo-graph-scanline" aria-hidden="true" />
         <svg
           key={runSeq}
