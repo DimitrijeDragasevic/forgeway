@@ -480,6 +480,132 @@ export interface FeatureComparisonProfile {
   emulated_target?: EmulatedTargetSpec | null;
 }
 
+export interface MetricDistributionStats {
+  count: number;
+  min: number;
+  p50: number;
+  mean: number;
+  p95: number;
+  max: number;
+  std_dev: number;
+  sum: number;
+}
+
+export interface TierAggregateSummary {
+  tier_name: string;
+  target_rpm: number;
+  feature_count: number;
+  mean_aws_monthly_usd: number;
+  min_aws_monthly_usd: number;
+  max_aws_monthly_usd: number;
+  mean_vercel_monthly_usd: number;
+  mean_savings_usd: number;
+  mean_savings_pct: number;
+  annual_savings_usd: number;
+  mean_projected_p99_ms: number;
+  mean_headroom_pct: number;
+}
+
+export interface EndpointAggregateImpact {
+  method: string;
+  path: string;
+  features_count: number;
+  total_requests: number;
+  total_errors: number;
+  error_rate_pct: number;
+  mean_baseline_p99_ms: number;
+  mean_candidate_p99_ms: number;
+  mean_delta_p99_ms: number;
+  max_delta_p99_ms: number;
+  mean_delta_pct: number;
+  times_changed: number;
+  times_regressed: number;
+}
+
+export interface FeatureAggregateRow {
+  index: number;
+  profile_id: string;
+  feature_name: string;
+  baseline_ref: string;
+  candidate_ref: string;
+  verdict: string;
+  receipt_verified: boolean;
+  baseline_requests: number;
+  candidate_requests: number;
+  baseline_p50_ms: number;
+  candidate_p50_ms: number;
+  p50_delta_ms: number;
+  baseline_p95_ms: number;
+  candidate_p95_ms: number;
+  p95_delta_ms: number;
+  baseline_p99_ms: number;
+  candidate_p99_ms: number;
+  p99_delta_ms: number;
+  p99_delta_pct: number;
+  baseline_rps: number;
+  candidate_rps: number;
+  rps_delta_pct: number;
+  baseline_rss_mb: number;
+  candidate_rss_mb: number;
+  peak_rss_delta_mb: number;
+  build_duration_ms: number;
+  build_duration_delta_ms: number;
+  fork_latency_ms?: number | null;
+  candidate_error_rate_pct: number;
+  prod_aws_monthly_usd: number;
+  prod_vercel_monthly_usd: number;
+  prod_savings_usd: number;
+  prod_savings_pct: number;
+  prod_cost_delta_usd: number;
+  endpoints_added: number;
+  endpoints_changed: number;
+  endpoints_regressed: number;
+}
+
+export interface FeaturePortfolioAggregate {
+  app_name: string;
+  total_features: number;
+  verified_receipts_count: number;
+  ship_ready_count: number;
+  review_perf_count: number;
+  blocked_regression_count: number;
+  ship_ready_pct: number;
+  review_perf_pct: number;
+  blocked_regression_pct: number;
+  total_requests_measured: number;
+  total_errors_observed: number;
+  aggregate_error_rate_pct: number;
+  total_endpoints_added: number;
+  total_endpoints_changed: number;
+  total_endpoints_regressed: number;
+  p50_delta_ms: MetricDistributionStats;
+  p95_delta_ms: MetricDistributionStats;
+  p99_delta_ms: MetricDistributionStats;
+  p99_delta_pct: MetricDistributionStats;
+  rps_delta_pct: MetricDistributionStats;
+  candidate_p50_ms: MetricDistributionStats;
+  candidate_p95_ms: MetricDistributionStats;
+  candidate_p99_ms: MetricDistributionStats;
+  candidate_rps: MetricDistributionStats;
+  candidate_rss_mb: MetricDistributionStats;
+  peak_rss_delta_mb: MetricDistributionStats;
+  build_duration_ms: MetricDistributionStats;
+  build_duration_delta_ms: MetricDistributionStats;
+  fork_latency_ms: MetricDistributionStats;
+  prod_aws_monthly_usd: MetricDistributionStats;
+  prod_vercel_monthly_usd: MetricDistributionStats;
+  prod_savings_usd: MetricDistributionStats;
+  prod_cost_delta_usd: MetricDistributionStats;
+  tiers: TierAggregateSummary[];
+  endpoints: EndpointAggregateImpact[];
+  features: FeatureAggregateRow[];
+  fastest_feature_id?: string | null;
+  heaviest_regression_id?: string | null;
+  lowest_cost_feature_id?: string | null;
+  precision_verified: boolean;
+  invariants_checked: number;
+}
+
 export interface ConsoleExtendedSnapshot {
   snapshot: DashboardSnapshot;
   active_alarms: ActiveAlarm[];
@@ -487,6 +613,7 @@ export interface ConsoleExtendedSnapshot {
   changelog: SignedChangeLogEntry[];
   push_subscriptions_count: number;
   feature_profiles?: FeatureComparisonProfile[];
+  feature_aggregate?: FeaturePortfolioAggregate | null;
   telemetry_summary?: TelemetryConsoleSummary;
   aws_emulator?: AwsEmulatorStatus | null;
   aws_live?: AwsLiveDeploymentOverview | null;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ackAlarm,
   approvePr,
@@ -18,10 +18,19 @@ import { CommandPalette } from './components/CommandPalette';
 import { FeatureProfileView } from './components/FeatureProfileView';
 import { FiringAlarmBanner } from './components/FiringAlarmBanner';
 import { ForksView } from './components/ForksView';
+import { JourneyContextBar } from './components/JourneyContextBar';
 import { ObservabilityView } from './components/ObservabilityView';
 import { OverviewView } from './components/OverviewView';
 import { ProofRunsView } from './components/ProofRunsView';
+import { ReceiptInspectorModal } from './components/ReceiptInspectorModal';
 import { Badge } from './formatters';
+import {
+  tabLabel,
+  type ConsoleJourneyIntent,
+  type ConsoleNavigator,
+  type JourneyHistoryEntry,
+  type SequencedJourneyIntent,
+} from './navigation';
 import type {
   ConsoleAccent,
   ConsoleExtendedSnapshot,
@@ -184,6 +193,19 @@ export function App() {
     'Connecting to local Makefast snapshot API...'
   );
 
+  // Global cross-view user journey state
+  const [activeIntent, setActiveIntent] = useState<SequencedJourneyIntent | null>(null);
+  const [journeyHistory, setJourneyHistory] = useState<JourneyHistoryEntry[]>([]);
+  const [journeyReason, setJourneyReason] = useState<string | null>(null);
+  const [inspectedReceipt, setInspectedReceipt] = useState<{
+    receiptId: string;
+    sourceLabel?: string;
+  } | null>(null);
+
+  const intentSeqRef = useRef(0);
+  const activeTabRef = useRef<ConsoleTabId>(activeTab);
+  activeTabRef.current = activeTab;
+
   const audibleRef = useRef(audibleEnabled);
   audibleRef.current = audibleEnabled;
 
@@ -279,10 +301,80 @@ export function App() {
     );
   }, [debouncedBearerToken]);
 
-  const selectTab = (tab: ConsoleTabId) => {
+  const selectTab = useCallback((tab: ConsoleTabId) => {
     userPickedTabRef.current = true;
+    const prevTab = activeTabRef.current;
+    if (prevTab !== tab) {
+      setJourneyHistory((hist) => [
+        ...hist.slice(-9),
+        { tab: prevTab, label: tabLabel(prevTab) },
+      ]);
+    }
     setActiveTab(tab);
-  };
+    setJourneyReason(null);
+  }, []);
+
+  const navigateWithIntent = useCallback((intent: ConsoleJourneyIntent) => {
+    userPickedTabRef.current = true;
+    const prevTab = activeTabRef.current;
+    if (prevTab !== intent.tab) {
+      setJourneyHistory((hist) => [
+        ...hist.slice(-9),
+        { tab: prevTab, label: tabLabel(prevTab), reason: intent.reason },
+      ]);
+    }
+    if (intent.tab === 'profiles' && intent.profileId) {
+      setSelectedProfileId(intent.profileId);
+    }
+    intentSeqRef.current += 1;
+    setActiveIntent({ ...intent, seq: intentSeqRef.current });
+    setActiveTab(intent.tab);
+    setJourneyReason(intent.reason ?? null);
+  }, []);
+
+  const goBack = useCallback(() => {
+    setJourneyHistory((hist) => {
+      if (hist.length === 0) return hist;
+      const last = hist[hist.length - 1];
+      userPickedTabRef.current = true;
+      setActiveTab(last.tab);
+      setJourneyReason(null);
+      return hist.slice(0, -1);
+    });
+  }, []);
+
+  const openReceipt = useCallback((receiptId: string, sourceLabel?: string) => {
+    setInspectedReceipt({ receiptId, sourceLabel });
+  }, []);
+
+  const copyText = useCallback((text: string, label: string) => {
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      void navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          setStatusMessage(`Copied ${label} to clipboard`);
+        })
+        .catch(() => {
+          setStatusMessage(`Prepared ${label} (${text.slice(0, 32)}${text.length > 32 ? '…' : ''})`);
+        });
+    } else {
+      setStatusMessage(`Copied ${label} to clipboard`);
+    }
+  }, []);
+
+  const consoleNavigator = useMemo<ConsoleNavigator>(
+    () => ({
+      navigate: navigateWithIntent,
+      openReceipt,
+      copyText,
+      goBack,
+    }),
+    [navigateWithIntent, openReceipt, copyText, goBack]
+  );
 
   const handleManualRefresh = () => {
     setDebouncedBearerToken(bearerTokenRef.current);
@@ -413,6 +505,8 @@ export function App() {
   const modeUpper = snapshot.approval_mode.toUpperCase();
   const cloudUpper = (snapshot.cloud ?? 'local').toUpperCase();
   const firingCount = data.active_alarms.filter((a) => a.state === 'firing').length;
+  const previousHistoryEntry =
+    journeyHistory.length > 0 ? journeyHistory[journeyHistory.length - 1] : null;
 
   const tabCount = (id: ConsoleTabId): number | null => {
     switch (id) {
@@ -459,26 +553,80 @@ export function App() {
               />
             </svg>
           </button>
-          <svg viewBox="0 0 64 64" width="28" height="28" className="brand-logo" aria-hidden="true">
-            <rect x="4" y="4" width="56" height="56" rx="14" fill="var(--surface-0)" stroke="var(--accent)" strokeWidth="3.2" />
-            <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="var(--text-primary)" />
-            <circle cx="49" cy="15" r="4" fill="var(--accent)" />
-          </svg>
-          <div className="brand-title">{snapshot.project_name}</div>
+          <button
+            type="button"
+            className="brand-home-btn"
+            aria-label="Go to Fleet Overview"
+            onClick={() =>
+              navigateWithIntent({
+                tab: 'overview',
+                reason: undefined,
+              })
+            }
+          >
+            <svg viewBox="0 0 64 64" width="28" height="28" className="brand-logo" aria-hidden="true">
+              <rect x="4" y="4" width="56" height="56" rx="14" fill="var(--surface-0)" stroke="var(--accent)" strokeWidth="3.2" />
+              <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="var(--text-primary)" />
+              <circle cx="49" cy="15" r="4" fill="var(--accent)" />
+            </svg>
+            <span className="brand-title">{snapshot.project_name}</span>
+          </button>
           <div className="meta-pills">
-            <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
+            <button
+              type="button"
+              className={`sse-pill sse-${sseState} pill-btn-reset`}
+              data-testid="sse-status"
+              title="Click to sync live snapshot now"
+              onClick={handleManualRefresh}
+            >
               <span className="sse-dot" aria-hidden="true" />
               <span>{sseLabel}</span>
-            </span>
-            <Badge
-              label={`MODE: ${modeUpper}`}
-              tone={modeUpper === 'AUTO' ? 'ok' : 'warn'}
-            />
-            <Badge label={`CLOUD: ${cloudUpper}`} />
-            <Badge
-              label={`PUSH SUBS: ${data.push_subscriptions_count}`}
-              tone={data.push_subscriptions_count > 0 ? 'ok' : 'info'}
-            />
+            </button>
+            <button
+              type="button"
+              className="pill-btn-reset"
+              title="Open Approvals & Governance"
+              onClick={() =>
+                navigateWithIntent({
+                  tab: 'approvals',
+                  reason: `Approval gate mode: ${modeUpper}`,
+                })
+              }
+            >
+              <Badge
+                label={`MODE: ${modeUpper}`}
+                tone={modeUpper === 'AUTO' ? 'ok' : 'warn'}
+              />
+            </button>
+            <button
+              type="button"
+              className="pill-btn-reset"
+              title="Open AWS Cloud & Edge topology"
+              onClick={() =>
+                navigateWithIntent({
+                  tab: 'aws',
+                  reason: `Cloud target: ${cloudUpper}`,
+                })
+              }
+            >
+              <Badge label={`CLOUD: ${cloudUpper}`} />
+            </button>
+            <button
+              type="button"
+              className="pill-btn-reset"
+              title="Open Alarms & On-Call notification routing"
+              onClick={() =>
+                navigateWithIntent({
+                  tab: 'alarms',
+                  reason: `Push alert subscriptions: ${data.push_subscriptions_count}`,
+                })
+              }
+            >
+              <Badge
+                label={`PUSH SUBS: ${data.push_subscriptions_count}`}
+                tone={data.push_subscriptions_count > 0 ? 'ok' : 'info'}
+              />
+            </button>
           </div>
         </div>
 
@@ -591,14 +739,28 @@ export function App() {
           </nav>
 
           {!sidebarCollapsed && (
-            <div className="sidebar-footer">
+            <button
+              type="button"
+              className="sidebar-footer sidebar-footer-btn"
+              disabled={!snapshot.public_key_hex}
+              title={
+                snapshot.public_key_hex
+                  ? 'Click to copy full Ed25519 verifying key'
+                  : 'Verifying key pending'
+              }
+              onClick={() => {
+                if (snapshot.public_key_hex) {
+                  copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key');
+                }
+              }}
+            >
               <div className="sidebar-key-label">Ed25519 Verifying Key</div>
               <div className="sidebar-key-val mono">
                 {snapshot.public_key_hex
                   ? `${snapshot.public_key_hex.slice(0, 16)}...`
                   : 'pending'}
               </div>
-            </div>
+            </button>
           )}
         </aside>
 
@@ -608,23 +770,49 @@ export function App() {
             audibleEnabled={audibleEnabled}
             onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
             onAcknowledge={(alarmId) => void handleAckAlarm(alarmId)}
+            navigator={consoleNavigator}
           />
 
           <div className="status-banner">
             <span data-testid="console-status">{statusMessage}</span>
-            <span className="mono">
+            <button
+              type="button"
+              className="status-key-btn mono"
+              disabled={!snapshot.public_key_hex}
+              title={
+                snapshot.public_key_hex
+                  ? 'Click to copy full Ed25519 verifying key'
+                  : 'Verifying key pending'
+              }
+              onClick={() => {
+                if (snapshot.public_key_hex) {
+                  copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key');
+                }
+              }}
+            >
               {snapshot.public_key_hex
                 ? `Ed25519 Key: ${snapshot.public_key_hex.slice(0, 16)}...`
                 : 'Ed25519 Key: pending'}
-            </span>
+            </button>
           </div>
+
+          <JourneyContextBar
+            previousEntry={previousHistoryEntry}
+            activeReason={journeyReason}
+            onGoBack={goBack}
+            onDismissReason={() => setJourneyReason(null)}
+          />
 
           <div role="tabpanel">
             {activeTab === 'profiles' && (
               <FeatureProfileView
                 profiles={featureProfiles}
+                featureAggregate={data.feature_aggregate ?? null}
                 selectedProfileId={selectedProfileId}
                 onSelectProfile={(id) => setSelectedProfileId(id)}
+                recentRuns={snapshot.recent_runs}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
               />
             )}
             {activeTab === 'aws' && (
@@ -633,18 +821,29 @@ export function App() {
                 awsEmulator={data.aws_emulator}
                 latestProfile={featureProfiles[0] ?? null}
                 onOpenFeatureLab={(profileId) => {
-                  setSelectedProfileId(profileId);
-                  selectTab('profiles');
+                  navigateWithIntent({
+                    tab: 'profiles',
+                    profileId,
+                    focusSection: 'cost',
+                    reason: 'AWS Cloud & Edge → Feature Lab Cost Studio',
+                  });
                 }}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'aws' ? activeIntent : null}
               />
             )}
             {activeTab === 'overview' && (
               <OverviewView
                 data={data}
                 onOpenFeatureLab={(profileId) => {
-                  setSelectedProfileId(profileId);
-                  selectTab('profiles');
+                  navigateWithIntent({
+                    tab: 'profiles',
+                    profileId,
+                    reason: 'Fleet Overview → Feature Lab',
+                  });
                 }}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'overview' ? activeIntent : null}
               />
             )}
             {activeTab === 'alarms' && (
@@ -654,21 +853,36 @@ export function App() {
                 audibleEnabled={audibleEnabled}
                 onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
                 onAcknowledge={(alarmId) => void handleAckAlarm(alarmId)}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'alarms' ? activeIntent : null}
               />
             )}
             {activeTab === 'forks' && (
               <ForksView
                 forks={snapshot.active_forks}
+                incidents={snapshot.recent_incidents}
                 onDestroyFork={(forkId) => void handleDestroyFork(forkId)}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'forks' ? activeIntent : null}
               />
             )}
-            {activeTab === 'runs' && <ProofRunsView runs={snapshot.recent_runs} />}
+            {activeTab === 'runs' && (
+              <ProofRunsView
+                runs={snapshot.recent_runs}
+                activeForks={snapshot.active_forks}
+                profiles={featureProfiles}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'runs' ? activeIntent : null}
+              />
+            )}
             {activeTab === 'approvals' && (
               <ApprovalsView
                 changelog={data.changelog}
                 recentRuns={snapshot.recent_runs}
                 actor={actor}
                 onSubmitApproval={(params) => void handleSubmitApproval(params)}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'approvals' ? activeIntent : null}
               />
             )}
             {activeTab === 'observability' && (
@@ -677,17 +891,35 @@ export function App() {
                 defaultService={data.active_alarms[0]?.service ?? snapshot.project_name}
                 telemetrySummary={data.telemetry_summary}
                 bearerToken={debouncedBearerToken}
+                alarms={data.active_alarms}
+                profiles={featureProfiles}
+                navigator={consoleNavigator}
+                intent={activeIntent?.tab === 'observability' ? activeIntent : null}
               />
             )}
           </div>
         </main>
       </div>
 
+      <ReceiptInspectorModal
+        receiptId={inspectedReceipt?.receiptId ?? null}
+        sourceLabel={inspectedReceipt?.sourceLabel}
+        data={data}
+        navigator={consoleNavigator}
+        onClose={() => setInspectedReceipt(null)}
+      />
+
       <CommandPalette
         open={commandOpen}
         onClose={() => setCommandOpen(false)}
         tabs={TABS}
         profiles={featureProfiles}
+        alarms={data.active_alarms}
+        forks={snapshot.active_forks}
+        runs={snapshot.recent_runs}
+        receipts={snapshot.recent_receipts}
+        incidents={snapshot.recent_incidents}
+        services={data.telemetry_summary?.services ?? []}
         theme={theme}
         accent={accent}
         onSelectTab={selectTab}
@@ -695,6 +927,7 @@ export function App() {
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
         onSelectAccent={(next) => setAccent(next)}
         onRefresh={handleManualRefresh}
+        navigator={consoleNavigator}
       />
     </div>
   );

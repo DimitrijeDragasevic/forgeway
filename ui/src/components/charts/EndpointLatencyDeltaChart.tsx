@@ -15,6 +15,8 @@ interface EndpointLatencyDeltaChartProps {
   endpoints: EndpointComparisonDatum[];
   baselineLabel?: string;
   candidateLabel?: string;
+  selectedKey?: string | null;
+  onSelectEndpoint?: (key: string) => void;
 }
 
 function truncateRoute(method: string, path: string, maxLen = 28): string {
@@ -27,6 +29,8 @@ export function EndpointLatencyDeltaChart({
   endpoints,
   baselineLabel = 'Baseline',
   candidateLabel = 'Candidate',
+  selectedKey = null,
+  onSelectEndpoint,
 }: EndpointLatencyDeltaChartProps) {
   const [percentile, setPercentile] = useState<'p99' | 'p50'>('p99');
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -132,6 +136,7 @@ export function EndpointLatencyDeltaChart({
             const hasCand = item.candidate !== null;
             const deltaMs = hasBase && hasCand ? candV - baseV : null;
             const isHovered = hoveredKey === item.key;
+            const isSelected = selectedKey === item.key;
 
             const candBarClass =
               item.category === 'regressed'
@@ -165,9 +170,17 @@ export function EndpointLatencyDeltaChart({
                 tabIndex={0}
                 role="button"
                 aria-label={`${item.method} ${item.path} ${percentile} comparison`}
+                aria-pressed={isSelected}
                 onMouseEnter={() => setHoveredKey(item.key)}
                 onFocus={() => setHoveredKey(item.key)}
                 onBlur={() => setHoveredKey((prev) => (prev === item.key ? null : prev))}
+                onClick={() => onSelectEndpoint?.(item.key)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectEndpoint?.(item.key);
+                  }
+                }}
               >
                 <rect
                   x={2}
@@ -175,7 +188,13 @@ export function EndpointLatencyDeltaChart({
                   width={svgWidth - 4}
                   height={rowH - 4}
                   rx={6}
-                  className={isHovered ? 'svg-hover-band svg-hover-band-active' : 'svg-hover-band'}
+                  className={
+                    isSelected
+                      ? 'svg-hover-band svg-hover-band-selected'
+                      : isHovered
+                        ? 'svg-hover-band svg-hover-band-active'
+                        : 'svg-hover-band'
+                  }
                 />
 
                 <text
@@ -258,6 +277,7 @@ export function EndpointLatencyDeltaChart({
                 {`p99 ${formatDeltaPct(((hovered.candidate.p99_ms - hovered.baseline.p99_ms) / hovered.baseline.p99_ms) * 100)}`}
               </span>
             )}
+            {onSelectEndpoint && <span className="muted-text">Click to inspect row ↓</span>}
           </div>
         )}
       </div>

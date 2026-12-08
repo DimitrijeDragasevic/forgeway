@@ -423,7 +423,7 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     expect(metricCost).toHaveTextContent('$64.35');
     expect(metricCost).toHaveTextContent('t4g.small ×2 + db.t4g.small');
     expect(screen.getByTestId('vercel-savings-badge')).toHaveTextContent(
-      'Save 67% vs Vercel ($192.56/mo)'
+      'Save 66.6% vs Vercel ($192.56/mo)'
     );
 
     // Host Hardware Telemetry Card + Target Sandbox Emulation Banner
@@ -484,9 +484,9 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     const vercelStrip = screen.getByTestId('aws-vs-vercel-strip');
     expect(vercelStrip).toHaveTextContent('AWS $64.35/mo');
     expect(vercelStrip).toHaveTextContent('Vercel $192.56/mo');
-    expect(vercelStrip).toHaveTextContent('Save $128.21/mo (67% cheaper)');
+    expect(vercelStrip).toHaveTextContent('Save $128.21/mo (66.6% cheaper)');
     expect(studio).toHaveTextContent('vs. Vercel');
-    expect(studio).toHaveTextContent('Save $13.07 (59%)');
+    expect(studio).toHaveTextContent('Save $13.07 (59.0%)');
 
     // Switch to Peak 5x tier
     fireEvent.click(within(studio).getByRole('tab', { name: /Peak 5x/i }));
@@ -494,7 +494,7 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     expect(deepdive).toHaveTextContent('db.t4g.medium');
     expect(deepdive).toHaveTextContent('$207.50');
     expect(deepdive).toHaveTextContent('30,000 RPM');
-    expect(screen.getByTestId('aws-vs-vercel-strip')).toHaveTextContent('Save $419.19/mo (67% cheaper)');
+    expect(screen.getByTestId('aws-vs-vercel-strip')).toHaveTextContent('Save $419.19/mo (66.9% cheaper)');
 
     // Switch between multiple feature profiles
     fireEvent.change(screen.getByLabelText('Select feature profile'), {

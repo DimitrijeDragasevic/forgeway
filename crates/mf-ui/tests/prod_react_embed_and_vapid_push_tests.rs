@@ -69,6 +69,7 @@ impl InteractiveConsoleHandler for MinimalConsoleHandler {
             telemetry_summary: Default::default(),
             aws_emulator: None,
             aws_live: None,
+            feature_aggregate: None,
         })
     }
 

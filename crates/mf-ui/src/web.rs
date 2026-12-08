@@ -19,7 +19,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
     now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, DashboardSnapshot,
-    FeatureComparisonProfile, ProtocolError, TelemetryConsoleSummary,
+    FeatureComparisonProfile, FeaturePortfolioAggregate, ProtocolError, TelemetryConsoleSummary,
 };
 use mf_telemetry::{
     parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec,
@@ -74,6 +74,8 @@ pub struct ConsoleExtendedSnapshot {
     pub aws_emulator: Option<AwsEmulatorStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws_live: Option<AwsLiveDeploymentOverview>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_aggregate: Option<FeaturePortfolioAggregate>,
 }
 
 /// Alias for [`ConsoleExtendedSnapshot`].
@@ -2016,6 +2018,28 @@ async fn handle_interactive_ui_request(
                 ),
             })
         }
+        (Method::GET, "/api/v1/profiles/aggregate") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
+            full_to_ui_body(match res {
+                Ok(Ok(ext)) => serialize_json_response(&ext.feature_aggregate),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("profile aggregate task panicked: {join_err}"),
+                ),
+            })
+        }
         (
             Method::POST,
             "/api/actions/ack-alarm"
@@ -2243,6 +2267,7 @@ async fn handle_interactive_ui_request(
             | "/api/push/vapid-public-key"
             | "/api/v1/events"
             | "/api/v1/profiles"
+            | "/api/v1/profiles/aggregate"
             | "/api/v1/query"
             | "/api/v1/query_range"
             | "/api/v1/labels"

@@ -9,12 +9,20 @@ import {
   formatRps,
   verdictDisplay,
 } from '../formatters';
+import {
+  extractPrNumberFromForkId,
+  type ConsoleNavigator,
+  type EndpointFilterKind,
+  type FeatureLabSection,
+} from '../navigation';
 import type { FeatureComparisonProfile, ForkHandle } from '../types';
 
-type TriForkNodeId = 'root' | 'base-a' | 'base-b' | 'cand' | 'prover' | 'gate';
+export type TriForkNodeId = 'root' | 'base-a' | 'base-b' | 'cand' | 'prover' | 'gate';
 
 interface TriForkProofGraphProps {
   profile: FeatureComparisonProfile;
+  navigator?: ConsoleNavigator;
+  onJumpSection?: (section: FeatureLabSection, endpointFilter?: EndpointFilterKind) => void;
 }
 
 function splitVerdictLines(label: string): string[] {
@@ -28,7 +36,11 @@ function splitVerdictLines(label: string): string[] {
   return [label];
 }
 
-export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
+export function TriForkProofGraph({
+  profile,
+  navigator,
+  onJumpSection,
+}: TriForkProofGraphProps) {
   const [stage, setStage] = useState<number>(4);
   const [runSeq, setRunSeq] = useState<number>(1);
   const [selectedNode, setSelectedNode] = useState<TriForkNodeId>('cand');
@@ -102,6 +114,98 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
   };
 
   const activeInfo = nodeMeta[selectedNode];
+
+  const renderNodeAction = () => {
+    if (selectedNode === 'root' || selectedNode === 'base-a' || selectedNode === 'base-b') {
+      if (!navigator) return null;
+      return (
+        <button
+          type="button"
+          className="btn-ghost-sm"
+          onClick={() =>
+            navigator.navigate({
+              tab: 'forks',
+              reason: `Tri-Fork ${selectedNode.toUpperCase()} → Active CoW Forks`,
+            })
+          }
+        >
+          Inspect Active Forks →
+        </button>
+      );
+    }
+    if (selectedNode === 'cand') {
+      if (!onJumpSection) return null;
+      return (
+        <button
+          type="button"
+          className="btn-ghost-sm"
+          onClick={() => onJumpSection('endpoints', 'all')}
+        >
+          Inspect Endpoint Diffs ↓
+        </button>
+      );
+    }
+    if (selectedNode === 'prover') {
+      if (profile.delta.endpoints_regressed > 0 && onJumpSection) {
+        return (
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() => onJumpSection('endpoints', 'regressed')}
+          >
+            Inspect Regressed Routes ↓
+          </button>
+        );
+      }
+      if (navigator) {
+        return (
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() =>
+              navigator.navigate({
+                tab: 'runs',
+                reason: `Tri-Fork Prover (${profile.app_name}) → Proof Runs`,
+              })
+            }
+          >
+            View Proof Runs →
+          </button>
+        );
+      }
+      return null;
+    }
+    if (selectedNode === 'gate') {
+      if (profile.receipt_id && navigator) {
+        return (
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() => navigator.openReceipt(profile.receipt_id!, 'Tri-Fork DSSE Gate')}
+          >
+            Inspect DSSE Receipt →
+          </button>
+        );
+      }
+      if (navigator) {
+        return (
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() =>
+              navigator.navigate({
+                tab: 'approvals',
+                reason: `Tri-Fork Gate (${profile.app_name}) → Approvals`,
+              })
+            }
+          >
+            Open Approvals →
+          </button>
+        );
+      }
+    }
+    return null;
+  };
 
   const stepClass = (idx: number) =>
     stage > idx
@@ -420,7 +524,10 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
           <span>{activeInfo.title}</span>
           <span className="muted-text">{` — ${activeInfo.detail}`}</span>
         </div>
-        <Badge label={activeInfo.stat} tone="info" />
+        <div className="meta-pills">
+          <Badge label={activeInfo.stat} tone="info" />
+          {renderNodeAction()}
+        </div>
       </div>
     </div>
   );
@@ -428,16 +535,34 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
 
 interface LiveForkTopologyGraphProps {
   forks: ForkHandle[];
+  selectedForkId?: string | null;
+  onSelectFork?: (forkId: string) => void;
+  onFocusForkTable?: (forkId: string) => void;
+  navigator?: ConsoleNavigator;
 }
 
-export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(forks[0]?.fork_id ?? null);
+export function LiveForkTopologyGraph({
+  forks,
+  selectedForkId,
+  onSelectFork,
+  onFocusForkTable,
+  navigator,
+}: LiveForkTopologyGraphProps) {
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(
+    forks[0]?.fork_id ?? null
+  );
   const [pulseSeq, setPulseSeq] = useState<number>(1);
 
   const visibleForks = forks.slice(0, 5);
   const overflowCount = Math.max(0, forks.length - visibleForks.length);
+  const resolvedId = selectedForkId ?? internalSelectedId;
   const selectedFork =
-    visibleForks.find((f) => f.fork_id === selectedId) ?? visibleForks[0] ?? null;
+    visibleForks.find((f) => f.fork_id === resolvedId) ?? visibleForks[0] ?? null;
+
+  const handleSelect = (forkId: string) => {
+    setInternalSelectedId(forkId);
+    onSelectFork?.(forkId);
+  };
 
   if (visibleForks.length === 0) {
     return null;
@@ -446,6 +571,7 @@ export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
   const rowHeight = 76;
   const svgHeight = Math.max(200, visibleForks.length * rowHeight + 44);
   const rootY = Math.round(svgHeight / 2);
+  const prNum = selectedFork ? extractPrNumberFromForkId(selectedFork.fork_id) : null;
 
   return (
     <div className="panel-card kinetic-graph-card" data-testid="live-fork-topology-graph">
@@ -525,9 +651,9 @@ export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
                   role="button"
                   tabIndex={0}
                   aria-label={`Inspect fork ${fork.fork_id}`}
-                  onClick={() => setSelectedId(fork.fork_id)}
+                  onClick={() => handleSelect(fork.fork_id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') setSelectedId(fork.fork_id);
+                    if (e.key === 'Enter' || e.key === ' ') handleSelect(fork.fork_id);
                   }}
                 >
                   <rect
@@ -592,7 +718,44 @@ export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
               {`${selectedFork.fork_id} — ${selectedFork.fork_dir} • DB port ${selectedFork.db_port ?? 'n/a'} • Egress ${selectedFork.egress_stub_endpoint ?? 'sealed'}`}
             </span>
           </div>
-          <Badge label={`${selectedFork.duration_ms}ms CoW`} tone="info" />
+          <div className="meta-pills">
+            <Badge label={`${selectedFork.duration_ms}ms CoW`} tone="info" />
+            {onFocusForkTable && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => onFocusForkTable(selectedFork.fork_id)}
+              >
+                Inspect in Table ↓
+              </button>
+            )}
+            {navigator && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.copyText(selectedFork.fork_dir, `Fork Path (${selectedFork.fork_id})`)
+                }
+              >
+                Copy Path
+              </button>
+            )}
+            {navigator && prNum !== null && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'runs',
+                    searchQuery: String(prNum),
+                    reason: `Fork ${selectedFork.fork_id} → PR #${prNum} Proof Runs`,
+                  })
+                }
+              >
+                {`PR #${prNum} Runs →`}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

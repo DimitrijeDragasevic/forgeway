@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import {
   Badge,
   formatDeltaPct,
@@ -7,17 +7,44 @@ import {
   riskTone,
   verdictDisplay,
 } from '../formatters';
+import {
+  scrollToElementId,
+  type ConsoleNavigator,
+  type SequencedJourneyIntent,
+} from '../navigation';
 import type { ConsoleExtendedSnapshot, SignedAuditReceipt } from '../types';
 
 interface OverviewViewProps {
   data: ConsoleExtendedSnapshot;
   onOpenFeatureLab?: (profileId: string) => void;
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'overview' }> | null;
 }
 
-export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
+type JobFilterKind = 'all' | 'succeeded' | 'active' | 'failed';
+
+export function OverviewView({
+  data,
+  onOpenFeatureLab,
+  navigator,
+  intent,
+}: OverviewViewProps) {
   const { snapshot, active_alarms } = data;
   const [selectedReceipt, setSelectedReceipt] = useState<SignedAuditReceipt | null>(null);
+  const [jobStatusFilter, setJobStatusFilter] = useState<JobFilterKind>('all');
   const clipBase = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.jobStatusFilter) {
+      setJobStatusFilter(intent.jobStatusFilter);
+    }
+    if (intent.highlightSection === 'jobs') {
+      scrollToElementId('overview-vpc-jobs');
+    } else if (intent.highlightSection === 'receipts') {
+      scrollToElementId('overview-audit-receipts');
+    }
+  }, [intent]);
 
   useEffect(() => {
     if (!selectedReceipt) return;
@@ -44,9 +71,26 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
   const failedJobs = snapshot.queued_jobs.filter((j) => j.status === 'failed').length;
   const totalJobs = Math.max(1, snapshot.queued_jobs.length);
 
-  const totalAlarms = Math.max(1, active_alarms.length);
+  const visibleJobs = useMemo(() => {
+    return snapshot.queued_jobs.filter((j) => {
+      if (jobStatusFilter === 'all') return true;
+      if (jobStatusFilter === 'active') {
+        return j.status === 'running' || j.status === 'pending';
+      }
+      return j.status === jobStatusFilter;
+    });
+  }, [snapshot.queued_jobs, jobStatusFilter]);
 
+  const totalAlarms = Math.max(1, active_alarms.length);
   const svgW = 360;
+
+  const openReceiptDetails = (rcpt: SignedAuditReceipt) => {
+    if (navigator) {
+      navigator.openReceipt(rcpt.receipt_id, 'Fleet Overview');
+    } else {
+      setSelectedReceipt(rcpt);
+    }
+  };
 
   return (
     <section aria-label="Fleet Overview">
@@ -65,45 +109,139 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
               {`p99 ${formatDurationMs(latestProfile.candidate_workload.p99_ms)} (${formatDeltaPct(latestProfile.delta.p99_delta_pct)}) • ${latestProfile.baseline_ref} → ${latestProfile.candidate_ref}`}
             </div>
           </div>
-          {onOpenFeatureLab && (
-            <button
-              type="button"
-              className="btn-accent"
-              onClick={() => onOpenFeatureLab(latestProfile.profile_id)}
-            >
-              Open Feature Lab
-            </button>
-          )}
+          <div className="meta-pills">
+            {onOpenFeatureLab && (
+              <button
+                type="button"
+                className="btn-accent"
+                onClick={() => onOpenFeatureLab(latestProfile.profile_id)}
+              >
+                Open Feature Lab
+              </button>
+            )}
+            {navigator && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'profiles',
+                    profileId: latestProfile.profile_id,
+                    focusSection: 'cost',
+                    reason: 'Fleet Overview → AWS Cost Studio',
+                  })
+                }
+              >
+                AWS Cost Studio →
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       <div className="kpi-grid">
-        <div className="card">
-          <div className="kpi-label">Active Forks</div>
+        <button
+          type="button"
+          className="card card-interactive"
+          onClick={() =>
+            navigator?.navigate({
+              tab: 'forks',
+              reason: `Inspecting ${snapshot.active_forks.length} active CoW forks`,
+            })
+          }
+        >
+          <div className="kpi-head-row">
+            <div className="kpi-label">Active Forks</div>
+            <span className="kpi-arrow" aria-hidden="true">→</span>
+          </div>
           <div className="kpi-value tabular">{snapshot.active_forks.length}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Proof Runs</div>
+        </button>
+
+        <button
+          type="button"
+          className="card card-interactive"
+          onClick={() =>
+            navigator?.navigate({
+              tab: 'runs',
+              reason: `Reviewing ${snapshot.recent_runs.length} recent proof runs`,
+            })
+          }
+        >
+          <div className="kpi-head-row">
+            <div className="kpi-label">Proof Runs</div>
+            <span className="kpi-arrow" aria-hidden="true">→</span>
+          </div>
           <div className="kpi-value tabular">{snapshot.recent_runs.length}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Firing Alarms</div>
+        </button>
+
+        <button
+          type="button"
+          className="card card-interactive"
+          onClick={() =>
+            navigator?.navigate({
+              tab: 'alarms',
+              stateFilter: firingCount > 0 ? 'firing' : 'all',
+              focusSection: 'alarms',
+              reason:
+                firingCount > 0
+                  ? `Triaging ${firingCount} firing SLO alarms`
+                  : 'Inspecting Alarms & On-Call',
+            })
+          }
+        >
+          <div className="kpi-head-row">
+            <div className="kpi-label">Firing Alarms</div>
+            <span className="kpi-arrow" aria-hidden="true">→</span>
+          </div>
           <div className={`kpi-value tabular ${firingCount > 0 ? 'kpi-danger' : ''}`}>
             {firingCount}
           </div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Incidents</div>
+        </button>
+
+        <button
+          type="button"
+          className="card card-interactive"
+          onClick={() =>
+            navigator?.navigate({
+              tab: 'alarms',
+              focusSection: 'incidents',
+              reason: `Inspecting ${snapshot.recent_incidents.length} incident reproductions`,
+            })
+          }
+        >
+          <div className="kpi-head-row">
+            <div className="kpi-label">Incidents</div>
+            <span className="kpi-arrow" aria-hidden="true">→</span>
+          </div>
           <div className="kpi-value tabular">{snapshot.recent_incidents.length}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Queued VPC Jobs</div>
+        </button>
+
+        <button
+          type="button"
+          className="card card-interactive"
+          onClick={() => {
+            setJobStatusFilter('all');
+            scrollToElementId('overview-vpc-jobs');
+          }}
+        >
+          <div className="kpi-head-row">
+            <div className="kpi-label">Queued VPC Jobs</div>
+            <span className="kpi-arrow" aria-hidden="true">↓</span>
+          </div>
           <div className="kpi-value tabular">{snapshot.queued_jobs.length}</div>
-        </div>
-        <div className="card">
-          <div className="kpi-label">Signed Audit Receipts</div>
+        </button>
+
+        <button
+          type="button"
+          className="card card-interactive"
+          onClick={() => scrollToElementId('overview-audit-receipts')}
+        >
+          <div className="kpi-head-row">
+            <div className="kpi-label">Signed Audit Receipts</div>
+            <span className="kpi-arrow" aria-hidden="true">↓</span>
+          </div>
           <div className="kpi-value tabular">{snapshot.recent_receipts.length}</div>
-        </div>
+        </button>
       </div>
 
       {/* Fleet Verdict & Health Distribution SVG Bars */}
@@ -138,23 +276,57 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                       y="2"
                       width={(passedRuns / totalRuns) * svgW}
                       height="14"
-                      className="svg-bar-ok"
+                      className="svg-bar-ok svg-clickable"
+                      onClick={() =>
+                        navigator?.navigate({
+                          tab: 'runs',
+                          statusFilter: 'pass',
+                          reason: 'Fleet Health → Passing Proof Runs',
+                        })
+                      }
                     >
-                      <title>{`Passed: ${passedRuns}`}</title>
+                      <title>{`Passed: ${passedRuns} (click to filter)`}</title>
                     </rect>
                     <rect
                       x={(passedRuns / totalRuns) * svgW}
                       y="2"
                       width={(blockedRuns / totalRuns) * svgW}
                       height="14"
-                      className="svg-bar-regressed"
+                      className="svg-bar-regressed svg-clickable"
+                      onClick={() =>
+                        navigator?.navigate({
+                          tab: 'runs',
+                          statusFilter: 'regression',
+                          reason: 'Fleet Health → Blocked / Regressed Proof Runs',
+                        })
+                      }
                     >
-                      <title>{`Blocked: ${blockedRuns}`}</title>
+                      <title>{`Blocked: ${blockedRuns} (click to filter)`}</title>
                     </rect>
                   </>
                 )}
               </g>
             </svg>
+            {navigator && (
+              <div className="dist-action-links">
+                <button
+                  type="button"
+                  className="inline-link-btn"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      statusFilter: blockedRuns > 0 ? 'regression' : 'all',
+                      reason:
+                        blockedRuns > 0
+                          ? 'Inspecting blocked proof runs'
+                          : 'Inspecting proof runs',
+                    })
+                  }
+                >
+                  {blockedRuns > 0 ? `Inspect ${blockedRuns} Blocked →` : 'Open Proof Runs →'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="fleet-dist-item">
@@ -177,32 +349,70 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                       y="2"
                       width={(firingCount / totalAlarms) * svgW}
                       height="14"
-                      className="svg-bar-regressed"
+                      className="svg-bar-regressed svg-clickable"
+                      onClick={() =>
+                        navigator?.navigate({
+                          tab: 'alarms',
+                          stateFilter: 'firing',
+                          reason: 'Fleet Health → Firing Alarms',
+                        })
+                      }
                     >
-                      <title>{`Firing: ${firingCount}`}</title>
+                      <title>{`Firing: ${firingCount} (click to triage)`}</title>
                     </rect>
                     <rect
                       x={(firingCount / totalAlarms) * svgW}
                       y="2"
                       width={(ackedCount / totalAlarms) * svgW}
                       height="14"
-                      className="svg-bar-warn"
+                      className="svg-bar-warn svg-clickable"
+                      onClick={() =>
+                        navigator?.navigate({
+                          tab: 'alarms',
+                          stateFilter: 'acknowledged',
+                          reason: 'Fleet Health → Acknowledged Alarms',
+                        })
+                      }
                     >
-                      <title>{`Acknowledged: ${ackedCount}`}</title>
+                      <title>{`Acknowledged: ${ackedCount} (click to filter)`}</title>
                     </rect>
                     <rect
                       x={((firingCount + ackedCount) / totalAlarms) * svgW}
                       y="2"
                       width={(resolvedCount / totalAlarms) * svgW}
                       height="14"
-                      className="svg-bar-ok"
+                      className="svg-bar-ok svg-clickable"
+                      onClick={() =>
+                        navigator?.navigate({
+                          tab: 'alarms',
+                          stateFilter: 'resolved',
+                          reason: 'Fleet Health → Resolved Alarms',
+                        })
+                      }
                     >
-                      <title>{`Resolved: ${resolvedCount}`}</title>
+                      <title>{`Resolved: ${resolvedCount} (click to filter)`}</title>
                     </rect>
                   </>
                 )}
               </g>
             </svg>
+            {navigator && (
+              <div className="dist-action-links">
+                <button
+                  type="button"
+                  className="inline-link-btn"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'alarms',
+                      stateFilter: firingCount > 0 ? 'firing' : 'all',
+                      reason: 'Fleet Health → Alarms & On-Call',
+                    })
+                  }
+                >
+                  {firingCount > 0 ? `Triage ${firingCount} Firing →` : 'Open Alarms & On-Call →'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="fleet-dist-item">
@@ -225,64 +435,194 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                       y="2"
                       width={(succeededJobs / totalJobs) * svgW}
                       height="14"
-                      className="svg-bar-ok"
+                      className="svg-bar-ok svg-clickable"
+                      onClick={() => {
+                        setJobStatusFilter('succeeded');
+                        scrollToElementId('overview-vpc-jobs');
+                      }}
                     >
-                      <title>{`Succeeded: ${succeededJobs}`}</title>
+                      <title>{`Succeeded: ${succeededJobs} (click to filter)`}</title>
                     </rect>
                     <rect
                       x={(succeededJobs / totalJobs) * svgW}
                       y="2"
                       width={(runningJobs / totalJobs) * svgW}
                       height="14"
-                      className="svg-bar-candidate"
+                      className="svg-bar-candidate svg-clickable"
+                      onClick={() => {
+                        setJobStatusFilter('active');
+                        scrollToElementId('overview-vpc-jobs');
+                      }}
                     >
-                      <title>{`Active/Pending: ${runningJobs}`}</title>
+                      <title>{`Active/Pending: ${runningJobs} (click to filter)`}</title>
                     </rect>
                     <rect
                       x={((succeededJobs + runningJobs) / totalJobs) * svgW}
                       y="2"
                       width={(failedJobs / totalJobs) * svgW}
                       height="14"
-                      className="svg-bar-regressed"
+                      className="svg-bar-regressed svg-clickable"
+                      onClick={() => {
+                        setJobStatusFilter('failed');
+                        scrollToElementId('overview-vpc-jobs');
+                      }}
                     >
-                      <title>{`Failed: ${failedJobs}`}</title>
+                      <title>{`Failed: ${failedJobs} (click to filter)`}</title>
                     </rect>
                   </>
                 )}
               </g>
             </svg>
+            <div className="dist-action-links">
+              <button
+                type="button"
+                className="inline-link-btn"
+                onClick={() => {
+                  setJobStatusFilter(failedJobs > 0 ? 'failed' : 'all');
+                  scrollToElementId('overview-vpc-jobs');
+                }}
+              >
+                {failedJobs > 0 ? `Filter ${failedJobs} Failed Jobs ↓` : 'View VPC Jobs Below ↓'}
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       <div className="kv-grid">
-        <div className="card">
-          <div className="kv-key">Project &amp; Approval Mode</div>
-          <div className="kv-val">
-            {`${snapshot.project_name} (${snapshot.approval_mode.toUpperCase()})`}
+        <div className="card kv-action-card">
+          <div>
+            <div className="kv-key">Project &amp; Approval Mode</div>
+            <div className="kv-val">
+              {`${snapshot.project_name} (${snapshot.approval_mode.toUpperCase()})`}
+            </div>
           </div>
+          {navigator && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() =>
+                navigator.navigate({
+                  tab: 'approvals',
+                  reason: `Inspecting ${snapshot.approval_mode.toUpperCase()} approval gate & change log`,
+                })
+              }
+            >
+              Approvals →
+            </button>
+          )}
         </div>
-        <div className="card">
-          <div className="kv-key">Cloud Target</div>
-          <div className="kv-val">
-            <Badge
-              label={(snapshot.cloud ?? 'local').toUpperCase()}
-              tone={snapshot.cloud ? 'info' : 'ok'}
-            />
+
+        <div className="card kv-action-card">
+          <div>
+            <div className="kv-key">Cloud Target</div>
+            <div className="kv-val">
+              <Badge
+                label={(snapshot.cloud ?? 'local').toUpperCase()}
+                tone={snapshot.cloud ? 'info' : 'ok'}
+              />
+            </div>
           </div>
+          {navigator && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() =>
+                navigator.navigate({
+                  tab: 'aws',
+                  reason: 'Fleet Overview → AWS Cloud & Edge',
+                })
+              }
+            >
+              AWS Cloud →
+            </button>
+          )}
         </div>
-        <div className="card">
-          <div className="kv-key">Ed25519 Verifying Key</div>
-          <div className="kv-val">{snapshot.public_key_hex || '—'}</div>
+
+        <div className="card kv-action-card">
+          <div style={{ minWidth: 0 }}>
+            <div className="kv-key">Ed25519 Verifying Key</div>
+            <div className="kv-val">{snapshot.public_key_hex || '—'}</div>
+          </div>
+          {navigator && snapshot.public_key_hex && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() =>
+                navigator.copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key')
+              }
+            >
+              Copy Key
+            </button>
+          )}
         </div>
       </div>
 
-      <div className="section-header">
+      <div id="overview-vpc-jobs" className="section-header">
         <h2 className="section-title">Queued VPC Control Plane Jobs</h2>
+        {snapshot.queued_jobs.length > 0 && (
+          <div className="filter-pills" role="group" aria-label="Filter VPC jobs by status">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'active', label: 'Active' },
+                { id: 'succeeded', label: 'Succeeded' },
+                { id: 'failed', label: 'Failed' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`filter-pill ${jobStatusFilter === opt.id ? 'filter-pill-active' : ''}`}
+                aria-pressed={jobStatusFilter === opt.id}
+                onClick={() => setJobStatusFilter(opt.id)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
       <div className="table-wrap">
         {snapshot.queued_jobs.length === 0 ? (
-          <div className="empty">No queued VPC control jobs.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No queued VPC control jobs.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({ tab: 'runs', reason: 'Checking Proof Runs' })
+                  }
+                >
+                  View Proof Runs →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({ tab: 'aws', reason: 'Checking AWS Cloud & Edge' })
+                  }
+                >
+                  Open AWS Cloud &amp; Edge →
+                </button>
+              </div>
+            )}
+          </div>
+        ) : visibleJobs.length === 0 ? (
+          <div className="empty-with-actions">
+            <div className="empty">No VPC jobs match the selected status filter.</div>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => setJobStatusFilter('all')}
+              >
+                Reset Job Filter
+              </button>
+            </div>
+          </div>
         ) : (
           <table>
             <thead>
@@ -294,10 +634,11 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                 <th>Commit</th>
                 <th>Worker</th>
                 <th>Attempts</th>
+                {navigator && <th>Next Step</th>}
               </tr>
             </thead>
             <tbody>
-              {snapshot.queued_jobs.map((job) => {
+              {visibleJobs.map((job) => {
                 const repoPr = job.pr_number ? `${job.repo}#${job.pr_number}` : job.repo;
                 const tone =
                   job.status === 'succeeded'
@@ -305,6 +646,11 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                     : job.status === 'failed'
                       ? 'err'
                       : 'warn';
+                const matchingRun = snapshot.recent_runs.find(
+                  (r) =>
+                    (job.pr_number !== null && r.pr_number === job.pr_number && r.repo === job.repo) ||
+                    r.candidate_commit.startsWith(job.commit_sha.slice(0, 8))
+                );
                 return (
                   <tr key={job.job_id}>
                     <td className="mono">{job.job_id}</td>
@@ -316,6 +662,77 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                     <td className="mono">{job.commit_sha.slice(0, 12)}</td>
                     <td className="mono">{job.worker_id ?? '—'}</td>
                     <td className="mono tabular">{job.attempts}</td>
+                    {navigator && (
+                      <td>
+                        <div className="row-actions-inline">
+                          {job.kind === 'incident_repro' ? (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              onClick={() =>
+                                navigator.navigate({
+                                  tab: 'alarms',
+                                  focusSection: 'incidents',
+                                  reason: `Job ${job.job_id} → Incident Reproductions`,
+                                })
+                              }
+                            >
+                              View Incident →
+                            </button>
+                          ) : matchingRun ? (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              onClick={() =>
+                                navigator.navigate({
+                                  tab: 'runs',
+                                  focusRunId: matchingRun.run_id,
+                                  searchQuery: matchingRun.run_id,
+                                  reason: `Job ${job.job_id} → Proof Run ${matchingRun.run_id}`,
+                                })
+                              }
+                            >
+                              Proof Run →
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              onClick={() =>
+                                navigator.navigate({
+                                  tab: 'runs',
+                                  searchQuery: job.pr_number ? String(job.pr_number) : job.repo,
+                                  reason: `Job ${job.job_id} → Proof Runs`,
+                                })
+                              }
+                            >
+                              Track Run →
+                            </button>
+                          )}
+                          {job.pr_number !== null && (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              onClick={() =>
+                                navigator.navigate({
+                                  tab: 'approvals',
+                                  prefill: {
+                                    repo: job.repo,
+                                    prNumber: job.pr_number!,
+                                    commitSha: job.commit_sha,
+                                    sourceLabel: `VPC Job ${job.job_id}`,
+                                    runId: matchingRun?.run_id,
+                                  },
+                                  reason: `Job ${job.job_id} → Review ${repoPr}`,
+                                })
+                              }
+                            >
+                              Review PR →
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -324,12 +741,36 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
         )}
       </div>
 
-      <div className="section-header">
+      <div id="overview-audit-receipts" className="section-header">
         <h2 className="section-title">Signed DSSE Audit Receipts</h2>
       </div>
       <div className="table-wrap">
         {snapshot.recent_receipts.length === 0 ? (
-          <div className="empty">No signed DSSE audit receipts.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No signed DSSE audit receipts.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({ tab: 'profiles', reason: 'Checking Feature Lab profiles' })
+                  }
+                >
+                  Open Feature Lab →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({ tab: 'approvals', reason: 'Checking Change Log' })
+                  }
+                >
+                  View Approvals &amp; Change Log →
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <table>
             <thead>
@@ -365,7 +806,7 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
                     <button
                       type="button"
                       className="btn-ghost-sm"
-                      onClick={() => setSelectedReceipt(rcpt)}
+                      onClick={() => openReceiptDetails(rcpt)}
                     >
                       Inspect DSSE
                     </button>
@@ -377,8 +818,8 @@ export function OverviewView({ data, onOpenFeatureLab }: OverviewViewProps) {
         )}
       </div>
 
-      {/* DSSE Ed25519 Receipt Inspector Modal */}
-      {selectedReceipt && (
+      {/* Standalone fallback DSSE Modal when OverviewView is mounted without App navigator */}
+      {!navigator && selectedReceipt && (
         <div
           className="cmd-backdrop"
           role="dialog"

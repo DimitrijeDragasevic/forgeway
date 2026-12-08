@@ -27,8 +27,9 @@ use mf_protocol::{
     ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt, TelemetryConsoleSummary,
 };
 use mf_telemetry::{
-    build_aws_live_overview, evaluate_promql_instant, evaluate_promql_range,
-    generate_service_observability, list_prometheus_labels, load_emulator_status_file,
+    build_aws_live_overview_with_cached_edge, compute_feature_portfolio_aggregate,
+    evaluate_promql_instant, evaluate_promql_range, generate_service_observability,
+    list_prometheus_labels, load_emulator_status_file, load_live_aws_edge_file,
     parse_prom_step_ms, parse_prom_timestamp_ms, AlarmEngine, AlarmStore, TelemetryError,
     TelemetryStore,
 };
@@ -852,6 +853,22 @@ async fn handle_http_request(
                 return *resp;
             }
             handle_get_telemetry_summary(server).await
+        }
+
+        (Method::GET, "/api/v1/profiles/aggregate") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            let profiles = if let Some(tel_store) = server.telemetry_store.as_ref() {
+                let tel = Arc::clone(tel_store);
+                tokio::task::spawn_blocking(move || tel.list_feature_profiles(100).unwrap_or_default())
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let agg = compute_feature_portfolio_aggregate(&profiles);
+            console_json_response(StatusCode::OK, &agg)
         }
 
         (Method::GET, "/api/push/vapid-public-key") => {
@@ -2089,7 +2106,7 @@ async fn handle_get_extended_snapshot(
         if let Some(tel_store) = server.telemetry_store.as_ref() {
             let tel = Arc::clone(tel_store);
             tokio::task::spawn_blocking(move || {
-                let profiles = tel.list_feature_profiles(20).unwrap_or_default();
+                let profiles = tel.list_feature_profiles(100).unwrap_or_default();
                 let summary = tel.console_summary().unwrap_or_default();
                 let discovered = tel.discovered_services().unwrap_or_default();
                 (profiles, summary, discovered)
@@ -2126,7 +2143,13 @@ async fn handle_get_extended_snapshot(
         .repo_root
         .as_ref()
         .and_then(|root| load_emulator_status_file(&root.join(".makefast").join("aws-emulator-status.json")));
-    let aws_live = build_aws_live_overview(&effective_cfg, &feature_profiles);
+    let cached_aws_edge = server
+        .repo_root
+        .as_ref()
+        .and_then(|root| load_live_aws_edge_file(&root.join(".makefast").join("aws-edge-live.json")));
+    let aws_live =
+        build_aws_live_overview_with_cached_edge(&effective_cfg, &feature_profiles, cached_aws_edge);
+    let feature_aggregate = compute_feature_portfolio_aggregate(&feature_profiles);
 
     let extended = ConsoleExtendedSnapshot {
         snapshot,
@@ -2138,6 +2161,7 @@ async fn handle_get_extended_snapshot(
         telemetry_summary,
         aws_emulator,
         aws_live,
+        feature_aggregate,
     };
     console_json_response(StatusCode::OK, &extended)
 }

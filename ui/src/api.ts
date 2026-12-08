@@ -7,6 +7,7 @@ import type {
   DashboardSnapshot,
   DestroyForkRequest,
   DestroyForkResponse,
+  FeaturePortfolioAggregate,
   PromqlInstantResponse,
   PromqlLabelsResponse,
   PromqlRangeResponse,
@@ -72,6 +73,20 @@ export async function fetchExtendedSnapshot(token?: string): Promise<ConsoleExte
     };
   }
   return parseJsonOrError<ConsoleExtendedSnapshot>(res);
+}
+
+export async function fetchFeaturePortfolioAggregate(
+  token?: string
+): Promise<FeaturePortfolioAggregate | null> {
+  const res = await fetch('/api/v1/profiles/aggregate', {
+    method: 'GET',
+    cache: 'no-store',
+    headers: buildHeaders(token),
+  });
+  if (res.status === 404) {
+    return null;
+  }
+  return parseJsonOrError<FeaturePortfolioAggregate | null>(res);
 }
 
 export async function queryPromqlInstant(

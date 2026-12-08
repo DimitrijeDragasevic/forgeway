@@ -46,9 +46,10 @@ use mf_protocol::{
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
-    build_aws_live_overview, evaluate_promql_instant, evaluate_promql_range,
-    format_cli_alarm_banner, generate_service_observability, list_prometheus_labels,
-    load_emulator_status_file, ActiveAlarm, AlarmEngine, AlarmStore, TelemetryStore,
+    build_aws_live_overview_with_cached_edge, compute_feature_portfolio_aggregate,
+    evaluate_promql_instant, evaluate_promql_range, format_cli_alarm_banner,
+    generate_service_observability, list_prometheus_labels, load_emulator_status_file,
+    load_live_aws_edge_file, ActiveAlarm, AlarmEngine, AlarmStore, TelemetryStore,
 };
 use mf_ui::{
     AckAlarmRequest, ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest,
@@ -861,7 +862,7 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .map_err(forge_err_to_protocol)?;
         let feature_profiles = self
             .telemetry_store
-            .list_feature_profiles(20)
+            .list_feature_profiles(100)
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
         let telemetry_summary = self
             .telemetry_store
@@ -869,7 +870,13 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
         let aws_emulator =
             load_emulator_status_file(&self.state_dir.join("aws-emulator-status.json"));
-        let aws_live = build_aws_live_overview(&self.config, &feature_profiles);
+        let cached_aws_edge = load_live_aws_edge_file(&self.state_dir.join("aws-edge-live.json"));
+        let aws_live = build_aws_live_overview_with_cached_edge(
+            &self.config,
+            &feature_profiles,
+            cached_aws_edge,
+        );
+        let feature_aggregate = compute_feature_portfolio_aggregate(&feature_profiles);
         Ok(ConsoleExtendedSnapshot {
             snapshot,
             active_alarms,
@@ -883,6 +890,7 @@ impl InteractiveConsoleHandler for MakefastEngine {
             telemetry_summary,
             aws_emulator,
             aws_live,
+            feature_aggregate,
         })
     }
 

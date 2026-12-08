@@ -1,3 +1,4 @@
+import { buildServiceErrorRatePromql, type ConsoleNavigator } from '../navigation';
 import type { ActiveAlarm } from '../types';
 
 interface FiringAlarmBannerProps {
@@ -5,6 +6,7 @@ interface FiringAlarmBannerProps {
   audibleEnabled: boolean;
   onToggleAudible: () => void;
   onAcknowledge: (alarmId: string) => void;
+  navigator?: ConsoleNavigator;
 }
 
 export function FiringAlarmBanner({
@@ -12,6 +14,7 @@ export function FiringAlarmBanner({
   audibleEnabled,
   onToggleAudible,
   onAcknowledge,
+  navigator,
 }: FiringAlarmBannerProps) {
   const firing = alarms.filter((a) => a.state === 'firing');
   if (firing.length === 0) {
@@ -34,6 +37,41 @@ export function FiringAlarmBanner({
               </span>
             </div>
             <div className="controls">
+              {navigator && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost-sm"
+                    onClick={() =>
+                      navigator.navigate({
+                        tab: 'alarms',
+                        stateFilter: 'firing',
+                        serviceFilter: alarm.service,
+                        focusSection: 'alarms',
+                        reason: `Investigating firing alarm ${alarm.alarm_id} (${alarm.service})`,
+                      })
+                    }
+                  >
+                    Open Alarms →
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost-sm"
+                    onClick={() =>
+                      navigator.navigate({
+                        tab: 'observability',
+                        service: alarm.service,
+                        promqlQuery: buildServiceErrorRatePromql(alarm.service, '5m'),
+                        unitHint: '%',
+                        autoRun: true,
+                        reason: `PromQL triage for firing alarm ${alarm.alarm_id} (${alarm.service})`,
+                      })
+                    }
+                  >
+                    Query in PromQL →
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={onToggleAudible}

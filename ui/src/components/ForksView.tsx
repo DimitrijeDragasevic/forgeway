@@ -1,16 +1,40 @@
-import { useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { Badge, formatBackend, formatBytes } from '../formatters';
-import type { ForkHandle } from '../types';
+import {
+  extractPrNumberFromForkId,
+  scrollToElementId,
+  type ConsoleNavigator,
+  type SequencedJourneyIntent,
+} from '../navigation';
+import type { ForkHandle, IncidentReport } from '../types';
 import { LiveForkTopologyGraph } from './TriForkGraph';
 
 interface ForksViewProps {
   forks: ForkHandle[];
+  incidents?: IncidentReport[];
   onDestroyFork: (forkId: string) => void;
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'forks' }> | null;
 }
 
-export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
+export function ForksView({
+  forks,
+  incidents = [],
+  onDestroyFork,
+  navigator,
+  intent,
+}: ForksViewProps) {
   const [confirmingForkId, setConfirmingForkId] = useState<string | null>(null);
   const [hoveredForkId, setHoveredForkId] = useState<string | null>(null);
+  const [selectedForkId, setSelectedForkId] = useState<string | null>(forks[0]?.fork_id ?? null);
+  const [expandedForks, setExpandedForks] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!intent?.focusForkId) return;
+    setSelectedForkId(intent.focusForkId);
+    setExpandedForks((prev) => ({ ...prev, [intent.focusForkId!]: true }));
+    scrollToElementId(`fork-row-${intent.focusForkId}`);
+  }, [intent]);
 
   const maxCloneMs = Math.max(1, ...forks.map((f) => f.duration_ms));
   const totalLogical = forks.reduce((acc, f) => acc + Math.max(0, f.logical_bytes), 0);
@@ -26,16 +50,30 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
   const svgH = Math.max(64, forks.length * rowH + 20);
   const hoveredFork = forks.find((f) => f.fork_id === hoveredForkId) ?? null;
 
+  const focusForkRow = (forkId: string) => {
+    setSelectedForkId(forkId);
+    setExpandedForks((prev) => ({ ...prev, [forkId]: true }));
+    scrollToElementId(`fork-row-${forkId}`);
+  };
+
   return (
     <section aria-label="System Forks">
-      {forks.length > 0 && <LiveForkTopologyGraph forks={forks} />}
+      {forks.length > 0 && (
+        <LiveForkTopologyGraph
+          forks={forks}
+          selectedForkId={selectedForkId}
+          onSelectFork={(id) => setSelectedForkId(id)}
+          onFocusForkTable={focusForkRow}
+          navigator={navigator}
+        />
+      )}
 
       {/* CoW Storage Savings Ratio & Clone Latency SVG Bars */}
       {forks.length > 0 && (
         <div className="panel-card" data-testid="cow-savings-chart">
           <div className="panel-card-header">
             <div>
-              <span className="eyebrow-tag">COW STORAGE EFFICIENCY &amp; CLONE LATENCY</span>
+              <span className="eyebrow-tag">COW STORAGE EFFICIENCY &amp; CLONE LATENCY (CLICK TO INSPECT)</span>
               <h3 className="panel-card-title">Physical Delta vs. Logical Snapshot Footprint</h3>
               <p className="panel-card-subtitle">
                 Copy-on-Write storage deduplication ratio and clone provisioning latency per active fork
@@ -67,6 +105,7 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
                 const savingsW = Math.max(4, savingsRatio * plotW);
                 const latencyW = Math.max(4, (fork.duration_ms / maxCloneMs) * plotW);
                 const isHovered = hoveredForkId === fork.fork_id;
+                const isSelected = selectedForkId === fork.fork_id;
 
                 return (
                   <g
@@ -77,6 +116,13 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
                     aria-label={`${fork.fork_id}: ${(savingsRatio * 100).toFixed(1)}% CoW saved, ${fork.duration_ms}ms clone`}
                     onMouseEnter={() => setHoveredForkId(fork.fork_id)}
                     onFocus={() => setHoveredForkId(fork.fork_id)}
+                    onClick={() => focusForkRow(fork.fork_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        focusForkRow(fork.fork_id);
+                      }
+                    }}
                   >
                     <rect
                       x={2}
@@ -84,7 +130,13 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
                       width={svgW - 4}
                       height={rowH - 4}
                       rx={6}
-                      className={isHovered ? 'svg-hover-band svg-hover-band-active' : 'svg-hover-band'}
+                      className={
+                        isSelected
+                          ? 'svg-hover-band svg-hover-band-selected'
+                          : isHovered
+                            ? 'svg-hover-band svg-hover-band-active'
+                            : 'svg-hover-band'
+                      }
                     />
                     <text x={padLeft - 10} y={rowTop + 21} textAnchor="end" className="svg-route-label">
                       {`COW // ${fork.fork_id.slice(0, 14)}`}
@@ -111,6 +163,7 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
                 <span>{`Delta: ${formatBytes(hoveredFork.physical_delta_bytes)}`}</span>
                 <span>{`Logical: ${formatBytes(hoveredFork.logical_bytes)}`}</span>
                 <span className="delta-ok">{`Clone: ${hoveredFork.duration_ms}ms (${formatBackend(hoveredFork.backend_used)})`}</span>
+                <span className="muted-text">Click to inspect ↓</span>
               </div>
             )}
           </div>
@@ -122,7 +175,49 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
       </div>
       <div className="table-wrap">
         {forks.length === 0 ? (
-          <div className="empty">No active CoW system forks.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No active CoW system forks.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'profiles',
+                      reason: 'System Forks → Feature Lab',
+                    })
+                  }
+                >
+                  Open Feature Lab →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      reason: 'System Forks → Proof Runs',
+                    })
+                  }
+                >
+                  Inspect Proof Runs →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'aws',
+                      reason: 'System Forks → AWS Emulator',
+                    })
+                  }
+                >
+                  Check AWS Emulator →
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <table>
             <thead>
@@ -139,63 +234,180 @@ export function ForksView({ forks, onDestroyFork }: ForksViewProps) {
             <tbody>
               {forks.map((fork) => {
                 const isConfirming = confirmingForkId === fork.fork_id;
+                const isExpanded = Boolean(expandedForks[fork.fork_id]);
+                const isSelected = selectedForkId === fork.fork_id;
+                const prNum = extractPrNumberFromForkId(fork.fork_id);
+                const linkedIncident = incidents.find((i) => i.repro_fork_id === fork.fork_id);
+
                 return (
-                  <tr key={fork.fork_id}>
-                    <td className="mono">{fork.fork_id}</td>
-                    <td>
-                      <Badge label={formatBackend(fork.backend_used)} />
-                    </td>
-                    <td className="mono tabular">{`${fork.duration_ms} ms`}</td>
-                    <td className="mono tabular">
-                      {`${formatBytes(fork.physical_delta_bytes)} / ${formatBytes(fork.logical_bytes)}`}
-                    </td>
-                    <td className="mono tabular">{fork.db_port ?? '-'}</td>
-                    <td>
-                      <div className="meta-pills">
-                        <Badge
-                          label={fork.network_sealed ? 'Network Sealed' : 'Unsealed'}
-                          tone={fork.network_sealed ? 'ok' : 'err'}
-                        />
-                        {fork.masking && (
+                  <Fragment key={fork.fork_id}>
+                    <tr
+                      id={`fork-row-${fork.fork_id}`}
+                      className={isSelected ? 'row-highlighted' : ''}
+                    >
+                      <td className="mono">{fork.fork_id}</td>
+                      <td>
+                        <Badge label={formatBackend(fork.backend_used)} />
+                      </td>
+                      <td className="mono tabular">{`${fork.duration_ms} ms`}</td>
+                      <td className="mono tabular">
+                        {`${formatBytes(fork.physical_delta_bytes)} / ${formatBytes(fork.logical_bytes)}`}
+                      </td>
+                      <td className="mono tabular">{fork.db_port ?? '-'}</td>
+                      <td>
+                        <div className="meta-pills">
                           <Badge
-                            label={`Masked ${fork.masking.fields_masked} fields`}
-                            tone="ok"
+                            label={fork.network_sealed ? 'Network Sealed' : 'Unsealed'}
+                            tone={fork.network_sealed ? 'ok' : 'err'}
                           />
-                        )}
-                      </div>
-                    </td>
-                    <td>
-                      {isConfirming ? (
-                        <div className="confirm-inline-group">
-                          <button
-                            type="button"
-                            className="btn-danger"
-                            onClick={() => {
-                              setConfirmingForkId(null);
-                              onDestroyFork(fork.fork_id);
-                            }}
-                          >
-                            Confirm Destroy
-                          </button>
+                          {fork.masking && (
+                            <Badge
+                              label={`Masked ${fork.masking.fields_masked} fields`}
+                              tone="ok"
+                            />
+                          )}
+                        </div>
+                      </td>
+                      <td>
+                        <div className="row-actions-inline">
                           <button
                             type="button"
                             className="btn-ghost-sm"
-                            onClick={() => setConfirmingForkId(null)}
+                            aria-expanded={isExpanded}
+                            onClick={() => {
+                              setSelectedForkId(fork.fork_id);
+                              setExpandedForks((prev) => ({
+                                ...prev,
+                                [fork.fork_id]: !prev[fork.fork_id],
+                              }));
+                            }}
                           >
-                            Cancel
+                            {isExpanded ? 'Hide Details' : 'Inspect'}
                           </button>
+                          {isConfirming ? (
+                            <div className="confirm-inline-group">
+                              <button
+                                type="button"
+                                className="btn-danger"
+                                onClick={() => {
+                                  setConfirmingForkId(null);
+                                  onDestroyFork(fork.fork_id);
+                                }}
+                              >
+                                Confirm Destroy
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-ghost-sm"
+                                onClick={() => setConfirmingForkId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-danger"
+                              onClick={() => setConfirmingForkId(fork.fork_id)}
+                            >
+                              Destroy Fork
+                            </button>
+                          )}
                         </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn-danger"
-                          onClick={() => setConfirmingForkId(fork.fork_id)}
-                        >
-                          Destroy Fork
-                        </button>
-                      )}
-                    </td>
-                  </tr>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="diff-drawer-row">
+                        <td colSpan={7}>
+                          <div className="diff-drawer" data-testid={`fork-drawer-${fork.fork_id}`}>
+                            <span className="diff-drawer-label">Fork Isolation, Paths &amp; Shadow Masking</span>
+                            <div className="mono">
+                              {`Source: ${fork.source_dir} • Fork Dir: ${fork.fork_dir}`}
+                            </div>
+                            <div className="mono">
+                              {`Created: ${fork.created_at_utc} • Egress Stub: ${fork.egress_stub_endpoint ?? 'sealed'} • Virtual Time Offset: ${fork.virtual_time_offset_sec}s`}
+                            </div>
+                            {fork.masking && (
+                              <div className="mono">
+                                {`Masking: ${fork.masking.files_scanned} files scanned, ${fork.masking.fields_masked} fields masked, ${fork.masking.secrets_scrubbed} secrets scrubbed${fork.masking.seeded_accounts.length > 0 ? ` • Seeded: ${fork.masking.seeded_accounts.join(', ')}` : ''}`}
+                              </div>
+                            )}
+                            {navigator && (
+                              <div className="journey-action-bar" style={{ marginTop: '0.6rem' }}>
+                                <span className="journey-action-label">Continue From Fork</span>
+                                <div className="journey-action-buttons">
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.copyText(fork.fork_dir, `Fork Path (${fork.fork_id})`)
+                                    }
+                                  >
+                                    Copy Fork Path
+                                  </button>
+                                  {fork.db_port !== null && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.copyText(
+                                          `psql -h 127.0.0.1 -p ${fork.db_port}`,
+                                          `DB Connect (${fork.fork_id})`
+                                        )
+                                      }
+                                    >
+                                      {`Copy psql :${fork.db_port}`}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.navigate({
+                                        tab: 'runs',
+                                        searchQuery: prNum !== null ? String(prNum) : '',
+                                        reason: `Fork ${fork.fork_id} → ${prNum !== null ? `PR #${prNum} Proof Runs` : 'Proof Runs'}`,
+                                      })
+                                    }
+                                  >
+                                    {prNum !== null ? `PR #${prNum} Proof Runs →` : 'View Proof Runs →'}
+                                  </button>
+                                  {linkedIncident && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'alarms',
+                                          focusIncidentId: linkedIncident.incident_id,
+                                          focusSection: 'incidents',
+                                          reason: `Fork ${fork.fork_id} → Incident ${linkedIncident.incident_id}`,
+                                        })
+                                      }
+                                    >
+                                      {`View Incident ${linkedIncident.incident_id} →`}
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.navigate({
+                                        tab: 'profiles',
+                                        reason: `Fork ${fork.fork_id} → Feature Lab`,
+                                      })
+                                    }
+                                  >
+                                    Open Feature Lab →
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>

@@ -1,5 +1,11 @@
-import { Fragment, useId, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useState } from 'react';
 import { Badge, gateActionTone } from '../formatters';
+import {
+  scrollToElementId,
+  type ApprovalPrefill,
+  type ConsoleNavigator,
+  type SequencedJourneyIntent,
+} from '../navigation';
 import type { ProofRunSummary, SignedChangeLogEntry } from '../types';
 
 interface ApprovalsViewProps {
@@ -12,20 +18,52 @@ interface ApprovalsViewProps {
     commitSha: string;
     approved: boolean;
   }) => void;
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'approvals' }> | null;
 }
+
+type CouncilFilter = 'all' | 'pass' | 'block';
 
 export function ApprovalsView({
   changelog,
   recentRuns = [],
   actor = 'console-operator',
   onSubmitApproval,
+  navigator,
+  intent,
 }: ApprovalsViewProps) {
   const [repo, setRepo] = useState('');
   const [prNumber, setPrNumber] = useState('');
   const [commitSha, setCommitSha] = useState('');
+  const [activePrefill, setActivePrefill] = useState<ApprovalPrefill | null>(null);
+  const [lastSubmitted, setLastSubmitted] = useState<{
+    repo: string;
+    prNumber: number;
+    approved: boolean;
+  } | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [councilFilter, setCouncilFilter] = useState<CouncilFilter>('all');
+  const [changelogQuery, setChangelogQuery] = useState('');
   const [expandedEntries, setExpandedEntries] = useState<Record<string, boolean>>({});
   const councilClipId = `council-clip-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.prefill) {
+      setRepo(intent.prefill.repo);
+      setPrNumber(String(intent.prefill.prNumber));
+      setCommitSha(intent.prefill.commitSha);
+      setActivePrefill(intent.prefill);
+      setValidationError(null);
+    }
+    if (intent.councilFilter) {
+      setCouncilFilter(intent.councilFilter);
+    }
+    if (intent.focusEntryId) {
+      setExpandedEntries((prev) => ({ ...prev, [intent.focusEntryId!]: true }));
+      scrollToElementId(`changelog-row-${intent.focusEntryId}`);
+    }
+  }, [intent]);
 
   const triggerSubmit = (approved: boolean) => {
     const cleanRepo = repo.trim();
@@ -45,6 +83,7 @@ export function ApprovalsView({
     }
 
     setValidationError(null);
+    setLastSubmitted({ repo: cleanRepo, prNumber: parsedPr, approved });
     onSubmitApproval({
       repo: cleanRepo,
       prNumber: parsedPr,
@@ -59,6 +98,27 @@ export function ApprovalsView({
   const councilTotal = Math.max(1, changelog.length);
   const passPct = changelog.length > 0 ? (councilPassed / councilTotal) * 100 : 0;
 
+  const visibleChangelog = useMemo(() => {
+    const q = changelogQuery.trim().toLowerCase();
+    return changelog.filter((entry) => {
+      if (councilFilter === 'pass' && !entry.ai_council_passed) return false;
+      if (councilFilter === 'block' && entry.ai_council_passed) return false;
+      if (!q) return true;
+      return (
+        entry.entry_id.toLowerCase().includes(q) ||
+        entry.repo.toLowerCase().includes(q) ||
+        entry.what_changed.toLowerCase().includes(q) ||
+        entry.why_changed.toLowerCase().includes(q) ||
+        entry.approved_by.toLowerCase().includes(q) ||
+        String(entry.pr_number ?? '').includes(q)
+      );
+    });
+  }, [changelog, councilFilter, changelogQuery]);
+
+  const linkedRun = activePrefill?.runId
+    ? recentRuns.find((r) => r.run_id === activePrefill.runId) ?? null
+    : null;
+
   return (
     <section aria-label="Approvals and Change Log">
       <div className="panel-card" style={{ marginBottom: '1.25rem' }}>
@@ -67,6 +127,47 @@ export function ApprovalsView({
             Record Distinct Human PR Approval / Rejection
           </h2>
         </div>
+
+        {activePrefill && (
+          <div className="inline-callout inline-callout-flex" data-testid="approval-prefill-context" style={{ marginBottom: '0.85rem' }}>
+            <div>
+              <span className="strong">
+                {`Reviewing ${activePrefill.repo}#${activePrefill.prNumber}`}
+              </span>
+              {activePrefill.sourceLabel && (
+                <span className="muted-text mono">{` • loaded from ${activePrefill.sourceLabel}`}</span>
+              )}
+              {linkedRun && (
+                <span className="mono">{` • checks: ${linkedRun.decision.checks_passed ? 'passing' : 'failed'} (${linkedRun.decision.computed_risk} risk)`}</span>
+              )}
+            </div>
+            <div className="meta-pills">
+              {navigator && linkedRun && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      focusRunId: linkedRun.run_id,
+                      searchQuery: linkedRun.run_id,
+                      reason: `Approvals → Proof Run ${linkedRun.run_id}`,
+                    })
+                  }
+                >
+                  View Proof Run →
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => setActivePrefill(null)}
+              >
+                Dismiss Context
+              </button>
+            </div>
+          </div>
+        )}
 
         {pendingCandidates.length > 0 && (
           <div className="quick-fill-bar">
@@ -80,6 +181,13 @@ export function ApprovalsView({
                   setRepo(run.repo);
                   setPrNumber(String(run.pr_number ?? ''));
                   setCommitSha(run.candidate_commit);
+                  setActivePrefill({
+                    repo: run.repo,
+                    prNumber: run.pr_number!,
+                    commitSha: run.candidate_commit,
+                    sourceLabel: `Proof Run ${run.run_id}`,
+                    runId: run.run_id,
+                  });
                   setValidationError(null);
                 }}
               >
@@ -157,7 +265,54 @@ export function ApprovalsView({
           >
             Reject PR
           </button>
+          {(repo || prNumber || commitSha) && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => {
+                setRepo('');
+                setPrNumber('');
+                setCommitSha('');
+                setActivePrefill(null);
+                setValidationError(null);
+              }}
+            >
+              Clear Form
+            </button>
+          )}
         </div>
+
+        {lastSubmitted && (
+          <div className="journey-action-bar" style={{ marginTop: '0.85rem' }} data-testid="approval-next-steps">
+            <span className="journey-action-label">
+              {`Submitted ${lastSubmitted.approved ? 'Approval' : 'Rejection'} for ${lastSubmitted.repo}#${lastSubmitted.prNumber}`}
+            </span>
+            <div className="journey-action-buttons">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => scrollToElementId('approvals-changelog-section')}
+              >
+                Inspect in Change Log ↓
+              </button>
+              {navigator && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      searchQuery: String(lastSubmitted.prNumber),
+                      reason: `Approvals → Proof Runs for PR #${lastSubmitted.prNumber}`,
+                    })
+                  }
+                >
+                  View Proof Runs →
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* AI Council Pass / Block Visual Summary Bar */}
@@ -165,7 +320,7 @@ export function ApprovalsView({
         <div className="panel-card" data-testid="ai-council-summary-bar">
           <div className="panel-card-header">
             <div>
-              <span className="eyebrow-tag">AI COUNCIL &amp; HUMAN GOVERNANCE</span>
+              <span className="eyebrow-tag">AI COUNCIL &amp; HUMAN GOVERNANCE (CLICK TO FILTER)</span>
               <h3 className="panel-card-title">Signed Change-Log Verdict Split</h3>
             </div>
             <div className="meta-pills">
@@ -192,30 +347,125 @@ export function ApprovalsView({
                 y="3"
                 width={(councilPassed / councilTotal) * 640}
                 height="16"
-                className="svg-bar-ok"
+                className="svg-bar-ok svg-clickable"
+                onClick={() =>
+                  setCouncilFilter((prev) => (prev === 'pass' ? 'all' : 'pass'))
+                }
               >
-                <title>{`Council Pass: ${councilPassed}`}</title>
+                <title>{`Council Pass: ${councilPassed} (click to filter)`}</title>
               </rect>
               <rect
                 x={(councilPassed / councilTotal) * 640}
                 y="3"
                 width={(councilBlocked / councilTotal) * 640}
                 height="16"
-                className="svg-bar-regressed"
+                className="svg-bar-regressed svg-clickable"
+                onClick={() =>
+                  setCouncilFilter((prev) => (prev === 'block' ? 'all' : 'block'))
+                }
               >
-                <title>{`Council Block: ${councilBlocked}`}</title>
+                <title>{`Council Block: ${councilBlocked} (click to filter)`}</title>
               </rect>
             </g>
           </svg>
         </div>
       )}
 
-      <div className="section-header">
+      <div id="approvals-changelog-section" className="section-header">
         <h2 className="section-title">Ed25519-Signed Change Log</h2>
       </div>
+
+      {changelog.length > 0 && (
+        <div className="explorer-toolbar" data-testid="changelog-filter-bar">
+          <div className="filter-pills" role="group" aria-label="Filter change log by AI council verdict">
+            <button
+              type="button"
+              className={`filter-pill ${councilFilter === 'all' ? 'filter-pill-active' : ''}`}
+              aria-pressed={councilFilter === 'all'}
+              onClick={() => setCouncilFilter('all')}
+            >
+              <span>All Entries</span>
+              <span className="pill-count mono tabular">{changelog.length}</span>
+            </button>
+            <button
+              type="button"
+              className={`filter-pill ${councilFilter === 'pass' ? 'filter-pill-active' : ''}`}
+              aria-pressed={councilFilter === 'pass'}
+              onClick={() => setCouncilFilter('pass')}
+            >
+              <span>Council Pass</span>
+              <span className="pill-count mono tabular">{councilPassed}</span>
+            </button>
+            <button
+              type="button"
+              className={`filter-pill ${councilFilter === 'block' ? 'filter-pill-active' : ''}`}
+              aria-pressed={councilFilter === 'block'}
+              onClick={() => setCouncilFilter('block')}
+            >
+              <span>Council Block</span>
+              <span className="pill-count mono tabular">{councilBlocked}</span>
+            </button>
+          </div>
+          <input
+            type="search"
+            className="explorer-search"
+            aria-label="Search change log"
+            placeholder="Search repo, PR, approver, or change..."
+            value={changelogQuery}
+            onChange={(e) => setChangelogQuery(e.target.value)}
+          />
+        </div>
+      )}
+
       <div className="table-wrap">
         {changelog.length === 0 ? (
-          <div className="empty">No signed change-log entries.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No signed change-log entries.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      reason: 'Change Log → Proof Runs',
+                    })
+                  }
+                >
+                  Inspect Proof Runs →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'profiles',
+                      reason: 'Change Log → Feature Lab',
+                    })
+                  }
+                >
+                  Open Feature Lab →
+                </button>
+              </div>
+            )}
+          </div>
+        ) : visibleChangelog.length === 0 ? (
+          <div className="empty-with-actions">
+            <div className="empty">No change-log entries match the current filter.</div>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => {
+                  setCouncilFilter('all');
+                  setChangelogQuery('');
+                }}
+              >
+                Reset Filters
+              </button>
+            </div>
+          </div>
         ) : (
           <table>
             <thead>
@@ -232,14 +482,14 @@ export function ApprovalsView({
               </tr>
             </thead>
             <tbody>
-              {changelog.map((entry) => {
+              {visibleChangelog.map((entry) => {
                 const repoPr = entry.pr_number
                   ? `${entry.repo}#${entry.pr_number}`
                   : entry.repo;
                 const isExpanded = Boolean(expandedEntries[entry.entry_id]);
                 return (
                   <Fragment key={entry.entry_id}>
-                    <tr>
+                    <tr id={`changelog-row-${entry.entry_id}`} className={isExpanded ? 'row-highlighted' : ''}>
                       <td className="mono">{entry.entry_id}</td>
                       <td className="mono">{repoPr}</td>
                       <td className="mono">{entry.commit_sha.slice(0, 12)}</td>
@@ -288,9 +538,23 @@ export function ApprovalsView({
                               {entry.checks_ran.map((chk) => (
                                 <Badge key={chk} label={chk} tone="info" />
                               ))}
-                              {entry.receipt_id && (
-                                <Badge label={`Receipt: ${entry.receipt_id}`} tone="ok" />
-                              )}
+                              {entry.receipt_id &&
+                                (navigator ? (
+                                  <button
+                                    type="button"
+                                    className="pill-btn-reset"
+                                    onClick={() =>
+                                      navigator.openReceipt(
+                                        entry.receipt_id!,
+                                        `Change Log ${entry.entry_id}`
+                                      )
+                                    }
+                                  >
+                                    <Badge label={`Receipt: ${entry.receipt_id}`} tone="ok" />
+                                  </button>
+                                ) : (
+                                  <Badge label={`Receipt: ${entry.receipt_id}`} tone="ok" />
+                                ))}
                             </div>
                             <div className="mono">
                               {`Payload SHA-256: ${entry.payload_sha256}`}
@@ -298,6 +562,66 @@ export function ApprovalsView({
                             <div className="mono">
                               {`Key ID: ${entry.key_id} • Signature: ${entry.signature_hex}`}
                             </div>
+                            {navigator && (
+                              <div className="journey-action-bar" style={{ marginTop: '0.6rem' }}>
+                                <span className="journey-action-label">Verify &amp; Follow Up</span>
+                                <div className="journey-action-buttons">
+                                  {entry.receipt_id && (
+                                    <button
+                                      type="button"
+                                      className="btn-accent"
+                                      onClick={() =>
+                                        navigator.openReceipt(
+                                          entry.receipt_id!,
+                                          `Change Log ${entry.entry_id}`
+                                        )
+                                      }
+                                    >
+                                      Inspect DSSE Receipt
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.navigate({
+                                        tab: 'runs',
+                                        searchQuery: entry.pr_number
+                                          ? String(entry.pr_number)
+                                          : entry.commit_sha.slice(0, 10),
+                                        reason: `Change Log ${entry.entry_id} → Proof Runs`,
+                                      })
+                                    }
+                                  >
+                                    View Proof Run →
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.copyText(
+                                        entry.payload_sha256,
+                                        `Payload SHA-256 (${entry.entry_id})`
+                                      )
+                                    }
+                                  >
+                                    Copy SHA-256
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.copyText(
+                                        entry.signature_hex,
+                                        `Ed25519 Signature (${entry.entry_id})`
+                                      )
+                                    }
+                                  >
+                                    Copy Signature
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </td>
                       </tr>

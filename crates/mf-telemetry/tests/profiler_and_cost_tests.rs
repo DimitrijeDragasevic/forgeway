@@ -554,3 +554,101 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants() {
+    use mf_telemetry::{compute_distribution_stats, compute_feature_portfolio_aggregate};
+
+    // Exact R-7 median on even sample count [10, 20, 30, 40] -> 25.0
+    let (min, p50, p90, p95, p99, max) = compute_latency_percentiles(&[40.0, 10.0, 30.0, 20.0]);
+    assert_eq!(min, 10.0);
+    assert_eq!(p50, 25.0);
+    assert_eq!(max, 40.0);
+    assert!(p50 <= p90 && p90 <= p95 && p95 <= p99 && p99 <= max);
+
+    // Exact population std_dev on [-2, 0, 2] -> mean=0, var=8/3, std_dev=1.633
+    let dist = compute_distribution_stats(&[-2.0, 0.0, 2.0], 3);
+    assert_eq!(dist.count, 3);
+    assert_eq!(dist.min, -2.0);
+    assert_eq!(dist.p50, 0.0);
+    assert_eq!(dist.mean, 0.0);
+    assert_eq!(dist.max, 2.0);
+    assert!((dist.std_dev - 1.633).abs() < 0.002);
+
+    let hw = detect_host_hardware_profile();
+    let mut profiles = Vec::new();
+    for i in 1..=20usize {
+        let base_p99 = 20.0;
+        let cand_p99 = if i <= 14 {
+            16.0 + (i as f64) * 0.2
+        } else if i <= 17 {
+            28.0 + (i as f64) * 0.5
+        } else {
+            65.0 + (i as f64) * 2.0
+        };
+        let base_wl = WorkloadProfile {
+            label: "baseline".to_string(),
+            origin: "http://127.0.0.1:4101".to_string(),
+            total_requests: 120,
+            total_errors: 0,
+            error_rate: 0.0,
+            p50_ms: 8.0,
+            p95_ms: 16.0,
+            p99_ms: base_p99,
+            max_ms: 24.0,
+            throughput_rps: 220.0,
+            peak_rss_mb: 185.0,
+            estimated_cpu_cores_used: 0.4,
+            sql_queries_total: 240,
+            endpoints: vec![],
+            aws_edge_metrics: None,
+        };
+        let cand_wl = WorkloadProfile {
+            label: "candidate".to_string(),
+            origin: "http://127.0.0.1:4102".to_string(),
+            total_requests: 120,
+            total_errors: if i == 19 { 20 } else { 0 },
+            error_rate: if i == 19 { 0.1667 } else { 0.0 },
+            p50_ms: cand_p99 * 0.4,
+            p95_ms: cand_p99 * 0.85,
+            p99_ms: cand_p99,
+            max_ms: cand_p99 * 1.15,
+            throughput_rps: 220.0 * (base_p99 / cand_p99),
+            peak_rss_mb: 185.0 + if i == 17 { 85.0 } else { (i as f64) * 0.8 },
+            estimated_cpu_cores_used: 0.45,
+            sql_queries_total: 240,
+            endpoints: vec![],
+            aws_edge_metrics: None,
+        };
+        let p = build_feature_comparison_profile(
+            "Reassistant.ai",
+            format!("F{i:02}: Feature {i}"),
+            "main",
+            format!("feat/f{i:02}"),
+            Some(500 + (i as u64) * 5),
+            hw.clone(),
+            None,
+            None,
+            base_wl,
+            cand_wl,
+            vec![],
+            Some(format!("rcpt-{i:02}")),
+            true,
+        );
+        profiles.push(p);
+    }
+
+    let agg = compute_feature_portfolio_aggregate(&profiles).expect("aggregate built");
+    assert_eq!(agg.total_features, 20);
+    assert_eq!(agg.verified_receipts_count, 20);
+    assert_eq!(agg.total_requests_measured, 20 * 240);
+    assert_eq!(agg.ship_ready_count, 14);
+    assert_eq!(agg.review_perf_count, 3);
+    assert_eq!(agg.blocked_regression_count, 3);
+    assert_eq!(agg.ship_ready_pct, 70.0);
+    assert_eq!(agg.review_perf_pct, 15.0);
+    assert_eq!(agg.blocked_regression_pct, 15.0);
+    assert_eq!(agg.tiers.len(), 4);
+    assert!(agg.precision_verified, "all 12 mathematical invariants must pass");
+    assert_eq!(agg.invariants_checked, 12);
+}

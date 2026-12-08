@@ -1,5 +1,11 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Badge, formatAlertSource, formatReproStatus, riskTone } from '../formatters';
+import {
+  buildServiceErrorRatePromql,
+  scrollToElementId,
+  type ConsoleNavigator,
+  type SequencedJourneyIntent,
+} from '../navigation';
 import type { ActiveAlarm, AlarmState, IncidentReport, RiskLevel } from '../types';
 
 interface AlarmsViewProps {
@@ -8,6 +14,8 @@ interface AlarmsViewProps {
   audibleEnabled: boolean;
   onToggleAudible: () => void;
   onAcknowledge: (alarmId: string) => void;
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'alarms' }> | null;
 }
 
 export function AlarmsView({
@@ -16,19 +24,43 @@ export function AlarmsView({
   audibleEnabled,
   onToggleAudible,
   onAcknowledge,
+  navigator,
+  intent,
 }: AlarmsViewProps) {
   const [stateFilter, setStateFilter] = useState<'all' | AlarmState>('all');
   const [severityFilter, setSeverityFilter] = useState<'all' | RiskLevel>('all');
+  const [serviceFilter, setServiceFilter] = useState<string>('');
   const [expandedIncidents, setExpandedIncidents] = useState<Record<string, boolean>>({});
   const [hoveredIncidentId, setHoveredIncidentId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.stateFilter !== undefined) {
+      setStateFilter(intent.stateFilter);
+    }
+    if (intent.severityFilter !== undefined) {
+      setSeverityFilter(intent.severityFilter);
+    }
+    if (intent.serviceFilter !== undefined) {
+      setServiceFilter(intent.serviceFilter);
+    }
+    if (intent.focusIncidentId) {
+      setExpandedIncidents((prev) => ({ ...prev, [intent.focusIncidentId!]: true }));
+      scrollToElementId(`incident-row-${intent.focusIncidentId}`);
+    } else if (intent.focusSection === 'incidents') {
+      scrollToElementId('alarms-incidents-section');
+    }
+  }, [intent]);
+
   const visibleAlarms = useMemo(() => {
+    const svcNeedle = serviceFilter.trim().toLowerCase();
     return alarms.filter((a) => {
       if (stateFilter !== 'all' && a.state !== stateFilter) return false;
       if (severityFilter !== 'all' && a.severity !== severityFilter) return false;
+      if (svcNeedle && !a.service.toLowerCase().includes(svcNeedle)) return false;
       return true;
     });
-  }, [alarms, stateFilter, severityFilter]);
+  }, [alarms, stateFilter, severityFilter, serviceFilter]);
 
   const stateCounts = useMemo(() => {
     return {
@@ -41,7 +73,12 @@ export function AlarmsView({
 
   const severityDistribution = useMemo(() => {
     const total = Math.max(1, alarms.length);
-    const items = [
+    const items: Array<{
+      key: RiskLevel;
+      label: string;
+      count: number;
+      cls: string;
+    }> = [
       {
         key: 'critical',
         label: 'Critical',
@@ -88,6 +125,11 @@ export function AlarmsView({
   const incSvgH = Math.max(64, incidents.length * incRowH + 24);
   const hoveredIncident = incidents.find((i) => i.incident_id === hoveredIncidentId) ?? null;
 
+  const focusIncident = (incidentId: string) => {
+    setExpandedIncidents((prev) => ({ ...prev, [incidentId]: true }));
+    scrollToElementId(`incident-row-${incidentId}`);
+  };
+
   return (
     <section aria-label="Alarms and On-Call">
       <div className="section-header">
@@ -108,16 +150,23 @@ export function AlarmsView({
           <div className="panel-card" style={{ marginBottom: 14 }} data-testid="alarms-severity-chart">
             <div className="panel-card-header" style={{ marginBottom: 8 }}>
               <div>
-                <div className="eyebrow-tag">SEVERITY DISTRIBUTION</div>
+                <div className="eyebrow-tag">SEVERITY DISTRIBUTION (CLICK TO FILTER)</div>
                 <h3 className="panel-title">Active Alarm Severity Breakdown</h3>
               </div>
               <div className="legend-row">
                 {severityDistribution
                   .filter((seg) => seg.count > 0)
                   .map((seg) => (
-                    <span key={seg.key} className="legend-item mono tabular">
+                    <button
+                      key={seg.key}
+                      type="button"
+                      className={`legend-filter-btn mono tabular ${severityFilter === seg.key ? 'legend-filter-active' : ''}`}
+                      onClick={() =>
+                        setSeverityFilter((prev) => (prev === seg.key ? 'all' : seg.key))
+                      }
+                    >
                       {`${seg.label}: ${seg.count}`}
-                    </span>
+                    </button>
                   ))}
               </div>
             </div>
@@ -138,57 +187,116 @@ export function AlarmsView({
                     width={seg.width}
                     height={14}
                     rx={3}
-                    className={seg.cls}
+                    className={`${seg.cls} svg-clickable`}
+                    onClick={() =>
+                      setSeverityFilter((prev) => (prev === seg.key ? 'all' : seg.key))
+                    }
                   >
-                    <title>{`${seg.label}: ${seg.count}`}</title>
+                    <title>{`${seg.label}: ${seg.count} (click to filter)`}</title>
                   </rect>
                 ))}
             </svg>
           </div>
 
           <div className="explorer-toolbar" data-testid="alarms-filter-toolbar">
-          <div className="filter-pills" role="group" aria-label="Filter alarms by state">
-            {(
-              [
-                { id: 'all', label: 'All States' },
-                { id: 'firing', label: 'Firing' },
-                { id: 'acknowledged', label: 'Acknowledged' },
-                { id: 'resolved', label: 'Resolved' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                className={`filter-pill ${stateFilter === opt.id ? 'filter-pill-active' : ''}`}
-                aria-pressed={stateFilter === opt.id}
-                onClick={() => setStateFilter(opt.id)}
-              >
-                <span>{opt.label}</span>
-                <span className="pill-count mono tabular">{stateCounts[opt.id]}</span>
-              </button>
-            ))}
-          </div>
+            <div className="filter-pills" role="group" aria-label="Filter alarms by state">
+              {(
+                [
+                  { id: 'all', label: 'All States' },
+                  { id: 'firing', label: 'Firing' },
+                  { id: 'acknowledged', label: 'Acknowledged' },
+                  { id: 'resolved', label: 'Resolved' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`filter-pill ${stateFilter === opt.id ? 'filter-pill-active' : ''}`}
+                  aria-pressed={stateFilter === opt.id}
+                  onClick={() => setStateFilter(opt.id)}
+                >
+                  <span>{opt.label}</span>
+                  <span className="pill-count mono tabular">{stateCounts[opt.id]}</span>
+                </button>
+              ))}
+            </div>
 
-          <select
-            aria-label="Filter alarms by severity"
-            value={severityFilter}
-            onChange={(e) => setSeverityFilter(e.target.value as 'all' | RiskLevel)}
-          >
-            <option value="all">All Severities</option>
-            <option value="critical">Critical</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-        </div>
+            <div className="meta-pills">
+              {serviceFilter && (
+                <button
+                  type="button"
+                  className="filter-pill filter-pill-active mono"
+                  onClick={() => setServiceFilter('')}
+                >
+                  {`Service: ${serviceFilter} ×`}
+                </button>
+              )}
+              <select
+                aria-label="Filter alarms by severity"
+                value={severityFilter}
+                onChange={(e) => setSeverityFilter(e.target.value as 'all' | RiskLevel)}
+              >
+                <option value="all">All Severities</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+          </div>
         </>
       )}
 
       <div className="table-wrap">
         {alarms.length === 0 ? (
-          <div className="empty">No active SLO alarms.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No active SLO alarms.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'observability',
+                      reason: 'Alarms Clear → Live PromQL Explorer',
+                    })
+                  }
+                >
+                  Open Live PromQL Explorer →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      reason: 'Alarms Clear → Recent Proof Runs',
+                    })
+                  }
+                >
+                  Inspect Proof Runs →
+                </button>
+              </div>
+            )}
+          </div>
         ) : visibleAlarms.length === 0 ? (
-          <div className="empty">No alarms match the current filter.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No alarms match the current filter.</div>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => {
+                  setStateFilter('all');
+                  setSeverityFilter('all');
+                  setServiceFilter('');
+                }}
+              >
+                Reset Filters
+              </button>
+            </div>
+          </div>
         ) : (
           <table>
             <thead>
@@ -211,6 +319,12 @@ export function AlarmsView({
                     : alarm.state === 'acknowledged'
                       ? 'warn'
                       : 'ok';
+                const matchingIncident = incidents.find(
+                  (inc) =>
+                    inc.alert.service === alarm.service ||
+                    (alarm.failing_route && inc.alert.failing_route === alarm.failing_route)
+                );
+
                 return (
                   <tr key={alarm.alarm_id}>
                     <td className="mono">{alarm.alarm_id}</td>
@@ -237,21 +351,50 @@ export function AlarmsView({
                       {`${alarm.assigned_oncall ?? 'unassigned'} (L${alarm.escalation_level})`}
                     </td>
                     <td>
-                      {alarm.state === 'firing' ? (
-                        <button
-                          type="button"
-                          className="btn-danger"
-                          onClick={() => onAcknowledge(alarm.alarm_id)}
-                        >
-                          Acknowledge
-                        </button>
-                      ) : alarm.state === 'resolved' ? (
-                        <Badge label="Resolved" tone="ok" />
-                      ) : (
-                        <span className="mono">
-                          {`Acked by ${alarm.acknowledged_by ?? '-'}`}
-                        </span>
-                      )}
+                      <div className="row-actions-inline">
+                        {alarm.state === 'firing' ? (
+                          <button
+                            type="button"
+                            className="btn-danger"
+                            onClick={() => onAcknowledge(alarm.alarm_id)}
+                          >
+                            Acknowledge
+                          </button>
+                        ) : alarm.state === 'resolved' ? (
+                          <Badge label="Resolved" tone="ok" />
+                        ) : (
+                          <span className="mono">
+                            {`Acked by ${alarm.acknowledged_by ?? '-'}`}
+                          </span>
+                        )}
+                        {navigator && (
+                          <button
+                            type="button"
+                            className="btn-ghost-sm"
+                            onClick={() =>
+                              navigator.navigate({
+                                tab: 'observability',
+                                service: alarm.service,
+                                promqlQuery: buildServiceErrorRatePromql(alarm.service, '5m'),
+                                unitHint: '%',
+                                autoRun: true,
+                                reason: `Alarm ${alarm.alarm_id} (${alarm.service}) → Live PromQL`,
+                              })
+                            }
+                          >
+                            PromQL →
+                          </button>
+                        )}
+                        {matchingIncident && (
+                          <button
+                            type="button"
+                            className="btn-ghost-sm"
+                            onClick={() => focusIncident(matchingIncident.incident_id)}
+                          >
+                            Repro ↓
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -266,7 +409,7 @@ export function AlarmsView({
         <div className="panel-card" data-testid="incident-reduction-chart">
           <div className="panel-card-header">
             <div>
-              <span className="eyebrow-tag">AUTO-REPRO 5XX REDUCTION PROOF</span>
+              <span className="eyebrow-tag">AUTO-REPRO 5XX REDUCTION PROOF (CLICK TO INSPECT)</span>
               <h3 className="panel-card-title">Incident 5xx Count: Before vs. After Fix</h3>
             </div>
             <div className="chart-legend">
@@ -304,6 +447,7 @@ export function AlarmsView({
                     ? Math.round(((inc.before_5xx_count - afterVal) / inc.before_5xx_count) * 100)
                     : null;
                 const isHovered = hoveredIncidentId === inc.incident_id;
+                const isExpanded = Boolean(expandedIncidents[inc.incident_id]);
 
                 return (
                   <g
@@ -314,6 +458,13 @@ export function AlarmsView({
                     aria-label={`${inc.incident_id}: ${inc.before_5xx_count} to ${afterVal ?? '?'} 5xx`}
                     onMouseEnter={() => setHoveredIncidentId(inc.incident_id)}
                     onFocus={() => setHoveredIncidentId(inc.incident_id)}
+                    onClick={() => focusIncident(inc.incident_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        focusIncident(inc.incident_id);
+                      }
+                    }}
                   >
                     <rect
                       x={2}
@@ -321,7 +472,13 @@ export function AlarmsView({
                       width={incSvgW - 4}
                       height={incRowH - 4}
                       rx={6}
-                      className={isHovered ? 'svg-hover-band svg-hover-band-active' : 'svg-hover-band'}
+                      className={
+                        isExpanded
+                          ? 'svg-hover-band svg-hover-band-selected'
+                          : isHovered
+                            ? 'svg-hover-band svg-hover-band-active'
+                            : 'svg-hover-band'
+                      }
                     />
                     <text x={incPadLeft - 10} y={rowTop + 22} textAnchor="end" className="svg-route-label">
                       {`${inc.incident_id} (${inc.alert.service.slice(0, 12)})`}
@@ -361,18 +518,37 @@ export function AlarmsView({
                 <span className="delta-ok">
                   {`5xx: ${hoveredIncident.before_5xx_count} → ${hoveredIncident.after_5xx_count ?? '?'}`}
                 </span>
+                <span className="muted-text">Click to expand repro ↓</span>
               </div>
             )}
           </div>
         </div>
       )}
 
-      <div className="section-header">
+      <div id="alarms-incidents-section" className="section-header">
         <h2 className="section-title">Incident Crash Reproductions</h2>
       </div>
       <div className="table-wrap">
         {incidents.length === 0 ? (
-          <div className="empty">No recorded incidents.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No recorded incidents.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'forks',
+                      reason: 'Incidents → Inspect CoW Forks',
+                    })
+                  }
+                >
+                  Inspect CoW Forks →
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <table>
             <thead>
@@ -400,7 +576,7 @@ export function AlarmsView({
                 const isExpanded = Boolean(expandedIncidents[inc.incident_id]);
                 return (
                   <Fragment key={inc.incident_id}>
-                    <tr>
+                    <tr id={`incident-row-${inc.incident_id}`} className={isExpanded ? 'row-highlighted' : ''}>
                       <td className="mono">{inc.incident_id}</td>
                       <td>
                         <Badge label={formatAlertSource(inc.alert.source)} />
@@ -449,6 +625,90 @@ export function AlarmsView({
                             )}
                             {inc.pr_body_markdown && (
                               <pre className="code-preview">{inc.pr_body_markdown}</pre>
+                            )}
+                            {navigator && (
+                              <div className="journey-action-bar" style={{ marginTop: '0.6rem' }}>
+                                <span className="journey-action-label">Continue Resolution</span>
+                                <div className="journey-action-buttons">
+                                  {inc.repro_fork_id && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'forks',
+                                          focusForkId: inc.repro_fork_id!,
+                                          reason: `Incident ${inc.incident_id} → Repro Fork ${inc.repro_fork_id}`,
+                                        })
+                                      }
+                                    >
+                                      {`Inspect Repro Fork (${inc.repro_fork_id}) →`}
+                                    </button>
+                                  )}
+                                  {inc.receipt_id && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.openReceipt(
+                                          inc.receipt_id!,
+                                          `Incident ${inc.incident_id}`
+                                        )
+                                      }
+                                    >
+                                      Inspect DSSE Receipt
+                                    </button>
+                                  )}
+                                  {inc.proven_fix_commit && (
+                                    <button
+                                      type="button"
+                                      className="btn-accent"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'runs',
+                                          searchQuery: inc.proven_fix_commit!.slice(0, 8),
+                                          reason: `Incident ${inc.incident_id} → Fix Commit ${inc.proven_fix_commit!.slice(0, 8)}`,
+                                        })
+                                      }
+                                    >
+                                      View Fix Proof Run →
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.navigate({
+                                        tab: 'observability',
+                                        service: inc.alert.service,
+                                        promqlQuery: buildServiceErrorRatePromql(
+                                          inc.alert.service,
+                                          '5m'
+                                        ),
+                                        unitHint: '%',
+                                        autoRun: true,
+                                        reason: `Incident ${inc.incident_id} → ${inc.alert.service} PromQL`,
+                                      })
+                                    }
+                                  >
+                                    Query Service in PromQL →
+                                  </button>
+                                  {inc.pr_body_markdown && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.copyText(
+                                          inc.pr_body_markdown!,
+                                          `Auto-Fix PR Body (${inc.incident_id})`
+                                        )
+                                      }
+                                    >
+                                      Copy PR Markdown
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
                             )}
                           </div>
                         </td>

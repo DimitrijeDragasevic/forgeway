@@ -19,9 +19,10 @@ use mf_protocol::{
 use mf_replay::load_corpus;
 use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
-    build_feature_comparison_profile, detect_host_hardware_profile, generate_service_observability,
-    ingest_workload_telemetry, measure_command_profile, measure_http_workload,
-    parse_emulated_target_preset, EndpointResponseSample, HttpBenchmarkTarget,
+    build_feature_comparison_profile, compute_feature_portfolio_aggregate,
+    detect_host_hardware_profile, generate_service_observability, ingest_workload_telemetry,
+    measure_command_profile, measure_http_workload_with_warmup, parse_emulated_target_preset,
+    save_live_aws_edge_file, EndpointResponseSample, HttpBenchmarkTarget,
 };
 
 #[derive(Debug, Subcommand)]
@@ -34,8 +35,30 @@ pub enum ProfileCommands {
 
     /// List persisted A/B feature comparison profiles from `.makefast/telemetry.db`.
     List {
-        #[arg(long, default_value_t = 20)]
+        #[arg(long, default_value_t = 100)]
         limit: usize,
+    },
+
+    /// Compute a 100%-precision, invariant-verified portfolio aggregation across recorded feature profiles.
+    Aggregate {
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        #[arg(long)]
+        app: Option<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Probe a live AWS CloudFront / Lambda production URL and persist verified edge telemetry for the console.
+    ProbeAwsEdge {
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long = "endpoint")]
+        endpoints: Vec<String>,
+        #[arg(long, default_value_t = 6)]
+        rounds: usize,
+        #[arg(long, default_value_t = 2)]
+        concurrency: usize,
     },
 
     /// Execute or benchmark a command inside a resource-constrained cheap-AWS / Vercel target sandbox.
@@ -94,6 +117,10 @@ pub struct ProfileCompareArgs {
     /// Optional `ReplayCorpus` JSON file supplying HTTP endpoints to benchmark.
     #[arg(long)]
     pub corpus: Option<PathBuf>,
+
+    /// Number of unmeasured JIT/connection-pool warmup rounds executed prior to timed rounds.
+    #[arg(long, default_value_t = 0)]
+    pub warmup_rounds: usize,
 
     /// Number of benchmark rounds per endpoint.
     #[arg(long, default_value_t = 5)]
@@ -192,6 +219,124 @@ pub async fn run_profile_command(
                         p.receipt_id.as_deref().unwrap_or("-"),
                     );
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommands::Aggregate { limit, app, out } => {
+            let mut profiles = engine.telemetry_store().list_feature_profiles(limit)?;
+            if let Some(ref filter_app) = app {
+                let want = filter_app.trim();
+                profiles.retain(|p| p.app_name.eq_ignore_ascii_case(want));
+            }
+            let Some(agg) = compute_feature_portfolio_aggregate(&profiles) else {
+                if json_mode {
+                    println!("null");
+                } else {
+                    println!("No feature comparison profiles available to aggregate.");
+                }
+                return Ok(ExitCode::SUCCESS);
+            };
+            if let Some(ref out_path) = out {
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                fs::write(out_path, serde_json::to_string_pretty(&agg)?)?;
+            }
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&agg)?);
+            } else {
+                println!(
+                    "Makefast Portfolio Aggregate — {} ({} features, {}/{} receipts verified, precision_verified={} [{}/{} invariants])",
+                    agg.app_name,
+                    agg.total_features,
+                    agg.verified_receipts_count,
+                    agg.total_features,
+                    agg.precision_verified,
+                    agg.invariants_checked,
+                    agg.invariants_checked,
+                );
+                println!(
+                    "  Verdicts  : ship_ready={} ({:.2}%), review_perf={} ({:.2}%), blocked_regression={} ({:.2}%)",
+                    agg.ship_ready_count,
+                    agg.ship_ready_pct,
+                    agg.review_perf_count,
+                    agg.review_perf_pct,
+                    agg.blocked_regression_count,
+                    agg.blocked_regression_pct,
+                );
+                println!(
+                    "  Traffic   : {} total requests measured, {} errors ({:.2}%)",
+                    agg.total_requests_measured,
+                    agg.total_errors_observed,
+                    agg.aggregate_error_rate_pct,
+                );
+                println!(
+                    "  p99 Delta : mean {:+.3}ms, p50 {:+.3}ms, p95 {:+.3}ms, min {:+.3}ms, max {:+.3}ms (sd {:.3}ms)",
+                    agg.p99_delta_ms.mean,
+                    agg.p99_delta_ms.p50,
+                    agg.p99_delta_ms.p95,
+                    agg.p99_delta_ms.min,
+                    agg.p99_delta_ms.max,
+                    agg.p99_delta_ms.std_dev,
+                );
+                println!(
+                    "  Prod Cost : mean AWS ${:.2}/mo vs Vercel ${:.2}/mo (Save ${:.2}/mo)",
+                    agg.prod_aws_monthly_usd.mean,
+                    agg.prod_vercel_monthly_usd.mean,
+                    agg.prod_savings_usd.mean,
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProfileCommands::ProbeAwsEdge {
+            url,
+            endpoints,
+            rounds,
+            concurrency,
+        } => {
+            let live_url = url
+                .or_else(|| engine.config().aws.live_url.clone())
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "missing --url and no [aws].live_url configured in makefast.toml"
+                    )
+                })?;
+            let mut targets = Vec::new();
+            for raw in &endpoints {
+                targets.push(parse_endpoint_arg(raw)?);
+            }
+            if targets.is_empty() {
+                targets.push(HttpBenchmarkTarget::get("/api/health?deep=1"));
+                targets.push(HttpBenchmarkTarget::get("/api/geography"));
+                targets.push(HttpBenchmarkTarget::get("/"));
+            }
+            let measured = measure_http_workload_with_warmup(
+                "aws-live-edge",
+                &live_url,
+                &targets,
+                0,
+                rounds,
+                concurrency,
+            )
+            .await
+            .with_context(|| format!("failed probing live AWS edge URL `{live_url}`"))?;
+            if let Some(ref edge) = measured.workload.aws_edge_metrics {
+                let path = engine.root_dir().join(".makefast").join("aws-edge-live.json");
+                save_live_aws_edge_file(&path, edge)?;
+            }
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&measured.workload)?);
+            } else {
+                println!(
+                    "Live AWS Edge Probe ({live_url}): {} requests, p50={:.2}ms p95={:.2}ms p99={:.2}ms err={:.2}%",
+                    measured.workload.total_requests,
+                    measured.workload.p50_ms,
+                    measured.workload.p95_ms,
+                    measured.workload.p99_ms,
+                    measured.workload.error_rate * 100.0,
+                );
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -327,7 +472,14 @@ async fn run_compare(
     }
 
     let (mut baseline_wl, baseline_samples) = if let Some(ref url) = args.baseline_url {
-        let m = measure_http_workload("baseline", url, &targets, args.rounds, args.concurrency)
+        let m = measure_http_workload_with_warmup(
+            "baseline",
+            url,
+            &targets,
+            args.warmup_rounds,
+            args.rounds,
+            args.concurrency,
+        )
             .await
             .with_context(|| format!("failed benchmarking baseline URL `{url}`"))?;
         (m.workload, m.samples)
@@ -336,7 +488,14 @@ async fn run_compare(
     };
 
     let (mut candidate_wl, candidate_samples) = if let Some(ref url) = args.candidate_url {
-        let m = measure_http_workload("candidate", url, &targets, args.rounds, args.concurrency)
+        let m = measure_http_workload_with_warmup(
+            "candidate",
+            url,
+            &targets,
+            args.warmup_rounds,
+            args.rounds,
+            args.concurrency,
+        )
             .await
             .with_context(|| format!("failed benchmarking candidate URL `{url}`"))?;
         (m.workload, m.samples)

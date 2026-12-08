@@ -1584,6 +1584,151 @@ pub struct FeatureComparisonProfile {
     pub emulated_target: Option<EmulatedTargetSpec>,
 }
 
+/// Exact descriptive statistics computed over a series of feature measurements.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MetricDistributionStats {
+    pub count: usize,
+    pub min: f64,
+    pub p50: f64,
+    pub mean: f64,
+    pub p95: f64,
+    pub max: f64,
+    pub std_dev: f64,
+    pub sum: f64,
+}
+
+/// Aggregated AWS Direct vs. Vercel Pro + Neon sizing statistics for a single traffic tier
+/// across all evaluated features in a portfolio.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TierAggregateSummary {
+    pub tier_name: String,
+    pub target_rpm: u64,
+    pub feature_count: usize,
+    pub mean_aws_monthly_usd: f64,
+    pub min_aws_monthly_usd: f64,
+    pub max_aws_monthly_usd: f64,
+    pub mean_vercel_monthly_usd: f64,
+    pub mean_savings_usd: f64,
+    pub mean_savings_pct: f64,
+    pub annual_savings_usd: f64,
+    pub mean_projected_p99_ms: f64,
+    pub mean_headroom_pct: f64,
+}
+
+/// Cross-feature endpoint performance and regression rollup.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EndpointAggregateImpact {
+    pub method: String,
+    pub path: String,
+    pub features_count: usize,
+    pub total_requests: u64,
+    pub total_errors: u64,
+    pub error_rate_pct: f64,
+    pub mean_baseline_p99_ms: f64,
+    pub mean_candidate_p99_ms: f64,
+    pub mean_delta_p99_ms: f64,
+    pub max_delta_p99_ms: f64,
+    pub mean_delta_pct: f64,
+    pub times_changed: usize,
+    pub times_regressed: usize,
+}
+
+/// Compact per-feature precision rollup row inside a [`FeaturePortfolioAggregate`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeatureAggregateRow {
+    pub index: usize,
+    pub profile_id: String,
+    pub feature_name: String,
+    pub baseline_ref: String,
+    pub candidate_ref: String,
+    pub verdict: String,
+    pub receipt_verified: bool,
+    pub baseline_requests: u64,
+    pub candidate_requests: u64,
+    pub baseline_p50_ms: f64,
+    pub candidate_p50_ms: f64,
+    pub p50_delta_ms: f64,
+    pub baseline_p95_ms: f64,
+    pub candidate_p95_ms: f64,
+    pub p95_delta_ms: f64,
+    pub baseline_p99_ms: f64,
+    pub candidate_p99_ms: f64,
+    pub p99_delta_ms: f64,
+    pub p99_delta_pct: f64,
+    pub baseline_rps: f64,
+    pub candidate_rps: f64,
+    pub rps_delta_pct: f64,
+    pub baseline_rss_mb: f64,
+    pub candidate_rss_mb: f64,
+    pub peak_rss_delta_mb: f64,
+    pub build_duration_ms: u64,
+    pub build_duration_delta_ms: i64,
+    pub fork_latency_ms: Option<u64>,
+    pub candidate_error_rate_pct: f64,
+    pub prod_aws_monthly_usd: f64,
+    pub prod_vercel_monthly_usd: f64,
+    pub prod_savings_usd: f64,
+    pub prod_savings_pct: f64,
+    pub prod_cost_delta_usd: f64,
+    pub endpoints_added: u32,
+    pub endpoints_changed: u32,
+    pub endpoints_regressed: u32,
+}
+
+/// Mathematically verified multi-feature portfolio aggregation across persisted
+/// [`FeatureComparisonProfile`] runs, serving CLI, API, and Web Console analytics from a
+/// single source of truth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeaturePortfolioAggregate {
+    pub app_name: String,
+    pub total_features: usize,
+    pub verified_receipts_count: usize,
+    pub ship_ready_count: usize,
+    pub review_perf_count: usize,
+    pub blocked_regression_count: usize,
+    pub ship_ready_pct: f64,
+    pub review_perf_pct: f64,
+    pub blocked_regression_pct: f64,
+    pub total_requests_measured: u64,
+    pub total_errors_observed: u64,
+    pub aggregate_error_rate_pct: f64,
+    pub total_endpoints_added: u32,
+    pub total_endpoints_changed: u32,
+    pub total_endpoints_regressed: u32,
+    pub p50_delta_ms: MetricDistributionStats,
+    pub p95_delta_ms: MetricDistributionStats,
+    pub p99_delta_ms: MetricDistributionStats,
+    pub p99_delta_pct: MetricDistributionStats,
+    pub rps_delta_pct: MetricDistributionStats,
+    pub candidate_p50_ms: MetricDistributionStats,
+    pub candidate_p95_ms: MetricDistributionStats,
+    pub candidate_p99_ms: MetricDistributionStats,
+    pub candidate_rps: MetricDistributionStats,
+    pub candidate_rss_mb: MetricDistributionStats,
+    pub peak_rss_delta_mb: MetricDistributionStats,
+    pub build_duration_ms: MetricDistributionStats,
+    pub build_duration_delta_ms: MetricDistributionStats,
+    pub fork_latency_ms: MetricDistributionStats,
+    pub prod_aws_monthly_usd: MetricDistributionStats,
+    pub prod_vercel_monthly_usd: MetricDistributionStats,
+    pub prod_savings_usd: MetricDistributionStats,
+    pub prod_cost_delta_usd: MetricDistributionStats,
+    #[serde(default)]
+    pub tiers: Vec<TierAggregateSummary>,
+    #[serde(default)]
+    pub endpoints: Vec<EndpointAggregateImpact>,
+    #[serde(default)]
+    pub features: Vec<FeatureAggregateRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fastest_feature_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heaviest_regression_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowest_cost_feature_id: Option<String>,
+    pub precision_verified: bool,
+    pub invariants_checked: usize,
+}
+
 // ---------------------------------------------------------------------------
 // 9. Deterministic Hashing & Time Helpers
 // ---------------------------------------------------------------------------

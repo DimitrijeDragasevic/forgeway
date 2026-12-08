@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   formatBytes,
@@ -11,10 +11,21 @@ import {
   formatUsd,
   verdictDisplay,
 } from '../formatters';
+import {
+  buildEdgeCachePromql,
+  buildServiceP99Promql,
+  scrollToElementId,
+  type ConsoleNavigator,
+  type EndpointFilterKind,
+  type FeatureLabSection,
+  type SequencedJourneyIntent,
+} from '../navigation';
 import type {
   AwsEdgeTelemetry,
   EndpointLatencyStats,
   FeatureComparisonProfile,
+  FeaturePortfolioAggregate,
+  ProofRunSummary,
   TrafficTierRecommendation,
 } from '../types';
 import { AwsVsVercelTierChart } from './charts/AwsVsVercelTierChart';
@@ -26,9 +37,10 @@ import {
   type EndpointComparisonDatum,
 } from './charts/EndpointLatencyDeltaChart';
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
+import { FeaturePortfolioView } from './FeaturePortfolioView';
 import { TriForkProofGraph } from './TriForkGraph';
 
-type EndpointFilter = 'all' | 'added' | 'changed' | 'regressed' | 'removed' | 'identical';
+type EndpointFilter = EndpointFilterKind;
 
 interface ClassifiedEndpoint {
   key: string;
@@ -42,8 +54,12 @@ interface ClassifiedEndpoint {
 
 interface FeatureProfileViewProps {
   profiles: FeatureComparisonProfile[];
+  featureAggregate?: FeaturePortfolioAggregate | null;
   selectedProfileId?: string | null;
   onSelectProfile?: (profileId: string) => void;
+  recentRuns?: ProofRunSummary[];
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'profiles' }> | null;
 }
 
 function pickPrimaryStatus(ep: EndpointLatencyStats): number | null {
@@ -192,9 +208,13 @@ function resolveVercelComparison(tier: TrafficTierRecommendation | null | undefi
 export function AwsEdgeTelemetryCard({
   edge,
   sourceLabel,
+  onQueryEdgePromql,
+  onOpenAwsCloud,
 }: {
   edge: AwsEdgeTelemetry;
   sourceLabel?: string;
+  onQueryEdgePromql?: () => void;
+  onOpenAwsCloud?: () => void;
 }) {
   const clipId = `edge-cache-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const totalCacheOps = Math.max(0, edge.cache_hits + edge.cache_misses);
@@ -232,6 +252,16 @@ export function AwsEdgeTelemetryCard({
               label={`${edge.runtime_platform}${edge.runtime_region ? ` • ${edge.runtime_region}` : ''}`}
               tone="neutral"
             />
+          )}
+          {onQueryEdgePromql && (
+            <button type="button" className="btn-ghost-sm" onClick={onQueryEdgePromql}>
+              Query Edge in PromQL →
+            </button>
+          )}
+          {onOpenAwsCloud && (
+            <button type="button" className="btn-ghost-sm" onClick={onOpenAwsCloud}>
+              AWS Cloud Stack →
+            </button>
           )}
         </div>
       </div>
@@ -355,10 +385,17 @@ export function AwsEdgeTelemetryCard({
   );
 }
 
+const COMPARE_CLI_CMD =
+  'makefast profile compare --app payments-api --feature checkout-v2 --baseline main --candidate feat/checkout-v2';
+
 export function FeatureProfileView({
   profiles,
+  featureAggregate = null,
   selectedProfileId,
   onSelectProfile,
+  recentRuns = [],
+  navigator,
+  intent,
 }: FeatureProfileViewProps) {
   const sortedProfiles = useMemo(() => {
     return [...profiles].sort((a, b) =>
@@ -366,12 +403,19 @@ export function FeatureProfileView({
     );
   }, [profiles]);
 
+  const hasPortfolio = Boolean(featureAggregate && featureAggregate.total_features >= 2);
+  const [viewMode, setViewMode] = useState<'portfolio' | 'single'>(() =>
+    hasPortfolio && !selectedProfileId ? 'portfolio' : 'single'
+  );
+  const userToggledModeRef = useRef(false);
+
   const [internalProfileId, setInternalProfileId] = useState<string>(
     sortedProfiles[0]?.profile_id ?? ''
   );
   const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>('all');
   const [endpointQuery, setEndpointQuery] = useState('');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
+  const [selectedEndpointKey, setSelectedEndpointKey] = useState<string | null>(null);
   const [selectedTierName, setSelectedTierName] = useState<string>('');
 
   const activeProfileId =
@@ -395,7 +439,61 @@ export function FeatureProfileView({
       return pickDefaultTier(activeProfile.recommendations);
     });
     setExpandedEndpoints({});
+    setSelectedEndpointKey(null);
   }, [activeProfile]);
+
+  const jumpToSection = (section: FeatureLabSection, nextEndpointFilter?: EndpointFilter) => {
+    if (nextEndpointFilter) {
+      setEndpointFilter(nextEndpointFilter);
+    }
+    const idMap: Record<FeatureLabSection, string> = {
+      latency: 'feature-lab-latency',
+      build: 'feature-lab-build',
+      endpoints: 'feature-lab-endpoints',
+      cost: 'feature-lab-cost',
+    };
+    scrollToElementId(idMap[section]);
+  };
+
+  useEffect(() => {
+    if (hasPortfolio && !userToggledModeRef.current && !selectedProfileId) {
+      setViewMode('portfolio');
+    } else if (!hasPortfolio && viewMode === 'portfolio') {
+      setViewMode('single');
+    }
+  }, [hasPortfolio, selectedProfileId, viewMode]);
+
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.profileId || intent.focusSection) {
+      userToggledModeRef.current = true;
+      setViewMode('single');
+    }
+    if (intent.profileId) {
+      setInternalProfileId(intent.profileId);
+    }
+    if (intent.endpointFilter) {
+      setEndpointFilter(intent.endpointFilter);
+    }
+    if (intent.tierName) {
+      setSelectedTierName(intent.tierName);
+    }
+    if (intent.focusSection) {
+      jumpToSection(intent.focusSection, intent.endpointFilter);
+    }
+  }, [intent]);
+
+  const handleInspectFeatureFromPortfolio = (profileId: string) => {
+    userToggledModeRef.current = true;
+    setInternalProfileId(profileId);
+    onSelectProfile?.(profileId);
+    setViewMode('single');
+  };
+
+  const handleSwitchMode = (nextMode: 'portfolio' | 'single') => {
+    userToggledModeRef.current = true;
+    setViewMode(nextMode);
+  };
 
   const handleProfileChange = (nextId: string) => {
     setInternalProfileId(nextId);
@@ -469,7 +567,7 @@ export function FeatureProfileView({
     }));
   }, [visibleEndpoints]);
 
-  if (!activeProfile) {
+  if (!activeProfile && !hasPortfolio) {
     return (
       <section aria-label="Feature Lab" className="feature-lab-empty-state">
         <div className="hero-empty-card">
@@ -480,12 +578,109 @@ export function FeatureProfileView({
             endpoint diffs, latency distributions, build speeds, CI waterfalls, and AWS traffic-tier
             cost sizing right here.
           </p>
-          <div className="code-preview">
-            makefast profile compare --app payments-api --feature checkout-v2 --baseline main --candidate feat/checkout-v2
-          </div>
+          <div className="code-preview">{COMPARE_CLI_CMD}</div>
+          {navigator && (
+            <div className="empty-actions" style={{ justifyContent: 'center', marginTop: '1rem' }}>
+              <button
+                type="button"
+                className="btn-accent"
+                onClick={() => navigator.copyText(COMPARE_CLI_CMD, 'Feature Compare CLI Command')}
+              >
+                Copy CLI Command
+              </button>
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'overview',
+                    reason: 'Feature Lab → Fleet Overview',
+                  })
+                }
+              >
+                Fleet Overview →
+              </button>
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'aws',
+                    reason: 'Feature Lab → AWS Cloud & Edge',
+                  })
+                }
+              >
+                AWS Cloud &amp; Edge →
+              </button>
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'observability',
+                    reason: 'Feature Lab → Live PromQL',
+                  })
+                }
+              >
+                Live PromQL Explorer →
+              </button>
+            </div>
+          )}
         </div>
       </section>
     );
+  }
+
+  const portfolioModeToggleBar = hasPortfolio && featureAggregate ? (
+    <div className="portfolio-mode-bar" data-testid="portfolio-mode-toggle">
+      <div className="portfolio-mode-tabs" role="tablist" aria-label="Feature Lab Mode">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'portfolio'}
+          className={`portfolio-mode-btn ${viewMode === 'portfolio' ? 'portfolio-mode-btn-active' : ''}`}
+          onClick={() => handleSwitchMode('portfolio')}
+        >
+          {`Portfolio Aggregate (${featureAggregate.total_features} Features)`}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'single'}
+          className={`portfolio-mode-btn ${viewMode === 'single' ? 'portfolio-mode-btn-active' : ''}`}
+          disabled={!activeProfile}
+          onClick={() => handleSwitchMode('single')}
+        >
+          Single Feature Inspector
+        </button>
+      </div>
+      {viewMode === 'single' && (
+        <button
+          type="button"
+          className="btn-ghost-sm portfolio-back-btn"
+          data-testid="back-to-portfolio-btn"
+          onClick={() => handleSwitchMode('portfolio')}
+        >
+          ← Back to Portfolio Aggregate
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  if (hasPortfolio && featureAggregate && (viewMode === 'portfolio' || !activeProfile)) {
+    return (
+      <section aria-label="Feature Lab" className="feature-lab">
+        {portfolioModeToggleBar}
+        <FeaturePortfolioView
+          aggregate={featureAggregate}
+          onInspectFeature={handleInspectFeatureFromPortfolio}
+        />
+      </section>
+    );
+  }
+
+  if (!activeProfile) {
+    return null;
   }
 
   const verdict = verdictDisplay(activeProfile.delta.verdict);
@@ -497,6 +692,13 @@ export function FeatureProfileView({
     activeProfile.recommendations.find((r) => r.tier_name === selectedTierName) ??
     prodTier ??
     null;
+
+  const matchingRun =
+    recentRuns.find(
+      (r) =>
+        (activeProfile.receipt_id && r.receipt_id === activeProfile.receipt_id) ||
+        r.pr_number !== null
+    ) ?? null;
 
   const { hardware, delta, baseline_workload: baseW, candidate_workload: candW } = activeProfile;
   const usedRamGib = Math.max(0, hardware.total_ram_gib - hardware.available_ram_gib);
@@ -539,8 +741,41 @@ export function FeatureProfileView({
     setExpandedEndpoints((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const handleSelectEndpointFromChart = (key: string) => {
+    setSelectedEndpointKey(key);
+    const target = classifiedEndpoints.find((c) => c.key === key);
+    if (target?.endpoint.json_diff_summary) {
+      setExpandedEndpoints((prev) => ({ ...prev, [key]: true }));
+    }
+    const rowId = `endpoint-row-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    scrollToElementId(rowId);
+  };
+
+  const handleOpenApprovalForProfile = () => {
+    if (!navigator) return;
+    if (matchingRun && matchingRun.pr_number !== null) {
+      navigator.navigate({
+        tab: 'approvals',
+        prefill: {
+          repo: matchingRun.repo,
+          prNumber: matchingRun.pr_number,
+          commitSha: matchingRun.candidate_commit,
+          sourceLabel: `Feature Lab (${activeProfile.feature_name})`,
+          runId: matchingRun.run_id,
+        },
+        reason: `Feature Lab (${verdict.label}) → Review ${matchingRun.repo}#${matchingRun.pr_number}`,
+      });
+      return;
+    }
+    navigator.navigate({
+      tab: 'approvals',
+      reason: `Feature Lab (${activeProfile.app_name} / ${verdict.label}) → Approvals`,
+    });
+  };
+
   return (
     <section aria-label="Feature Lab" className="feature-lab">
+      {portfolioModeToggleBar}
       {/* Profile Selector Strip */}
       <div className="profile-selector-bar">
         <div className="profile-selector-left">
@@ -587,24 +822,58 @@ export function FeatureProfileView({
                 <span className="git-arrow" aria-hidden="true">→</span>
                 <span>{activeProfile.candidate_ref}</span>
               </span>
-              {activeProfile.fork_latency_ms != null && (
-                <Badge
-                  label={`CoW Fork ${activeProfile.fork_latency_ms}ms`}
-                  tone="info"
-                />
-              )}
-              {activeProfile.receipt_id && (
-                <span
-                  className={`dsse-pill ${activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'}`}
-                >
-                  <span className="dsse-dot" aria-hidden="true" />
-                  <span className="mono">
-                    {activeProfile.receipt_verified
-                      ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
-                      : `DSSE Receipt (${activeProfile.receipt_id})`}
+              {activeProfile.fork_latency_ms != null &&
+                (navigator ? (
+                  <button
+                    type="button"
+                    className="pill-btn-reset"
+                    title="Inspect active Copy-on-Write system forks"
+                    onClick={() =>
+                      navigator.navigate({
+                        tab: 'forks',
+                        reason: `Feature Lab (${activeProfile.app_name}) → Active CoW Forks`,
+                      })
+                    }
+                  >
+                    <Badge
+                      label={`CoW Fork ${activeProfile.fork_latency_ms}ms`}
+                      tone="info"
+                    />
+                  </button>
+                ) : (
+                  <Badge
+                    label={`CoW Fork ${activeProfile.fork_latency_ms}ms`}
+                    tone="info"
+                  />
+                ))}
+              {activeProfile.receipt_id &&
+                (navigator ? (
+                  <button
+                    type="button"
+                    className={`dsse-pill dsse-pill-btn ${activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'}`}
+                    onClick={() =>
+                      navigator.openReceipt(activeProfile.receipt_id!, 'Feature Lab')
+                    }
+                  >
+                    <span className="dsse-dot" aria-hidden="true" />
+                    <span className="mono">
+                      {activeProfile.receipt_verified
+                        ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
+                        : `DSSE Receipt (${activeProfile.receipt_id})`}
+                    </span>
+                  </button>
+                ) : (
+                  <span
+                    className={`dsse-pill ${activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'}`}
+                  >
+                    <span className="dsse-dot" aria-hidden="true" />
+                    <span className="mono">
+                      {activeProfile.receipt_verified
+                        ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
+                        : `DSSE Receipt (${activeProfile.receipt_id})`}
+                    </span>
                   </span>
-                </span>
-              )}
+                ))}
             </div>
           </div>
 
@@ -617,9 +886,91 @@ export function FeatureProfileView({
 
         <p className="verdict-summary">{delta.summary}</p>
 
-        {/* 4 Headline Delta Metric Cards */}
+        {/* Verdict Next-Step Action Strip */}
+        {navigator && (
+          <div className="journey-action-bar" data-testid="verdict-next-steps">
+            <span className="journey-action-label">Recommended Next Step</span>
+            <div className="journey-action-buttons">
+              {verdict.tone === 'ok' ? (
+                <button
+                  type="button"
+                  className="btn-accent"
+                  onClick={handleOpenApprovalForProfile}
+                >
+                  Approve &amp; Ship PR →
+                </button>
+              ) : (
+                <>
+                  {filterCounts.regressed > 0 && (
+                    <button
+                      type="button"
+                      className="btn-danger"
+                      onClick={() => jumpToSection('endpoints', 'regressed')}
+                    >
+                      {`Inspect ${filterCounts.regressed} Regressed Route${filterCounts.regressed === 1 ? '' : 's'} ↓`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-accent"
+                    onClick={handleOpenApprovalForProfile}
+                  >
+                    Record Gate Decision →
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'aws',
+                    focusTierName: selectedTier?.tier_name ?? prodTier?.tier_name,
+                    reason: `Feature Lab (${activeProfile.app_name}) → AWS Cloud & Edge`,
+                  })
+                }
+              >
+                AWS Cloud &amp; Edge →
+              </button>
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'observability',
+                    service: activeProfile.app_name,
+                    promqlQuery: buildServiceP99Promql(activeProfile.app_name, '5m'),
+                    unitHint: 'ms',
+                    autoRun: true,
+                    reason: `Feature Lab (${activeProfile.app_name}) → Live p99 PromQL`,
+                  })
+                }
+              >
+                Query p99 in PromQL →
+              </button>
+              {activeProfile.receipt_id && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.openReceipt(activeProfile.receipt_id!, 'Feature Lab')
+                  }
+                >
+                  Inspect DSSE Receipt
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 4 Headline Delta Metric Cards (Interactive jump-to-section) */}
         <div className="headline-delta-grid">
-          <div className="delta-card" data-testid="metric-p99">
+          <button
+            type="button"
+            className="delta-card delta-card-interactive"
+            data-testid="metric-p99"
+            onClick={() => jumpToSection('latency')}
+          >
             <div className="delta-card-head">
               <span className="delta-card-label">P99 Latency</span>
               <span
@@ -648,9 +999,14 @@ export function FeatureProfileView({
                 }}
               />
             </div>
-          </div>
+          </button>
 
-          <div className="delta-card" data-testid="metric-rps">
+          <button
+            type="button"
+            className="delta-card delta-card-interactive"
+            data-testid="metric-rps"
+            onClick={() => jumpToSection('endpoints')}
+          >
             <div className="delta-card-head">
               <span className="delta-card-label">Throughput (RPS)</span>
               <span
@@ -679,9 +1035,14 @@ export function FeatureProfileView({
                 }}
               />
             </div>
-          </div>
+          </button>
 
-          <div className="delta-card" data-testid="metric-build">
+          <button
+            type="button"
+            className="delta-card delta-card-interactive"
+            data-testid="metric-build"
+            onClick={() => jumpToSection('build')}
+          >
             <div className="delta-card-head">
               <span className="delta-card-label">Build Speed</span>
               {activeProfile.candidate_build ? (
@@ -723,9 +1084,14 @@ export function FeatureProfileView({
                 }}
               />
             </div>
-          </div>
+          </button>
 
-          <div className="delta-card" data-testid="metric-cost">
+          <button
+            type="button"
+            className="delta-card delta-card-interactive"
+            data-testid="metric-cost"
+            onClick={() => jumpToSection('cost')}
+          >
             <div className="delta-card-head">
               <span className="delta-card-label">Prod AWS Monthly Cost</span>
               <span
@@ -746,7 +1112,7 @@ export function FeatureProfileView({
             </div>
             {prodVercel && prodVercel.savingsUsd > 0 && (
               <div className="vercel-savings-badge mono tabular" data-testid="vercel-savings-badge">
-                {`Save ${prodVercel.savingsPct.toFixed(0)}% vs Vercel (${formatUsd(prodVercel.vercelUsd)}/mo)`}
+                {`Save ${prodVercel.savingsPct.toFixed(1)}% vs Vercel (${formatUsd(prodVercel.vercelUsd)}/mo)`}
               </div>
             )}
             <div className="spark-pair" aria-hidden="true">
@@ -767,17 +1133,47 @@ export function FeatureProfileView({
                 }}
               />
             </div>
-          </div>
+          </button>
         </div>
       </div>
 
       {/* Live AWS Edge Telemetry Strip/Card when populated */}
       {activeEdgeTelemetry && (
-        <AwsEdgeTelemetryCard edge={activeEdgeTelemetry} sourceLabel={edgeSourceLabel} />
+        <AwsEdgeTelemetryCard
+          edge={activeEdgeTelemetry}
+          sourceLabel={edgeSourceLabel}
+          onQueryEdgePromql={
+            navigator
+              ? () =>
+                  navigator.navigate({
+                    tab: 'observability',
+                    service: activeProfile.app_name,
+                    promqlQuery: buildEdgeCachePromql(activeProfile.app_name),
+                    unitHint: '',
+                    autoRun: true,
+                    reason: `Feature Lab Edge Telemetry → PromQL (${activeProfile.app_name})`,
+                  })
+              : undefined
+          }
+          onOpenAwsCloud={
+            navigator
+              ? () =>
+                  navigator.navigate({
+                    tab: 'aws',
+                    focusTierName: selectedTier?.tier_name,
+                    reason: `Feature Lab (${activeProfile.app_name}) → AWS Cloud & Edge`,
+                  })
+              : undefined
+          }
+        />
       )}
 
       {/* Kinetic CoW Tri-Fork Execution Graph */}
-      <TriForkProofGraph profile={activeProfile} />
+      <TriForkProofGraph
+        profile={activeProfile}
+        navigator={navigator}
+        onJumpSection={jumpToSection}
+      />
 
       {/* Host Machine Power & Hardware Telemetry Card */}
       <div className="panel-card hardware-card" data-testid="hardware-telemetry-card">
@@ -915,26 +1311,28 @@ export function FeatureProfileView({
       </div>
 
       {/* 2-Column Visual Telemetry Grid */}
-      <div className="charts-two-col">
+      <div id="feature-lab-latency" className="charts-two-col">
         <LatencyComparisonChart
           baseline={baseW}
           candidate={candW}
           baselineLabel={activeProfile.baseline_ref}
           candidateLabel={activeProfile.candidate_ref}
         />
-        <BuildProfileChart
-          baselineBuild={activeProfile.baseline_build}
-          candidateBuild={activeProfile.candidate_build}
-          baselinePeakRssMb={baseW.peak_rss_mb}
-          candidatePeakRssMb={candW.peak_rss_mb}
-        />
+        <div id="feature-lab-build">
+          <BuildProfileChart
+            baselineBuild={activeProfile.baseline_build}
+            candidateBuild={activeProfile.candidate_build}
+            baselinePeakRssMb={baseW.peak_rss_mb}
+            candidatePeakRssMb={candW.peak_rss_mb}
+          />
+        </div>
       </div>
 
       {/* CI Pipeline Waterfall Timeline */}
       <CiWaterfallChart steps={activeProfile.ci_steps ?? []} />
 
       {/* Interactive Endpoint Behavioral & Performance Diff Explorer */}
-      <div className="panel-card" data-testid="endpoint-diff-explorer">
+      <div id="feature-lab-endpoints" className="panel-card" data-testid="endpoint-diff-explorer">
         <div className="panel-card-header">
           <div>
             <h3 className="panel-card-title">Endpoint Behavioral &amp; Performance Diff Explorer</h3>
@@ -961,6 +1359,8 @@ export function FeatureProfileView({
             endpoints={endpointChartData}
             baselineLabel={activeProfile.baseline_ref}
             candidateLabel={activeProfile.candidate_ref}
+            selectedKey={selectedEndpointKey}
+            onSelectEndpoint={handleSelectEndpointFromChart}
           />
         )}
 
@@ -1001,7 +1401,21 @@ export function FeatureProfileView({
 
         <div className="table-wrap table-wrap-flush">
           {visibleEndpoints.length === 0 ? (
-            <div className="empty">No endpoints match the current filter.</div>
+            <div className="empty-with-actions">
+              <div className="empty">No endpoints match the current filter.</div>
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() => {
+                    setEndpointFilter('all');
+                    setEndpointQuery('');
+                  }}
+                >
+                  Reset Filters
+                </button>
+              </div>
+            </div>
           ) : (
             <table>
               <thead>
@@ -1028,10 +1442,15 @@ export function FeatureProfileView({
                     : null;
                   const isExpanded = Boolean(expandedEndpoints[item.key]);
                   const hasDiff = Boolean(ep.json_diff_summary);
+                  const isSelectedRow = selectedEndpointKey === item.key;
+                  const rowId = `endpoint-row-${item.key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
 
                   return (
                     <Fragment key={item.key}>
-                      <tr className={category === 'regressed' || isRemoved ? 'row-regressed' : ''}>
+                      <tr
+                        id={rowId}
+                        className={`${category === 'regressed' || isRemoved ? 'row-regressed' : ''} ${isSelectedRow ? 'row-highlighted' : ''}`}
+                      >
                         <td>
                           <div className="endpoint-cell">
                             <span className={methodBadgeClass(ep.method)}>
@@ -1075,18 +1494,38 @@ export function FeatureProfileView({
                           />
                         </td>
                         <td>
-                          {hasDiff ? (
-                            <button
-                              type="button"
-                              className="btn-ghost-sm"
-                              aria-expanded={isExpanded}
-                              onClick={() => toggleEndpointExpand(item.key)}
-                            >
-                              {isExpanded ? 'Hide JSON Diff' : 'Inspect Diff'}
-                            </button>
-                          ) : (
-                            <span className="muted-dash">—</span>
-                          )}
+                          <div className="row-actions-inline">
+                            {hasDiff ? (
+                              <button
+                                type="button"
+                                className="btn-ghost-sm"
+                                aria-expanded={isExpanded}
+                                onClick={() => toggleEndpointExpand(item.key)}
+                              >
+                                {isExpanded ? 'Hide JSON Diff' : 'Inspect Diff'}
+                              </button>
+                            ) : (
+                              !navigator && <span className="muted-dash">—</span>
+                            )}
+                            {navigator && (
+                              <button
+                                type="button"
+                                className="btn-ghost-sm"
+                                onClick={() =>
+                                  navigator.navigate({
+                                    tab: 'observability',
+                                    service: activeProfile.app_name,
+                                    promqlQuery: `histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service="${activeProfile.app_name}",route="${ep.path}"}[5m]))) * 1000`,
+                                    unitHint: 'ms',
+                                    autoRun: true,
+                                    reason: `Endpoint ${ep.method.toUpperCase()} ${ep.path} → Live PromQL`,
+                                  })
+                                }
+                              >
+                                PromQL →
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                       {isExpanded && ep.json_diff_summary && (
@@ -1109,7 +1548,7 @@ export function FeatureProfileView({
       </div>
 
       {/* AWS Machine & Cost Recommendation Studio */}
-      <div className="panel-card aws-studio-card" data-testid="aws-cost-studio">
+      <div id="feature-lab-cost" className="panel-card aws-studio-card" data-testid="aws-cost-studio">
         <div className="panel-card-header">
           <div>
             <h3 className="panel-card-title">AWS Machine &amp; Cost Recommendation Studio</h3>
@@ -1227,7 +1666,7 @@ export function FeatureProfileView({
                         </div>
                       </div>
                       <span className="vercel-savings-pill mono tabular">
-                        {`Save ${formatUsd(selectedVercel.savingsUsd)}/mo (${selectedVercel.savingsPct.toFixed(0)}% cheaper)`}
+                        {`Save ${formatUsd(selectedVercel.savingsUsd)}/mo (${selectedVercel.savingsPct.toFixed(1)}% cheaper)`}
                       </span>
                     </div>
                     <div className="vercel-compare-bars" aria-hidden="true">
@@ -1264,6 +1703,39 @@ export function FeatureProfileView({
                   <span className="rationale-label">Engineering Sizing Rationale</span>
                   <p className="rationale-text">{selectedTier.rationale}</p>
                 </div>
+
+                {navigator && (
+                  <div className="journey-action-bar" style={{ marginTop: '0.85rem' }}>
+                    <span className="journey-action-label">Act on Sizing</span>
+                    <div className="journey-action-buttons">
+                      <button
+                        type="button"
+                        className="btn-accent"
+                        onClick={() =>
+                          navigator.navigate({
+                            tab: 'aws',
+                            focusTierName: selectedTier.tier_name,
+                            reason: `Cost Studio (${selectedTier.tier_name} • ${formatUsd(selectedTier.monthly_total_usd)}/mo) → AWS Cloud & Edge`,
+                          })
+                        }
+                      >
+                        Compare Live AWS Stack →
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() =>
+                          navigator.copyText(
+                            `${selectedTier.tier_name} (${formatNumber(selectedTier.target_rpm)} RPM): ${selectedTier.compute_instance} x${selectedTier.replicas} + ${selectedTier.database_instance} — ${formatUsd(selectedTier.monthly_total_usd)}/mo (CI: ${selectedTier.ci_runner_class}, projected p99 ${formatDurationMs(selectedTier.projected_p99_ms)})`,
+                            `AWS Sizing Spec (${selectedTier.tier_name})`
+                          )
+                        }
+                      >
+                        Copy Sizing Spec
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="tier-deepdive-aside">
@@ -1332,7 +1804,7 @@ export function FeatureProfileView({
                           {rowVercel ? (
                             <div className="vercel-cell-stack">
                               <span className="delta-ok strong">
-                                {`Save ${formatUsd(rowVercel.savingsUsd)} (${rowVercel.savingsPct.toFixed(0)}%)`}
+                                {`Save ${formatUsd(rowVercel.savingsUsd)} (${rowVercel.savingsPct.toFixed(1)}%)`}
                               </span>
                               <span className="vercel-cell-sub">
                                 {`Vercel ${formatUsd(rowVercel.vercelUsd)}`}

@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchPromqlLabels, queryPromqlInstant, queryPromqlRange } from '../api';
 import { Badge, formatDurationMs, formatNumber } from '../formatters';
+import {
+  findMatchingProfileForService,
+  scrollToElementId,
+  type ConsoleNavigator,
+  type SequencedJourneyIntent,
+} from '../navigation';
 import type {
+  ActiveAlarm,
+  FeatureComparisonProfile,
   PersesDashboardSpec,
   PersesQuerySpec,
   PromqlMatrixSeries,
@@ -15,6 +23,10 @@ interface ObservabilityViewProps {
   defaultService: string;
   telemetrySummary?: TelemetryConsoleSummary;
   bearerToken?: string;
+  alarms?: ActiveAlarm[];
+  profiles?: FeatureComparisonProfile[];
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'observability' }> | null;
 }
 
 type QueryTemplateKind = 'error_rate' | 'p99_latency' | 'rps' | 'slo_burn';
@@ -97,6 +109,10 @@ export function ObservabilityView({
   defaultService,
   telemetrySummary,
   bearerToken,
+  alarms = [],
+  profiles = [],
+  navigator,
+  intent,
 }: ObservabilityViewProps) {
   const [serviceOverride, setServiceOverride] = useState<string | null>(null);
   const [template, setTemplate] = useState<QueryTemplateKind>('error_rate');
@@ -113,12 +129,14 @@ export function ObservabilityView({
   const [rangeSeries, setRangeSeries] = useState<PromqlMatrixSeries[]>([]);
   const [instantSamples, setInstantSamples] = useState<PromqlVectorSample[]>([]);
   const [labels, setLabels] = useState<string[]>([]);
+  const [labelsOpen, setLabelsOpen] = useState(false);
   const [queryLoading, setQueryLoading] = useState(false);
   const [queryError, setQueryError] = useState<string | null>(null);
   const [lastExecutedQuery, setLastExecutedQuery] = useState<string>('');
+  const lastIntentSeqRef = useRef<number | null>(null);
 
   const executePromql = useCallback(
-    async (expr: string, nextUnitHint?: string) => {
+    async (expr: string, nextUnitHint?: string, windowOverride?: string) => {
       const trimmed = expr.trim();
       if (!trimmed) {
         setQueryError('Enter a non-empty PromQL expression.');
@@ -131,7 +149,8 @@ export function ObservabilityView({
       setQueryError(null);
       setLastExecutedQuery(trimmed);
 
-      const { spanSec, stepSec } = RANGE_SECONDS[chartWindow] ?? RANGE_SECONDS['1h'];
+      const effectiveWindow = windowOverride ?? chartWindow;
+      const { spanSec, stepSec } = RANGE_SECONDS[effectiveWindow] ?? RANGE_SECONDS['1h'];
       const endSec = Math.floor(Date.now() / 1000);
       const startSec = endSec - spanSec;
 
@@ -173,6 +192,26 @@ export function ObservabilityView({
     [bearerToken, chartWindow]
   );
 
+  // Respond to incoming cross-view drill-in intents (from Alarms, Feature Lab, AWS Cloud, Command Palette)
+  useEffect(() => {
+    if (!intent || intent.seq === lastIntentSeqRef.current) return;
+    lastIntentSeqRef.current = intent.seq;
+
+    const targetSvc = intent.service ?? defaultService;
+    if (intent.service) {
+      setServiceOverride(intent.service);
+    }
+    const expr =
+      intent.promqlQuery ?? RED_PRESETS[0].buildQuery(targetSvc.trim() || 'service', windowRange);
+    if (intent.promqlQuery || intent.service) {
+      setCustomQuery(expr);
+    }
+    if (intent.autoRun) {
+      void executePromql(expr, intent.unitHint ?? '');
+      scrollToElementId('live-promql-explorer');
+    }
+  }, [intent, defaultService, windowRange, executePromql]);
+
   // Load available Prometheus labels once when view mounts / token changes.
   useEffect(() => {
     let cancelled = false;
@@ -189,6 +228,13 @@ export function ObservabilityView({
   }, [bearerToken]);
 
   const services = telemetrySummary?.services ?? [];
+
+  const handleChartWindowChange = (nextWindow: string) => {
+    setChartWindow(nextWindow);
+    if (lastExecutedQuery) {
+      void executePromql(lastExecutedQuery, undefined, nextWindow);
+    }
+  };
 
   return (
     <section aria-label="Observability and Dashboards">
@@ -217,6 +263,9 @@ export function ObservabilityView({
               {services.map((svc) => {
                 const errPct = svc.error_rate * 100;
                 const tone = errPct >= 1 ? 'err' : errPct >= 0.1 ? 'warn' : 'ok';
+                const svcAlarms = alarms.filter((a) => a.service === svc.service);
+                const matchingProfile = findMatchingProfileForService(profiles, svc.service);
+
                 return (
                   <div key={svc.service} className="slo-service-card">
                     <div className="slo-service-head">
@@ -246,18 +295,51 @@ export function ObservabilityView({
                         {`Top failing: ${svc.top_failing_route}`}
                       </div>
                     )}
-                    <button
-                      type="button"
-                      className="btn-ghost-sm"
-                      onClick={() => {
-                        setServiceOverride(svc.service);
-                        const expr = RED_PRESETS[0].buildQuery(svc.service, windowRange);
-                        setCustomQuery(expr);
-                        void executePromql(expr, RED_PRESETS[0].unitHint);
-                      }}
-                    >
-                      Inspect Service in PromQL
-                    </button>
+                    <div className="row-actions-inline" style={{ marginTop: '0.25rem' }}>
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() => {
+                          setServiceOverride(svc.service);
+                          const expr = RED_PRESETS[0].buildQuery(svc.service, windowRange);
+                          setCustomQuery(expr);
+                          void executePromql(expr, RED_PRESETS[0].unitHint);
+                          scrollToElementId('live-promql-explorer');
+                        }}
+                      >
+                        Inspect Service in PromQL
+                      </button>
+                      {navigator && svcAlarms.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn-ghost-sm"
+                          onClick={() =>
+                            navigator.navigate({
+                              tab: 'alarms',
+                              serviceFilter: svc.service,
+                              reason: `Service ${svc.service} → Active Alarms (${svcAlarms.length})`,
+                            })
+                          }
+                        >
+                          {`Alarms (${svcAlarms.length}) →`}
+                        </button>
+                      )}
+                      {navigator && matchingProfile && (
+                        <button
+                          type="button"
+                          className="btn-ghost-sm"
+                          onClick={() =>
+                            navigator.navigate({
+                              tab: 'profiles',
+                              profileId: matchingProfile.profile_id,
+                              reason: `Service ${svc.service} → Feature Lab`,
+                            })
+                          }
+                        >
+                          Feature Lab →
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -267,7 +349,7 @@ export function ObservabilityView({
       )}
 
       {/* Live PromQL Time-Series Explorer */}
-      <div className="panel-card" data-testid="live-promql-explorer">
+      <div id="live-promql-explorer" className="panel-card" data-testid="live-promql-explorer">
         <div className="panel-card-header">
           <div>
             <span className="eyebrow-tag">LIVE PROMQL ENGINE</span>
@@ -278,10 +360,40 @@ export function ObservabilityView({
           </div>
           <div className="meta-pills">
             {labels.length > 0 && (
-              <Badge label={`${labels.length} metric labels`} tone="neutral" />
+              <button
+                type="button"
+                className="pill-btn-reset"
+                aria-expanded={labelsOpen}
+                onClick={() => setLabelsOpen((prev) => !prev)}
+                title="Click to view and insert available metric labels"
+              >
+                <Badge label={`${labels.length} metric labels`} tone="neutral" />
+              </button>
             )}
           </div>
         </div>
+
+        {labelsOpen && labels.length > 0 && (
+          <div className="label-tray" data-testid="promql-labels-tray">
+            <span className="eyebrow-tag">CLICK LABEL TO INSERT</span>
+            <div className="meta-pills">
+              {labels.map((lbl) => (
+                <button
+                  key={lbl}
+                  type="button"
+                  className="btn-ghost-sm mono"
+                  onClick={() => {
+                    setCustomQuery((prev) =>
+                      prev.trim() ? `${prev.trim()} by (${lbl})` : `{${lbl}=~".+"}`
+                    );
+                  }}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="filter-pills" role="group" aria-label="RED PromQL presets" style={{ marginBottom: '0.75rem' }}>
           {RED_PRESETS.map((preset) => {
@@ -320,7 +432,7 @@ export function ObservabilityView({
           <select
             aria-label="Chart Time Range"
             value={chartWindow}
-            onChange={(e) => setChartWindow(e.target.value)}
+            onChange={(e) => handleChartWindowChange(e.target.value)}
           >
             <option value="15m">Last 15m</option>
             <option value="1h">Last 1h</option>
@@ -335,6 +447,15 @@ export function ObservabilityView({
           >
             {queryLoading ? 'Running...' : 'Run Query'}
           </button>
+          {navigator && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => navigator.copyText(customQuery, 'PromQL Query')}
+            >
+              Copy PromQL
+            </button>
+          )}
         </div>
 
         {instantSamples.length > 0 && (
@@ -365,6 +486,38 @@ export function ObservabilityView({
           error={queryError}
           unitHint={unitHint}
         />
+
+        {!queryLoading && rangeSeries.length === 0 && (
+          <div className="empty-actions" style={{ justifyContent: 'center', marginTop: '0.6rem' }}>
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => {
+                const safeSvc = activeService.trim() || 'service';
+                const expr = RED_PRESETS[0].buildQuery(safeSvc, windowRange);
+                setCustomQuery(expr);
+                void executePromql(expr, RED_PRESETS[0].unitHint, '24h');
+                setChartWindow('24h');
+              }}
+            >
+              Expand Window to 24h &amp; Retry
+            </button>
+            {navigator && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'aws',
+                    reason: 'Observability → AWS Cloud & Edge',
+                  })
+                }
+              >
+                Check AWS Cloud &amp; Edge →
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* PromQL Query Builder Preview */}
@@ -387,6 +540,7 @@ export function ObservabilityView({
               onClick={() => {
                 setCustomQuery(promqlPreview);
                 void executePromql(promqlPreview, '');
+                scrollToElementId('live-promql-explorer');
               }}
             >
               Run Builder Query
@@ -441,7 +595,32 @@ export function ObservabilityView({
       </div>
       {dashboards.length === 0 ? (
         <div className="table-wrap">
-          <div className="empty">No generated Perses dashboards.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No generated Perses dashboards.</div>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => scrollToElementId('live-promql-explorer')}
+              >
+                Use Live PromQL Explorer ↑
+              </button>
+              {navigator && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'profiles',
+                      reason: 'Observability → Feature Lab',
+                    })
+                  }
+                >
+                  Open Feature Lab →
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       ) : (
         <div className="perses-dashboard-list" data-testid="perses-dashboards-list">
@@ -474,6 +653,7 @@ export function ObservabilityView({
                               onClick={() => {
                                 setCustomQuery(resolvedQuery);
                                 void executePromql(resolvedQuery, '');
+                                scrollToElementId('live-promql-explorer');
                               }}
                             >
                               Run in Chart

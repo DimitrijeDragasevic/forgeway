@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SecondsFormat, Utc};
 use mf_protocol::{
     AwsEdgeTelemetry, AwsLiveDeploymentOverview, BuildTimingReport, CiStepReport,
-    EmulatedTargetSpec, EndpointLatencyStats, FeatureComparisonDelta, FeatureComparisonProfile,
-    HostHardwareProfile, MakefastConfig, TrafficTierRecommendation, WorkloadProfile,
-    now_utc_rfc3339, sha256_hex,
+    EmulatedTargetSpec, EndpointAggregateImpact, EndpointLatencyStats, FeatureAggregateRow,
+    FeatureComparisonDelta, FeatureComparisonProfile, FeaturePortfolioAggregate,
+    HostHardwareProfile, MakefastConfig, MetricDistributionStats, TierAggregateSummary,
+    TrafficTierRecommendation, WorkloadProfile, now_utc_rfc3339, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -109,6 +110,12 @@ fn round3(val: f64) -> f64 {
     if r == 0.0 { 0.0 } else { r }
 }
 
+fn round4(val: f64) -> f64 {
+    let v = sanitize_finite(val);
+    let r = (v * 10_000.0).round() / 10_000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
 fn safe_pct_delta(base: f64, cand: f64) -> f64 {
     let b = sanitize_nonneg(base);
     let c = sanitize_nonneg(cand);
@@ -119,7 +126,8 @@ fn safe_pct_delta(base: f64, cand: f64) -> f64 {
     }
 }
 
-/// Computes `(min, p50, p90, p95, p99, max)` nearest-rank latency percentiles from `samples`.
+/// Computes `(min, p50, p90, p95, p99, max)` latency percentiles from `samples` using
+/// exact R-7 linear interpolation (NumPy / R / Prometheus standard).
 ///
 /// Guarantees `0.0 <= min <= p50 <= p90 <= p95 <= p99 <= max` and strictly finite outputs.
 pub fn compute_latency_percentiles(samples: &[f64]) -> (f64, f64, f64, f64, f64, f64) {
@@ -135,10 +143,10 @@ pub fn compute_latency_percentiles(samples: &[f64]) -> (f64, f64, f64, f64, f64,
     clean.sort_by(|a, b| a.total_cmp(b));
     let min = clean[0];
     let max = clean[clean.len() - 1];
-    let p50 = nearest_rank(&clean, 0.50);
-    let p90 = nearest_rank(&clean, 0.90);
-    let p95 = nearest_rank(&clean, 0.95);
-    let p99 = nearest_rank(&clean, 0.99);
+    let p50 = linear_percentile(&clean, 0.50);
+    let p90 = linear_percentile(&clean, 0.90);
+    let p95 = linear_percentile(&clean, 0.95);
+    let p99 = linear_percentile(&clean, 0.99);
     (
         round3(min),
         round3(p50),
@@ -149,13 +157,60 @@ pub fn compute_latency_percentiles(samples: &[f64]) -> (f64, f64, f64, f64, f64,
     )
 }
 
-fn nearest_rank(sorted: &[f64], q: f64) -> f64 {
+/// Exact R-7 linear interpolation quantile over a pre-sorted non-empty slice.
+fn linear_percentile(sorted: &[f64], q: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
-    let rank = (q.clamp(0.0, 1.0) * (sorted.len() as f64)).ceil() as usize;
-    let idx = rank.saturating_sub(1).min(sorted.len() - 1);
-    sorted[idx]
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let pos = q.clamp(0.0, 1.0) * ((sorted.len() - 1) as f64);
+    let lo = (pos.floor() as usize).min(sorted.len() - 1);
+    let hi = (pos.ceil() as usize).min(sorted.len() - 1);
+    if lo == hi {
+        sorted[lo]
+    } else {
+        let frac = pos - (lo as f64);
+        sorted[lo] + frac * (sorted[hi] - sorted[lo])
+    }
+}
+
+/// Computes exact descriptive statistics (`count`, `min`, `p50`, `mean`, `p95`, `max`,
+/// population `std_dev`, `sum`) over finite signed samples, rounded to `decimals` (2 or 3).
+pub fn compute_distribution_stats(samples: &[f64], decimals: u8) -> MetricDistributionStats {
+    let mut clean: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if clean.is_empty() {
+        return MetricDistributionStats::default();
+    }
+    clean.sort_by(|a, b| a.total_cmp(b));
+    let count = clean.len();
+    let sum: f64 = clean.iter().copied().sum();
+    let mean = sum / (count as f64);
+    let variance = clean
+        .iter()
+        .map(|v| {
+            let d = *v - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / (count as f64);
+    let std_dev = variance.max(0.0).sqrt();
+    let min = clean[0];
+    let p50 = linear_percentile(&clean, 0.50);
+    let p95 = linear_percentile(&clean, 0.95);
+    let max = clean[count - 1];
+    let r = |v: f64| if decimals <= 2 { round2(v) } else { round3(v) };
+    MetricDistributionStats {
+        count,
+        min: r(min),
+        p50: r(p50),
+        mean: r(mean),
+        p95: r(p95),
+        max: r(max),
+        std_dev: r(std_dev),
+        sum: r(sum),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -730,6 +785,21 @@ pub async fn measure_http_workload(
     rounds: usize,
     concurrency: usize,
 ) -> Result<MeasuredWorkload, TelemetryError> {
+    measure_http_workload_with_warmup(label, base_url, requests, 0, rounds, concurrency).await
+}
+
+/// Benchmarks real HTTP endpoints with `warmup_rounds` unmeasured JIT/connection-pool warmup
+/// passes prior to `rounds` measured steady-state passes. Cold-start latency is captured from
+/// the very first warmup request (when `warmup_rounds > 0`) while steady-state percentiles
+/// reflect strictly measured rounds.
+pub async fn measure_http_workload_with_warmup(
+    label: impl Into<String>,
+    base_url: &str,
+    requests: &[HttpBenchmarkTarget],
+    warmup_rounds: usize,
+    rounds: usize,
+    concurrency: usize,
+) -> Result<MeasuredWorkload, TelemetryError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let base = base_url.trim().trim_end_matches('/').to_string();
@@ -756,6 +826,52 @@ pub async fn measure_http_workload(
             target: base.clone(),
             reason: format!("failed building reqwest client: {e}"),
         })?;
+
+    let mut warmup_cold_start_ms: Option<f64> = None;
+    if warmup_rounds > 0 {
+        let warm_sem = Arc::new(Semaphore::new(concurrency));
+        let mut warm_set: JoinSet<(usize, f64)> = JoinSet::new();
+        let mut w_idx = 0usize;
+        for _ in 0..warmup_rounds {
+            for target in requests {
+                let idx = w_idx;
+                w_idx += 1;
+                let sem_clone = Arc::clone(&warm_sem);
+                let client_clone = client.clone();
+                let method_str = target.method.trim().to_ascii_uppercase();
+                let path_str = normalize_path(target.path.clone());
+                let url = format!("{base}{path_str}");
+                let headers = target.headers.clone();
+                let body_opt = target.body_utf8.clone();
+                warm_set.spawn(async move {
+                    let Ok(_permit) = sem_clone.acquire_owned().await else {
+                        return (idx, 0.0);
+                    };
+                    let method = reqwest::Method::from_bytes(method_str.as_bytes())
+                        .unwrap_or(reqwest::Method::GET);
+                    let mut req_builder = client_clone.request(method, &url);
+                    for (k, v) in &headers {
+                        req_builder = req_builder.header(k.as_str(), v.as_str());
+                    }
+                    if let Some(body) = body_opt {
+                        req_builder = req_builder.body(body);
+                    }
+                    let t0 = Instant::now();
+                    if let Ok(resp) = req_builder.send().await {
+                        let _ = resp.bytes().await;
+                    }
+                    (idx, t0.elapsed().as_secs_f64() * 1000.0)
+                });
+            }
+        }
+        while let Some(res) = warm_set.join_next().await {
+            if let Ok((0, lat)) = res {
+                if lat.is_finite() && lat > 0.0 {
+                    warmup_cold_start_ms = Some(round3(lat));
+                }
+            }
+        }
+    }
 
     let sem = Arc::new(Semaphore::new(concurrency));
     let mut join_set: JoinSet<SingleRequestOutcome> = JoinSet::new();
@@ -1040,7 +1156,8 @@ pub async fn measure_http_workload(
         } else {
             None
         };
-        let cold_start_ms = first_req_ms
+        let cold_start_ms = warmup_cold_start_ms
+            .or(first_req_ms)
             .filter(|&lat| lat.is_finite() && lat > warm_p50_val && lat > 0.0)
             .map(round3);
         let total_cache_events = cache_hits.saturating_add(cache_misses);
@@ -1107,7 +1224,7 @@ pub async fn measure_http_workload(
         origin: base,
         total_requests,
         total_errors,
-        error_rate: round3(error_rate),
+        error_rate: round4(error_rate),
         p50_ms,
         p95_ms,
         p99_ms,
@@ -1998,7 +2115,7 @@ pub fn compute_feature_comparison_and_recommendations(
 
     let base_err = sanitize_nonneg(baseline_wl.error_rate).clamp(0.0, 1.0);
     let cand_err = sanitize_nonneg(candidate_wl.error_rate).clamp(0.0, 1.0);
-    let error_rate_delta = round3(cand_err - base_err);
+    let error_rate_delta = round4(cand_err - base_err);
 
     let (build_duration_delta_ms, build_duration_delta_pct) =
         match (baseline_build, candidate_build) {
@@ -2460,6 +2577,35 @@ pub fn build_aws_live_overview(
     config: &MakefastConfig,
     feature_profiles: &[FeatureComparisonProfile],
 ) -> Option<AwsLiveDeploymentOverview> {
+    build_aws_live_overview_with_cached_edge(config, feature_profiles, None)
+}
+
+/// Loads persisted live AWS edge telemetry from `<root>/.makefast/aws-edge-live.json` if present.
+pub fn load_live_aws_edge_file(path: &Path) -> Option<AwsEdgeTelemetry> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<AwsEdgeTelemetry>(&raw).ok()
+}
+
+/// Persists live AWS edge telemetry atomically to `<root>/.makefast/aws-edge-live.json`.
+pub fn save_live_aws_edge_file(path: &Path, edge: &AwsEdgeTelemetry) -> Result<(), TelemetryError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_string_pretty(edge)?;
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Same as [`build_aws_live_overview`], also accepting an optional cached live AWS edge probe
+/// (`.makefast/aws-edge-live.json`) so apples-to-apples local sandbox portfolios still surface
+/// live production CloudFront/Lambda edge metrics on the AWS Cloud & Edge tab.
+pub fn build_aws_live_overview_with_cached_edge(
+    config: &MakefastConfig,
+    feature_profiles: &[FeatureComparisonProfile],
+    cached_edge: Option<AwsEdgeTelemetry>,
+) -> Option<AwsLiveDeploymentOverview> {
     let latest_edge = feature_profiles
         .iter()
         .find_map(|p| {
@@ -2473,6 +2619,7 @@ pub fn build_aws_live_overview(
             }
             None
         })
+        .or_else(|| cached_edge.filter(is_aws_cloud_edge))
         .or_else(|| {
             feature_profiles.iter().find_map(|p| {
                 p.candidate_workload
@@ -2517,6 +2664,596 @@ pub fn build_aws_live_overview(
         acm_certificate_arn: config.aws.acm_certificate_arn.clone(),
         edge_telemetry: latest_edge,
     })
+}
+
+/// Computes a 100%-precision, invariant-verified [`FeaturePortfolioAggregate`] across a slice
+/// of [`FeatureComparisonProfile`] runs. Returns `None` when `profiles` is empty.
+///
+/// Profiles are ordered chronologically (oldest -> newest) inside `features` so feature
+/// sequences `F01..FN` render naturally across graphs and tables.
+pub fn compute_feature_portfolio_aggregate(
+    profiles: &[FeatureComparisonProfile],
+) -> Option<FeaturePortfolioAggregate> {
+    if profiles.is_empty() {
+        return None;
+    }
+
+    // Order chronologically by `created_at_utc`, then `feature_name`, then `profile_id` for
+    // deterministic rendering of `F01..F20` portfolios.
+    let mut ordered: Vec<&FeatureComparisonProfile> = profiles.iter().collect();
+    ordered.sort_by(|a, b| {
+        a.created_at_utc
+            .cmp(&b.created_at_utc)
+            .then_with(|| a.feature_name.cmp(&b.feature_name))
+            .then_with(|| a.profile_id.cmp(&b.profile_id))
+    });
+
+    let app_name = ordered
+        .last()
+        .map(|p| p.app_name.clone())
+        .unwrap_or_else(|| "app".to_string());
+    let total_features = ordered.len();
+
+    let mut verified_receipts_count = 0usize;
+    let mut ship_ready_count = 0usize;
+    let mut review_perf_count = 0usize;
+    let mut blocked_regression_count = 0usize;
+    let mut total_requests_measured = 0u64;
+    let mut total_errors_observed = 0u64;
+    let mut total_endpoints_added = 0u32;
+    let mut total_endpoints_changed = 0u32;
+    let mut total_endpoints_regressed = 0u32;
+
+    let mut v_p50_delta = Vec::with_capacity(total_features);
+    let mut v_p95_delta = Vec::with_capacity(total_features);
+    let mut v_p99_delta = Vec::with_capacity(total_features);
+    let mut v_p99_delta_pct = Vec::with_capacity(total_features);
+    let mut v_rps_delta_pct = Vec::with_capacity(total_features);
+    let mut v_cand_p50 = Vec::with_capacity(total_features);
+    let mut v_cand_p95 = Vec::with_capacity(total_features);
+    let mut v_cand_p99 = Vec::with_capacity(total_features);
+    let mut v_cand_rps = Vec::with_capacity(total_features);
+    let mut v_cand_rss = Vec::with_capacity(total_features);
+    let mut v_rss_delta = Vec::with_capacity(total_features);
+    let mut v_build_ms = Vec::with_capacity(total_features);
+    let mut v_build_delta_ms = Vec::with_capacity(total_features);
+    let mut v_fork_ms = Vec::with_capacity(total_features);
+    let mut v_prod_aws = Vec::with_capacity(total_features);
+    let mut v_prod_vercel = Vec::with_capacity(total_features);
+    let mut v_prod_savings = Vec::with_capacity(total_features);
+    let mut v_prod_cost_delta = Vec::with_capacity(total_features);
+
+    // Per-tier accumulators keyed by canonical tier order
+    struct TierAcc {
+        tier_name: String,
+        target_rpm: u64,
+        aws: Vec<f64>,
+        vercel: Vec<f64>,
+        savings_usd: Vec<f64>,
+        p99: Vec<f64>,
+        headroom: Vec<f64>,
+    }
+    let mut tier_accs: BTreeMap<usize, TierAcc> = BTreeMap::new();
+
+    // Per-endpoint accumulators keyed by (method, path)
+    #[derive(Default)]
+    struct EpAcc {
+        features_count: usize,
+        total_requests: u64,
+        total_errors: u64,
+        base_p99s: Vec<f64>,
+        cand_p99s: Vec<f64>,
+        delta_p99s: Vec<f64>,
+        times_changed: usize,
+        times_regressed: usize,
+    }
+    let mut ep_accs: BTreeMap<(String, String), EpAcc> = BTreeMap::new();
+
+    let mut features = Vec::with_capacity(total_features);
+
+    for (idx, p) in ordered.iter().enumerate() {
+        if p.receipt_verified {
+            verified_receipts_count += 1;
+        }
+        match p.delta.verdict.as_str() {
+            "blocked_regression" => blocked_regression_count += 1,
+            "review_perf" => review_perf_count += 1,
+            _ => ship_ready_count += 1,
+        }
+
+        let base_req = p.baseline_workload.total_requests;
+        let cand_req = p.candidate_workload.total_requests;
+        total_requests_measured = total_requests_measured
+            .saturating_add(base_req)
+            .saturating_add(cand_req);
+        total_errors_observed = total_errors_observed
+            .saturating_add(p.baseline_workload.total_errors)
+            .saturating_add(p.candidate_workload.total_errors);
+
+        total_endpoints_added = total_endpoints_added.saturating_add(p.delta.endpoints_added);
+        total_endpoints_changed = total_endpoints_changed.saturating_add(p.delta.endpoints_changed);
+        total_endpoints_regressed =
+            total_endpoints_regressed.saturating_add(p.delta.endpoints_regressed);
+
+        let base_p50 = round3(sanitize_nonneg(p.baseline_workload.p50_ms));
+        let cand_p50 = round3(sanitize_nonneg(p.candidate_workload.p50_ms));
+        let p50_delta = round3(cand_p50 - base_p50);
+
+        let base_p95 = round3(sanitize_nonneg(p.baseline_workload.p95_ms));
+        let cand_p95 = round3(sanitize_nonneg(p.candidate_workload.p95_ms));
+        let p95_delta = round3(cand_p95 - base_p95);
+
+        let base_p99 = round3(sanitize_nonneg(p.baseline_workload.p99_ms));
+        let cand_p99 = round3(sanitize_nonneg(p.candidate_workload.p99_ms));
+        let p99_delta = round3(cand_p99 - base_p99);
+        let p99_delta_pct = safe_pct_delta(base_p99, cand_p99);
+
+        let base_rps = round2(sanitize_nonneg(p.baseline_workload.throughput_rps));
+        let cand_rps = round2(sanitize_nonneg(p.candidate_workload.throughput_rps));
+        let rps_delta_pct = safe_pct_delta(base_rps, cand_rps);
+
+        let base_rss = round2(if sanitize_nonneg(p.baseline_workload.peak_rss_mb) > 0.0 {
+            sanitize_nonneg(p.baseline_workload.peak_rss_mb)
+        } else {
+            p.baseline_build
+                .as_ref()
+                .map(|b| sanitize_nonneg(b.peak_rss_mb))
+                .unwrap_or(0.0)
+        });
+        let cand_rss = round2(if sanitize_nonneg(p.candidate_workload.peak_rss_mb) > 0.0 {
+            sanitize_nonneg(p.candidate_workload.peak_rss_mb)
+        } else {
+            p.candidate_build
+                .as_ref()
+                .map(|b| sanitize_nonneg(b.peak_rss_mb))
+                .unwrap_or(0.0)
+        });
+        let rss_delta = round2(cand_rss - base_rss);
+
+        let build_ms = p.candidate_build.as_ref().map(|b| b.duration_ms).unwrap_or(0);
+        let build_delta_ms = p.delta.build_duration_delta_ms;
+        let cand_err_pct = round2(sanitize_nonneg(p.candidate_workload.error_rate).clamp(0.0, 1.0) * 100.0);
+
+        let prod_tier = p
+            .recommendations
+            .iter()
+            .find(|r| r.tier_name == "Production 1x")
+            .or_else(|| p.recommendations.first());
+        let prod_aws = round2(prod_tier.map(|t| sanitize_nonneg(t.monthly_total_usd)).unwrap_or(0.0));
+        let prod_vercel = round2(
+            prod_tier
+                .map(|t| sanitize_nonneg(t.vercel_equivalent_monthly_usd))
+                .unwrap_or(0.0),
+        );
+        let prod_savings = round2((prod_vercel - prod_aws).max(0.0));
+        let prod_savings_pct = if prod_vercel > 1e-9 {
+            round2((prod_savings / prod_vercel) * 100.0)
+        } else {
+            0.0
+        };
+        let prod_cost_delta = round2(
+            prod_tier
+                .map(|t| sanitize_finite(t.monthly_delta_usd))
+                .unwrap_or(0.0),
+        );
+
+        v_p50_delta.push(p50_delta);
+        v_p95_delta.push(p95_delta);
+        v_p99_delta.push(p99_delta);
+        v_p99_delta_pct.push(p99_delta_pct);
+        v_rps_delta_pct.push(rps_delta_pct);
+        v_cand_p50.push(cand_p50);
+        v_cand_p95.push(cand_p95);
+        v_cand_p99.push(cand_p99);
+        v_cand_rps.push(cand_rps);
+        v_cand_rss.push(cand_rss);
+        v_rss_delta.push(rss_delta);
+        if build_ms > 0 {
+            v_build_ms.push(build_ms as f64);
+        }
+        v_build_delta_ms.push(build_delta_ms as f64);
+        if let Some(fms) = p.fork_latency_ms {
+            v_fork_ms.push(fms as f64);
+        }
+        if prod_tier.is_some() {
+            v_prod_aws.push(prod_aws);
+            v_prod_vercel.push(prod_vercel);
+            v_prod_savings.push(prod_savings);
+            v_prod_cost_delta.push(prod_cost_delta);
+        }
+
+        for (t_idx, rec) in p.recommendations.iter().enumerate() {
+            let order_key = TRAFFIC_TIERS
+                .iter()
+                .position(|spec| spec.name == rec.tier_name)
+                .unwrap_or(100 + t_idx);
+            let acc = tier_accs.entry(order_key).or_insert_with(|| TierAcc {
+                tier_name: rec.tier_name.clone(),
+                target_rpm: rec.target_rpm,
+                aws: Vec::new(),
+                vercel: Vec::new(),
+                savings_usd: Vec::new(),
+                p99: Vec::new(),
+                headroom: Vec::new(),
+            });
+            let aws_v = round2(sanitize_nonneg(rec.monthly_total_usd));
+            let ver_v = round2(sanitize_nonneg(rec.vercel_equivalent_monthly_usd));
+            acc.aws.push(aws_v);
+            acc.vercel.push(ver_v);
+            acc.savings_usd.push(round2((ver_v - aws_v).max(0.0)));
+            acc.p99.push(sanitize_nonneg(rec.projected_p99_ms));
+            acc.headroom.push(sanitize_nonneg(rec.headroom_pct));
+        }
+
+        // Cross-feature endpoint impact matrix
+        let base_ep_map: BTreeMap<(&str, &str), &EndpointLatencyStats> = p
+            .baseline_workload
+            .endpoints
+            .iter()
+            .map(|e| ((e.method.as_str(), e.path.as_str()), e))
+            .collect();
+        for cand_ep in &p.candidate_workload.endpoints {
+            let key = (cand_ep.method.clone(), cand_ep.path.clone());
+            let acc = ep_accs.entry(key).or_default();
+            acc.features_count += 1;
+            acc.total_requests = acc.total_requests.saturating_add(cand_ep.requests);
+            acc.total_errors = acc.total_errors.saturating_add(cand_ep.errors);
+            let c_p99 = round3(sanitize_nonneg(cand_ep.p99_ms));
+            acc.cand_p99s.push(c_p99);
+            if let Some(base_ep) = base_ep_map.get(&(cand_ep.method.as_str(), cand_ep.path.as_str()))
+            {
+                let b_p99 = round3(sanitize_nonneg(base_ep.p99_ms));
+                acc.base_p99s.push(b_p99);
+                acc.delta_p99s.push(round3(c_p99 - b_p99));
+                if cand_ep.body_changed || cand_ep.baseline_status != cand_ep.candidate_status {
+                    acc.times_changed += 1;
+                }
+                let status_reg = matches!(
+                    (cand_ep.baseline_status, cand_ep.candidate_status),
+                    (Some(b), Some(c)) if b < 500 && c >= 500
+                );
+                let err_reg = cand_ep.errors > base_ep.errors
+                    && cand_ep.requests > 0
+                    && ((cand_ep.errors as f64) / (cand_ep.requests as f64)) > 0.02;
+                let lat_reg = c_p99 > b_p99 * 1.50 && (c_p99 - b_p99) > 25.0;
+                if status_reg || err_reg || lat_reg {
+                    acc.times_regressed += 1;
+                }
+            } else {
+                acc.times_changed += 1;
+                if cand_ep.errors > 0 {
+                    acc.times_regressed += 1;
+                }
+            }
+        }
+
+        features.push(FeatureAggregateRow {
+            index: idx + 1,
+            profile_id: p.profile_id.clone(),
+            feature_name: p.feature_name.clone(),
+            baseline_ref: p.baseline_ref.clone(),
+            candidate_ref: p.candidate_ref.clone(),
+            verdict: p.delta.verdict.clone(),
+            receipt_verified: p.receipt_verified,
+            baseline_requests: base_req,
+            candidate_requests: cand_req,
+            baseline_p50_ms: base_p50,
+            candidate_p50_ms: cand_p50,
+            p50_delta_ms: p50_delta,
+            baseline_p95_ms: base_p95,
+            candidate_p95_ms: cand_p95,
+            p95_delta_ms: p95_delta,
+            baseline_p99_ms: base_p99,
+            candidate_p99_ms: cand_p99,
+            p99_delta_ms: p99_delta,
+            p99_delta_pct,
+            baseline_rps: base_rps,
+            candidate_rps: cand_rps,
+            rps_delta_pct,
+            baseline_rss_mb: base_rss,
+            candidate_rss_mb: cand_rss,
+            peak_rss_delta_mb: rss_delta,
+            build_duration_ms: build_ms,
+            build_duration_delta_ms: build_delta_ms,
+            fork_latency_ms: p.fork_latency_ms,
+            candidate_error_rate_pct: cand_err_pct,
+            prod_aws_monthly_usd: prod_aws,
+            prod_vercel_monthly_usd: prod_vercel,
+            prod_savings_usd: prod_savings,
+            prod_savings_pct,
+            prod_cost_delta_usd: prod_cost_delta,
+            endpoints_added: p.delta.endpoints_added,
+            endpoints_changed: p.delta.endpoints_changed,
+            endpoints_regressed: p.delta.endpoints_regressed,
+        });
+    }
+
+    let tf_f = total_features as f64;
+    let ship_ready_pct = round2((ship_ready_count as f64 / tf_f) * 100.0);
+    let review_perf_pct = round2((review_perf_count as f64 / tf_f) * 100.0);
+    let blocked_regression_pct = round2((blocked_regression_count as f64 / tf_f) * 100.0);
+
+    let aggregate_error_rate_pct = if total_requests_measured > 0 {
+        round2(((total_errors_observed as f64) / (total_requests_measured as f64)) * 100.0)
+    } else {
+        0.0
+    };
+
+    let tiers: Vec<TierAggregateSummary> = tier_accs
+        .into_values()
+        .map(|acc| {
+            let aws_stats = compute_distribution_stats(&acc.aws, 2);
+            let vercel_stats = compute_distribution_stats(&acc.vercel, 2);
+            let p99_stats = compute_distribution_stats(&acc.p99, 2);
+            let headroom_stats = compute_distribution_stats(&acc.headroom, 2);
+            let mean_aws = aws_stats.mean;
+            let mean_vercel = vercel_stats.mean;
+            let mean_savings = round2((mean_vercel - mean_aws).max(0.0));
+            let mean_savings_pct = if mean_vercel > 1e-9 {
+                round2((mean_savings / mean_vercel) * 100.0)
+            } else {
+                0.0
+            };
+            let annual_savings_usd = round2(mean_savings * 12.0);
+            TierAggregateSummary {
+                tier_name: acc.tier_name,
+                target_rpm: acc.target_rpm,
+                feature_count: acc.aws.len(),
+                mean_aws_monthly_usd: mean_aws,
+                min_aws_monthly_usd: aws_stats.min,
+                max_aws_monthly_usd: aws_stats.max,
+                mean_vercel_monthly_usd: mean_vercel,
+                mean_savings_usd: mean_savings,
+                mean_savings_pct,
+                annual_savings_usd,
+                mean_projected_p99_ms: p99_stats.mean,
+                mean_headroom_pct: headroom_stats.mean,
+            }
+        })
+        .collect();
+
+    let mut endpoints: Vec<EndpointAggregateImpact> = ep_accs
+        .into_iter()
+        .map(|((method, path), acc)| {
+            let base_stats = compute_distribution_stats(&acc.base_p99s, 3);
+            let cand_stats = compute_distribution_stats(&acc.cand_p99s, 3);
+            let delta_stats = compute_distribution_stats(&acc.delta_p99s, 3);
+            let mean_delta = if !acc.delta_p99s.is_empty() {
+                delta_stats.mean
+            } else {
+                0.0
+            };
+            let max_delta = if !acc.delta_p99s.is_empty() {
+                delta_stats.max
+            } else {
+                0.0
+            };
+            let mean_delta_pct = if base_stats.mean > 1e-9 && !acc.base_p99s.is_empty() {
+                round2((mean_delta / base_stats.mean) * 100.0)
+            } else {
+                0.0
+            };
+            let error_rate_pct = if acc.total_requests > 0 {
+                round2(((acc.total_errors as f64) / (acc.total_requests as f64)) * 100.0)
+            } else {
+                0.0
+            };
+            EndpointAggregateImpact {
+                method,
+                path,
+                features_count: acc.features_count,
+                total_requests: acc.total_requests,
+                total_errors: acc.total_errors,
+                error_rate_pct,
+                mean_baseline_p99_ms: base_stats.mean,
+                mean_candidate_p99_ms: cand_stats.mean,
+                mean_delta_p99_ms: mean_delta,
+                max_delta_p99_ms: max_delta,
+                mean_delta_pct,
+                times_changed: acc.times_changed,
+                times_regressed: acc.times_regressed,
+            }
+        })
+        .collect();
+    endpoints.sort_by(|a, b| {
+        b.features_count
+            .cmp(&a.features_count)
+            .then_with(|| b.mean_delta_p99_ms.total_cmp(&a.mean_delta_p99_ms))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let fastest_feature_id = features
+        .iter()
+        .min_by(|a, b| a.p99_delta_ms.total_cmp(&b.p99_delta_ms))
+        .map(|r| r.profile_id.clone());
+    let heaviest_regression_id = features
+        .iter()
+        .max_by(|a, b| a.p99_delta_ms.total_cmp(&b.p99_delta_ms))
+        .map(|r| r.profile_id.clone());
+    let lowest_cost_feature_id = features
+        .iter()
+        .min_by(|a, b| a.prod_aws_monthly_usd.total_cmp(&b.prod_aws_monthly_usd))
+        .map(|r| r.profile_id.clone());
+
+    let mut aggregate = FeaturePortfolioAggregate {
+        app_name,
+        total_features,
+        verified_receipts_count,
+        ship_ready_count,
+        review_perf_count,
+        blocked_regression_count,
+        ship_ready_pct,
+        review_perf_pct,
+        blocked_regression_pct,
+        total_requests_measured,
+        total_errors_observed,
+        aggregate_error_rate_pct,
+        total_endpoints_added,
+        total_endpoints_changed,
+        total_endpoints_regressed,
+        p50_delta_ms: compute_distribution_stats(&v_p50_delta, 3),
+        p95_delta_ms: compute_distribution_stats(&v_p95_delta, 3),
+        p99_delta_ms: compute_distribution_stats(&v_p99_delta, 3),
+        p99_delta_pct: compute_distribution_stats(&v_p99_delta_pct, 2),
+        rps_delta_pct: compute_distribution_stats(&v_rps_delta_pct, 2),
+        candidate_p50_ms: compute_distribution_stats(&v_cand_p50, 3),
+        candidate_p95_ms: compute_distribution_stats(&v_cand_p95, 3),
+        candidate_p99_ms: compute_distribution_stats(&v_cand_p99, 3),
+        candidate_rps: compute_distribution_stats(&v_cand_rps, 2),
+        candidate_rss_mb: compute_distribution_stats(&v_cand_rss, 2),
+        peak_rss_delta_mb: compute_distribution_stats(&v_rss_delta, 2),
+        build_duration_ms: compute_distribution_stats(&v_build_ms, 2),
+        build_duration_delta_ms: compute_distribution_stats(&v_build_delta_ms, 2),
+        fork_latency_ms: compute_distribution_stats(&v_fork_ms, 2),
+        prod_aws_monthly_usd: compute_distribution_stats(&v_prod_aws, 2),
+        prod_vercel_monthly_usd: compute_distribution_stats(&v_prod_vercel, 2),
+        prod_savings_usd: compute_distribution_stats(&v_prod_savings, 2),
+        prod_cost_delta_usd: compute_distribution_stats(&v_prod_cost_delta, 2),
+        tiers,
+        endpoints,
+        features,
+        fastest_feature_id,
+        heaviest_regression_id,
+        lowest_cost_feature_id,
+        precision_verified: false,
+        invariants_checked: 0,
+    };
+
+    let (verified, checked) = verify_aggregate_precision(&aggregate);
+    aggregate.precision_verified = verified;
+    aggregate.invariants_checked = checked;
+    Some(aggregate)
+}
+
+/// Evaluates 12 mathematical precision invariants over a [`FeaturePortfolioAggregate`],
+/// returning `(all_passed, invariants_checked)`.
+pub fn verify_aggregate_precision(agg: &FeaturePortfolioAggregate) -> (bool, usize) {
+    let mut checked = 0usize;
+    let mut ok = true;
+
+    let mut check = |cond: bool| {
+        checked += 1;
+        if !cond {
+            ok = false;
+        }
+    };
+
+    // 1. Exact feature row count
+    check(agg.total_features == agg.features.len() && agg.total_features > 0);
+    // 2. Verdict counts partition total_features exactly
+    check(
+        agg.ship_ready_count + agg.review_perf_count + agg.blocked_regression_count
+            == agg.total_features,
+    );
+    // 3. Verdict percentages sum to 100.0% within 0.02% rounding tolerance
+    check(
+        ((agg.ship_ready_pct + agg.review_perf_pct + agg.blocked_regression_pct) - 100.0).abs()
+            <= 0.02,
+    );
+    // 4. Verified receipts bound
+    check(agg.verified_receipts_count <= agg.total_features);
+    // 5. Total measured requests equals exact sum of baseline + candidate requests across rows
+    let summed_reqs: u64 = agg
+        .features
+        .iter()
+        .map(|r| r.baseline_requests.saturating_add(r.candidate_requests))
+        .sum();
+    check(agg.total_requests_measured == summed_reqs);
+    // 6. Aggregate error rate matches exact error ratio
+    let expected_err_pct = if agg.total_requests_measured > 0 {
+        round2(((agg.total_errors_observed as f64) / (agg.total_requests_measured as f64)) * 100.0)
+    } else {
+        0.0
+    };
+    check((agg.aggregate_error_rate_pct - expected_err_pct).abs() <= 0.01);
+    // 7. Every distribution stat is finite and strictly ordered (min <= p50 <= p95 <= max, std_dev >= 0)
+    let all_dists = [
+        &agg.p50_delta_ms,
+        &agg.p95_delta_ms,
+        &agg.p99_delta_ms,
+        &agg.p99_delta_pct,
+        &agg.rps_delta_pct,
+        &agg.candidate_p50_ms,
+        &agg.candidate_p95_ms,
+        &agg.candidate_p99_ms,
+        &agg.candidate_rps,
+        &agg.candidate_rss_mb,
+        &agg.peak_rss_delta_mb,
+        &agg.build_duration_ms,
+        &agg.build_duration_delta_ms,
+        &agg.fork_latency_ms,
+        &agg.prod_aws_monthly_usd,
+        &agg.prod_vercel_monthly_usd,
+        &agg.prod_savings_usd,
+        &agg.prod_cost_delta_usd,
+    ];
+    let dists_ok = all_dists.iter().all(|d| {
+        let vals = [d.min, d.p50, d.mean, d.p95, d.max, d.std_dev, d.sum];
+        vals.iter().all(|v| v.is_finite())
+            && d.std_dev >= 0.0
+            && (d.count == 0 || (d.min <= d.p50 && d.p50 <= d.p95 && d.p95 <= d.max))
+    });
+    check(dists_ok);
+    // 8. Every feature row p99_delta_ms equals exact candidate - baseline
+    check(agg.features.iter().all(|r| {
+        (r.p99_delta_ms - round3(r.candidate_p99_ms - r.baseline_p99_ms)).abs() <= 0.002
+            && (r.p50_delta_ms - round3(r.candidate_p50_ms - r.baseline_p50_ms)).abs() <= 0.002
+            && (r.p95_delta_ms - round3(r.candidate_p95_ms - r.baseline_p95_ms)).abs() <= 0.002
+    }));
+    // 9. Every feature row penny savings reconciliation
+    check(agg.features.iter().all(|r| {
+        let expected_sav = round2((r.prod_vercel_monthly_usd - r.prod_aws_monthly_usd).max(0.0));
+        (r.prod_savings_usd - expected_sav).abs() <= 0.01
+    }));
+    // 10. Every tier annual savings equals 12x monthly savings to the penny
+    check(agg.tiers.iter().all(|t| {
+        (t.annual_savings_usd - round2(t.mean_savings_usd * 12.0)).abs() <= 0.01
+            && t.min_aws_monthly_usd <= t.mean_aws_monthly_usd + 0.01
+            && t.mean_aws_monthly_usd <= t.max_aws_monthly_usd + 0.01
+    }));
+    // 11. Tier AWS monthly costs are monotonically non-decreasing across ascending traffic tiers
+    check(
+        agg.tiers
+            .windows(2)
+            .all(|w| w[0].mean_aws_monthly_usd <= w[1].mean_aws_monthly_usd + 0.01),
+    );
+    // 12. Zero non-finite values across all rows and endpoint rollups
+    let all_finite = agg.features.iter().all(|r| {
+        [
+            r.baseline_p50_ms,
+            r.candidate_p50_ms,
+            r.baseline_p99_ms,
+            r.candidate_p99_ms,
+            r.p99_delta_ms,
+            r.p99_delta_pct,
+            r.baseline_rps,
+            r.candidate_rps,
+            r.rps_delta_pct,
+            r.baseline_rss_mb,
+            r.candidate_rss_mb,
+            r.peak_rss_delta_mb,
+            r.prod_aws_monthly_usd,
+            r.prod_vercel_monthly_usd,
+            r.prod_savings_usd,
+            r.prod_savings_pct,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+    }) && agg.endpoints.iter().all(|e| {
+        [
+            e.error_rate_pct,
+            e.mean_baseline_p99_ms,
+            e.mean_candidate_p99_ms,
+            e.mean_delta_p99_ms,
+            e.max_delta_p99_ms,
+            e.mean_delta_pct,
+        ]
+        .iter()
+        .all(|v| v.is_finite())
+    });
+    check(all_finite);
+
+    (ok, checked)
 }
 
 #[cfg(test)]

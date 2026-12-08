@@ -1,15 +1,52 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Badge, gateActionTone, riskTone } from '../formatters';
-import type { ProofRunSummary } from '../types';
+import {
+  findMatchingForkForRun,
+  scrollToElementId,
+  type ConsoleNavigator,
+  type SequencedJourneyIntent,
+} from '../navigation';
+import type {
+  FeatureComparisonProfile,
+  ForkHandle,
+  ProofRunSummary,
+} from '../types';
 
 interface ProofRunsViewProps {
   runs: ProofRunSummary[];
+  activeForks?: ForkHandle[];
+  profiles?: FeatureComparisonProfile[];
+  navigator?: ConsoleNavigator;
+  intent?: Extract<SequencedJourneyIntent, { tab: 'runs' }> | null;
 }
 
-export function ProofRunsView({ runs }: ProofRunsViewProps) {
+export function ProofRunsView({
+  runs,
+  activeForks = [],
+  profiles = [],
+  navigator,
+  intent,
+}: ProofRunsViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | 'pass' | 'regression'>('all');
   const [query, setQuery] = useState('');
   const [hoveredRunId, setHoveredRunId] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.statusFilter !== undefined) {
+      setStatusFilter(intent.statusFilter);
+    }
+    if (intent.searchQuery !== undefined) {
+      setQuery(intent.searchQuery);
+    }
+    if (intent.focusRunId) {
+      setSelectedRunId(intent.focusRunId);
+      setExpandedRuns((prev) => ({ ...prev, [intent.focusRunId!]: true }));
+      scrollToElementId(`proof-run-row-${intent.focusRunId}`);
+    }
+  }, [intent]);
 
   const passCount = runs.filter((r) => r.decision.checks_passed).length;
   const regCount = runs.length - passCount;
@@ -47,6 +84,12 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
   const barW = Math.min(34, Math.max(10, slotW - 14));
   const hoveredRun = chartRuns.find((r) => r.run_id === hoveredRunId) ?? null;
 
+  const focusRun = (runId: string) => {
+    setSelectedRunId(runId);
+    setExpandedRuns((prev) => ({ ...prev, [runId]: true }));
+    scrollToElementId(`proof-run-row-${runId}`);
+  };
+
   return (
     <section aria-label="Proof Runs and Replays">
       {/* Proof Verdict & p99 Delta Trend SVG Chart */}
@@ -54,7 +97,7 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
         <div className="panel-card" data-testid="proof-runs-trend-chart">
           <div className="panel-card-header">
             <div>
-              <span className="eyebrow-tag">TRI-FORK REPLAY TREND</span>
+              <span className="eyebrow-tag">TRI-FORK REPLAY TREND (CLICK BAR TO INSPECT)</span>
               <h3 className="panel-card-title">Proof Verdict &amp; p99 Latency Delta per Run</h3>
               <p className="panel-card-subtitle">
                 Negative bars indicate faster p99 latency; positive bars above baseline highlight latency regressions
@@ -102,6 +145,7 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                     ? 'svg-bar-ok'
                     : 'svg-bar-candidate';
                 const isHovered = hoveredRunId === run.run_id;
+                const isSelected = selectedRunId === run.run_id;
 
                 return (
                   <g
@@ -112,6 +156,13 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                     aria-label={`${run.run_id}: ${hasDelta ? `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}ms` : 'no p99 delta'}`}
                     onMouseEnter={() => setHoveredRunId(run.run_id)}
                     onFocus={() => setHoveredRunId(run.run_id)}
+                    onClick={() => focusRun(run.run_id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        focusRun(run.run_id);
+                      }
+                    }}
                   >
                     <rect
                       x={cx - slotW / 2 + 2}
@@ -119,7 +170,13 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                       width={slotW - 4}
                       height={plotH + 30}
                       rx={6}
-                      className={isHovered ? 'svg-hover-band svg-hover-band-active' : 'svg-hover-band'}
+                      className={
+                        isSelected
+                          ? 'svg-hover-band svg-hover-band-selected'
+                          : isHovered
+                            ? 'svg-hover-band svg-hover-band-active'
+                            : 'svg-hover-band'
+                      }
                     />
                     <rect
                       x={cx - barW / 2}
@@ -160,6 +217,7 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                     ? `${hoveredRun.browser_diff_pixels} px diff`
                     : 'Browser: Not run'}
                 </span>
+                <span className="muted-text">Click bar to inspect ↓</span>
               </div>
             )}
           </div>
@@ -214,9 +272,53 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
 
       <div className="table-wrap">
         {runs.length === 0 ? (
-          <div className="empty">No recorded PR proof runs.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No recorded PR proof runs.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'profiles',
+                      reason: 'Proof Runs → Feature Lab',
+                    })
+                  }
+                >
+                  Open Feature Lab →
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'forks',
+                      reason: 'Proof Runs → System Forks',
+                    })
+                  }
+                >
+                  Inspect Active Forks →
+                </button>
+              </div>
+            )}
+          </div>
         ) : visibleRuns.length === 0 ? (
-          <div className="empty">No proof runs match the current filter.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No proof runs match the current filter.</div>
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setQuery('');
+                }}
+              >
+                Reset Filters
+              </button>
+            </div>
+          </div>
         ) : (
           <table>
             <thead>
@@ -229,6 +331,7 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                 <th>Risk</th>
                 <th>Gate Action</th>
                 <th>Reasons &amp; Receipt</th>
+                <th>Next Step</th>
               </tr>
             </thead>
             <tbody>
@@ -243,44 +346,202 @@ export function ProofRunsView({ runs }: ProofRunsViewProps) {
                 const hasPxDiff =
                   run.browser_diff_pixels !== undefined && run.browser_diff_pixels !== null;
                 const pxDiff = hasPxDiff ? `${run.browser_diff_pixels} px` : 'Not run';
+                const isExpanded = Boolean(expandedRuns[run.run_id]);
+                const isSelected = selectedRunId === run.run_id;
+                const matchingFork = findMatchingForkForRun(activeForks, run);
 
                 return (
-                  <tr key={run.run_id}>
-                    <td className="mono">
-                      <div>{run.run_id}</div>
-                      <div className="muted-text tabular" style={{ fontSize: '0.72rem' }}>
-                        {run.created_at_utc}
-                      </div>
-                    </td>
-                    <td className="mono">{repoPr}</td>
-                    <td className="mono">{run.candidate_commit.slice(0, 12)}</td>
-                    <td>
-                      <div className="meta-pills">
+                  <Fragment key={run.run_id}>
+                    <tr
+                      id={`proof-run-row-${run.run_id}`}
+                      className={isSelected ? 'row-highlighted' : ''}
+                    >
+                      <td className="mono">
+                        <div>{run.run_id}</div>
+                        <div className="muted-text tabular" style={{ fontSize: '0.72rem' }}>
+                          {run.created_at_utc}
+                        </div>
+                      </td>
+                      <td className="mono">{repoPr}</td>
+                      <td className="mono">{run.candidate_commit.slice(0, 12)}</td>
+                      <td>
+                        <div className="meta-pills">
+                          <Badge
+                            label={triStatus}
+                            tone={run.decision.checks_passed ? 'ok' : 'err'}
+                          />
+                          <span className="mono tabular">{p99Delta}</span>
+                        </div>
+                      </td>
+                      <td className="mono tabular">{pxDiff}</td>
+                      <td>
                         <Badge
-                          label={triStatus}
-                          tone={run.decision.checks_passed ? 'ok' : 'err'}
+                          label={run.decision.computed_risk.toUpperCase()}
+                          tone={riskTone(run.decision.computed_risk)}
                         />
-                        <span className="mono tabular">{p99Delta}</span>
-                      </div>
-                    </td>
-                    <td className="mono tabular">{pxDiff}</td>
-                    <td>
-                      <Badge
-                        label={run.decision.computed_risk.toUpperCase()}
-                        tone={riskTone(run.decision.computed_risk)}
-                      />
-                    </td>
-                    <td>
-                      <Badge
-                        label={run.decision.action}
-                        tone={gateActionTone(run.decision.action)}
-                      />
-                    </td>
-                    <td>
-                      <div>{run.decision.reasons.join('; ') || '—'}</div>
-                      <div className="mono muted-text">{run.receipt_id ?? 'no-receipt'}</div>
-                    </td>
-                  </tr>
+                      </td>
+                      <td>
+                        <Badge
+                          label={run.decision.action}
+                          tone={gateActionTone(run.decision.action)}
+                        />
+                      </td>
+                      <td>
+                        <div>{run.decision.reasons.join('; ') || '—'}</div>
+                        {run.receipt_id && navigator ? (
+                          <button
+                            type="button"
+                            className="inline-link-btn mono"
+                            onClick={() =>
+                              navigator.openReceipt(run.receipt_id!, `Proof Run ${run.run_id}`)
+                            }
+                          >
+                            {run.receipt_id}
+                          </button>
+                        ) : (
+                          <div className="mono muted-text">{run.receipt_id ?? 'no-receipt'}</div>
+                        )}
+                      </td>
+                      <td>
+                        <div className="row-actions-inline">
+                          {navigator && run.pr_number !== null && (
+                            <button
+                              type="button"
+                              className="btn-accent"
+                              onClick={() =>
+                                navigator.navigate({
+                                  tab: 'approvals',
+                                  prefill: {
+                                    repo: run.repo,
+                                    prNumber: run.pr_number!,
+                                    commitSha: run.candidate_commit,
+                                    sourceLabel: `Proof Run ${run.run_id}`,
+                                    runId: run.run_id,
+                                  },
+                                  reason: `Proof Run ${run.run_id} → Review ${repoPr}`,
+                                })
+                              }
+                            >
+                              Review PR →
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn-ghost-sm"
+                            aria-expanded={isExpanded}
+                            onClick={() => {
+                              setSelectedRunId(run.run_id);
+                              setExpandedRuns((prev) => ({
+                                ...prev,
+                                [run.run_id]: !prev[run.run_id],
+                              }));
+                            }}
+                          >
+                            {isExpanded ? 'Hide' : 'Details'}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                    {isExpanded && (
+                      <tr className="diff-drawer-row">
+                        <td colSpan={9}>
+                          <div className="diff-drawer" data-testid={`proof-run-drawer-${run.run_id}`}>
+                            <span className="diff-drawer-label">Gate Decision &amp; Attestation Trail</span>
+                            <div className="mono">
+                              {`Commit: ${run.candidate_commit} • Mode: ${run.decision.effective_mode.toUpperCase()} • Distinct Approver: ${run.decision.distinct_approver_satisfied ? 'Satisfied' : 'Pending'}`}
+                            </div>
+                            <div className="mono">
+                              {`Reasons: ${run.decision.reasons.join(' | ') || 'All verification checks passed'}`}
+                            </div>
+                            {navigator && (
+                              <div className="journey-action-bar" style={{ marginTop: '0.6rem' }}>
+                                <span className="journey-action-label">Continue From Run</span>
+                                <div className="journey-action-buttons">
+                                  {run.pr_number !== null && (
+                                    <button
+                                      type="button"
+                                      className="btn-accent"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'approvals',
+                                          prefill: {
+                                            repo: run.repo,
+                                            prNumber: run.pr_number!,
+                                            commitSha: run.candidate_commit,
+                                            sourceLabel: `Proof Run ${run.run_id}`,
+                                            runId: run.run_id,
+                                          },
+                                          reason: `Proof Run ${run.run_id} → Review ${repoPr}`,
+                                        })
+                                      }
+                                    >
+                                      {`Approve / Reject #${run.pr_number} →`}
+                                    </button>
+                                  )}
+                                  {run.receipt_id && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.openReceipt(
+                                          run.receipt_id!,
+                                          `Proof Run ${run.run_id}`
+                                        )
+                                      }
+                                    >
+                                      Inspect DSSE Receipt
+                                    </button>
+                                  )}
+                                  {matchingFork && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'forks',
+                                          focusForkId: matchingFork.fork_id,
+                                          reason: `Proof Run ${run.run_id} → Fork ${matchingFork.fork_id}`,
+                                        })
+                                      }
+                                    >
+                                      {`Inspect Fork ${matchingFork.fork_id} →`}
+                                    </button>
+                                  )}
+                                  {profiles.length > 0 && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'profiles',
+                                          profileId: profiles[0].profile_id,
+                                          reason: `Proof Run ${run.run_id} → Feature Lab`,
+                                        })
+                                      }
+                                    >
+                                      Open Feature Lab →
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="btn-ghost-sm"
+                                    onClick={() =>
+                                      navigator.copyText(
+                                        run.candidate_commit,
+                                        `Commit SHA (${run.run_id})`
+                                      )
+                                    }
+                                  >
+                                    Copy Commit SHA
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>

@@ -1,9 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  buildServiceErrorRatePromql,
+  buildServiceRpsPromql,
+  type ConsoleNavigator,
+} from '../navigation';
 import type {
+  ActiveAlarm,
   ConsoleAccent,
   ConsoleTabId,
   ConsoleTheme,
   FeatureComparisonProfile,
+  ForkHandle,
+  IncidentReport,
+  ProofRunSummary,
+  SignedAuditReceipt,
+  TelemetryServiceOverview,
 } from '../types';
 
 export interface CommandItem {
@@ -19,6 +30,12 @@ interface CommandPaletteProps {
   onClose: () => void;
   tabs: Array<{ id: ConsoleTabId; label: string }>;
   profiles: FeatureComparisonProfile[];
+  alarms?: ActiveAlarm[];
+  forks?: ForkHandle[];
+  runs?: ProofRunSummary[];
+  receipts?: SignedAuditReceipt[];
+  incidents?: IncidentReport[];
+  services?: TelemetryServiceOverview[];
   theme: ConsoleTheme;
   accent?: ConsoleAccent;
   onSelectTab: (tab: ConsoleTabId) => void;
@@ -26,6 +43,7 @@ interface CommandPaletteProps {
   onToggleTheme: () => void;
   onSelectAccent?: (accent: ConsoleAccent) => void;
   onRefresh: () => void;
+  navigator?: ConsoleNavigator;
 }
 
 export function CommandPalette({
@@ -33,6 +51,12 @@ export function CommandPalette({
   onClose,
   tabs,
   profiles,
+  alarms = [],
+  forks = [],
+  runs = [],
+  receipts = [],
+  incidents = [],
+  services = [],
   theme,
   accent = 'gold',
   onSelectTab,
@@ -40,6 +64,7 @@ export function CommandPalette({
   onToggleTheme,
   onSelectAccent,
   onRefresh,
+  navigator,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -54,6 +79,154 @@ export function CommandPalette({
   }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
+    const entityItems: CommandItem[] = [];
+
+    if (navigator) {
+      for (const alarm of alarms) {
+        entityItems.push({
+          id: `alarm:${alarm.alarm_id}`,
+          group: 'Alarms',
+          label: `${alarm.service} — ${alarm.title}`,
+          hint: `${alarm.state.toUpperCase()} • ${alarm.alarm_id}`,
+          action: () => {
+            navigator.navigate({
+              tab: 'alarms',
+              stateFilter: alarm.state,
+              serviceFilter: alarm.service,
+              reason: `Jumped to alarm ${alarm.alarm_id}`,
+            });
+            onClose();
+          },
+        });
+        entityItems.push({
+          id: `alarm-promql:${alarm.alarm_id}`,
+          group: 'PromQL Triage',
+          label: `Query 5xx for ${alarm.service} (${alarm.alarm_id})`,
+          hint: 'Run PromQL',
+          action: () => {
+            navigator.navigate({
+              tab: 'observability',
+              service: alarm.service,
+              promqlQuery: buildServiceErrorRatePromql(alarm.service, '5m'),
+              unitHint: '%',
+              autoRun: true,
+              reason: `PromQL triage for ${alarm.alarm_id}`,
+            });
+            onClose();
+          },
+        });
+      }
+
+      for (const fork of forks) {
+        entityItems.push({
+          id: `fork:${fork.fork_id}`,
+          group: 'System Forks',
+          label: `${fork.fork_id} (${fork.backend_used})`,
+          hint: `${fork.duration_ms}ms CoW`,
+          action: () => {
+            navigator.navigate({
+              tab: 'forks',
+              focusForkId: fork.fork_id,
+              reason: `Inspecting CoW fork ${fork.fork_id}`,
+            });
+            onClose();
+          },
+        });
+      }
+
+      for (const run of runs.slice(0, 8)) {
+        const repoPr = run.pr_number ? `${run.repo}#${run.pr_number}` : run.repo;
+        entityItems.push({
+          id: `run:${run.run_id}`,
+          group: 'Proof Runs',
+          label: `${run.run_id} — ${repoPr}`,
+          hint: run.decision.checks_passed ? 'PASS' : 'REGRESSION',
+          action: () => {
+            navigator.navigate({
+              tab: 'runs',
+              focusRunId: run.run_id,
+              searchQuery: run.run_id,
+              reason: `Inspecting proof run ${run.run_id}`,
+            });
+            onClose();
+          },
+        });
+        if (run.pr_number !== null) {
+          entityItems.push({
+            id: `approve:${run.run_id}`,
+            group: 'Approvals',
+            label: `Approve / Reject ${repoPr}`,
+            hint: run.candidate_commit.slice(0, 10),
+            action: () => {
+              navigator.navigate({
+                tab: 'approvals',
+                prefill: {
+                  repo: run.repo,
+                  prNumber: run.pr_number!,
+                  commitSha: run.candidate_commit,
+                  sourceLabel: `Proof Run ${run.run_id}`,
+                  runId: run.run_id,
+                },
+                reason: `Reviewing ${repoPr} from Command Palette`,
+              });
+              onClose();
+            },
+          });
+        }
+      }
+
+      for (const inc of incidents.slice(0, 6)) {
+        entityItems.push({
+          id: `incident:${inc.incident_id}`,
+          group: 'Incidents',
+          label: `${inc.incident_id} — ${inc.alert.title}`,
+          hint: `${inc.before_5xx_count} → ${inc.after_5xx_count ?? '?'} 5xx`,
+          action: () => {
+            navigator.navigate({
+              tab: 'alarms',
+              focusIncidentId: inc.incident_id,
+              focusSection: 'incidents',
+              reason: `Inspecting incident ${inc.incident_id}`,
+            });
+            onClose();
+          },
+        });
+      }
+
+      for (const rcpt of receipts.slice(0, 6)) {
+        entityItems.push({
+          id: `receipt:${rcpt.receipt_id}`,
+          group: 'DSSE Receipts',
+          label: `Inspect DSSE Receipt ${rcpt.receipt_id}`,
+          hint: rcpt.decision.action,
+          action: () => {
+            onClose();
+            navigator.openReceipt(rcpt.receipt_id, 'Command Palette');
+          },
+        });
+      }
+
+      for (const svc of services.slice(0, 6)) {
+        entityItems.push({
+          id: `svc-promql:${svc.service}`,
+          group: 'Telemetry Services',
+          label: `Query ${svc.service} RPS in PromQL`,
+          hint: `p99 ${svc.p99_ms.toFixed(1)}ms`,
+          action: () => {
+            navigator.navigate({
+              tab: 'observability',
+              service: svc.service,
+              promqlQuery: buildServiceRpsPromql(svc.service, '5m'),
+              unitHint: ' rps',
+              autoRun: true,
+              reason: `Live PromQL for ${svc.service}`,
+            });
+            onClose();
+          },
+        });
+      }
+    }
+
     const base: CommandItem[] = [
       ...tabs.map((t) => ({
         id: `tab:${t.id}`,
@@ -76,6 +249,7 @@ export function CommandPalette({
           onClose();
         },
       })),
+      ...entityItems,
       {
         id: 'action:refresh',
         group: 'Actions',
@@ -131,6 +305,12 @@ export function CommandPalette({
   }, [
     tabs,
     profiles,
+    alarms,
+    forks,
+    runs,
+    receipts,
+    incidents,
+    services,
     theme,
     accent,
     query,
@@ -140,6 +320,7 @@ export function CommandPalette({
     onSelectAccent,
     onRefresh,
     onClose,
+    navigator,
   ]);
 
   useEffect(() => {
@@ -168,7 +349,7 @@ export function CommandPalette({
             type="text"
             className="cmd-input"
             aria-label="Jump to view or action"
-            placeholder="Jump to view, feature profile, or action..."
+            placeholder="Jump to view, profile, alarm, fork, PR, receipt, or PromQL..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -194,7 +375,7 @@ export function CommandPalette({
 
         <div className="cmd-list" role="listbox">
           {items.length === 0 ? (
-            <div className="cmd-empty">No matching views or actions.</div>
+            <div className="cmd-empty">No matching views, entities, or actions.</div>
           ) : (
             items.map((item, idx) => (
               <button
