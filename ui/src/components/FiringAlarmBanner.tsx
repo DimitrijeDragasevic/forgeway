@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { buildServiceErrorRatePromql, type ConsoleNavigator } from '../navigation';
 import type { ActiveAlarm } from '../types';
 
@@ -5,7 +6,7 @@ interface FiringAlarmBannerProps {
   alarms: ActiveAlarm[];
   audibleEnabled: boolean;
   onToggleAudible: () => void;
-  onAcknowledge: (alarmId: string) => void;
+  onAcknowledge: (alarmId: string) => Promise<boolean | void> | void;
   navigator?: ConsoleNavigator;
 }
 
@@ -16,16 +17,32 @@ export function FiringAlarmBanner({
   onAcknowledge,
   navigator,
 }: FiringAlarmBannerProps) {
+  const [ackingIds, setAckingIds] = useState<Record<string, boolean>>({});
   const firing = alarms.filter((a) => a.state === 'firing');
   if (firing.length === 0) {
     return null;
   }
+
+  const handleAck = async (alarmId: string) => {
+    if (ackingIds[alarmId]) return;
+    setAckingIds((prev) => ({ ...prev, [alarmId]: true }));
+    try {
+      await onAcknowledge(alarmId);
+    } finally {
+      setAckingIds((prev) => {
+        const next = { ...prev };
+        delete next[alarmId];
+        return next;
+      });
+    }
+  };
 
   return (
     <div id="active-alarm-banner" className="alarm-banner" role="alert">
       {firing.map((alarm) => {
         const errPct = `${(alarm.error_rate * 100).toFixed(2)}%`;
         const p99 = `${alarm.p99_ms.toFixed(1)}ms`;
+        const isAcking = Boolean(ackingIds[alarm.alarm_id]);
         return (
           <div key={alarm.alarm_id} className="alarm-banner-row">
             <div>
@@ -82,9 +99,10 @@ export function FiringAlarmBanner({
               <button
                 type="button"
                 className="btn-danger"
-                onClick={() => onAcknowledge(alarm.alarm_id)}
+                disabled={isAcking}
+                onClick={() => void handleAck(alarm.alarm_id)}
               >
-                Acknowledge
+                {isAcking ? 'Acknowledging...' : 'Acknowledge'}
               </button>
             </div>
           </div>

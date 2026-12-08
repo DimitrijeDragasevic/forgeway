@@ -9,6 +9,7 @@ import {
 } from '../formatters';
 import {
   scrollToElementId,
+  sortProfilesNewestFirst,
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
@@ -44,7 +45,8 @@ export function OverviewView({
     } else if (intent.highlightSection === 'receipts') {
       scrollToElementId('overview-audit-receipts');
     }
-  }, [intent]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, navigator]);
 
   useEffect(() => {
     if (!selectedReceipt) return;
@@ -58,7 +60,10 @@ export function OverviewView({
   const firingCount = active_alarms.filter((a) => a.state === 'firing').length;
   const ackedCount = active_alarms.filter((a) => a.state === 'acknowledged').length;
   const resolvedCount = active_alarms.filter((a) => a.state === 'resolved').length;
-  const latestProfile = data.feature_profiles?.[0] ?? null;
+  const latestProfile = useMemo(
+    () => sortProfilesNewestFirst(data.feature_profiles)[0] ?? null,
+    [data.feature_profiles]
+  );
 
   const passedRuns = snapshot.recent_runs.filter((r) => r.decision.checks_passed).length;
   const blockedRuns = snapshot.recent_runs.length - passedRuns;
@@ -263,7 +268,7 @@ export function OverviewView({
               <span className="hw-label">Proof Gate Verdicts</span>
               <span className="hw-metric mono tabular">{`${passedRuns} pass • ${blockedRuns} blocked`}</span>
             </div>
-            <svg viewBox={`0 0 ${svgW} 18`} className="dist-bar-svg" role="img" aria-label="Proof gate verdict distribution">
+            <svg viewBox={`0 0 ${svgW} 18`} className="dist-bar-svg" role="group" aria-label="Proof gate verdict distribution">
               <clipPath id={`clip-runs-${clipBase}`}>
                 <rect x="0" y="2" width={svgW} height="14" rx="5" />
               </clipPath>
@@ -276,7 +281,10 @@ export function OverviewView({
                       y="2"
                       width={(passedRuns / totalRuns) * svgW}
                       height="14"
-                      className="svg-bar-ok svg-clickable"
+                      role={navigator ? 'button' : undefined}
+                      tabIndex={navigator && passedRuns > 0 ? 0 : undefined}
+                      aria-label={`Filter ${passedRuns} passing proof runs`}
+                      className={navigator ? 'svg-bar-ok svg-clickable' : 'svg-bar-ok'}
                       onClick={() =>
                         navigator?.navigate({
                           tab: 'runs',
@@ -284,6 +292,16 @@ export function OverviewView({
                           reason: 'Fleet Health → Passing Proof Runs',
                         })
                       }
+                      onKeyDown={(e) => {
+                        if (navigator && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          navigator.navigate({
+                            tab: 'runs',
+                            statusFilter: 'pass',
+                            reason: 'Fleet Health → Passing Proof Runs',
+                          });
+                        }
+                      }}
                     >
                       <title>{`Passed: ${passedRuns} (click to filter)`}</title>
                     </rect>
@@ -292,7 +310,10 @@ export function OverviewView({
                       y="2"
                       width={(blockedRuns / totalRuns) * svgW}
                       height="14"
-                      className="svg-bar-regressed svg-clickable"
+                      role={navigator ? 'button' : undefined}
+                      tabIndex={navigator && blockedRuns > 0 ? 0 : undefined}
+                      aria-label={`Filter ${blockedRuns} blocked proof runs`}
+                      className={navigator ? 'svg-bar-regressed svg-clickable' : 'svg-bar-regressed'}
                       onClick={() =>
                         navigator?.navigate({
                           tab: 'runs',
@@ -300,6 +321,16 @@ export function OverviewView({
                           reason: 'Fleet Health → Blocked / Regressed Proof Runs',
                         })
                       }
+                      onKeyDown={(e) => {
+                        if (navigator && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          navigator.navigate({
+                            tab: 'runs',
+                            statusFilter: 'regression',
+                            reason: 'Fleet Health → Blocked / Regressed Proof Runs',
+                          });
+                        }
+                      }}
                     >
                       <title>{`Blocked: ${blockedRuns} (click to filter)`}</title>
                     </rect>
@@ -336,7 +367,7 @@ export function OverviewView({
                 {`${firingCount} firing • ${ackedCount} acked • ${resolvedCount} resolved`}
               </span>
             </div>
-            <svg viewBox={`0 0 ${svgW} 18`} className="dist-bar-svg" role="img" aria-label="SLO alarm posture distribution">
+            <svg viewBox={`0 0 ${svgW} 18`} className="dist-bar-svg" role="group" aria-label="SLO alarm posture distribution">
               <clipPath id={`clip-alarms-${clipBase}`}>
                 <rect x="0" y="2" width={svgW} height="14" rx="5" />
               </clipPath>
@@ -349,7 +380,10 @@ export function OverviewView({
                       y="2"
                       width={(firingCount / totalAlarms) * svgW}
                       height="14"
-                      className="svg-bar-regressed svg-clickable"
+                      role={navigator ? 'button' : undefined}
+                      tabIndex={navigator && firingCount > 0 ? 0 : undefined}
+                      aria-label={`Triage ${firingCount} firing alarms`}
+                      className={navigator ? 'svg-bar-regressed svg-clickable' : 'svg-bar-regressed'}
                       onClick={() =>
                         navigator?.navigate({
                           tab: 'alarms',
@@ -357,6 +391,16 @@ export function OverviewView({
                           reason: 'Fleet Health → Firing Alarms',
                         })
                       }
+                      onKeyDown={(e) => {
+                        if (navigator && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          navigator.navigate({
+                            tab: 'alarms',
+                            stateFilter: 'firing',
+                            reason: 'Fleet Health → Firing Alarms',
+                          });
+                        }
+                      }}
                     >
                       <title>{`Firing: ${firingCount} (click to triage)`}</title>
                     </rect>
@@ -365,7 +409,10 @@ export function OverviewView({
                       y="2"
                       width={(ackedCount / totalAlarms) * svgW}
                       height="14"
-                      className="svg-bar-warn svg-clickable"
+                      role={navigator ? 'button' : undefined}
+                      tabIndex={navigator && ackedCount > 0 ? 0 : undefined}
+                      aria-label={`Filter ${ackedCount} acknowledged alarms`}
+                      className={navigator ? 'svg-bar-warn svg-clickable' : 'svg-bar-warn'}
                       onClick={() =>
                         navigator?.navigate({
                           tab: 'alarms',
@@ -373,6 +420,16 @@ export function OverviewView({
                           reason: 'Fleet Health → Acknowledged Alarms',
                         })
                       }
+                      onKeyDown={(e) => {
+                        if (navigator && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          navigator.navigate({
+                            tab: 'alarms',
+                            stateFilter: 'acknowledged',
+                            reason: 'Fleet Health → Acknowledged Alarms',
+                          });
+                        }
+                      }}
                     >
                       <title>{`Acknowledged: ${ackedCount} (click to filter)`}</title>
                     </rect>
@@ -381,7 +438,10 @@ export function OverviewView({
                       y="2"
                       width={(resolvedCount / totalAlarms) * svgW}
                       height="14"
-                      className="svg-bar-ok svg-clickable"
+                      role={navigator ? 'button' : undefined}
+                      tabIndex={navigator && resolvedCount > 0 ? 0 : undefined}
+                      aria-label={`Filter ${resolvedCount} resolved alarms`}
+                      className={navigator ? 'svg-bar-ok svg-clickable' : 'svg-bar-ok'}
                       onClick={() =>
                         navigator?.navigate({
                           tab: 'alarms',
@@ -389,6 +449,16 @@ export function OverviewView({
                           reason: 'Fleet Health → Resolved Alarms',
                         })
                       }
+                      onKeyDown={(e) => {
+                        if (navigator && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          navigator.navigate({
+                            tab: 'alarms',
+                            stateFilter: 'resolved',
+                            reason: 'Fleet Health → Resolved Alarms',
+                          });
+                        }
+                      }}
                     >
                       <title>{`Resolved: ${resolvedCount} (click to filter)`}</title>
                     </rect>
@@ -422,7 +492,7 @@ export function OverviewView({
                 {`${succeededJobs} ok • ${runningJobs} active • ${failedJobs} failed`}
               </span>
             </div>
-            <svg viewBox={`0 0 ${svgW} 18`} className="dist-bar-svg" role="img" aria-label="VPC worker job status distribution">
+            <svg viewBox={`0 0 ${svgW} 18`} className="dist-bar-svg" role="group" aria-label="VPC worker job status distribution">
               <clipPath id={`clip-jobs-${clipBase}`}>
                 <rect x="0" y="2" width={svgW} height="14" rx="5" />
               </clipPath>
@@ -435,10 +505,20 @@ export function OverviewView({
                       y="2"
                       width={(succeededJobs / totalJobs) * svgW}
                       height="14"
+                      role="button"
+                      tabIndex={succeededJobs > 0 ? 0 : -1}
+                      aria-label={`Filter ${succeededJobs} succeeded VPC jobs`}
                       className="svg-bar-ok svg-clickable"
                       onClick={() => {
                         setJobStatusFilter('succeeded');
                         scrollToElementId('overview-vpc-jobs');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setJobStatusFilter('succeeded');
+                          scrollToElementId('overview-vpc-jobs');
+                        }
                       }}
                     >
                       <title>{`Succeeded: ${succeededJobs} (click to filter)`}</title>
@@ -448,10 +528,20 @@ export function OverviewView({
                       y="2"
                       width={(runningJobs / totalJobs) * svgW}
                       height="14"
+                      role="button"
+                      tabIndex={runningJobs > 0 ? 0 : -1}
+                      aria-label={`Filter ${runningJobs} active VPC jobs`}
                       className="svg-bar-candidate svg-clickable"
                       onClick={() => {
                         setJobStatusFilter('active');
                         scrollToElementId('overview-vpc-jobs');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setJobStatusFilter('active');
+                          scrollToElementId('overview-vpc-jobs');
+                        }
                       }}
                     >
                       <title>{`Active/Pending: ${runningJobs} (click to filter)`}</title>
@@ -461,10 +551,20 @@ export function OverviewView({
                       y="2"
                       width={(failedJobs / totalJobs) * svgW}
                       height="14"
+                      role="button"
+                      tabIndex={failedJobs > 0 ? 0 : -1}
+                      aria-label={`Filter ${failedJobs} failed VPC jobs`}
                       className="svg-bar-regressed svg-clickable"
                       onClick={() => {
                         setJobStatusFilter('failed');
                         scrollToElementId('overview-vpc-jobs');
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setJobStatusFilter('failed');
+                          scrollToElementId('overview-vpc-jobs');
+                        }
                       }}
                     >
                       <title>{`Failed: ${failedJobs} (click to filter)`}</title>
@@ -646,10 +746,12 @@ export function OverviewView({
                     : job.status === 'failed'
                       ? 'err'
                       : 'warn';
+                const jobShaPrefix = job.commit_sha.trim().slice(0, 8);
                 const matchingRun = snapshot.recent_runs.find(
                   (r) =>
-                    (job.pr_number !== null && r.pr_number === job.pr_number && r.repo === job.repo) ||
-                    r.candidate_commit.startsWith(job.commit_sha.slice(0, 8))
+                    r.repo === job.repo &&
+                    ((job.pr_number !== null && r.pr_number === job.pr_number) ||
+                      (jobShaPrefix.length >= 7 && r.candidate_commit.startsWith(jobShaPrefix)))
                 );
                 return (
                   <tr key={job.job_id}>

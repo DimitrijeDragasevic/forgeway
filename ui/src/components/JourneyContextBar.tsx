@@ -4,14 +4,14 @@ interface JourneyContextBarProps {
   previousEntry: JourneyHistoryEntry | null;
   activeReason: string | null;
   onGoBack: () => void;
-  onDismissReason: () => void;
+  onDismiss: () => void;
 }
 
 export function JourneyContextBar({
   previousEntry,
   activeReason,
   onGoBack,
-  onDismissReason,
+  onDismiss,
 }: JourneyContextBarProps) {
   if (!previousEntry && !activeReason) {
     return null;
@@ -35,16 +35,14 @@ export function JourneyContextBar({
           </span>
         )}
       </div>
-      {activeReason && (
-        <button
-          type="button"
-          className="btn-ghost-sm"
-          onClick={onDismissReason}
-          aria-label="Clear journey context"
-        >
-          Dismiss
-        </button>
-      )}
+      <button
+        type="button"
+        className="btn-ghost-sm"
+        onClick={onDismiss}
+        aria-label="Clear journey context"
+      >
+        Dismiss
+      </button>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Badge, formatNumber, formatUsd } from '../formatters';
 import {
   buildEdgeCachePromql,
+  buildServiceRpsPromql,
   scrollToElementId,
   type ConsoleNavigator,
   type SequencedJourneyIntent,
@@ -19,7 +20,7 @@ interface AwsCloudViewProps {
   awsLive?: AwsLiveDeploymentOverview | null;
   awsEmulator?: AwsEmulatorStatus | null;
   latestProfile?: FeatureComparisonProfile | null;
-  onOpenFeatureLab?: (profileId: string) => void;
+  onOpenFeatureLab?: (profileId: string, tierName?: string) => void;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'aws' }> | null;
 }
@@ -108,14 +109,19 @@ export function AwsCloudView({
 }: AwsCloudViewProps) {
   const [hoveredSvcId, setHoveredSvcId] = useState<string | null>(null);
   const [selectedSvcId, setSelectedSvcId] = useState<string | null>(null);
+  const [comparedTierName, setComparedTierName] = useState<string | null>(null);
 
   useEffect(() => {
     if (!intent) return;
+    if (intent.focusTierName) {
+      setComparedTierName(intent.focusTierName);
+    }
     if (intent.highlightServiceId) {
       setSelectedSvcId(intent.highlightServiceId);
       scrollToElementId('aws-emulator-panel');
     }
-  }, [intent]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, navigator]);
 
   const isCloudEdge = (e?: AwsEdgeTelemetry | null): boolean =>
     Boolean(
@@ -138,8 +144,8 @@ export function AwsCloudView({
     null;
 
   const focusedTier =
-    (intent?.focusTierName
-      ? latestProfile?.recommendations.find((r) => r.tier_name === intent.focusTierName)
+    (comparedTierName
+      ? latestProfile?.recommendations.find((r) => r.tier_name === comparedTierName)
       : null) ??
     latestProfile?.recommendations.find((r) =>
       r.tier_name.toLowerCase().includes('production')
@@ -406,7 +412,7 @@ export function AwsCloudView({
           <div className="aws-prod-savings-banner" data-testid="aws-prod-savings-card">
             <div className="aws-prod-savings-left">
               <span className="eyebrow-tag">
-                {intent?.focusTierName
+                {comparedTierName
                   ? `COMPARING FEATURE LAB TIER • ${focusedTier.tier_name.toUpperCase()}`
                   : 'PRODUCTION AWS VS. VERCEL SAVINGS'}
               </span>
@@ -437,7 +443,7 @@ export function AwsCloudView({
                 <button
                   type="button"
                   className="btn-ghost-sm"
-                  onClick={() => onOpenFeatureLab(latestProfile.profile_id)}
+                  onClick={() => onOpenFeatureLab(latestProfile.profile_id, focusedTier.tier_name)}
                 >
                   Open Cost Studio
                 </button>
@@ -526,7 +532,18 @@ export function AwsCloudView({
 
         <div className="kpi-grid">
           <div className="card">
-            <div className="kpi-label">Emulator Endpoint</div>
+            <div className="spec-cell-head">
+              <div className="kpi-label">Emulator Endpoint</div>
+              {navigator && awsEmulator?.endpoint && (
+                <button
+                  type="button"
+                  className="copy-micro-btn"
+                  onClick={() => navigator.copyText(emulatorEndpointUrl, 'Emulator Endpoint URL')}
+                >
+                  Copy
+                </button>
+              )}
+            </div>
             <div className="kv-val mono">{awsEmulator?.endpoint ?? 'Not started'}</div>
           </div>
           <div className="card">
@@ -535,20 +552,48 @@ export function AwsCloudView({
               {formatNumber(awsEmulator?.total_requests ?? 0)}
             </div>
           </div>
-          <div className="card">
-            <div className="kpi-label">Emulator Errors</div>
+          <button
+            type="button"
+            className="card card-interactive"
+            onClick={() => {
+              const firstActive = mergedServices.find((s) => s.active) ?? mergedServices[0];
+              if (firstActive) setSelectedSvcId(firstActive.id);
+              if (navigator && (awsEmulator?.total_errors ?? 0) > 0) {
+                navigator.copyText(
+                  `curl -s ${emulatorEndpointUrl}/healthz`,
+                  'Emulator Health Check Command'
+                );
+              }
+            }}
+          >
+            <div className="kpi-head-row">
+              <div className="kpi-label">Emulator Errors</div>
+              <span className="kpi-arrow" aria-hidden="true">↓</span>
+            </div>
             <div
               className={`kpi-value tabular ${(awsEmulator?.total_errors ?? 0) > 0 ? 'kpi-danger' : ''}`}
             >
               {formatNumber(awsEmulator?.total_errors ?? 0)}
             </div>
-          </div>
-          <div className="card">
-            <div className="kpi-label">CoW Snapshots</div>
+          </button>
+          <button
+            type="button"
+            className="card card-interactive"
+            onClick={() =>
+              navigator?.navigate({
+                tab: 'forks',
+                reason: `AWS Emulator (${awsEmulator?.snapshot_count ?? 0} CoW snapshots) → System Forks`,
+              })
+            }
+          >
+            <div className="kpi-head-row">
+              <div className="kpi-label">CoW Snapshots</div>
+              <span className="kpi-arrow" aria-hidden="true">→</span>
+            </div>
             <div className="kpi-value tabular">
               {formatNumber(awsEmulator?.snapshot_count ?? 0)}
             </div>
-          </div>
+          </button>
         </div>
 
         {/* Horizontal SVG Activity Chart across all 9 services */}
@@ -570,7 +615,7 @@ export function AwsCloudView({
           <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}
             className="precision-svg"
-            role="img"
+            role="group"
             aria-label="Local AWS emulator requests and provisioned resources across 9 services"
             onMouseLeave={() => setHoveredSvcId(null)}
           >
@@ -720,11 +765,11 @@ export function AwsCloudView({
                     onClick={() =>
                       navigator.navigate({
                         tab: 'observability',
-                        service: `aws-${selectedSvc.id}`,
-                        promqlQuery: `sum(rate(http_requests_total{service="aws-${selectedSvc.id}"}[5m]))`,
+                        service: targetServiceName,
+                        promqlQuery: buildServiceRpsPromql(targetServiceName, '5m'),
                         unitHint: ' rps',
                         autoRun: true,
-                        reason: `AWS Emulator (${selectedSvc.label}) → PromQL`,
+                        reason: `AWS Emulator (${selectedSvc.label}) → Live PromQL (${targetServiceName})`,
                       })
                     }
                   >

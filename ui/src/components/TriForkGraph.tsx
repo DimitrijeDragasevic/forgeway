@@ -290,7 +290,7 @@ export function TriForkProofGraph({
           key={runSeq}
           viewBox="0 0 1136 340"
           className="kinetic-svg"
-          role="img"
+          role="group"
           aria-label={`Animated Tri-Fork CoW execution graph for ${profile.app_name}`}
         >
           <defs>
@@ -382,9 +382,13 @@ export function TriForkProofGraph({
             role="button"
             tabIndex={0}
             aria-label="Inspect Golden Snapshot node"
+            aria-pressed={selectedNode === 'root'}
             onClick={() => setSelectedNode('root')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('root');
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSelectedNode('root');
+              }
             }}
           >
             <rect x="18" y="114" width="200" height="112" rx="14" className="kinetic-sonar" />
@@ -401,9 +405,13 @@ export function TriForkProofGraph({
             role="button"
             tabIndex={0}
             aria-label="Inspect Base-A fork node"
+            aria-pressed={selectedNode === 'base-a'}
             onClick={() => setSelectedNode('base-a')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('base-a');
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSelectedNode('base-a');
+              }
             }}
           >
             <rect x="355" y="20" width="240" height="84" rx="12" className="kinetic-sonar" />
@@ -423,9 +431,13 @@ export function TriForkProofGraph({
             role="button"
             tabIndex={0}
             aria-label="Inspect Base-B noise floor node"
+            aria-pressed={selectedNode === 'base-b'}
             onClick={() => setSelectedNode('base-b')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('base-b');
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSelectedNode('base-b');
+              }
             }}
           >
             <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-sonar" />
@@ -445,9 +457,13 @@ export function TriForkProofGraph({
             role="button"
             tabIndex={0}
             aria-label="Inspect Candidate fork node"
+            aria-pressed={selectedNode === 'cand'}
             onClick={() => setSelectedNode('cand')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('cand');
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSelectedNode('cand');
+              }
             }}
           >
             <rect x="355" y="236" width="240" height="84" rx="12" className="kinetic-sonar" />
@@ -467,9 +483,13 @@ export function TriForkProofGraph({
             role="button"
             tabIndex={0}
             aria-label="Inspect Tri-Fork Prover node"
+            aria-pressed={selectedNode === 'prover'}
             onClick={() => setSelectedNode('prover')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('prover');
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSelectedNode('prover');
+              }
             }}
           >
             <rect x="718" y="119" width="166" height="102" rx="12" className="kinetic-sonar" />
@@ -490,9 +510,13 @@ export function TriForkProofGraph({
             role="button"
             tabIndex={0}
             aria-label="Inspect Ed25519 DSSE Gate node"
+            aria-pressed={selectedNode === 'gate'}
             onClick={() => setSelectedNode('gate')}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') setSelectedNode('gate');
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setSelectedNode('gate');
+              }
             }}
           >
             <rect x="936" y="102" width="182" height="136" rx="14" className="kinetic-sonar" />
@@ -551,15 +575,17 @@ export function LiveForkTopologyGraph({
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(
     forks[0]?.fork_id ?? null
   );
+  const [inspectingRoot, setInspectingRoot] = useState(false);
   const [pulseSeq, setPulseSeq] = useState<number>(1);
 
   const visibleForks = forks.slice(0, 5);
   const overflowCount = Math.max(0, forks.length - visibleForks.length);
   const resolvedId = selectedForkId ?? internalSelectedId;
   const selectedFork =
-    visibleForks.find((f) => f.fork_id === resolvedId) ?? visibleForks[0] ?? null;
+    forks.find((f) => f.fork_id === resolvedId) ?? visibleForks[0] ?? null;
 
   const handleSelect = (forkId: string) => {
+    setInspectingRoot(false);
     setInternalSelectedId(forkId);
     onSelectFork?.(forkId);
   };
@@ -606,7 +632,7 @@ export function LiveForkTopologyGraph({
           key={pulseSeq}
           viewBox={`0 0 980 ${svgHeight}`}
           className="kinetic-svg"
-          role="img"
+          role="group"
           aria-label="Animated Copy-on-Write active system forks topology graph"
         >
           <defs>
@@ -647,13 +673,17 @@ export function LiveForkTopologyGraph({
                 </circle>
 
                 <g
-                  className={`kinetic-node kinetic-node-lit kinetic-node-ping ${isSelected ? 'kinetic-node-selected' : ''}`}
+                  className={`kinetic-node kinetic-node-lit kinetic-node-ping ${!inspectingRoot && isSelected ? 'kinetic-node-selected' : ''}`}
                   role="button"
                   tabIndex={0}
                   aria-label={`Inspect fork ${fork.fork_id}`}
+                  aria-pressed={!inspectingRoot && isSelected}
                   onClick={() => handleSelect(fork.fork_id)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') handleSelect(fork.fork_id);
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelect(fork.fork_id);
+                    }
                   }}
                 >
                   <rect
@@ -692,7 +722,20 @@ export function LiveForkTopologyGraph({
           })}
 
           {/* Root Golden Snapshot Node */}
-          <g className="kinetic-node kinetic-node-lit kinetic-node-ping">
+          <g
+            className={`kinetic-node kinetic-node-lit kinetic-node-ping ${inspectingRoot ? 'kinetic-node-selected' : ''}`}
+            role="button"
+            tabIndex={0}
+            aria-label="Inspect Golden Snapshot source volume"
+            aria-pressed={inspectingRoot}
+            onClick={() => setInspectingRoot(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setInspectingRoot(true);
+              }
+            }}
+          >
             <rect x="20" y={rootY - 48} width="210" height="96" rx="14" className="kinetic-sonar" />
             <rect x="20" y={rootY - 48} width="210" height="96" rx="14" className="kinetic-node-rect" />
             <text x="38" y={rootY - 22} className="kinetic-node-accent-label">GOLDEN SNAPSHOT</text>
@@ -705,12 +748,43 @@ export function LiveForkTopologyGraph({
       </div>
 
       {overflowCount > 0 && (
-        <div className="topology-overflow-note mono" data-testid="fork-topology-overflow">
-          {`Showing 5 of ${forks.length} active forks (+${overflowCount} more ${overflowCount === 1 ? 'fork' : 'forks'} listed in the table below).`}
+        <div className="topology-overflow-note mono inline-callout-flex" data-testid="fork-topology-overflow">
+          <span>
+            {`Showing 5 of ${forks.length} active forks (+${overflowCount} more ${overflowCount === 1 ? 'fork' : 'forks'} listed in the table below).`}
+          </span>
+          {onFocusForkTable && forks[5] && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => onFocusForkTable(forks[5].fork_id)}
+            >
+              Jump to Table ↓
+            </button>
+          )}
         </div>
       )}
 
-      {selectedFork && (
+      {inspectingRoot ? (
+        <div className="kinetic-inspector" data-testid="live-fork-inspector">
+          <div>
+            <span className="kinetic-inspector-key">SOURCE:</span>
+            <span className="muted-text">
+              {`${visibleForks[0].source_dir} — Golden Copy-on-Write parent for ${forks.length} active ${forks.length === 1 ? 'fork' : 'forks'}`}
+            </span>
+          </div>
+          <div className="meta-pills">
+            {navigator && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() => navigator.copyText(visibleForks[0].source_dir, 'Source Volume Path')}
+              >
+                Copy Source Path
+              </button>
+            )}
+          </div>
+        </div>
+      ) : selectedFork && (
         <div className="kinetic-inspector" data-testid="live-fork-inspector">
           <div>
             <span className="kinetic-inspector-key">FORK:</span>
@@ -747,7 +821,7 @@ export function LiveForkTopologyGraph({
                 onClick={() =>
                   navigator.navigate({
                     tab: 'runs',
-                    searchQuery: String(prNum),
+                    prNumber: prNum,
                     reason: `Fork ${selectedFork.fork_id} → PR #${prNum} Proof Runs`,
                   })
                 }

@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchPromqlLabels, queryPromqlInstant, queryPromqlRange } from '../api';
 import { Badge, formatDurationMs, formatNumber } from '../formatters';
 import {
+  escapePromqlLabelValue,
   findMatchingProfileForService,
+  insertPromqlLabelMatcher,
   scrollToElementId,
   type ConsoleNavigator,
   type SequencedJourneyIntent,
@@ -43,27 +45,31 @@ const RED_PRESETS: RedPreset[] = [
     id: 'rps',
     label: 'Request Rate RPS',
     unitHint: ' rps',
-    buildQuery: (svc, win) => `sum(rate(http_requests_total{service="${svc}"}[${win}]))`,
+    buildQuery: (svc, win) =>
+      `sum(rate(http_requests_total{service="${escapePromqlLabelValue(svc)}"}[${win}]))`,
   },
   {
     id: 'error_rate',
     label: '5xx Error Rate %',
     unitHint: '%',
-    buildQuery: (svc, win) =>
-      `100 * sum(rate(http_requests_total{service="${svc}",status=~"5.."}[${win}])) / clamp_min(sum(rate(http_requests_total{service="${svc}"}[${win}])), 1e-9)`,
+    buildQuery: (svc, win) => {
+      const safe = escapePromqlLabelValue(svc);
+      return `100 * sum(rate(http_requests_total{service="${safe}",status=~"5.."}[${win}])) / clamp_min(sum(rate(http_requests_total{service="${safe}"}[${win}])), 1e-9)`;
+    },
   },
   {
     id: 'latency_quantiles',
     label: 'p50 / p95 / p99 Latency',
     unitHint: 'ms',
     buildQuery: (svc, win) =>
-      `histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service="${svc}"}[${win}]))) * 1000`,
+      `histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service="${escapePromqlLabelValue(svc)}"}[${win}]))) * 1000`,
   },
   {
     id: 'aws_lambda_edge',
     label: 'AWS Lambda RSS / Cache Hit',
     unitHint: '',
-    buildQuery: (svc) => `aws_cloudfront_cache_hit_ratio{service="${svc}"}`,
+    buildQuery: (svc) =>
+      `aws_cloudfront_cache_hit_ratio{service="${escapePromqlLabelValue(svc)}"}`,
   },
 ];
 
@@ -72,7 +78,7 @@ function buildPromQlPreview(
   template: QueryTemplateKind,
   windowRange: string
 ): string {
-  const safeSvc = service.trim() || 'service';
+  const safeSvc = escapePromqlLabelValue(service.trim() || 'service');
   switch (template) {
     case 'error_rate':
       return `sum(rate(http_requests_total{service="${safeSvc}",status=~"5.."}[${windowRange}])) / clamp_min(sum(rate(http_requests_total{service="${safeSvc}"}[${windowRange}])), 1e-9)`;
@@ -83,6 +89,13 @@ function buildPromQlPreview(
     case 'slo_burn':
       return `(sum(rate(http_requests_total{service="${safeSvc}",status=~"5.."}[${windowRange}])) / clamp_min(sum(rate(http_requests_total{service="${safeSvc}"}[${windowRange}])), 1e-9)) / 0.001`;
   }
+}
+
+function inferUnitHint(expr: string): string {
+  if (/histogram_quantile\(.*\)\s*\*\s*1000/i.test(expr)) return 'ms';
+  if (/^\s*100\s*\*/.test(expr)) return '%';
+  if (/rate\(http_requests_total/i.test(expr) && !/\//.test(expr)) return ' rps';
+  return '';
 }
 
 export function extractPersesPanelQuery(q: PersesQuerySpec | undefined): string | null {
@@ -124,6 +137,7 @@ export function ObservabilityView({
   const [customQuery, setCustomQuery] = useState<string>(() =>
     RED_PRESETS[0].buildQuery(defaultService.trim() || 'service', '5m')
   );
+  const userEditedQueryRef = useRef(false);
   const [chartWindow, setChartWindow] = useState<string>('1h');
   const [unitHint, setUnitHint] = useState<string>(RED_PRESETS[0].unitHint);
   const [rangeSeries, setRangeSeries] = useState<PromqlMatrixSeries[]>([]);
@@ -134,6 +148,14 @@ export function ObservabilityView({
   const [queryError, setQueryError] = useState<string | null>(null);
   const [lastExecutedQuery, setLastExecutedQuery] = useState<string>('');
   const lastIntentSeqRef = useRef<number | null>(null);
+  const requestIdRef = useRef<number>(0);
+
+  // Sync default query when real defaultService arrives from snapshot (if user hasn't edited query)
+  useEffect(() => {
+    if (!userEditedQueryRef.current && serviceOverride === null) {
+      setCustomQuery(RED_PRESETS[0].buildQuery(defaultService.trim() || 'service', windowRange));
+    }
+  }, [defaultService, serviceOverride, windowRange]);
 
   const executePromql = useCallback(
     async (expr: string, nextUnitHint?: string, windowOverride?: string) => {
@@ -142,9 +164,9 @@ export function ObservabilityView({
         setQueryError('Enter a non-empty PromQL expression.');
         return;
       }
-      if (nextUnitHint !== undefined) {
-        setUnitHint(nextUnitHint);
-      }
+      const resolvedUnit = nextUnitHint !== undefined ? nextUnitHint : inferUnitHint(trimmed);
+      setUnitHint(resolvedUnit);
+      const reqId = ++requestIdRef.current;
       setQueryLoading(true);
       setQueryError(null);
       setLastExecutedQuery(trimmed);
@@ -159,6 +181,9 @@ export function ObservabilityView({
           queryPromqlRange(trimmed, startSec, endSec, stepSec, bearerToken),
           queryPromqlInstant(trimmed, bearerToken).catch(() => null),
         ]);
+
+        // Guard against out-of-order responses from slower earlier queries
+        if (reqId !== requestIdRef.current) return;
 
         const matrix = Array.isArray(rangeRes.data?.result) ? rangeRes.data.result : [];
         const vector = Array.isArray(instantRes?.data?.result) ? instantRes!.data.result : [];
@@ -181,12 +206,15 @@ export function ObservabilityView({
           setRangeSeries([]);
         }
       } catch (err) {
+        if (reqId !== requestIdRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
         setQueryError(msg);
         setRangeSeries([]);
         setInstantSamples([]);
       } finally {
-        setQueryLoading(false);
+        if (reqId === requestIdRef.current) {
+          setQueryLoading(false);
+        }
       }
     },
     [bearerToken, chartWindow]
@@ -204,13 +232,15 @@ export function ObservabilityView({
     const expr =
       intent.promqlQuery ?? RED_PRESETS[0].buildQuery(targetSvc.trim() || 'service', windowRange);
     if (intent.promqlQuery || intent.service) {
+      userEditedQueryRef.current = true;
       setCustomQuery(expr);
     }
     if (intent.autoRun) {
-      void executePromql(expr, intent.unitHint ?? '');
+      void executePromql(expr, intent.unitHint ?? inferUnitHint(expr));
       scrollToElementId('live-promql-explorer');
     }
-  }, [intent, defaultService, windowRange, executePromql]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, defaultService, windowRange, executePromql, navigator]);
 
   // Load available Prometheus labels once when view mounts / token changes.
   useEffect(() => {
@@ -234,6 +264,14 @@ export function ObservabilityView({
     if (lastExecutedQuery) {
       void executePromql(lastExecutedQuery, undefined, nextWindow);
     }
+  };
+
+  const handleResetToDefaultPreset = () => {
+    const safeSvc = activeService.trim() || 'service';
+    const expr = RED_PRESETS[0].buildQuery(safeSvc, windowRange);
+    userEditedQueryRef.current = true;
+    setCustomQuery(expr);
+    void executePromql(expr, RED_PRESETS[0].unitHint);
   };
 
   return (
@@ -302,6 +340,7 @@ export function ObservabilityView({
                         onClick={() => {
                           setServiceOverride(svc.service);
                           const expr = RED_PRESETS[0].buildQuery(svc.service, windowRange);
+                          userEditedQueryRef.current = true;
                           setCustomQuery(expr);
                           void executePromql(expr, RED_PRESETS[0].unitHint);
                           scrollToElementId('live-promql-explorer');
@@ -375,7 +414,7 @@ export function ObservabilityView({
 
         {labelsOpen && labels.length > 0 && (
           <div className="label-tray" data-testid="promql-labels-tray">
-            <span className="eyebrow-tag">CLICK LABEL TO INSERT</span>
+            <span className="eyebrow-tag">CLICK LABEL TO ADD MATCHER</span>
             <div className="meta-pills">
               {labels.map((lbl) => (
                 <button
@@ -383,9 +422,8 @@ export function ObservabilityView({
                   type="button"
                   className="btn-ghost-sm mono"
                   onClick={() => {
-                    setCustomQuery((prev) =>
-                      prev.trim() ? `${prev.trim()} by (${lbl})` : `{${lbl}=~".+"}`
-                    );
+                    userEditedQueryRef.current = true;
+                    setCustomQuery((prev) => insertPromqlLabelMatcher(prev, lbl));
                   }}
                 >
                   {lbl}
@@ -405,6 +443,7 @@ export function ObservabilityView({
                 className="filter-pill"
                 onClick={() => {
                   const expr = preset.buildQuery(safeSvc, windowRange);
+                  userEditedQueryRef.current = true;
                   setCustomQuery(expr);
                   void executePromql(expr, preset.unitHint);
                 }}
@@ -422,7 +461,10 @@ export function ObservabilityView({
             className="promql-expr-input mono"
             placeholder="sum(rate(http_requests_total[5m]))"
             value={customQuery}
-            onChange={(e) => setCustomQuery(e.target.value)}
+            onChange={(e) => {
+              userEditedQueryRef.current = true;
+              setCustomQuery(e.target.value);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 void executePromql(customQuery);
@@ -485,22 +527,29 @@ export function ObservabilityView({
           loading={queryLoading}
           error={queryError}
           unitHint={unitHint}
+          onRetry={() => void executePromql(lastExecutedQuery || customQuery)}
+          onResetPreset={handleResetToDefaultPreset}
         />
 
-        {!queryLoading && rangeSeries.length === 0 && (
+        {!queryLoading && !queryError && rangeSeries.length === 0 && (
           <div className="empty-actions" style={{ justifyContent: 'center', marginTop: '0.6rem' }}>
             <button
               type="button"
               className="btn-ghost-sm"
               onClick={() => {
-                const safeSvc = activeService.trim() || 'service';
-                const expr = RED_PRESETS[0].buildQuery(safeSvc, windowRange);
-                setCustomQuery(expr);
-                void executePromql(expr, RED_PRESETS[0].unitHint, '24h');
+                const targetExpr = (lastExecutedQuery || customQuery).trim();
                 setChartWindow('24h');
+                void executePromql(targetExpr, undefined, '24h');
               }}
             >
               Expand Window to 24h &amp; Retry
+            </button>
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={handleResetToDefaultPreset}
+            >
+              Try Default RPS Preset
             </button>
             {navigator && (
               <button
@@ -538,6 +587,7 @@ export function ObservabilityView({
               type="button"
               className="btn-ghost-sm"
               onClick={() => {
+                userEditedQueryRef.current = true;
                 setCustomQuery(promqlPreview);
                 void executePromql(promqlPreview, '');
                 scrollToElementId('live-promql-explorer');
@@ -651,8 +701,9 @@ export function ObservabilityView({
                               type="button"
                               className="btn-ghost-sm"
                               onClick={() => {
+                                userEditedQueryRef.current = true;
                                 setCustomQuery(resolvedQuery);
-                                void executePromql(resolvedQuery, '');
+                                void executePromql(resolvedQuery);
                                 scrollToElementId('live-promql-explorer');
                               }}
                             >

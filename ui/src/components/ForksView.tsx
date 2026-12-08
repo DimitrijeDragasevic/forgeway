@@ -12,7 +12,7 @@ import { LiveForkTopologyGraph } from './TriForkGraph';
 interface ForksViewProps {
   forks: ForkHandle[];
   incidents?: IncidentReport[];
-  onDestroyFork: (forkId: string) => void;
+  onDestroyFork: (forkId: string) => Promise<boolean | void> | void;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'forks' }> | null;
 }
@@ -25,16 +25,64 @@ export function ForksView({
   intent,
 }: ForksViewProps) {
   const [confirmingForkId, setConfirmingForkId] = useState<string | null>(null);
+  const [destroyingForkId, setDestroyingForkId] = useState<string | null>(null);
   const [hoveredForkId, setHoveredForkId] = useState<string | null>(null);
   const [selectedForkId, setSelectedForkId] = useState<string | null>(forks[0]?.fork_id ?? null);
   const [expandedForks, setExpandedForks] = useState<Record<string, boolean>>({});
+  const [missingForkNotice, setMissingForkNotice] = useState<string | null>(null);
+
+  // Reconcile orphaned UI state whenever active forks change via destroy or live SSE
+  useEffect(() => {
+    const validIds = new Set(forks.map((f) => f.fork_id));
+    setConfirmingForkId((prev) => (prev && validIds.has(prev) ? prev : null));
+    setHoveredForkId((prev) => (prev && validIds.has(prev) ? prev : null));
+    setExpandedForks((prev) => {
+      const next: Record<string, boolean> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (validIds.has(k) && v) {
+          next[k] = true;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [forks]);
 
   useEffect(() => {
-    if (!intent?.focusForkId) return;
-    setSelectedForkId(intent.focusForkId);
-    setExpandedForks((prev) => ({ ...prev, [intent.focusForkId!]: true }));
-    scrollToElementId(`fork-row-${intent.focusForkId}`);
-  }, [intent]);
+    if (!intent) return;
+    if (intent.focusForkId) {
+      const exists = forks.some((f) => f.fork_id === intent.focusForkId);
+      if (exists) {
+        setMissingForkNotice(null);
+        setSelectedForkId(intent.focusForkId);
+        setExpandedForks((prev) => ({ ...prev, [intent.focusForkId!]: true }));
+        scrollToElementId(`fork-row-${intent.focusForkId}`);
+      } else {
+        setMissingForkNotice(
+          `Fork "${intent.focusForkId}" is no longer active (destroyed or reclaimed).`
+        );
+      }
+    }
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, forks, navigator]);
+
+  const effectiveSelectedForkId =
+    selectedForkId && forks.some((f) => f.fork_id === selectedForkId)
+      ? selectedForkId
+      : forks[0]?.fork_id ?? null;
+
+  const handleConfirmDestroy = async (forkId: string) => {
+    if (destroyingForkId) return;
+    setDestroyingForkId(forkId);
+    try {
+      await onDestroyFork(forkId);
+    } finally {
+      setDestroyingForkId(null);
+      setConfirmingForkId(null);
+    }
+  };
 
   const maxCloneMs = Math.max(1, ...forks.map((f) => f.duration_ms));
   const totalLogical = forks.reduce((acc, f) => acc + Math.max(0, f.logical_bytes), 0);
@@ -58,10 +106,27 @@ export function ForksView({
 
   return (
     <section aria-label="System Forks">
+      {missingForkNotice && (
+        <div
+          className="inline-callout inline-callout-flex"
+          data-testid="missing-fork-notice"
+          style={{ marginBottom: '0.85rem' }}
+        >
+          <span className="mono">{missingForkNotice}</span>
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() => setMissingForkNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {forks.length > 0 && (
         <LiveForkTopologyGraph
           forks={forks}
-          selectedForkId={selectedForkId}
+          selectedForkId={effectiveSelectedForkId}
           onSelectFork={(id) => setSelectedForkId(id)}
           onFocusForkTable={focusForkRow}
           navigator={navigator}
@@ -92,7 +157,7 @@ export function ForksView({
             <svg
               viewBox={`0 0 ${svgW} ${svgH}`}
               className="precision-svg"
-              role="img"
+              role="group"
               aria-label="Copy-on-Write storage savings ratio and clone latency per active fork"
               onMouseLeave={() => setHoveredForkId(null)}
             >
@@ -105,7 +170,7 @@ export function ForksView({
                 const savingsW = Math.max(4, savingsRatio * plotW);
                 const latencyW = Math.max(4, (fork.duration_ms / maxCloneMs) * plotW);
                 const isHovered = hoveredForkId === fork.fork_id;
-                const isSelected = selectedForkId === fork.fork_id;
+                const isSelected = effectiveSelectedForkId === fork.fork_id;
 
                 return (
                   <g
@@ -114,8 +179,12 @@ export function ForksView({
                     tabIndex={0}
                     role="button"
                     aria-label={`${fork.fork_id}: ${(savingsRatio * 100).toFixed(1)}% CoW saved, ${fork.duration_ms}ms clone`}
+                    aria-pressed={isSelected}
                     onMouseEnter={() => setHoveredForkId(fork.fork_id)}
                     onFocus={() => setHoveredForkId(fork.fork_id)}
+                    onBlur={() =>
+                      setHoveredForkId((prev) => (prev === fork.fork_id ? null : prev))
+                    }
                     onClick={() => focusForkRow(fork.fork_id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -170,7 +239,7 @@ export function ForksView({
         </div>
       )}
 
-      <div className="section-header">
+      <div id="forks-active-table" className="section-header">
         <h2 className="section-title">Active Copy-on-Write System Forks</h2>
       </div>
       <div className="table-wrap">
@@ -234,8 +303,9 @@ export function ForksView({
             <tbody>
               {forks.map((fork) => {
                 const isConfirming = confirmingForkId === fork.fork_id;
+                const isDestroying = destroyingForkId === fork.fork_id;
                 const isExpanded = Boolean(expandedForks[fork.fork_id]);
-                const isSelected = selectedForkId === fork.fork_id;
+                const isSelected = effectiveSelectedForkId === fork.fork_id;
                 const prNum = extractPrNumberFromForkId(fork.fork_id);
                 const linkedIncident = incidents.find((i) => i.repro_fork_id === fork.fork_id);
 
@@ -289,16 +359,15 @@ export function ForksView({
                               <button
                                 type="button"
                                 className="btn-danger"
-                                onClick={() => {
-                                  setConfirmingForkId(null);
-                                  onDestroyFork(fork.fork_id);
-                                }}
+                                disabled={isDestroying}
+                                onClick={() => void handleConfirmDestroy(fork.fork_id)}
                               >
-                                Confirm Destroy
+                                {isDestroying ? 'Destroying...' : 'Confirm Destroy'}
                               </button>
                               <button
                                 type="button"
                                 className="btn-ghost-sm"
+                                disabled={isDestroying}
                                 onClick={() => setConfirmingForkId(null)}
                               >
                                 Cancel
@@ -365,7 +434,7 @@ export function ForksView({
                                     onClick={() =>
                                       navigator.navigate({
                                         tab: 'runs',
-                                        searchQuery: prNum !== null ? String(prNum) : '',
+                                        prNumber: prNum ?? undefined,
                                         reason: `Fork ${fork.fork_id} → ${prNum !== null ? `PR #${prNum} Proof Runs` : 'Proof Runs'}`,
                                       })
                                     }

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Badge, gateActionTone, riskTone } from '../formatters';
 import {
   findMatchingForkForRun,
+  findMatchingProfileForRun,
   scrollToElementId,
   type ConsoleNavigator,
   type SequencedJourneyIntent,
@@ -29,24 +30,40 @@ export function ProofRunsView({
 }: ProofRunsViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | 'pass' | 'regression'>('all');
   const [query, setQuery] = useState('');
+  const [prFilter, setPrFilter] = useState<number | null>(null);
+  const [repoFilter, setRepoFilter] = useState<string | null>(null);
+  const [showAllChartRuns, setShowAllChartRuns] = useState(false);
   const [hoveredRunId, setHoveredRunId] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [missingRunNotice, setMissingRunNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (!intent) return;
     if (intent.statusFilter !== undefined) {
       setStatusFilter(intent.statusFilter);
+    } else if (intent.focusRunId) {
+      setStatusFilter('all');
     }
     if (intent.searchQuery !== undefined) {
       setQuery(intent.searchQuery);
     }
+    setPrFilter(intent.prNumber ?? null);
+    setRepoFilter(intent.repo ?? null);
+
     if (intent.focusRunId) {
-      setSelectedRunId(intent.focusRunId);
-      setExpandedRuns((prev) => ({ ...prev, [intent.focusRunId!]: true }));
-      scrollToElementId(`proof-run-row-${intent.focusRunId}`);
+      const target = runs.find((r) => r.run_id === intent.focusRunId);
+      if (target) {
+        setMissingRunNotice(null);
+        setSelectedRunId(intent.focusRunId);
+        setExpandedRuns((prev) => ({ ...prev, [intent.focusRunId!]: true }));
+        scrollToElementId(`proof-run-row-${intent.focusRunId}`);
+      } else {
+        setMissingRunNotice(`Proof run "${intent.focusRunId}" is not in recent runs.`);
+      }
     }
-  }, [intent]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, runs, navigator]);
 
   const passCount = runs.filter((r) => r.decision.checks_passed).length;
   const regCount = runs.length - passCount;
@@ -56,6 +73,8 @@ export function ProofRunsView({
     return runs.filter((run) => {
       if (statusFilter === 'pass' && !run.decision.checks_passed) return false;
       if (statusFilter === 'regression' && run.decision.checks_passed) return false;
+      if (prFilter !== null && run.pr_number !== prFilter) return false;
+      if (repoFilter && run.repo.toLowerCase() !== repoFilter.toLowerCase()) return false;
       if (!q) return true;
       return (
         run.run_id.toLowerCase().includes(q) ||
@@ -64,9 +83,10 @@ export function ProofRunsView({
         String(run.pr_number ?? '').includes(q)
       );
     });
-  }, [runs, statusFilter, query]);
+  }, [runs, statusFilter, query, prFilter, repoFilter]);
 
-  const chartRuns = runs.slice(0, 12);
+  const chartRuns = showAllChartRuns ? runs : runs.slice(0, 12);
+  const hiddenChartRunsCount = Math.max(0, runs.length - chartRuns.length);
   const maxAbsDelta = Math.max(
     5,
     ...chartRuns.map((r) => Math.abs(r.tri_fork_p99_delta_ms ?? 0))
@@ -81,10 +101,17 @@ export function ProofRunsView({
   const plotH = svgH - padTop - padBottom;
   const zeroY = padTop + plotH / 2;
   const slotW = chartRuns.length > 0 ? plotW / chartRuns.length : plotW;
-  const barW = Math.min(34, Math.max(10, slotW - 14));
+  const barW = Math.min(34, Math.max(8, slotW - 14));
   const hoveredRun = chartRuns.find((r) => r.run_id === hoveredRunId) ?? null;
 
   const focusRun = (runId: string) => {
+    const isVisible = visibleRuns.some((r) => r.run_id === runId);
+    if (!isVisible) {
+      setStatusFilter('all');
+      setQuery('');
+      setPrFilter(null);
+      setRepoFilter(null);
+    }
     setSelectedRunId(runId);
     setExpandedRuns((prev) => ({ ...prev, [runId]: true }));
     scrollToElementId(`proof-run-row-${runId}`);
@@ -92,6 +119,22 @@ export function ProofRunsView({
 
   return (
     <section aria-label="Proof Runs and Replays">
+      {missingRunNotice && (
+        <div
+          className="inline-callout inline-callout-flex"
+          style={{ marginBottom: '0.85rem' }}
+        >
+          <span className="mono">{missingRunNotice}</span>
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={() => setMissingRunNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Proof Verdict & p99 Delta Trend SVG Chart */}
       {runs.length > 0 && (
         <div className="panel-card" data-testid="proof-runs-trend-chart">
@@ -106,6 +149,17 @@ export function ProofRunsView({
             <div className="meta-pills">
               <Badge label={`${passCount} PASS`} tone="ok" />
               <Badge label={`${regCount} REGRESSION`} tone={regCount > 0 ? 'err' : 'neutral'} />
+              {runs.length > 12 && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() => setShowAllChartRuns((prev) => !prev)}
+                >
+                  {showAllChartRuns
+                    ? 'Show Latest 12'
+                    : `Show All ${runs.length} (+${hiddenChartRunsCount})`}
+                </button>
+              )}
             </div>
           </div>
 
@@ -113,7 +167,7 @@ export function ProofRunsView({
             <svg
               viewBox={`0 0 ${svgW} ${svgH}`}
               className="precision-svg"
-              role="img"
+              role="group"
               aria-label="Tri-Fork p99 latency delta trend across proof runs"
               onMouseLeave={() => setHoveredRunId(null)}
             >
@@ -154,8 +208,12 @@ export function ProofRunsView({
                     tabIndex={0}
                     role="button"
                     aria-label={`${run.run_id}: ${hasDelta ? `${delta >= 0 ? '+' : ''}${delta.toFixed(1)}ms` : 'no p99 delta'}`}
+                    aria-pressed={isSelected}
                     onMouseEnter={() => setHoveredRunId(run.run_id)}
                     onFocus={() => setHoveredRunId(run.run_id)}
+                    onBlur={() =>
+                      setHoveredRunId((prev) => (prev === run.run_id ? null : prev))
+                    }
                     onClick={() => focusRun(run.run_id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -258,6 +316,18 @@ export function ProofRunsView({
               <span>Regression</span>
               <span className="pill-count mono tabular">{regCount}</span>
             </button>
+            {prFilter !== null && (
+              <button
+                type="button"
+                className="filter-pill filter-pill-active mono"
+                onClick={() => {
+                  setPrFilter(null);
+                  setRepoFilter(null);
+                }}
+              >
+                {`${repoFilter ? `${repoFilter}#${prFilter}` : `PR #${prFilter}`} ×`}
+              </button>
+            )}
           </div>
           <input
             type="search"
@@ -313,6 +383,8 @@ export function ProofRunsView({
                 onClick={() => {
                   setStatusFilter('all');
                   setQuery('');
+                  setPrFilter(null);
+                  setRepoFilter(null);
                 }}
               >
                 Reset Filters
@@ -349,6 +421,7 @@ export function ProofRunsView({
                 const isExpanded = Boolean(expandedRuns[run.run_id]);
                 const isSelected = selectedRunId === run.run_id;
                 const matchingFork = findMatchingForkForRun(activeForks, run);
+                const matchingProfile = findMatchingProfileForRun(profiles, run);
 
                 return (
                   <Fragment key={run.run_id}>
@@ -507,21 +580,34 @@ export function ProofRunsView({
                                       {`Inspect Fork ${matchingFork.fork_id} →`}
                                     </button>
                                   )}
-                                  {profiles.length > 0 && (
+                                  {matchingProfile ? (
                                     <button
                                       type="button"
                                       className="btn-ghost-sm"
                                       onClick={() =>
                                         navigator.navigate({
                                           tab: 'profiles',
-                                          profileId: profiles[0].profile_id,
+                                          profileId: matchingProfile.profile_id,
+                                          reason: `Proof Run ${run.run_id} → Feature Lab (${matchingProfile.feature_name})`,
+                                        })
+                                      }
+                                    >
+                                      Open Matching Profile →
+                                    </button>
+                                  ) : profiles.length > 0 ? (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'profiles',
                                           reason: `Proof Run ${run.run_id} → Feature Lab`,
                                         })
                                       }
                                     >
                                       Open Feature Lab →
                                     </button>
-                                  )}
+                                  ) : null}
                                   <button
                                     type="button"
                                     className="btn-ghost-sm"

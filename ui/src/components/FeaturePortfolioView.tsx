@@ -429,27 +429,75 @@ export function FeaturePortfolioView({
           <svg
             viewBox={`0 0 ${distSvgW} 20`}
             className="dist-bar-svg"
-            role="img"
+            role="group"
             aria-label={`Verdict distribution: ${aggregate.ship_ready_count} Ship Ready (${shipPct.toFixed(2)}%), ${aggregate.review_perf_count} Review Perf (${reviewPct.toFixed(2)}%), ${aggregate.blocked_regression_count} Blocked Regression (${blockedPct.toFixed(2)}%)`}
           >
             <clipPath id={clipId}>
               <rect x="0" y="2" width={distSvgW} height="16" rx="5" />
             </clipPath>
             <g clipPath={`url(#${clipId})`}>
-              <rect x="0" y="2" width={shipW} height="16" className="svg-bar-ok">
-                <title>{`Ship Ready: ${aggregate.ship_ready_count} (${shipPct.toFixed(2)}%)`}</title>
+              <rect
+                x="0"
+                y="2"
+                width={shipW}
+                height="16"
+                role="button"
+                tabIndex={shipW > 0 ? 0 : -1}
+                aria-label={`Filter Ship Ready features (${aggregate.ship_ready_count})`}
+                className="svg-bar-ok svg-clickable"
+                onClick={() => setVerdictFilter((prev) => (prev === 'ship_ready' ? 'all' : 'ship_ready'))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setVerdictFilter((prev) => (prev === 'ship_ready' ? 'all' : 'ship_ready'));
+                  }
+                }}
+              >
+                <title>{`Ship Ready: ${aggregate.ship_ready_count} (${shipPct.toFixed(2)}%) — click to filter`}</title>
               </rect>
-              <rect x={shipW} y="2" width={reviewW} height="16" className="svg-bar-warn">
-                <title>{`Review Perf: ${aggregate.review_perf_count} (${reviewPct.toFixed(2)}%)`}</title>
+              <rect
+                x={shipW}
+                y="2"
+                width={reviewW}
+                height="16"
+                role="button"
+                tabIndex={reviewW > 0 ? 0 : -1}
+                aria-label={`Filter Perf Review features (${aggregate.review_perf_count})`}
+                className="svg-bar-warn svg-clickable"
+                onClick={() => setVerdictFilter((prev) => (prev === 'review_perf' ? 'all' : 'review_perf'))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setVerdictFilter((prev) => (prev === 'review_perf' ? 'all' : 'review_perf'));
+                  }
+                }}
+              >
+                <title>{`Review Perf: ${aggregate.review_perf_count} (${reviewPct.toFixed(2)}%) — click to filter`}</title>
               </rect>
               <rect
                 x={shipW + reviewW}
                 y="2"
                 width={blockedW}
                 height="16"
-                className="svg-bar-regressed"
+                role="button"
+                tabIndex={blockedW > 0 ? 0 : -1}
+                aria-label={`Filter Blocked Regression features (${aggregate.blocked_regression_count})`}
+                className="svg-bar-regressed svg-clickable"
+                onClick={() =>
+                  setVerdictFilter((prev) =>
+                    prev === 'blocked_regression' ? 'all' : 'blocked_regression'
+                  )
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setVerdictFilter((prev) =>
+                      prev === 'blocked_regression' ? 'all' : 'blocked_regression'
+                    );
+                  }
+                }}
               >
-                <title>{`Blocked Regression: ${aggregate.blocked_regression_count} (${blockedPct.toFixed(2)}%)`}</title>
+                <title>{`Blocked Regression: ${aggregate.blocked_regression_count} (${blockedPct.toFixed(2)}%) — click to filter`}</title>
               </rect>
             </g>
           </svg>
@@ -658,7 +706,21 @@ export function FeaturePortfolioView({
 
         <div className="table-wrap table-wrap-flush">
           {visibleLedgerRows.length === 0 ? (
-            <div className="empty">No features match the current verdict filter or search query.</div>
+            <div className="empty-with-actions">
+              <div className="empty">No features match the current verdict filter or search query.</div>
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() => {
+                    setVerdictFilter('all');
+                    setLedgerQuery('');
+                  }}
+                >
+                  Reset Filters
+                </button>
+              </div>
+            </div>
           ) : (
             <table>
               <thead>

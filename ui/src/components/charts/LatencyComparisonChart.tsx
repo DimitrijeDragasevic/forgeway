@@ -76,6 +76,7 @@ export function LatencyComparisonChart({
   candidateLabel = 'Feature X',
 }: LatencyComparisonChartProps) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
 
   const pairs: MetricPair[] = [
     { key: 'p50', label: 'p50', baseVal: baseline.p50_ms, candVal: candidate.p50_ms },
@@ -102,7 +103,8 @@ export function LatencyComparisonChart({
 
   const yPos = (v: number) => padTop + plotH - (Math.max(0, v) / scaleMax) * plotH;
 
-  const hoveredPair = pairs.find((p) => p.key === hoveredKey) ?? null;
+  const inspectedKey = hoveredKey ?? pinnedKey;
+  const hoveredPair = pairs.find((p) => p.key === inspectedKey) ?? null;
   const hoveredDeltaMs = hoveredPair ? hoveredPair.candVal - hoveredPair.baseVal : 0;
   const hoveredDeltaPct =
     hoveredPair && hoveredPair.baseVal > 0.0001
@@ -134,7 +136,7 @@ export function LatencyComparisonChart({
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           className="precision-svg"
-          role="img"
+          role="group"
           aria-label={`Latency distribution comparison between ${baselineLabel} and ${candidateLabel}`}
           onMouseLeave={() => setHoveredKey(null)}
         >
@@ -171,6 +173,7 @@ export function LatencyComparisonChart({
             const hBase = Math.max(2, padTop + plotH - yBase);
             const hCand = Math.max(2, padTop + plotH - yCand);
             const isHovered = hoveredKey === pair.key;
+            const isPinned = pinnedKey === pair.key;
 
             const deltaPct =
               pair.baseVal > 0.0001
@@ -196,9 +199,17 @@ export function LatencyComparisonChart({
                 tabIndex={0}
                 role="button"
                 aria-label={`${pair.label}: ${baselineLabel} ${formatDurationMs(pair.baseVal)} vs ${candidateLabel} ${formatDurationMs(pair.candVal)} (${formatDeltaPct(deltaPct)})`}
+                aria-pressed={isPinned}
                 onMouseEnter={() => setHoveredKey(pair.key)}
                 onFocus={() => setHoveredKey(pair.key)}
                 onBlur={() => setHoveredKey((prev) => (prev === pair.key ? null : prev))}
+                onClick={() => setPinnedKey((prev) => (prev === pair.key ? null : pair.key))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setPinnedKey((prev) => (prev === pair.key ? null : pair.key));
+                  }
+                }}
               >
                 <rect
                   x={groupLeft + 6}
@@ -206,7 +217,13 @@ export function LatencyComparisonChart({
                   width={groupW - 12}
                   height={plotH + 46}
                   rx={8}
-                  className={isHovered ? 'svg-hover-band svg-hover-band-active' : 'svg-hover-band'}
+                  className={
+                    isPinned
+                      ? 'svg-hover-band svg-hover-band-selected'
+                      : isHovered
+                        ? 'svg-hover-band svg-hover-band-active'
+                        : 'svg-hover-band'
+                  }
                 />
 
                 <rect

@@ -1,11 +1,13 @@
 import { Badge, formatDurationMs } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
 import type { CiStepReport } from '../../types';
 
 interface CiWaterfallChartProps {
   steps: CiStepReport[];
+  navigator?: ConsoleNavigator;
 }
 
-export function CiWaterfallChart({ steps }: CiWaterfallChartProps) {
+export function CiWaterfallChart({ steps, navigator }: CiWaterfallChartProps) {
   const totalDuration = steps.reduce((acc, s) => acc + Math.max(0, s.duration_ms), 0);
   const safeTotal = Math.max(1, totalDuration);
   const passedCount = steps.filter((s) => s.status.toLowerCase() === 'passed').length;
@@ -35,7 +37,25 @@ export function CiWaterfallChart({ steps }: CiWaterfallChartProps) {
       </div>
 
       {steps.length === 0 ? (
-        <div className="empty">No CI pipeline steps recorded for this profile.</div>
+        <div className="empty-with-actions">
+          <div className="empty">No CI pipeline steps recorded for this profile.</div>
+          {navigator && (
+            <div className="empty-actions">
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.navigate({
+                    tab: 'runs',
+                    reason: 'CI Waterfall → Inspect Proof Runs',
+                  })
+                }
+              >
+                Inspect Proof Runs →
+              </button>
+            </div>
+          )}
+        </div>
       ) : (
         <div className="waterfall-list" role="list" aria-label="CI Pipeline Steps">
           {timeline.map(({ step, startPct, widthPct }, index) => {
@@ -58,7 +78,40 @@ export function CiWaterfallChart({ steps }: CiWaterfallChartProps) {
                     <span className="waterfall-name">{step.name}</span>
                     <Badge label={step.status.toUpperCase()} tone={tone} />
                   </div>
-                  {step.detail && <div className="waterfall-detail">{step.detail}</div>}
+                  {step.detail && (
+                    <div className="waterfall-detail">
+                      <span>{step.detail}</span>
+                      {norm === 'failed' && navigator && (
+                        <span className="row-actions-inline" style={{ marginLeft: '0.5rem' }}>
+                          <button
+                            type="button"
+                            className="copy-micro-btn"
+                            onClick={() =>
+                              navigator.copyText(
+                                `${step.name}: ${step.detail}`,
+                                `CI Failure (${step.name})`
+                              )
+                            }
+                          >
+                            Copy Error
+                          </button>
+                          <button
+                            type="button"
+                            className="copy-micro-btn"
+                            onClick={() =>
+                              navigator.navigate({
+                                tab: 'runs',
+                                statusFilter: 'regression',
+                                reason: `Failed CI Step (${step.name}) → Proof Runs`,
+                              })
+                            }
+                          >
+                            Proof Runs →
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="waterfall-track-col">

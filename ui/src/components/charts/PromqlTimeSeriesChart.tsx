@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type { PromqlMatrixSeries } from '../../types';
 
 interface PromqlTimeSeriesChartProps {
@@ -7,6 +7,8 @@ interface PromqlTimeSeriesChartProps {
   loading?: boolean;
   error?: string | null;
   unitHint?: string;
+  onRetry?: () => void;
+  onResetPreset?: () => void;
 }
 
 const SERIES_STROKE_CLASSES = [
@@ -55,10 +57,18 @@ export function PromqlTimeSeriesChart({
   loading = false,
   error = null,
   unitHint = '',
+  onRetry,
+  onResetPreset,
 }: PromqlTimeSeriesChartProps) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const gradBaseId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+
+  // Reset hidden series & crosshair whenever a new query or series batch loads
+  useEffect(() => {
+    setHiddenSeries({});
+    setHoverIdx(null);
+  }, [series, query]);
 
   const parsedSeries = useMemo(() => {
     return series.map((s, idx) => {
@@ -79,6 +89,7 @@ export function PromqlTimeSeriesChart({
     });
   }, [series]);
 
+  const hasRawPoints = parsedSeries.some((s) => s.points.length > 0);
   const visibleSeries = parsedSeries.filter((s) => !hiddenSeries[s.idx] && s.points.length > 0);
   const allPoints = visibleSeries.flatMap((s) => s.points);
 
@@ -95,7 +106,21 @@ export function PromqlTimeSeriesChart({
   if (error) {
     return (
       <div className="prom-chart-empty prom-chart-error" data-testid="promql-chart-error">
-        {`PromQL query error: ${error}`}
+        <div>{`PromQL query error: ${error}`}</div>
+        {(onRetry || onResetPreset) && (
+          <div className="empty-actions" style={{ justifyContent: 'center', marginTop: '0.6rem' }}>
+            {onRetry && (
+              <button type="button" className="btn-ghost-sm" onClick={onRetry}>
+                Retry Query
+              </button>
+            )}
+            {onResetPreset && (
+              <button type="button" className="btn-ghost-sm" onClick={onResetPreset}>
+                Reset to RPS Preset
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -108,10 +133,58 @@ export function PromqlTimeSeriesChart({
     );
   }
 
-  if (allPoints.length === 0) {
+  if (!hasRawPoints) {
     return (
       <div className="prom-chart-empty" data-testid="promql-chart-empty">
         No time-series samples returned for this query window yet. Trigger telemetry traffic or pick another preset.
+      </div>
+    );
+  }
+
+  const renderLegend = () => (
+    <div className="prom-legend-row" role="group" aria-label="Time series legend">
+      {parsedSeries.map((s) => {
+        const isHidden = Boolean(hiddenSeries[s.idx]);
+        return (
+          <button
+            key={s.idx}
+            type="button"
+            className={`prom-legend-pill mono tabular ${isHidden ? 'prom-legend-hidden' : ''}`}
+            aria-pressed={!isHidden}
+            onClick={() =>
+              setHiddenSeries((prev) => ({ ...prev, [s.idx]: !prev[s.idx] }))
+            }
+          >
+            <span className={`prom-swatch ${s.strokeCls}`} aria-hidden="true" />
+            <span className="prom-legend-name">{s.label}</span>
+            {s.latest !== null && (
+              <span className="prom-legend-val">
+                {`now ${formatMetricVal(s.latest, unitHint)}`}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  // User hid every series via legend toggles: keep legend mounted + provide Show All Series recovery
+  if (allPoints.length === 0) {
+    return (
+      <div className="prom-chart-shell" data-testid="promql-timeseries-chart">
+        <div className="prom-chart-empty" data-testid="promql-all-hidden">
+          <div>All series are currently hidden.</div>
+          <div className="empty-actions" style={{ justifyContent: 'center', marginTop: '0.55rem' }}>
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => setHiddenSeries({})}
+            >
+              Show All Series
+            </button>
+          </div>
+        </div>
+        {renderLegend()}
       </div>
     );
   }
@@ -141,11 +214,15 @@ export function PromqlTimeSeriesChart({
     padTop + plotH - ((v - minVal) / Math.max(1e-9, maxVal - minVal)) * plotH;
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => minVal + (maxVal - minVal) * t);
-  const xTickCount = Math.min(5, Math.max(2, uniqueTimestamps.length));
   const xTicks: number[] = [];
-  for (let i = 0; i < xTickCount; i += 1) {
-    const ratio = xTickCount === 1 ? 0 : i / (xTickCount - 1);
-    xTicks.push(minTs + spanTs * ratio);
+  if (minTs === maxTs) {
+    xTicks.push(minTs);
+  } else {
+    const xTickCount = Math.min(5, Math.max(2, uniqueTimestamps.length));
+    for (let i = 0; i < xTickCount; i += 1) {
+      const ratio = xTickCount === 1 ? 0 : i / (xTickCount - 1);
+      xTicks.push(minTs + spanTs * ratio);
+    }
   }
 
   const activeTs =
@@ -176,8 +253,26 @@ export function PromqlTimeSeriesChart({
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           className="precision-svg"
           role="img"
-          aria-label={`Live PromQL time-series chart for ${query}`}
+          tabIndex={0}
+          aria-label={`Live PromQL time-series chart for ${query}. Use left and right arrow keys to inspect timestamps.`}
           onMouseLeave={() => setHoverIdx(null)}
+          onBlur={() => setHoverIdx(null)}
+          onKeyDown={(e) => {
+            if (uniqueTimestamps.length === 0) return;
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              setHoverIdx((prev) =>
+                prev === null ? 0 : Math.min(uniqueTimestamps.length - 1, prev + 1)
+              );
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setHoverIdx((prev) =>
+                prev === null ? uniqueTimestamps.length - 1 : Math.max(0, prev - 1)
+              );
+            } else if (e.key === 'Escape') {
+              setHoverIdx(null);
+            }
+          }}
           onMouseMove={(e) => {
             if (uniqueTimestamps.length === 0) return;
             const rect = e.currentTarget.getBoundingClientRect();
@@ -313,30 +408,7 @@ export function PromqlTimeSeriesChart({
         )}
       </div>
 
-      <div className="prom-legend-row" role="group" aria-label="Time series legend">
-        {parsedSeries.map((s) => {
-          const isHidden = Boolean(hiddenSeries[s.idx]);
-          return (
-            <button
-              key={s.idx}
-              type="button"
-              className={`prom-legend-pill mono tabular ${isHidden ? 'prom-legend-hidden' : ''}`}
-              aria-pressed={!isHidden}
-              onClick={() =>
-                setHiddenSeries((prev) => ({ ...prev, [s.idx]: !prev[s.idx] }))
-              }
-            >
-              <span className={`prom-swatch ${s.strokeCls}`} aria-hidden="true" />
-              <span className="prom-legend-name">{s.label}</span>
-              {s.latest !== null && (
-                <span className="prom-legend-val">
-                  {`now ${formatMetricVal(s.latest, unitHint)}`}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {renderLegend()}
     </div>
   );
 }

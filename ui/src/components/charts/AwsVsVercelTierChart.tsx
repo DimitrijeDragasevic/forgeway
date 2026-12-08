@@ -110,7 +110,7 @@ export function AwsVsVercelTierChart({
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           className="precision-svg"
-          role="img"
+          role="group"
           aria-label="Four-tier monthly cost comparison between AWS Direct and Vercel Pro plus Neon"
           onMouseLeave={() => setHoveredTierName(null)}
         >
@@ -161,6 +161,9 @@ export function AwsVsVercelTierChart({
                 onClick={() => onSelectTier(row.tier.tier_name)}
                 onMouseEnter={() => setHoveredTierName(row.tier.tier_name)}
                 onFocus={() => setHoveredTierName(row.tier.tier_name)}
+                onBlur={() =>
+                  setHoveredTierName((prev) => (prev === row.tier.tier_name ? null : prev))
+                }
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();

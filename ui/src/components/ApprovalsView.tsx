@@ -8,6 +8,8 @@ import {
 } from '../navigation';
 import type { ProofRunSummary, SignedChangeLogEntry } from '../types';
 
+type ApprovalSubmitResult = { ok: boolean; error?: string } | boolean | void;
+
 interface ApprovalsViewProps {
   changelog: SignedChangeLogEntry[];
   recentRuns?: ProofRunSummary[];
@@ -17,7 +19,7 @@ interface ApprovalsViewProps {
     prNumber: number;
     commitSha: string;
     approved: boolean;
-  }) => void;
+  }) => Promise<ApprovalSubmitResult> | ApprovalSubmitResult;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'approvals' }> | null;
 }
@@ -36,6 +38,8 @@ export function ApprovalsView({
   const [prNumber, setPrNumber] = useState('');
   const [commitSha, setCommitSha] = useState('');
   const [activePrefill, setActivePrefill] = useState<ApprovalPrefill | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState<{
     repo: string;
     prNumber: number;
@@ -55,6 +59,7 @@ export function ApprovalsView({
       setCommitSha(intent.prefill.commitSha);
       setActivePrefill(intent.prefill);
       setValidationError(null);
+      setSubmitError(null);
     }
     if (intent.councilFilter) {
       setCouncilFilter(intent.councilFilter);
@@ -63,9 +68,11 @@ export function ApprovalsView({
       setExpandedEntries((prev) => ({ ...prev, [intent.focusEntryId!]: true }));
       scrollToElementId(`changelog-row-${intent.focusEntryId}`);
     }
-  }, [intent]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, navigator]);
 
-  const triggerSubmit = (approved: boolean) => {
+  const triggerSubmit = async (approved: boolean) => {
+    if (submitting) return;
     const cleanRepo = repo.trim();
     const cleanSha = commitSha.trim();
     const cleanActor = actor.trim();
@@ -83,13 +90,32 @@ export function ApprovalsView({
     }
 
     setValidationError(null);
-    setLastSubmitted({ repo: cleanRepo, prNumber: parsedPr, approved });
-    onSubmitApproval({
-      repo: cleanRepo,
-      prNumber: parsedPr,
-      commitSha: cleanSha,
-      approved,
-    });
+    setSubmitError(null);
+    setSubmitting(true);
+    try {
+      const result = await onSubmitApproval({
+        repo: cleanRepo,
+        prNumber: parsedPr,
+        commitSha: cleanSha,
+        approved,
+      });
+      if (result === false) {
+        setLastSubmitted(null);
+        setSubmitError('Approval request failed. Check your Bearer token and server status.');
+        return;
+      }
+      if (result && typeof result === 'object' && result.ok === false) {
+        setLastSubmitted(null);
+        setSubmitError(result.error || 'Approval request failed.');
+        return;
+      }
+      setLastSubmitted({ repo: cleanRepo, prNumber: parsedPr, approved });
+    } catch (err) {
+      setLastSubmitted(null);
+      setSubmitError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const pendingCandidates = recentRuns.filter((r) => r.pr_number !== null).slice(0, 4);
@@ -189,6 +215,7 @@ export function ApprovalsView({
                     runId: run.run_id,
                   });
                   setValidationError(null);
+                  setSubmitError(null);
                 }}
               >
                 {`${run.repo}#${run.pr_number}`}
@@ -208,6 +235,7 @@ export function ApprovalsView({
               onChange={(e) => {
                 setRepo(e.target.value);
                 if (validationError) setValidationError(null);
+                if (submitError) setSubmitError(null);
               }}
             />
           </label>
@@ -222,6 +250,7 @@ export function ApprovalsView({
               onChange={(e) => {
                 setPrNumber(e.target.value);
                 if (validationError) setValidationError(null);
+                if (submitError) setSubmitError(null);
               }}
             />
           </label>
@@ -235,6 +264,7 @@ export function ApprovalsView({
               onChange={(e) => {
                 setCommitSha(e.target.value);
                 if (validationError) setValidationError(null);
+                if (submitError) setSubmitError(null);
               }}
             />
           </label>
@@ -250,31 +280,46 @@ export function ApprovalsView({
           </div>
         )}
 
+        {submitError && (
+          <div
+            className="validation-error mono"
+            role="alert"
+            data-testid="approval-submit-error"
+          >
+            {`Approval submission failed: ${submitError}`}
+          </div>
+        )}
+
         <div className="controls">
           <button
             type="button"
             className="btn-ok"
-            onClick={() => triggerSubmit(true)}
+            disabled={submitting}
+            onClick={() => void triggerSubmit(true)}
           >
-            Approve PR
+            {submitting ? 'Submitting...' : 'Approve PR'}
           </button>
           <button
             type="button"
             className="btn-danger"
-            onClick={() => triggerSubmit(false)}
+            disabled={submitting}
+            onClick={() => void triggerSubmit(false)}
           >
-            Reject PR
+            {submitting ? 'Submitting...' : 'Reject PR'}
           </button>
           {(repo || prNumber || commitSha) && (
             <button
               type="button"
               className="btn-ghost-sm"
+              disabled={submitting}
               onClick={() => {
                 setRepo('');
                 setPrNumber('');
                 setCommitSha('');
                 setActivePrefill(null);
                 setValidationError(null);
+                setSubmitError(null);
+                setLastSubmitted(null);
               }}
             >
               Clear Form
@@ -282,7 +327,7 @@ export function ApprovalsView({
           )}
         </div>
 
-        {lastSubmitted && (
+        {lastSubmitted && !submitError && (
           <div className="journey-action-bar" style={{ marginTop: '0.85rem' }} data-testid="approval-next-steps">
             <span className="journey-action-label">
               {`Submitted ${lastSubmitted.approved ? 'Approval' : 'Rejection'} for ${lastSubmitted.repo}#${lastSubmitted.prNumber}`}
@@ -302,8 +347,9 @@ export function ApprovalsView({
                   onClick={() =>
                     navigator.navigate({
                       tab: 'runs',
-                      searchQuery: String(lastSubmitted.prNumber),
-                      reason: `Approvals → Proof Runs for PR #${lastSubmitted.prNumber}`,
+                      prNumber: lastSubmitted.prNumber,
+                      repo: lastSubmitted.repo,
+                      reason: `Approvals → Proof Runs for ${lastSubmitted.repo}#${lastSubmitted.prNumber}`,
                     })
                   }
                 >
@@ -335,7 +381,7 @@ export function ApprovalsView({
           <svg
             viewBox="0 0 640 22"
             className="dist-bar-svg"
-            role="img"
+            role="group"
             aria-label={`AI council summary: ${councilPassed} passed, ${councilBlocked} blocked`}
           >
             <clipPath id={councilClipId}>
@@ -347,10 +393,20 @@ export function ApprovalsView({
                 y="3"
                 width={(councilPassed / councilTotal) * 640}
                 height="16"
+                role="button"
+                tabIndex={councilPassed > 0 ? 0 : -1}
+                aria-label={`Filter Council Pass entries (${councilPassed})`}
+                aria-pressed={councilFilter === 'pass'}
                 className="svg-bar-ok svg-clickable"
                 onClick={() =>
                   setCouncilFilter((prev) => (prev === 'pass' ? 'all' : 'pass'))
                 }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setCouncilFilter((prev) => (prev === 'pass' ? 'all' : 'pass'));
+                  }
+                }}
               >
                 <title>{`Council Pass: ${councilPassed} (click to filter)`}</title>
               </rect>
@@ -359,10 +415,20 @@ export function ApprovalsView({
                 y="3"
                 width={(councilBlocked / councilTotal) * 640}
                 height="16"
+                role="button"
+                tabIndex={councilBlocked > 0 ? 0 : -1}
+                aria-label={`Filter Council Block entries (${councilBlocked})`}
+                aria-pressed={councilFilter === 'block'}
                 className="svg-bar-regressed svg-clickable"
                 onClick={() =>
                   setCouncilFilter((prev) => (prev === 'block' ? 'all' : 'block'))
                 }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setCouncilFilter((prev) => (prev === 'block' ? 'all' : 'block'));
+                  }
+                }}
               >
                 <title>{`Council Block: ${councilBlocked} (click to filter)`}</title>
               </rect>
@@ -586,8 +652,10 @@ export function ApprovalsView({
                                     onClick={() =>
                                       navigator.navigate({
                                         tab: 'runs',
+                                        prNumber: entry.pr_number ?? undefined,
+                                        repo: entry.pr_number ? entry.repo : undefined,
                                         searchQuery: entry.pr_number
-                                          ? String(entry.pr_number)
+                                          ? undefined
                                           : entry.commit_sha.slice(0, 10),
                                         reason: `Change Log ${entry.entry_id} → Proof Runs`,
                                       })

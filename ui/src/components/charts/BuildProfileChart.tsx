@@ -1,4 +1,5 @@
 import { Badge, formatBytes, formatDeltaPct, formatDurationMs } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
 import type { BuildTimingReport } from '../../types';
 
 interface BuildProfileChartProps {
@@ -6,6 +7,7 @@ interface BuildProfileChartProps {
   candidateBuild?: BuildTimingReport | null;
   baselinePeakRssMb: number;
   candidatePeakRssMb: number;
+  navigator?: ConsoleNavigator;
 }
 
 interface ComparisonRow {
@@ -22,6 +24,7 @@ export function BuildProfileChart({
   candidateBuild,
   baselinePeakRssMb,
   candidatePeakRssMb,
+  navigator,
 }: BuildProfileChartProps) {
   const hasBuilds = Boolean(baselineBuild || candidateBuild);
   const baseCpu = baselineBuild ? baselineBuild.cpu_user_ms + baselineBuild.cpu_sys_ms : 0;
@@ -157,7 +160,18 @@ export function BuildProfileChart({
       {candidateBuild?.command && (
         <div className="build-command-strip">
           <span className="build-command-label">CMD</span>
-          <code className="mono">{candidateBuild.command}</code>
+          <code className="mono" style={{ flex: 1, minWidth: 0 }}>
+            {candidateBuild.command}
+          </code>
+          {navigator && (
+            <button
+              type="button"
+              className="copy-micro-btn"
+              onClick={() => navigator.copyText(candidateBuild.command, 'Build Command')}
+            >
+              Copy
+            </button>
+          )}
         </div>
       )}
     </div>

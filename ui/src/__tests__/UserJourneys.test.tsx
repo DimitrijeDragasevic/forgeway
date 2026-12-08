@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { escapePromqlLabelValue, insertPromqlLabelMatcher } from '../navigation';
 import type { ConsoleExtendedSnapshot } from '../types';
 
 function createRichJourneySnapshot(): ConsoleExtendedSnapshot {
@@ -520,7 +521,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     fireEvent.click(screen.getByText('4 metric labels'));
     expect(screen.getByTestId('promql-labels-tray')).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('promql-labels-tray')).getByRole('button', { name: 'route' }));
-    expect((screen.getByLabelText('PromQL Expression') as HTMLInputElement).value).toContain('by (route)');
+    expect((screen.getByLabelText('PromQL Expression') as HTMLInputElement).value).toContain('route=~".+"');
 
     const rangeCallsBefore = calls.filter((c) => c.url.startsWith('/api/v1/query_range')).length;
     fireEvent.change(screen.getByLabelText('Chart Time Range'), { target: { value: '24h' } });
@@ -586,8 +587,8 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       'Submitted Approval for acme/payments#108'
     );
 
-    // 5. Filter Change Log by Council Block, then reset filter, expand chg-001, and open DSSE receipt
-    fireEvent.click(screen.getByRole('button', { name: /Council Block/i }));
+    // 5. Filter Change Log by Council Block via interactive SVG segment, then reset filter, expand chg-001, and open DSSE receipt
+    fireEvent.click(screen.getByRole('button', { name: 'Filter Council Block entries (1)' }));
     expect(screen.getByText('Wildcard IAM policy attempt')).toBeInTheDocument();
     expect(screen.queryByText('Add idempotency index on charges')).not.toBeInTheDocument();
 
@@ -668,5 +669,406 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.getByText('No proof runs match the current filter.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reset Filters' }));
     expect(screen.getByText('run-501')).toBeInTheDocument();
+  });
+
+  // =========================================================================
+  // Adversarial Regression Suite
+  // =========================================================================
+
+  it('adversarial: failed PR approval surfaces real error and never renders false Submitted Approval banner', async () => {
+    const snap = createRichJourneySnapshot();
+    let failApprove = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/extended-snapshot') {
+          return new Response(JSON.stringify(snap), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url === '/api/actions/approve-pr') {
+          if (failApprove) {
+            return new Response(JSON.stringify({ error: 'OIDC token expired' }), {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+          return new Response(JSON.stringify({ recorded: true, ...body, detail: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ status: 'success', data: [] }), { status: 200 });
+      })
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Approvals/i }));
+    fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'acme/payments' } });
+    fireEvent.change(screen.getByLabelText('PR Number'), { target: { value: '108' } });
+    fireEvent.change(screen.getByLabelText('Commit SHA'), { target: { value: '998877665544' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('approval-submit-error')).toHaveTextContent('OIDC token expired');
+    });
+    expect(screen.queryByTestId('approval-next-steps')).not.toBeInTheDocument();
+
+    // Retry succeeds -> clears error and shows genuine confirmation
+    failApprove = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('approval-next-steps')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('approval-submit-error')).not.toBeInTheDocument();
+  });
+
+  it('adversarial: stale navigation intent does not replay after switching tabs via sidebar', async () => {
+    const snap = createRichJourneySnapshot();
+    const { calls } = stubConsoleFetch(snap);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    // Jump from alarm banner into Live PromQL (executes query once)
+    const banner = screen.getByRole('alert');
+    fireEvent.click(within(banner).getByRole('button', { name: 'Query in PromQL →' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
+    });
+    const rangeCallsAfterJump = calls.filter((c) => c.url.startsWith('/api/v1/query_range')).length;
+    expect(rangeCallsAfterJump).toBe(1);
+
+    // Switch away via sidebar and return via sidebar — should NOT replay stale alarm intent
+    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
+    expect(screen.queryByTestId('journey-context-bar')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Observability/i }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('PromQL Expression')).toBeInTheDocument();
+    });
+    // Zero extra query_range calls on plain tab switch AND old alarm journey banner does not reappear
+    expect(calls.filter((c) => c.url.startsWith('/api/v1/query_range')).length).toBe(
+      rangeCallsAfterJump
+    );
+    expect(screen.queryByTestId('journey-reason')).not.toBeInTheDocument();
+  });
+
+  it('adversarial: background snapshot refresh does not collapse expanded endpoint JSON diff in Feature Lab', async () => {
+    const snap = createRichJourneySnapshot();
+    stubConsoleFetch(snap);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    const explorer = screen.getByTestId('endpoint-diff-explorer');
+    fireEvent.click(within(explorer).getByRole('button', { name: 'Inspect Diff' }));
+    expect(screen.getByText('+$.cache_hit: true')).toBeInTheDocument();
+
+    // Trigger manual snapshot sync (simulates 5s background poll returning fresh object references)
+    fireEvent.click(screen.getByTitle('Click to sync live snapshot now'));
+    await waitFor(() => {
+      expect(screen.getByText('+$.cache_hit: true')).toBeInTheDocument();
+    });
+  });
+
+  it('adversarial: Feature Lab Approve & Ship PR does not prefill an unrelated PR when receipt does not match', async () => {
+    const snap = createRichJourneySnapshot();
+    // Break receipt link and commit SHA match so profile has no matching Proof Run
+    const profiles = snap.feature_profiles ?? [];
+    profiles[0].receipt_id = 'rcpt-unmatched-999';
+    profiles[0].candidate_ref = 'feat/isolated@abcdef999999';
+    stubConsoleFetch(snap);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve & Ship PR →' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Repository')).toBeInTheDocument();
+    });
+    // Must NOT have fabricated PR #108 or #109 from unrelated runs
+    expect(screen.queryByTestId('approval-prefill-context')).not.toBeInTheDocument();
+    expect((screen.getByLabelText('PR Number') as HTMLInputElement).value).toBe('');
+  });
+
+  it('adversarial: hiding all series in PromqlTimeSeriesChart keeps legend mounted with Show All Series recovery', async () => {
+    const snap = createRichJourneySnapshot();
+    stubConsoleFetch(snap);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: /Observability/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run Query' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
+    });
+
+    // Click the only series pill to hide it
+    const chart = screen.getByTestId('promql-timeseries-chart');
+    const seriesPill = within(chart).getByRole('button', { name: /payments-api/i });
+    fireEvent.click(seriesPill);
+
+    // Chart shows recovery prompt AND keeps legend mounted so user is never trapped
+    expect(screen.getByTestId('promql-all-hidden')).toBeInTheDocument();
+    fireEvent.click(within(chart).getByRole('button', { name: 'Show All Series' }));
+    expect(screen.queryByTestId('promql-all-hidden')).not.toBeInTheDocument();
+    expect(chart.querySelector('path.prom-line')).not.toBeNull();
+  });
+
+  it('adversarial: destroyed repro fork shows Reclaimed badge in Alarms and missing-fork notice if navigated', async () => {
+    const snap = createRichJourneySnapshot();
+    // Reclaim fork-inc-500 while incident still references it
+    snap.snapshot.active_forks = snap.snapshot.active_forks.filter((f) => f.fork_id !== 'fork-inc-500');
+    stubConsoleFetch(snap);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Alarms & On-Call' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Repro ↓' }));
+    const incidentDrawer = screen.getByTestId('incident-drawer-inc-500');
+    expect(incidentDrawer).toHaveTextContent('Repro Fork Reclaimed (fork-inc-500)');
+    expect(
+      within(incidentDrawer).queryByRole('button', { name: /Inspect Repro Fork/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it('adversarial: Command Palette profile jump exits Portfolio mode and Receipt Modal shows visible inline copy feedback + toast', async () => {
+    const snap = createRichJourneySnapshot();
+    // Add a second profile + portfolio aggregate so Portfolio mode toggle is active
+    const profiles = snap.feature_profiles ?? [];
+    const secondProfile = structuredClone(profiles[0]);
+    secondProfile.profile_id = 'prof-pay-02';
+    secondProfile.feature_name = 'Adaptive Batch Compressor';
+    secondProfile.created_at_utc = '2026-12-08T11:00:00Z';
+    profiles.push(secondProfile);
+    const dist = (val: number) => ({
+      count: 2,
+      min: val,
+      p50: val,
+      mean: val,
+      p95: val,
+      max: val,
+      std_dev: 0,
+      sum: val * 2,
+    });
+    snap.feature_aggregate = {
+      app_name: 'payments-api',
+      total_features: 2,
+      verified_receipts_count: 2,
+      ship_ready_count: 2,
+      review_perf_count: 0,
+      blocked_regression_count: 0,
+      ship_ready_pct: 100,
+      review_perf_pct: 0,
+      blocked_regression_pct: 0,
+      total_requests_measured: 4400,
+      total_errors_observed: 0,
+      aggregate_error_rate_pct: 0,
+      total_endpoints_added: 0,
+      total_endpoints_changed: 2,
+      total_endpoints_regressed: 0,
+      p50_delta_ms: dist(-2.1),
+      p95_delta_ms: dist(-4.0),
+      p99_delta_ms: dist(-8.0),
+      p99_delta_pct: dist(-25.0),
+      rps_delta_pct: dist(24.4),
+      candidate_p50_ms: dist(6.1),
+      candidate_p95_ms: dist(15.0),
+      candidate_p99_ms: dist(24.0),
+      candidate_rps: dist(1120),
+      candidate_rss_mb: dist(196),
+      peak_rss_delta_mb: dist(-14),
+      build_duration_ms: dist(0),
+      build_duration_delta_ms: dist(0),
+      fork_latency_ms: dist(11),
+      prod_aws_monthly_usd: dist(63),
+      prod_vercel_monthly_usd: dist(192),
+      prod_savings_usd: dist(129),
+      prod_cost_delta_usd: dist(-18),
+      tiers: [],
+      endpoints: [],
+      features: [
+        {
+          index: 1,
+          profile_id: 'prof-pay-01',
+          feature_name: 'Zero-Copy Ledger Cache',
+          baseline_ref: 'main@1111111',
+          candidate_ref: 'feat/cache@2222222',
+          verdict: 'ship_ready',
+          receipt_verified: true,
+          baseline_requests: 2000,
+          candidate_requests: 2200,
+          baseline_p50_ms: 8.2,
+          candidate_p50_ms: 6.1,
+          p50_delta_ms: -2.1,
+          baseline_p95_ms: 19,
+          candidate_p95_ms: 15,
+          p95_delta_ms: -4,
+          baseline_p99_ms: 32,
+          candidate_p99_ms: 24,
+          p99_delta_ms: -8,
+          p99_delta_pct: -25,
+          baseline_rps: 900,
+          candidate_rps: 1120,
+          rps_delta_pct: 24.4,
+          baseline_rss_mb: 210,
+          candidate_rss_mb: 196,
+          peak_rss_delta_mb: -14,
+          build_duration_ms: 0,
+          build_duration_delta_ms: 0,
+          fork_latency_ms: 11,
+          candidate_error_rate_pct: 0,
+          prod_aws_monthly_usd: 63,
+          prod_vercel_monthly_usd: 192,
+          prod_savings_usd: 129,
+          prod_savings_pct: 67.2,
+          prod_cost_delta_usd: -18,
+          endpoints_added: 0,
+          endpoints_changed: 1,
+          endpoints_regressed: 0,
+        },
+        {
+          index: 2,
+          profile_id: 'prof-pay-02',
+          feature_name: 'Adaptive Batch Compressor',
+          baseline_ref: 'main@1111111',
+          candidate_ref: 'feat/cache@2222222',
+          verdict: 'ship_ready',
+          receipt_verified: true,
+          baseline_requests: 2000,
+          candidate_requests: 2200,
+          baseline_p50_ms: 8.2,
+          candidate_p50_ms: 6.1,
+          p50_delta_ms: -2.1,
+          baseline_p95_ms: 19,
+          candidate_p95_ms: 15,
+          p95_delta_ms: -4,
+          baseline_p99_ms: 32,
+          candidate_p99_ms: 24,
+          p99_delta_ms: -8,
+          p99_delta_pct: -25,
+          baseline_rps: 900,
+          candidate_rps: 1120,
+          rps_delta_pct: 24.4,
+          baseline_rss_mb: 210,
+          candidate_rss_mb: 196,
+          peak_rss_delta_mb: -14,
+          build_duration_ms: 0,
+          build_duration_delta_ms: 0,
+          fork_latency_ms: 11,
+          candidate_error_rate_pct: 0,
+          prod_aws_monthly_usd: 63,
+          prod_vercel_monthly_usd: 192,
+          prod_savings_usd: 129,
+          prod_savings_pct: 67.2,
+          prod_cost_delta_usd: -18,
+          endpoints_added: 0,
+          endpoints_changed: 1,
+          endpoints_regressed: 0,
+        },
+      ],
+      fastest_feature_id: 'prof-pay-01',
+      heaviest_regression_id: null,
+      lowest_cost_feature_id: 'prof-pay-01',
+      precision_verified: true,
+      invariants_checked: 12,
+    };
+    stubConsoleFetch(snap);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: vi.fn(async () => {}) },
+    });
+
+    render(<App />);
+    await waitFor(() => {
+      // Multi-feature defaults to Portfolio view!
+      expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
+    });
+
+    // Open Command Palette and jump to Zero-Copy Ledger Cache -> MUST exit Portfolio mode into Single Feature Inspector!
+    fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
+    fireEvent.change(screen.getByLabelText('Jump to view or action'), {
+      target: { value: 'Zero-Copy Ledger Cache' },
+    });
+    fireEvent.click(screen.getByRole('option', { name: /Zero-Copy Ledger Cache/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('feature-portfolio-view')).not.toBeInTheDocument();
+      expect(screen.getByTestId('endpoint-diff-explorer')).toBeInTheDocument();
+    });
+
+    // Open DSSE Receipt Modal and click Copy SHA-256 -> inline button confirmation + floating toast!
+    fireEvent.click(screen.getByRole('button', { name: /Ed25519 DSSE Verified \(rcpt-501\)/i }));
+    const receiptModal = screen.getByTestId('dsse-receipt-modal');
+    fireEvent.click(within(receiptModal).getByRole('button', { name: 'Copy SHA-256' }));
+    await waitFor(() => {
+      expect(within(receiptModal).getByRole('button', { name: 'Copied SHA-256 ✓' })).toBeInTheDocument();
+      expect(screen.getByTestId('console-toast')).toHaveTextContent('Copied SHA-256');
+    });
+  });
+
+  it('adversarial: LatencyComparisonChart click pins tooltip and LiveForkTopologyGraph GOLDEN SNAPSHOT node is inspectable', async () => {
+    const snap = createRichJourneySnapshot();
+    stubConsoleFetch(snap);
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+    });
+
+    // Click P99 bar group in LatencyComparisonChart -> pins tooltip & marks aria-pressed="true"
+    const latencyChart = screen.getByTestId('latency-comparison-chart');
+    const p99Group = within(latencyChart).getByRole('button', { name: /P99:/i });
+    fireEvent.click(p99Group);
+    expect(p99Group).toHaveAttribute('aria-pressed', 'true');
+    expect(within(latencyChart).getByTestId('latency-chart-tooltip')).toHaveTextContent('P99');
+    expect(within(latencyChart).getByTestId('latency-chart-tooltip')).toHaveTextContent('32.0ms');
+
+    // Go to System Forks and click GOLDEN SNAPSHOT root node -> updates inspector with SOURCE path
+    fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
+    const topology = screen.getByTestId('live-fork-topology-graph');
+    const goldenNode = within(topology).getByRole('button', { name: /Golden Snapshot/i });
+    fireEvent.click(goldenNode);
+    expect(goldenNode).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('live-fork-inspector')).toHaveTextContent(/SOURCE:\s*\/golden\/main/);
+  });
+
+  it('adversarial: PromQL helpers safely escape label values and insert valid label matchers', () => {
+    expect(escapePromqlLabelValue('api"injected\\n\nline')).toBe('api\\"injected\\\\n\\nline');
+
+    // Existing selector with matcher -> inserts inside braces
+    expect(
+      insertPromqlLabelMatcher('sum(rate(http_requests_total{service="pay"}[5m]))', 'route')
+    ).toBe('sum(rate(http_requests_total{service="pay",route=~".+"}[5m]))');
+
+    // Idempotent if label already present
+    expect(
+      insertPromqlLabelMatcher('http_requests_total{service="pay",route=~".+"}', 'route')
+    ).toBe('http_requests_total{service="pay",route=~".+"}');
+
+    // Bare metric without braces -> wraps cleanly
+    expect(insertPromqlLabelMatcher('http_requests_total', 'status')).toBe(
+      'http_requests_total{status=~".+"}'
+    );
   });
 });

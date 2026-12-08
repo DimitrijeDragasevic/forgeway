@@ -69,14 +69,29 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIndex(0);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [open]);
+    if (!open) return;
+    triggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setQuery('');
+    setActiveIndex(0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey, true);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onGlobalKey, true);
+      triggerRef.current?.focus();
+    };
+  }, [open, onClose]);
 
   const items = useMemo<CommandItem[]>(() => {
     const entityItems: CommandItem[] = [];
@@ -244,8 +259,16 @@ export function CommandPalette({
         label: `${p.app_name} — ${p.feature_name}`,
         hint: `${p.baseline_ref} → ${p.candidate_ref}`,
         action: () => {
-          onSelectProfile(p.profile_id);
-          onSelectTab('profiles');
+          if (navigator) {
+            navigator.navigate({
+              tab: 'profiles',
+              profileId: p.profile_id,
+              reason: `Command Palette → ${p.app_name} / ${p.feature_name}`,
+            });
+          } else {
+            onSelectProfile(p.profile_id);
+            onSelectTab('profiles');
+          }
           onClose();
         },
       })),
@@ -324,6 +347,13 @@ export function CommandPalette({
   ]);
 
   useEffect(() => {
+    setActiveIndex((prev) => {
+      if (items.length === 0) return 0;
+      return Math.min(prev, items.length - 1);
+    });
+  }, [items.length]);
+
+  useEffect(() => {
     setActiveIndex(0);
   }, [query]);
 
@@ -333,7 +363,7 @@ export function CommandPalette({
 
   return (
     <div
-      className="cmd-backdrop"
+      className="cmd-backdrop cmd-backdrop-palette"
       role="dialog"
       aria-modal="true"
       aria-label="Command Palette"
@@ -355,6 +385,7 @@ export function CommandPalette({
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
                 onClose();
               } else if (e.key === 'ArrowDown') {
                 e.preventDefault();

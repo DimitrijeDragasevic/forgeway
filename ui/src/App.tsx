@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   ackAlarm,
   approvePr,
@@ -25,6 +25,7 @@ import { ProofRunsView } from './components/ProofRunsView';
 import { ReceiptInspectorModal } from './components/ReceiptInspectorModal';
 import { Badge } from './formatters';
 import {
+  sortProfilesNewestFirst,
   tabLabel,
   type ConsoleJourneyIntent,
   type ConsoleNavigator,
@@ -75,6 +76,80 @@ const TABS: Array<{ id: ConsoleTabId; label: string; short: string }> = [
   { id: 'approvals', label: 'Approvals & Change Log', short: 'Approvals' },
   { id: 'observability', label: 'Observability & Dashboards', short: 'Metrics' },
 ];
+
+interface NavState {
+  activeTab: ConsoleTabId;
+  activeIntent: SequencedJourneyIntent | null;
+  history: JourneyHistoryEntry[];
+  reason: string | null;
+}
+
+type NavAction =
+  | { type: 'auto_focus_profiles' }
+  | { type: 'select_tab'; tab: ConsoleTabId }
+  | { type: 'navigate'; intent: SequencedJourneyIntent }
+  | { type: 'consume_intent'; seq: number }
+  | { type: 'go_back' }
+  | { type: 'dismiss_context' };
+
+function navReducer(state: NavState, action: NavAction): NavState {
+  switch (action.type) {
+    case 'auto_focus_profiles':
+      return { ...state, activeTab: 'profiles' };
+    case 'select_tab':
+      return {
+        activeTab: action.tab,
+        activeIntent: null,
+        history: [],
+        reason: null,
+      };
+    case 'navigate': {
+      const nextHistory =
+        state.activeTab !== action.intent.tab
+          ? [
+              ...state.history
+                .filter((entry, idx) =>
+                  idx === state.history.length - 1 ? entry.tab !== state.activeTab : true
+                )
+                .slice(-9),
+              {
+                tab: state.activeTab,
+                label: tabLabel(state.activeTab),
+                reason: state.reason,
+              },
+            ]
+          : state.history;
+      return {
+        activeTab: action.intent.tab,
+        activeIntent: action.intent,
+        history: nextHistory,
+        reason: action.intent.reason ?? null,
+      };
+    }
+    case 'consume_intent':
+      if (state.activeIntent?.seq !== action.seq) {
+        return state;
+      }
+      return { ...state, activeIntent: null };
+    case 'go_back': {
+      if (state.history.length === 0) return state;
+      const prev = state.history[state.history.length - 1];
+      return {
+        activeTab: prev.tab,
+        activeIntent: null,
+        history: state.history.slice(0, -1),
+        reason: prev.reason ?? null,
+      };
+    }
+    case 'dismiss_context':
+      return {
+        ...state,
+        activeIntent: null,
+        history: [],
+        reason: null,
+      };
+  }
+}
 
 function NavIcon({ id }: { id: ConsoleTabId }) {
   switch (id) {
@@ -176,7 +251,12 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
 }
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<ConsoleTabId>('overview');
+  const [navState, dispatchNav] = useReducer(navReducer, {
+    activeTab: 'overview',
+    activeIntent: null,
+    history: [],
+    reason: null,
+  });
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [data, setData] = useState<ConsoleExtendedSnapshot>(EMPTY_SNAPSHOT);
   const [bearerTokenInput, setBearerTokenInput] = useState('');
@@ -192,19 +272,21 @@ export function App() {
   const [statusMessage, setStatusMessage] = useState(
     'Connecting to local Makefast snapshot API...'
   );
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    tone: 'ok' | 'err' | 'info';
+  } | null>(null);
 
-  // Global cross-view user journey state
-  const [activeIntent, setActiveIntent] = useState<SequencedJourneyIntent | null>(null);
-  const [journeyHistory, setJourneyHistory] = useState<JourneyHistoryEntry[]>([]);
-  const [journeyReason, setJourneyReason] = useState<string | null>(null);
   const [inspectedReceipt, setInspectedReceipt] = useState<{
     receiptId: string;
     sourceLabel?: string;
   } | null>(null);
 
   const intentSeqRef = useRef(0);
-  const activeTabRef = useRef<ConsoleTabId>(activeTab);
-  activeTabRef.current = activeTab;
+  const toastSeqRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+  const stickyStatusUntilRef = useRef<number>(0);
 
   const audibleRef = useRef(audibleEnabled);
   audibleRef.current = audibleEnabled;
@@ -215,6 +297,26 @@ export function App() {
   const userPickedTabRef = useRef(false);
   const seenFiringAlarmIdsRef = useRef<Set<string>>(new Set());
 
+  const showToast = useCallback((message: string, tone: 'ok' | 'err' | 'info' = 'info') => {
+    toastSeqRef.current += 1;
+    const id = toastSeqRef.current;
+    setToast({ id, message, tone });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((prev) => (prev?.id === id ? null : prev));
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   // Debounce Bearer token changes (350ms) so typing never triggers a network/SSE storm (NEW-25).
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -223,11 +325,12 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [bearerTokenInput]);
 
-  // Global Cmd+K / Ctrl+K shortcut for Command Palette.
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette (closes stacked Receipt modal first).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        setInspectedReceipt(null);
         setCommandOpen((prev) => !prev);
       }
     };
@@ -235,19 +338,22 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const refreshData = useCallback(async (tokenOverride?: string) => {
+  const refreshData = useCallback(async (tokenOverride?: string, isBackgroundPoll = false) => {
     const tok = tokenOverride ?? bearerTokenRef.current;
     try {
       const next = await fetchExtendedSnapshot(tok);
       setData(next);
-      setStatusMessage(`Live snapshot synced (${next.snapshot.project_name})`);
+      // Do not overwrite recent action errors or confirmations during silent background polls
+      if (!isBackgroundPoll || Date.now() >= stickyStatusUntilRef.current) {
+        setStatusMessage(`Live snapshot synced (${next.snapshot.project_name})`);
+      }
 
       if (
         !userPickedTabRef.current &&
         Array.isArray(next.feature_profiles) &&
         next.feature_profiles.length > 0
       ) {
-        setActiveTab('profiles');
+        dispatchNav({ type: 'auto_focus_profiles' });
       }
 
       const currentFiringIds = new Set(
@@ -274,7 +380,7 @@ export function App() {
 
   // Initial sync & sync whenever the debounced bearer token settles.
   useEffect(() => {
-    void refreshData(debouncedBearerToken);
+    void refreshData(debouncedBearerToken, false);
   }, [debouncedBearerToken, refreshData]);
 
   // Auto-refresh polling interval (uses debounced token via ref).
@@ -283,7 +389,7 @@ export function App() {
       return undefined;
     }
     const timer = window.setInterval(() => {
-      void refreshRef.current();
+      void refreshRef.current(undefined, true);
     }, pollIntervalMs);
     return () => window.clearInterval(timer);
   }, [pollIntervalMs]);
@@ -292,7 +398,7 @@ export function App() {
   useEffect(() => {
     return subscribeLiveEvents(
       () => {
-        void refreshRef.current();
+        void refreshRef.current(undefined, true);
       },
       (state) => {
         setSseState(state);
@@ -303,85 +409,102 @@ export function App() {
 
   const selectTab = useCallback((tab: ConsoleTabId) => {
     userPickedTabRef.current = true;
-    const prevTab = activeTabRef.current;
-    if (prevTab !== tab) {
-      setJourneyHistory((hist) => [
-        ...hist.slice(-9),
-        { tab: prevTab, label: tabLabel(prevTab) },
-      ]);
-    }
-    setActiveTab(tab);
-    setJourneyReason(null);
+    dispatchNav({ type: 'select_tab', tab });
   }, []);
 
   const navigateWithIntent = useCallback((intent: ConsoleJourneyIntent) => {
     userPickedTabRef.current = true;
-    const prevTab = activeTabRef.current;
-    if (prevTab !== intent.tab) {
-      setJourneyHistory((hist) => [
-        ...hist.slice(-9),
-        { tab: prevTab, label: tabLabel(prevTab), reason: intent.reason },
-      ]);
-    }
     if (intent.tab === 'profiles' && intent.profileId) {
       setSelectedProfileId(intent.profileId);
     }
     intentSeqRef.current += 1;
-    setActiveIntent({ ...intent, seq: intentSeqRef.current });
-    setActiveTab(intent.tab);
-    setJourneyReason(intent.reason ?? null);
+    dispatchNav({ type: 'navigate', intent: { ...intent, seq: intentSeqRef.current } });
+  }, []);
+
+  const consumeIntent = useCallback((seq: number) => {
+    dispatchNav({ type: 'consume_intent', seq });
   }, []);
 
   const goBack = useCallback(() => {
-    setJourneyHistory((hist) => {
-      if (hist.length === 0) return hist;
-      const last = hist[hist.length - 1];
-      userPickedTabRef.current = true;
-      setActiveTab(last.tab);
-      setJourneyReason(null);
-      return hist.slice(0, -1);
-    });
+    userPickedTabRef.current = true;
+    dispatchNav({ type: 'go_back' });
   }, []);
 
   const openReceipt = useCallback((receiptId: string, sourceLabel?: string) => {
+    setCommandOpen(false);
     setInspectedReceipt({ receiptId, sourceLabel });
   }, []);
 
-  const copyText = useCallback((text: string, label: string) => {
-    if (
-      typeof navigator !== 'undefined' &&
-      navigator.clipboard &&
-      typeof navigator.clipboard.writeText === 'function'
-    ) {
-      void navigator.clipboard
-        .writeText(text)
-        .then(() => {
-          setStatusMessage(`Copied ${label} to clipboard`);
-        })
-        .catch(() => {
-          setStatusMessage(`Prepared ${label} (${text.slice(0, 32)}${text.length > 32 ? '…' : ''})`);
-        });
-    } else {
-      setStatusMessage(`Copied ${label} to clipboard`);
-    }
-  }, []);
+  const copyText = useCallback(
+    (text: string, label: string) => {
+      const announceOk = () => {
+        stickyStatusUntilRef.current = Date.now() + 8000;
+        const msg = `Copied ${label} to clipboard`;
+        setStatusMessage(msg);
+        showToast(msg, 'ok');
+      };
+      const announceFallback = () => {
+        stickyStatusUntilRef.current = Date.now() + 8000;
+        const msg = `Clipboard unavailable for ${label}`;
+        setStatusMessage(msg);
+        showToast(msg, 'info');
+      };
+
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === 'function'
+      ) {
+        void navigator.clipboard
+          .writeText(text)
+          .then(announceOk)
+          .catch(announceFallback);
+        return;
+      }
+
+      // Honest fallback via textarea + execCommand when Clipboard API isn't present
+      if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', 'true');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          if (ok) {
+            announceOk();
+            return;
+          }
+        } catch {
+          // Fall through to honest unavailable notice
+        }
+      }
+      announceFallback();
+    },
+    [showToast]
+  );
 
   const consoleNavigator = useMemo<ConsoleNavigator>(
     () => ({
       navigate: navigateWithIntent,
+      consumeIntent,
       openReceipt,
       copyText,
       goBack,
     }),
-    [navigateWithIntent, openReceipt, copyText, goBack]
+    [navigateWithIntent, consumeIntent, openReceipt, copyText, goBack]
   );
 
   const handleManualRefresh = () => {
+    stickyStatusUntilRef.current = 0;
     setDebouncedBearerToken(bearerTokenRef.current);
-    void refreshData(bearerTokenRef.current);
+    void refreshData(bearerTokenRef.current, false);
   };
 
-  const handleAckAlarm = async (alarmId: string) => {
+  const handleAckAlarm = async (alarmId: string): Promise<boolean> => {
     const token = bearerTokenRef.current;
     try {
       await ackAlarm(
@@ -391,23 +514,35 @@ export function App() {
         },
         token
       );
+      stickyStatusUntilRef.current = Date.now() + 8000;
       setStatusMessage(`Acknowledged alarm ${alarmId}`);
-      await refreshData(token);
+      showToast(`Acknowledged alarm ${alarmId}`, 'ok');
+      await refreshData(token, true);
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      stickyStatusUntilRef.current = Date.now() + 12000;
       setStatusMessage(`Acknowledge error: ${message}`);
+      showToast(`Acknowledge failed: ${message}`, 'err');
+      return false;
     }
   };
 
-  const handleDestroyFork = async (forkId: string) => {
+  const handleDestroyFork = async (forkId: string): Promise<boolean> => {
     const token = bearerTokenRef.current;
     try {
       await destroyFork({ fork_id: forkId }, token);
+      stickyStatusUntilRef.current = Date.now() + 8000;
       setStatusMessage(`Destroyed fork ${forkId}`);
-      await refreshData(token);
+      showToast(`Destroyed fork ${forkId}`, 'ok');
+      await refreshData(token, true);
+      return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      stickyStatusUntilRef.current = Date.now() + 12000;
       setStatusMessage(`Destroy fork error: ${message}`);
+      showToast(`Destroy fork failed: ${message}`, 'err');
+      return false;
     }
   };
 
@@ -416,7 +551,7 @@ export function App() {
     prNumber: number;
     commitSha: string;
     approved: boolean;
-  }) => {
+  }): Promise<{ ok: boolean; error?: string }> => {
     const token = bearerTokenRef.current;
     try {
       await approvePr(
@@ -429,13 +564,18 @@ export function App() {
         },
         token
       );
-      setStatusMessage(
-        `Recorded PR #${params.prNumber} ${params.approved ? 'approval' : 'rejection'}`
-      );
-      await refreshData(token);
+      const summary = `Recorded PR #${params.prNumber} ${params.approved ? 'approval' : 'rejection'}`;
+      stickyStatusUntilRef.current = Date.now() + 8000;
+      setStatusMessage(summary);
+      showToast(summary, 'ok');
+      await refreshData(token, true);
+      return { ok: true };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      stickyStatusUntilRef.current = Date.now() + 12000;
       setStatusMessage(`PR approval error: ${message}`);
+      showToast(`PR approval failed: ${message}`, 'err');
+      return { ok: false, error: message };
     }
   };
 
@@ -446,6 +586,7 @@ export function App() {
       const vapid = await fetchVapidPublicKey(token);
 
       if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+        stickyStatusUntilRef.current = Date.now() + 12000;
         setStatusMessage(
           'Web Push subscribe error: browser notification permission is denied. Enable notifications in site settings.'
         );
@@ -459,6 +600,7 @@ export function App() {
         typeof window === 'undefined' ||
         !('PushManager' in window)
       ) {
+        stickyStatusUntilRef.current = Date.now() + 12000;
         setStatusMessage(
           'Web Push unavailable: browser PushManager or Service Worker is not supported in this context.'
         );
@@ -467,6 +609,7 @@ export function App() {
 
       const registration = await navigator.serviceWorker.ready;
       if (!registration || !registration.pushManager) {
+        stickyStatusUntilRef.current = Date.now() + 12000;
         setStatusMessage(
           'Web Push unavailable: Service Worker registration does not expose PushManager.'
         );
@@ -483,6 +626,7 @@ export function App() {
       const auth = arrayBufferToBase64Url(sub.getKey('auth'));
 
       if (!endpoint || !p256dh || !auth) {
+        stickyStatusUntilRef.current = Date.now() + 12000;
         setStatusMessage(
           'Web Push subscribe error: browser returned an incomplete push subscription key bundle.'
         );
@@ -490,28 +634,42 @@ export function App() {
       }
 
       const result = await subscribePush({ endpoint, p256dh, auth }, token);
+      stickyStatusUntilRef.current = Date.now() + 8000;
       setStatusMessage(
         `Subscribed Web Push alerts (${result.push_subscriptions_count} active)`
       );
-      await refreshData(token);
+      showToast(`Web Push alerts enabled (${result.push_subscriptions_count} active)`, 'ok');
+      await refreshData(token, true);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      stickyStatusUntilRef.current = Date.now() + 12000;
       setStatusMessage(`Web Push subscribe error: ${message}`);
     }
   };
 
   const { snapshot } = data;
-  const featureProfiles = data.feature_profiles ?? [];
+  const sortedProfiles = useMemo(
+    () => sortProfilesNewestFirst(data.feature_profiles),
+    [data.feature_profiles]
+  );
+  const activeProfileForAws =
+    (selectedProfileId
+      ? sortedProfiles.find((p) => p.profile_id === selectedProfileId)
+      : null) ??
+    sortedProfiles[0] ??
+    null;
+
   const modeUpper = snapshot.approval_mode.toUpperCase();
   const cloudUpper = (snapshot.cloud ?? 'local').toUpperCase();
   const firingCount = data.active_alarms.filter((a) => a.state === 'firing').length;
   const previousHistoryEntry =
-    journeyHistory.length > 0 ? journeyHistory[journeyHistory.length - 1] : null;
+    navState.history.length > 0 ? navState.history[navState.history.length - 1] : null;
+  const { activeTab, activeIntent, reason: journeyReason } = navState;
 
   const tabCount = (id: ConsoleTabId): number | null => {
     switch (id) {
       case 'profiles':
-        return featureProfiles.length > 0 ? featureProfiles.length : null;
+        return sortedProfiles.length > 0 ? sortedProfiles.length : null;
       case 'aws':
         return data.aws_emulator?.running ? 9 : null;
       case 'alarms':
@@ -557,12 +715,7 @@ export function App() {
             type="button"
             className="brand-home-btn"
             aria-label="Go to Fleet Overview"
-            onClick={() =>
-              navigateWithIntent({
-                tab: 'overview',
-                reason: undefined,
-              })
-            }
+            onClick={() => selectTab('overview')}
           >
             <svg viewBox="0 0 64 64" width="28" height="28" className="brand-logo" aria-hidden="true">
               <rect x="4" y="4" width="56" height="56" rx="14" fill="var(--surface-0)" stroke="var(--accent)" strokeWidth="3.2" />
@@ -574,13 +727,14 @@ export function App() {
           <div className="meta-pills">
             <button
               type="button"
-              className={`sse-pill sse-${sseState} pill-btn-reset`}
-              data-testid="sse-status"
+              className="pill-btn-reset"
               title="Click to sync live snapshot now"
               onClick={handleManualRefresh}
             >
-              <span className="sse-dot" aria-hidden="true" />
-              <span>{sseLabel}</span>
+              <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
+                <span className="sse-dot" aria-hidden="true" />
+                <span>{sseLabel}</span>
+              </span>
             </button>
             <button
               type="button"
@@ -635,7 +789,10 @@ export function App() {
             type="button"
             className="cmd-trigger"
             aria-label="Open Command Palette"
-            onClick={() => setCommandOpen(true)}
+            onClick={() => {
+              setInspectedReceipt(null);
+              setCommandOpen(true);
+            }}
           >
             <span>Quick Jump</span>
             <kbd className="kbd-chip">⌘K</kbd>
@@ -651,7 +808,7 @@ export function App() {
                 handleManualRefresh();
               }
             }}
-            style={{ width: '160px' }}
+            className="topbar-input-token"
           />
           <input
             type="text"
@@ -659,7 +816,7 @@ export function App() {
             placeholder="Operator handle"
             value={actor}
             onChange={(e) => setActor(e.target.value)}
-            style={{ width: '140px' }}
+            className="topbar-input-actor"
           />
           <button
             type="button"
@@ -769,7 +926,7 @@ export function App() {
             alarms={data.active_alarms}
             audibleEnabled={audibleEnabled}
             onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
-            onAcknowledge={(alarmId) => void handleAckAlarm(alarmId)}
+            onAcknowledge={handleAckAlarm}
             navigator={consoleNavigator}
           />
 
@@ -800,13 +957,13 @@ export function App() {
             previousEntry={previousHistoryEntry}
             activeReason={journeyReason}
             onGoBack={goBack}
-            onDismissReason={() => setJourneyReason(null)}
+            onDismiss={() => dispatchNav({ type: 'dismiss_context' })}
           />
 
           <div role="tabpanel">
             {activeTab === 'profiles' && (
               <FeatureProfileView
-                profiles={featureProfiles}
+                profiles={sortedProfiles}
                 featureAggregate={data.feature_aggregate ?? null}
                 selectedProfileId={selectedProfileId}
                 onSelectProfile={(id) => setSelectedProfileId(id)}
@@ -819,13 +976,16 @@ export function App() {
               <AwsCloudView
                 awsLive={data.aws_live}
                 awsEmulator={data.aws_emulator}
-                latestProfile={featureProfiles[0] ?? null}
-                onOpenFeatureLab={(profileId) => {
+                latestProfile={activeProfileForAws}
+                onOpenFeatureLab={(profileId, tierName) => {
                   navigateWithIntent({
                     tab: 'profiles',
                     profileId,
                     focusSection: 'cost',
-                    reason: 'AWS Cloud & Edge → Feature Lab Cost Studio',
+                    tierName,
+                    reason: tierName
+                      ? `AWS Cloud & Edge → Feature Lab Cost Studio (${tierName})`
+                      : 'AWS Cloud & Edge → Feature Lab Cost Studio',
                   });
                 }}
                 navigator={consoleNavigator}
@@ -850,9 +1010,10 @@ export function App() {
               <AlarmsView
                 alarms={data.active_alarms}
                 incidents={snapshot.recent_incidents}
+                activeForks={snapshot.active_forks}
                 audibleEnabled={audibleEnabled}
                 onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
-                onAcknowledge={(alarmId) => void handleAckAlarm(alarmId)}
+                onAcknowledge={handleAckAlarm}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'alarms' ? activeIntent : null}
               />
@@ -861,7 +1022,7 @@ export function App() {
               <ForksView
                 forks={snapshot.active_forks}
                 incidents={snapshot.recent_incidents}
-                onDestroyFork={(forkId) => void handleDestroyFork(forkId)}
+                onDestroyFork={handleDestroyFork}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'forks' ? activeIntent : null}
               />
@@ -870,7 +1031,7 @@ export function App() {
               <ProofRunsView
                 runs={snapshot.recent_runs}
                 activeForks={snapshot.active_forks}
-                profiles={featureProfiles}
+                profiles={sortedProfiles}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'runs' ? activeIntent : null}
               />
@@ -880,7 +1041,7 @@ export function App() {
                 changelog={data.changelog}
                 recentRuns={snapshot.recent_runs}
                 actor={actor}
-                onSubmitApproval={(params) => void handleSubmitApproval(params)}
+                onSubmitApproval={handleSubmitApproval}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'approvals' ? activeIntent : null}
               />
@@ -892,7 +1053,7 @@ export function App() {
                 telemetrySummary={data.telemetry_summary}
                 bearerToken={debouncedBearerToken}
                 alarms={data.active_alarms}
-                profiles={featureProfiles}
+                profiles={sortedProfiles}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'observability' ? activeIntent : null}
               />
@@ -913,7 +1074,7 @@ export function App() {
         open={commandOpen}
         onClose={() => setCommandOpen(false)}
         tabs={TABS}
-        profiles={featureProfiles}
+        profiles={sortedProfiles}
         alarms={data.active_alarms}
         forks={snapshot.active_forks}
         runs={snapshot.recent_runs}
@@ -929,6 +1090,25 @@ export function App() {
         onRefresh={handleManualRefresh}
         navigator={consoleNavigator}
       />
+
+      {toast && (
+        <div
+          className={`console-toast console-toast-${toast.tone}`}
+          role="status"
+          aria-live="polite"
+          data-testid="console-toast"
+        >
+          <span>{toast.message}</span>
+          <button
+            type="button"
+            className="toast-dismiss-btn"
+            aria-label="Dismiss notification"
+            onClick={() => setToast(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
     </div>
   );
 }

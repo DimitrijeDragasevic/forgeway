@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Badge, gateActionTone, riskTone } from '../formatters';
 import {
   findReceiptConnections,
@@ -21,13 +21,28 @@ export function ReceiptInspectorModal({
   navigator,
   onClose,
 }: ReceiptInspectorModalProps) {
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+
   useEffect(() => {
     if (!receiptId) return;
+    triggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setCopiedField(null);
+    const focusTimer = window.setTimeout(() => closeBtnRef.current?.focus(), 0);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKey);
+      triggerRef.current?.focus();
+    };
   }, [receiptId, onClose]);
 
   if (!receiptId) {
@@ -41,6 +56,14 @@ export function ReceiptInspectorModal({
 
   const hasConnectedLinks = Boolean(run || profile || changelogEntry || incident);
 
+  const handleCopy = (fieldKey: string, text: string, label: string) => {
+    navigator.copyText(text, label);
+    setCopiedField(fieldKey);
+    window.setTimeout(() => {
+      setCopiedField((prev) => (prev === fieldKey ? null : prev));
+    }, 1800);
+  };
+
   return (
     <div
       className="cmd-backdrop"
@@ -52,7 +75,7 @@ export function ReceiptInspectorModal({
     >
       <div className="receipt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="panel-card-header">
-          <div>
+          <div style={{ minWidth: 0 }}>
             <span className="eyebrow-tag">
               {sourceLabel
                 ? `ED25519 DSSE ATTESTATION RECEIPT • ${sourceLabel.toUpperCase()}`
@@ -67,26 +90,32 @@ export function ReceiptInspectorModal({
                   type="button"
                   className="btn-ghost-sm"
                   onClick={() =>
-                    navigator.copyText(receipt.statement_sha256, `SHA-256 (${receipt.receipt_id})`)
+                    handleCopy('sha', receipt.statement_sha256, `SHA-256 (${receipt.receipt_id})`)
                   }
                 >
-                  Copy SHA-256
+                  {copiedField === 'sha' ? 'Copied SHA-256 ✓' : 'Copy SHA-256'}
                 </button>
                 <button
                   type="button"
                   className="btn-ghost-sm"
                   onClick={() =>
-                    navigator.copyText(
+                    handleCopy(
+                      'json',
                       JSON.stringify(receipt, null, 2),
                       `DSSE JSON (${receipt.receipt_id})`
                     )
                   }
                 >
-                  Copy DSSE JSON
+                  {copiedField === 'json' ? 'Copied JSON ✓' : 'Copy DSSE JSON'}
                 </button>
               </>
             )}
-            <button type="button" className="btn-ghost-sm" onClick={onClose}>
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="btn-ghost-sm"
+              onClick={onClose}
+            >
               Close
             </button>
           </div>
@@ -173,9 +202,9 @@ export function ReceiptInspectorModal({
               <button
                 type="button"
                 className="btn-ghost-sm"
-                onClick={() => navigator.copyText(receiptId, 'Receipt ID')}
+                onClick={() => handleCopy('id', receiptId, 'Receipt ID')}
               >
-                Copy Receipt ID
+                {copiedField === 'id' ? 'Copied ID ✓' : 'Copy Receipt ID'}
               </button>
             </div>
           </div>
@@ -282,7 +311,7 @@ export function ReceiptInspectorModal({
                   navigator.navigate({
                     tab: 'overview',
                     highlightSection: 'receipts',
-                    reason: `Viewing Audit Receipts Ledger`,
+                    reason: 'Viewing Audit Receipts Ledger',
                   });
                 }}
               >

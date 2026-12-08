@@ -13,7 +13,9 @@ import {
 } from '../formatters';
 import {
   buildEdgeCachePromql,
+  buildRouteP99Promql,
   buildServiceP99Promql,
+  findMatchingRunForProfile,
   scrollToElementId,
   type ConsoleNavigator,
   type EndpointFilterKind,
@@ -430,6 +432,9 @@ export function FeatureProfileView({
     [sortedProfiles, activeProfileId]
   );
 
+  const prevProfileIdRef = useRef<string | null>(null);
+  const activeProfileKey = activeProfile?.profile_id ?? null;
+
   useEffect(() => {
     if (!activeProfile) return;
     setSelectedTierName((prev) => {
@@ -438,9 +443,12 @@ export function FeatureProfileView({
       }
       return pickDefaultTier(activeProfile.recommendations);
     });
-    setExpandedEndpoints({});
-    setSelectedEndpointKey(null);
-  }, [activeProfile]);
+    if (prevProfileIdRef.current !== activeProfile.profile_id) {
+      prevProfileIdRef.current = activeProfile.profile_id;
+      setExpandedEndpoints({});
+      setSelectedEndpointKey(null);
+    }
+  }, [activeProfile, activeProfileKey]);
 
   const jumpToSection = (section: FeatureLabSection, nextEndpointFilter?: EndpointFilter) => {
     if (nextEndpointFilter) {
@@ -481,7 +489,8 @@ export function FeatureProfileView({
     if (intent.focusSection) {
       jumpToSection(intent.focusSection, intent.endpointFilter);
     }
-  }, [intent]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, navigator]);
 
   const handleInspectFeatureFromPortfolio = (profileId: string) => {
     userToggledModeRef.current = true;
@@ -693,12 +702,7 @@ export function FeatureProfileView({
     prodTier ??
     null;
 
-  const matchingRun =
-    recentRuns.find(
-      (r) =>
-        (activeProfile.receipt_id && r.receipt_id === activeProfile.receipt_id) ||
-        r.pr_number !== null
-    ) ?? null;
+  const matchingRun = findMatchingRunForProfile(recentRuns, activeProfile);
 
   const { hardware, delta, baseline_workload: baseW, candidate_workload: candW } = activeProfile;
   const usedRamGib = Math.max(0, hardware.total_ram_gib - hardware.available_ram_gib);
@@ -1306,6 +1310,27 @@ export function FeatureProfileView({
                 />
               </div>
             </div>
+            <div className="journey-action-bar" style={{ marginTop: '0.65rem', marginBottom: 0 }}>
+              <span className="journey-action-label">
+                {emulatedTarget.oom_safe ? 'Capacity Controls' : 'OOM Remediation'}
+              </span>
+              <div className="journey-action-buttons">
+                <button
+                  type="button"
+                  className={emulatedTarget.oom_safe ? 'btn-ghost-sm' : 'btn-accent'}
+                  onClick={() => jumpToSection('cost')}
+                >
+                  Resize in AWS Cost Studio ↓
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() => jumpToSection('build')}
+                >
+                  Inspect Build &amp; RSS ↓
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1324,12 +1349,13 @@ export function FeatureProfileView({
             candidateBuild={activeProfile.candidate_build}
             baselinePeakRssMb={baseW.peak_rss_mb}
             candidatePeakRssMb={candW.peak_rss_mb}
+            navigator={navigator}
           />
         </div>
       </div>
 
       {/* CI Pipeline Waterfall Timeline */}
-      <CiWaterfallChart steps={activeProfile.ci_steps ?? []} />
+      <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
 
       {/* Interactive Endpoint Behavioral & Performance Diff Explorer */}
       <div id="feature-lab-endpoints" className="panel-card" data-testid="endpoint-diff-explorer">
@@ -1515,7 +1541,7 @@ export function FeatureProfileView({
                                   navigator.navigate({
                                     tab: 'observability',
                                     service: activeProfile.app_name,
-                                    promqlQuery: `histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service="${activeProfile.app_name}",route="${ep.path}"}[5m]))) * 1000`,
+                                    promqlQuery: buildRouteP99Promql(activeProfile.app_name, ep.path, '5m'),
                                     unitHint: 'ms',
                                     autoRun: true,
                                     reason: `Endpoint ${ep.method.toUpperCase()} ${ep.path} → Live PromQL`,
@@ -1581,7 +1607,25 @@ export function FeatureProfileView({
         </div>
 
         {!selectedTier ? (
-          <div className="empty">No AWS traffic-tier recommendations available for this profile.</div>
+          <div className="empty-with-actions">
+            <div className="empty">No AWS traffic-tier recommendations available for this profile.</div>
+            {navigator && (
+              <div className="empty-actions">
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'aws',
+                      reason: 'Feature Lab → AWS Cloud & Edge',
+                    })
+                  }
+                >
+                  Open AWS Cloud &amp; Edge →
+                </button>
+              </div>
+            )}
+          </div>
         ) : (
           <>
             {/* Interactive 4-Tier Grouped SVG Chart: AWS Direct vs Vercel Pro + Neon */}
@@ -1785,8 +1829,16 @@ export function FeatureProfileView({
                     return (
                       <tr
                         key={tier.tier_name}
+                        tabIndex={0}
+                        aria-selected={isSelected}
                         className={`tier-matrix-row ${isSelected ? 'tier-matrix-row-selected' : ''}`}
                         onClick={() => setSelectedTierName(tier.tier_name)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedTierName(tier.tier_name);
+                          }
+                        }}
                       >
                         <td className="strong">{tier.tier_name}</td>
                         <td className="mono tabular">{formatNumber(tier.target_rpm)}</td>

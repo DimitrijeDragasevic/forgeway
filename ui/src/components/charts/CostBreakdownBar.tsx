@@ -99,7 +99,14 @@ export function HeadroomGauge({ headroomPct }: HeadroomGaugeProps) {
     clamped >= 35 ? 'gauge-ok' : clamped >= 20 ? 'gauge-warn' : 'gauge-err';
 
   return (
-    <div className="headroom-gauge" aria-label={`Capacity headroom ${clamped.toFixed(0)} percent`}>
+    <div
+      className="headroom-gauge"
+      role="meter"
+      aria-valuenow={Math.round(clamped)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={`Capacity headroom ${clamped.toFixed(0)} percent`}
+    >
       <svg viewBox="0 0 88 88" className="gauge-svg" role="img" aria-hidden="true">
         <circle cx="44" cy="44" r={radius} className="gauge-track" />
         <circle

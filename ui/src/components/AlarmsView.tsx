@@ -6,14 +6,15 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
-import type { ActiveAlarm, AlarmState, IncidentReport, RiskLevel } from '../types';
+import type { ActiveAlarm, AlarmState, ForkHandle, IncidentReport, RiskLevel } from '../types';
 
 interface AlarmsViewProps {
   alarms: ActiveAlarm[];
   incidents: IncidentReport[];
+  activeForks?: ForkHandle[];
   audibleEnabled: boolean;
   onToggleAudible: () => void;
-  onAcknowledge: (alarmId: string) => void;
+  onAcknowledge: (alarmId: string) => Promise<boolean | void> | void;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'alarms' }> | null;
 }
@@ -21,6 +22,7 @@ interface AlarmsViewProps {
 export function AlarmsView({
   alarms,
   incidents,
+  activeForks,
   audibleEnabled,
   onToggleAudible,
   onAcknowledge,
@@ -32,6 +34,15 @@ export function AlarmsView({
   const [serviceFilter, setServiceFilter] = useState<string>('');
   const [expandedIncidents, setExpandedIncidents] = useState<Record<string, boolean>>({});
   const [hoveredIncidentId, setHoveredIncidentId] = useState<string | null>(null);
+  const [ackingIds, setAckingIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (alarms.length === 0) {
+      setStateFilter('all');
+      setSeverityFilter('all');
+      setServiceFilter('');
+    }
+  }, [alarms.length]);
 
   useEffect(() => {
     if (!intent) return;
@@ -50,7 +61,22 @@ export function AlarmsView({
     } else if (intent.focusSection === 'incidents') {
       scrollToElementId('alarms-incidents-section');
     }
-  }, [intent]);
+    navigator?.consumeIntent(intent.seq);
+  }, [intent, navigator]);
+
+  const handleAckClick = async (alarmId: string) => {
+    if (ackingIds[alarmId]) return;
+    setAckingIds((prev) => ({ ...prev, [alarmId]: true }));
+    try {
+      await onAcknowledge(alarmId);
+    } finally {
+      setAckingIds((prev) => {
+        const next = { ...prev };
+        delete next[alarmId];
+        return next;
+      });
+    }
+  };
 
   const visibleAlarms = useMemo(() => {
     const svcNeedle = serviceFilter.trim().toLowerCase();
@@ -151,15 +177,16 @@ export function AlarmsView({
             <div className="panel-card-header" style={{ marginBottom: 8 }}>
               <div>
                 <div className="eyebrow-tag">SEVERITY DISTRIBUTION (CLICK TO FILTER)</div>
-                <h3 className="panel-title">Active Alarm Severity Breakdown</h3>
+                <h3 className="panel-card-title">Active Alarm Severity Breakdown</h3>
               </div>
-              <div className="legend-row">
+              <div className="meta-pills">
                 {severityDistribution
                   .filter((seg) => seg.count > 0)
                   .map((seg) => (
                     <button
                       key={seg.key}
                       type="button"
+                      aria-pressed={severityFilter === seg.key}
                       className={`legend-filter-btn mono tabular ${severityFilter === seg.key ? 'legend-filter-active' : ''}`}
                       onClick={() =>
                         setSeverityFilter((prev) => (prev === seg.key ? 'all' : seg.key))
@@ -173,10 +200,10 @@ export function AlarmsView({
             <svg
               viewBox="0 0 400 18"
               className="dist-bar-svg"
-              role="img"
+              role="group"
               aria-label={`Alarm severity distribution across ${alarms.length} alarms`}
             >
-              <rect x={0} y={2} width={400} height={14} rx={4} className="svg-bar-track" />
+              <rect x={0} y={2} width={400} height={14} rx={4} className="svg-track-bg" />
               {severityDistribution
                 .filter((seg) => seg.width > 0)
                 .map((seg) => (
@@ -187,10 +214,20 @@ export function AlarmsView({
                     width={seg.width}
                     height={14}
                     rx={3}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Filter ${seg.label} severity alarms (${seg.count})`}
+                    aria-pressed={severityFilter === seg.key}
                     className={`${seg.cls} svg-clickable`}
                     onClick={() =>
                       setSeverityFilter((prev) => (prev === seg.key ? 'all' : seg.key))
                     }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSeverityFilter((prev) => (prev === seg.key ? 'all' : seg.key));
+                      }
+                    }}
                   >
                     <title>{`${seg.label}: ${seg.count} (click to filter)`}</title>
                   </rect>
@@ -321,9 +358,12 @@ export function AlarmsView({
                       : 'ok';
                 const matchingIncident = incidents.find(
                   (inc) =>
-                    inc.alert.service === alarm.service ||
-                    (alarm.failing_route && inc.alert.failing_route === alarm.failing_route)
+                    inc.alert.service === alarm.service &&
+                    (!alarm.failing_route ||
+                      !inc.alert.failing_route ||
+                      inc.alert.failing_route === alarm.failing_route)
                 );
+                const isAcking = Boolean(ackingIds[alarm.alarm_id]);
 
                 return (
                   <tr key={alarm.alarm_id}>
@@ -356,9 +396,10 @@ export function AlarmsView({
                           <button
                             type="button"
                             className="btn-danger"
-                            onClick={() => onAcknowledge(alarm.alarm_id)}
+                            disabled={isAcking}
+                            onClick={() => void handleAckClick(alarm.alarm_id)}
                           >
-                            Acknowledge
+                            {isAcking ? 'Acknowledging...' : 'Acknowledge'}
                           </button>
                         ) : alarm.state === 'resolved' ? (
                           <Badge label="Resolved" tone="ok" />
@@ -428,7 +469,7 @@ export function AlarmsView({
             <svg
               viewBox={`0 0 ${incSvgW} ${incSvgH}`}
               className="precision-svg"
-              role="img"
+              role="group"
               aria-label="Incident 5xx reduction comparison before and after proven fix"
               onMouseLeave={() => setHoveredIncidentId(null)}
             >
@@ -456,8 +497,12 @@ export function AlarmsView({
                     tabIndex={0}
                     role="button"
                     aria-label={`${inc.incident_id}: ${inc.before_5xx_count} to ${afterVal ?? '?'} 5xx`}
+                    aria-pressed={isExpanded}
                     onMouseEnter={() => setHoveredIncidentId(inc.incident_id)}
                     onFocus={() => setHoveredIncidentId(inc.incident_id)}
+                    onBlur={() =>
+                      setHoveredIncidentId((prev) => (prev === inc.incident_id ? null : prev))
+                    }
                     onClick={() => focusIncident(inc.incident_id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -574,6 +619,13 @@ export function AlarmsView({
                       : 'err';
                 const afterCount = inc.after_5xx_count ?? '?';
                 const isExpanded = Boolean(expandedIncidents[inc.incident_id]);
+                const reproForkActive =
+                  !activeForks ||
+                  Boolean(
+                    inc.repro_fork_id &&
+                      activeForks.some((f) => f.fork_id === inc.repro_fork_id)
+                  );
+
                 return (
                   <Fragment key={inc.incident_id}>
                     <tr id={`incident-row-${inc.incident_id}`} className={isExpanded ? 'row-highlighted' : ''}>
@@ -630,7 +682,7 @@ export function AlarmsView({
                               <div className="journey-action-bar" style={{ marginTop: '0.6rem' }}>
                                 <span className="journey-action-label">Continue Resolution</span>
                                 <div className="journey-action-buttons">
-                                  {inc.repro_fork_id && (
+                                  {inc.repro_fork_id && reproForkActive && (
                                     <button
                                       type="button"
                                       className="btn-ghost-sm"
@@ -644,6 +696,12 @@ export function AlarmsView({
                                     >
                                       {`Inspect Repro Fork (${inc.repro_fork_id}) →`}
                                     </button>
+                                  )}
+                                  {inc.repro_fork_id && !reproForkActive && (
+                                    <Badge
+                                      label={`Repro Fork Reclaimed (${inc.repro_fork_id})`}
+                                      tone="neutral"
+                                    />
                                   )}
                                   {inc.receipt_id && (
                                     <button

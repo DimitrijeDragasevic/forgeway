@@ -34,12 +34,15 @@ export function EndpointLatencyDeltaChart({
 }: EndpointLatencyDeltaChartProps) {
   const [percentile, setPercentile] = useState<'p99' | 'p50'>('p99');
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
 
   if (endpoints.length === 0) {
     return null;
   }
 
-  const visible = endpoints.slice(0, 12);
+  const visible = showAll ? endpoints : endpoints.slice(0, 12);
+  const hiddenCount = Math.max(0, endpoints.length - visible.length);
   const valOf = (ep: EndpointLatencyStats | null) =>
     ep ? (percentile === 'p99' ? ep.p99_ms : ep.p50_ms) : 0;
 
@@ -61,7 +64,7 @@ export function EndpointLatencyDeltaChart({
   const xWidth = (v: number) => Math.max(2, (Math.max(0, v) / scaleMax) * plotW);
   const gridTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => scaleMax * t);
 
-  const hovered = visible.find((e) => e.key === hoveredKey) ?? null;
+  const hovered = visible.find((e) => e.key === (hoveredKey ?? pinnedKey)) ?? null;
 
   return (
     <div className="endpoint-delta-chart" data-testid="endpoint-latency-delta-chart">
@@ -77,23 +80,34 @@ export function EndpointLatencyDeltaChart({
             {`${candidateLabel} ${percentile}`}
           </span>
         </div>
-        <div className="filter-pills" role="group" aria-label="Select latency percentile">
-          <button
-            type="button"
-            className={`filter-pill ${percentile === 'p99' ? 'filter-pill-active' : ''}`}
-            aria-pressed={percentile === 'p99'}
-            onClick={() => setPercentile('p99')}
-          >
-            p99 Latency
-          </button>
-          <button
-            type="button"
-            className={`filter-pill ${percentile === 'p50' ? 'filter-pill-active' : ''}`}
-            aria-pressed={percentile === 'p50'}
-            onClick={() => setPercentile('p50')}
-          >
-            p50 Median
-          </button>
+        <div className="meta-pills">
+          {endpoints.length > 12 && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => setShowAll((prev) => !prev)}
+            >
+              {showAll ? 'Show Top 12' : `Show All ${endpoints.length} (+${hiddenCount})`}
+            </button>
+          )}
+          <div className="filter-pills" role="group" aria-label="Select latency percentile">
+            <button
+              type="button"
+              className={`filter-pill ${percentile === 'p99' ? 'filter-pill-active' : ''}`}
+              aria-pressed={percentile === 'p99'}
+              onClick={() => setPercentile('p99')}
+            >
+              p99 Latency
+            </button>
+            <button
+              type="button"
+              className={`filter-pill ${percentile === 'p50' ? 'filter-pill-active' : ''}`}
+              aria-pressed={percentile === 'p50'}
+              onClick={() => setPercentile('p50')}
+            >
+              p50 Median
+            </button>
+          </div>
         </div>
       </div>
 
@@ -101,7 +115,7 @@ export function EndpointLatencyDeltaChart({
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           className="precision-svg"
-          role="img"
+          role="group"
           aria-label={`Horizontal endpoint ${percentile} latency comparison between ${baselineLabel} and ${candidateLabel}`}
           onMouseLeave={() => setHoveredKey(null)}
         >
@@ -136,7 +150,7 @@ export function EndpointLatencyDeltaChart({
             const hasCand = item.candidate !== null;
             const deltaMs = hasBase && hasCand ? candV - baseV : null;
             const isHovered = hoveredKey === item.key;
-            const isSelected = selectedKey === item.key;
+            const isSelected = selectedKey === item.key || (!onSelectEndpoint && pinnedKey === item.key);
 
             const candBarClass =
               item.category === 'regressed'
@@ -174,11 +188,21 @@ export function EndpointLatencyDeltaChart({
                 onMouseEnter={() => setHoveredKey(item.key)}
                 onFocus={() => setHoveredKey(item.key)}
                 onBlur={() => setHoveredKey((prev) => (prev === item.key ? null : prev))}
-                onClick={() => onSelectEndpoint?.(item.key)}
+                onClick={() => {
+                  if (onSelectEndpoint) {
+                    onSelectEndpoint(item.key);
+                  } else {
+                    setPinnedKey((prev) => (prev === item.key ? null : item.key));
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onSelectEndpoint?.(item.key);
+                    if (onSelectEndpoint) {
+                      onSelectEndpoint(item.key);
+                    } else {
+                      setPinnedKey((prev) => (prev === item.key ? null : item.key));
+                    }
                   }
                 }}
               >
