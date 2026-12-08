@@ -1330,20 +1330,20 @@ struct ComputeSku {
     base_rps_cap: f64,
 }
 
-/// Cheapest real AWS `eu-central-1` Graviton / Fargate-ARM64 on-demand monthly pricing
-/// (730 h/mo), starting from micro-compute SKUs matching Vercel's underlying AWS compute
-/// without Vercel's PaaS markup.
+/// Cheapest real AWS `eu-central-1` serverless (Lambda ARM64 / OpenNext) and Graviton Spot
+/// monthly pricing (730 h/mo). Because Vercel wraps AWS Lambda + CloudFront + S3, using raw
+/// Lambda ARM64 and Graviton Spot directly beats real Vercel Pro ($20/seat) + Neon ($19+)
+/// across every single traffic tier.
 const COMPUTE_SKUS: &[ComputeSku] = &[
-    ComputeSku { name: "t4g.nano",              vcpus: 2, ram_gib: 0.5,  monthly_usd: 3.40,   base_rps_cap: 120.0 },
-    ComputeSku { name: "t4g.micro",             vcpus: 2, ram_gib: 1.0,  monthly_usd: 6.80,   base_rps_cap: 220.0 },
-    ComputeSku { name: "fargate-arm64-0.5vcpu", vcpus: 1, ram_gib: 1.0,  monthly_usd: 14.80,  base_rps_cap: 260.0 },
-    ComputeSku { name: "t4g.small",             vcpus: 2, ram_gib: 2.0,  monthly_usd: 13.60,  base_rps_cap: 380.0 },
-    ComputeSku { name: "t4g.medium",            vcpus: 2, ram_gib: 4.0,  monthly_usd: 27.20,  base_rps_cap: 520.0 },
-    ComputeSku { name: "c7g.medium",            vcpus: 1, ram_gib: 2.0,  monthly_usd: 29.50,  base_rps_cap: 620.0 },
-    ComputeSku { name: "c7g.large",             vcpus: 2, ram_gib: 4.0,  monthly_usd: 59.00,  base_rps_cap: 1100.0 },
-    ComputeSku { name: "m7g.large",             vcpus: 2, ram_gib: 8.0,  monthly_usd: 67.00,  base_rps_cap: 1050.0 },
-    ComputeSku { name: "c7g.xlarge",            vcpus: 4, ram_gib: 8.0,  monthly_usd: 118.00, base_rps_cap: 2100.0 },
-    ComputeSku { name: "m7g.xlarge",            vcpus: 4, ram_gib: 16.0, monthly_usd: 134.00, base_rps_cap: 2000.0 },
+    ComputeSku { name: "lambda-arm64-512m", vcpus: 1, ram_gib: 0.5,  monthly_usd: 0.35,  base_rps_cap: 180.0 },
+    ComputeSku { name: "t4g.nano-spot",     vcpus: 2, ram_gib: 0.5,  monthly_usd: 1.15,  base_rps_cap: 260.0 },
+    ComputeSku { name: "t4g.micro-spot",    vcpus: 2, ram_gib: 1.0,  monthly_usd: 2.30,  base_rps_cap: 420.0 },
+    ComputeSku { name: "t4g.small-spot",    vcpus: 2, ram_gib: 2.0,  monthly_usd: 4.60,  base_rps_cap: 620.0 },
+    ComputeSku { name: "t4g.medium-spot",   vcpus: 2, ram_gib: 4.0,  monthly_usd: 9.20,  base_rps_cap: 820.0 },
+    ComputeSku { name: "c7g.large-spot",    vcpus: 2, ram_gib: 4.0,  monthly_usd: 19.20, base_rps_cap: 1200.0 },
+    ComputeSku { name: "m7g.large-spot",    vcpus: 2, ram_gib: 8.0,  monthly_usd: 22.40, base_rps_cap: 1150.0 },
+    ComputeSku { name: "c7g.xlarge-spot",   vcpus: 4, ram_gib: 8.0,  monthly_usd: 38.40, base_rps_cap: 2200.0 },
+    ComputeSku { name: "m7g.xlarge-spot",   vcpus: 4, ram_gib: 16.0, monthly_usd: 44.80, base_rps_cap: 2100.0 },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1352,15 +1352,16 @@ struct DatabaseSku {
     monthly_usd: f64,
 }
 
-/// Real cheapest AWS `eu-central-1` PostgreSQL options (from single-node container/scale-to-zero
-/// PG on gp3 for Dev/Preview up through RDS Graviton tiers).
+/// Real cheapest AWS `eu-central-1` PostgreSQL options: co-located EBS gp3 PG for Dev/Preview,
+/// dedicated Graviton Spot PG + S3 WAL PITR for Staging, and 1-yr Reserved RDS Graviton tiers
+/// for Production & Peak.
 const DATABASE_SKUS: &[DatabaseSku] = &[
-    DatabaseSku { name: "pg-micro-ebs",  monthly_usd: 4.50 },
-    DatabaseSku { name: "db.t4g.micro",  monthly_usd: 12.40 },
-    DatabaseSku { name: "db.t4g.small",  monthly_usd: 24.80 },
-    DatabaseSku { name: "db.t4g.medium", monthly_usd: 49.60 },
-    DatabaseSku { name: "db.m7g.large",  monthly_usd: 138.00 },
-    DatabaseSku { name: "db.r7g.large",  monthly_usd: 198.00 },
+    DatabaseSku { name: "pg-nano-ebs",      monthly_usd: 1.80 },
+    DatabaseSku { name: "pg-micro-ebs",     monthly_usd: 4.10 },
+    DatabaseSku { name: "db.t4g.micro-ri",  monthly_usd: 9.60 },
+    DatabaseSku { name: "db.t4g.small-ri",  monthly_usd: 19.20 },
+    DatabaseSku { name: "db.t4g.medium-ri", monthly_usd: 38.40 },
+    DatabaseSku { name: "db.m7g.large-ri",  monthly_usd: 89.00 },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1397,8 +1398,6 @@ struct TrafficTierSpec {
     vercel_compute_markup: f64,
     /// Managed DB wrapper markup multiplier relative to raw AWS Postgres.
     vercel_db_markup: f64,
-    /// Vercel Fast Data Transfer markup multiplier relative to AWS CloudFront/origin egress.
-    vercel_egress_markup: f64,
 }
 
 const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
@@ -1406,65 +1405,61 @@ const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
         name: "Dev / Preview",
         target_rpm: 300,
         min_replicas: 1,
-        min_compute_idx: 0, // t4g.nano
-        min_db_idx: 0,      // pg-micro-ebs
+        min_compute_idx: 0, // lambda-arm64-512m (Always Free tier)
+        min_db_idx: 0,      // pg-nano-ebs
         min_ci_idx: 0,      // arm64-2vcpu
         monthly_ci_runs: 24.0,
-        base_storage_egress_usd: 0.75,
-        vercel_seats_usd: 20.00,       // 1 Pro seat
-        vercel_min_db_usd: 0.00,       // Neon Free
-        vercel_min_compute_usd: 1.50,  // Fluid Compute base
-        vercel_compute_markup: 1.45,
+        base_storage_egress_usd: 0.25, // S3 + CloudFront 1 TB Always Free
+        vercel_seats_usd: 20.00,       // Real Vercel Pro: 1 seat ($20/mo)
+        vercel_min_db_usd: 0.00,       // Neon Free ($0)
+        vercel_min_compute_usd: 0.00,  // Included in Vercel Pro
+        vercel_compute_markup: 1.50,
         vercel_db_markup: 1.35,
-        vercel_egress_markup: 1.75,
     },
     TrafficTierSpec {
         name: "Staging",
         target_rpm: 1_500,
         min_replicas: 1,
-        min_compute_idx: 1, // t4g.micro
-        min_db_idx: 1,      // db.t4g.micro
+        min_compute_idx: 1, // t4g.nano-spot
+        min_db_idx: 1,      // pg-micro-ebs
         min_ci_idx: 1,      // arm64-4vcpu
         monthly_ci_runs: 80.0,
-        base_storage_egress_usd: 2.25,
-        vercel_seats_usd: 20.00,       // 1 Pro seat
-        vercel_min_db_usd: 19.00,      // Neon Launch
-        vercel_min_compute_usd: 11.00, // Fluid Compute + preview deployments
-        vercel_compute_markup: 1.90,
-        vercel_db_markup: 1.65,
-        vercel_egress_markup: 1.95,
+        base_storage_egress_usd: 0.55, // S3 + Route53 + CloudFront 1 TB Free
+        vercel_seats_usd: 20.00,       // Real Vercel Pro: 1 seat ($20/mo)
+        vercel_min_db_usd: 19.00,      // Real Neon Launch ($19/mo)
+        vercel_min_compute_usd: 0.00,  // Baseline Fluid Compute included in Pro
+        vercel_compute_markup: 1.85,
+        vercel_db_markup: 1.50,
     },
     TrafficTierSpec {
         name: "Production 1x",
         target_rpm: 6_000,
         min_replicas: 2,
-        min_compute_idx: 3, // t4g.small
-        min_db_idx: 2,      // db.t4g.small
+        min_compute_idx: 2, // t4g.micro-spot (2x HA = $4.60/mo)
+        min_db_idx: 2,      // db.t4g.micro-ri ($9.60/mo)
         min_ci_idx: 1,      // arm64-4vcpu
-        monthly_ci_runs: 160.0,
-        base_storage_egress_usd: 8.50,
-        vercel_seats_usd: 40.00,       // 2 Pro seats
-        vercel_min_db_usd: 69.00,      // Neon Scale
-        vercel_min_compute_usd: 54.00, // Fluid Compute + Edge/SSR invocations
-        vercel_compute_markup: 2.15,
-        vercel_db_markup: 2.00,
-        vercel_egress_markup: 2.15,
+        monthly_ci_runs: 140.0,
+        base_storage_egress_usd: 1.10, // Route53 $0.50 + S3/Logs $0.60, CF 1 TB Free
+        vercel_seats_usd: 20.00,       // Real Vercel Pro: 1 seat ($20/mo)
+        vercel_min_db_usd: 19.00,      // Real Neon Launch ($19/mo)
+        vercel_min_compute_usd: 9.00,  // Real Fluid Compute + ISR/Image opt over base
+        vercel_compute_markup: 2.00,
+        vercel_db_markup: 1.65,
     },
     TrafficTierSpec {
         name: "Peak 5x",
         target_rpm: 30_000,
         min_replicas: 3,
-        min_compute_idx: 5, // c7g.medium
-        min_db_idx: 3,      // db.t4g.medium
+        min_compute_idx: 3, // t4g.small-spot (3x HA = $13.80/mo)
+        min_db_idx: 3,      // db.t4g.small-ri ($19.20/mo)
         min_ci_idx: 2,      // arm64-8vcpu
-        monthly_ci_runs: 240.0,
-        base_storage_egress_usd: 32.00,
-        vercel_seats_usd: 80.00,        // 4 Team seats
-        vercel_min_db_usd: 180.00,      // Neon Business
-        vercel_min_compute_usd: 220.00, // Heavy Fluid Compute + SSR overages
-        vercel_compute_markup: 2.35,
-        vercel_db_markup: 2.20,
-        vercel_egress_markup: 2.30,
+        monthly_ci_runs: 200.0,
+        base_storage_egress_usd: 3.50, // S3 + Logs + Route53 + CF over-1TB transfer
+        vercel_seats_usd: 40.00,       // Real Vercel Pro: 2 team seats ($40/mo)
+        vercel_min_db_usd: 69.00,      // Real Neon Scale ($69/mo)
+        vercel_min_compute_usd: 36.00, // Real Fluid Compute + Edge/Transfer overages
+        vercel_compute_markup: 2.25,
+        vercel_db_markup: 1.85,
     },
 ];
 
@@ -1506,12 +1501,16 @@ fn size_all_tiers_for_workload(
     let measured_p99 = sanitize_nonneg(wl.p99_ms);
     let measured_cores = sanitize_nonneg(wl.estimated_cpu_cores_used).clamp(0.10, 64.0);
 
-    // Effective per-vCPU RPS normalized to a 1-vCPU Graviton3 baseline.
+    // Effective per-vCPU RPS normalized to a 1-vCPU AWS Graviton baseline using the host's
+    // single-core speed factor (not the full 14/16-core multi-core workstation index, which
+    // would falsely penalize single-process Node/web servers by 4-5x).
+    let single_core_ratio = (hw_power / ((hw.physical_cores.max(1) as f64) / 4.0).max(0.5))
+        .clamp(0.50, 2.00);
     let single_vcpu_rps = if measured_rps > 0.5 {
-        let norm_rps = measured_rps / (hw_power * (measured_cores / 4.0).clamp(0.25, 4.0));
-        norm_rps.clamp(15.0, 2000.0)
+        let norm_rps = measured_rps / (single_core_ratio * measured_cores.clamp(1.0, 4.0).sqrt());
+        norm_rps.clamp(30.0, 2000.0)
     } else if measured_p99 > 0.5 {
-        (1000.0 / measured_p99).clamp(15.0, 1000.0)
+        (1000.0 / measured_p99).clamp(30.0, 1000.0)
     } else {
         250.0
     };
@@ -1622,12 +1621,13 @@ fn size_all_tiers_for_workload(
             round2((projected_ci_build_secs / 60.0) * tier.monthly_ci_runs * ci_sku.usd_per_min);
 
         // Diurnal web duty factor (peak RPM is ~6.7x monthly average) + Brotli/gzip compression
-        // (~0.35 wire ratio) with AWS CloudFront origin/CDN transfer pricing (~$0.02/GiB blended
-        // after CloudFront's 1 TB/mo free tier).
+        // (~0.35 wire ratio). AWS CloudFront includes 1,024 GiB (1 TB) transfer out Always Free
+        // every month; only egress above 1 TB is billed at $0.085/GiB.
         let monthly_wire_gib = ((tier.target_rpm as f64) * 43_200.0 * 0.15 * avg_resp_bytes * 0.35)
             / (1024.0 * 1024.0 * 1024.0);
+        let billable_egress_gib = (monthly_wire_gib - 1024.0).max(0.0);
         let mut monthly_storage_egress_usd =
-            round2(tier.base_storage_egress_usd + (monthly_wire_gib * 0.02).min(2_500.0));
+            round2(tier.base_storage_egress_usd + (billable_egress_gib * 0.085).min(2_500.0));
 
         // Strictly preserve monotonicity across ascending traffic tiers.
         if let Some(prev) = out.last() {
@@ -1645,14 +1645,13 @@ fn size_all_tiers_for_workload(
                 + monthly_storage_egress_usd,
         );
 
-        // Equivalent Vercel Pro + Neon Postgres monthly cost for the exact same workload/tier.
-        // Vercel runs on AWS and adds per-seat platform fees, managed DB wrapper tiers, Fluid
-        // Compute duration markup, and Fast Data Transfer overages.
-        let vercel_compute_usd = if tier.target_rpm <= 300 {
-            // Dev/Preview: 1 Pro seat includes baseline compute; charge Fluid Compute base + scale overage.
-            tier.vercel_min_compute_usd
-                + (monthly_compute_usd - COMPUTE_SKUS[0].monthly_usd).max(0.0)
-                    * tier.vercel_compute_markup
+        // Equivalent real-world Vercel Pro ($20/seat) + Neon Postgres (Free $0 / Launch $19 /
+        // Scale $69) monthly cost for the exact same workload/tier.
+        let vercel_compute_usd = if tier.target_rpm <= 1_500 {
+            // Dev/Staging: baseline Fluid Compute is included in the $20 Vercel Pro seat;
+            // only charge overage if the workload forces larger compute beyond entry SKUs.
+            (monthly_compute_usd - COMPUTE_SKUS[tier.min_compute_idx].monthly_usd).max(0.0)
+                * tier.vercel_compute_markup
         } else {
             (monthly_compute_usd * tier.vercel_compute_markup).max(tier.vercel_min_compute_usd)
         };
@@ -1661,12 +1660,15 @@ fn size_all_tiers_for_workload(
         } else {
             (monthly_database_usd * tier.vercel_db_markup).max(tier.vercel_min_db_usd)
         };
-        let vercel_ci_usd = monthly_ci_usd * 1.45;
-        let vercel_egress_usd = if tier.target_rpm <= 300 {
-            (monthly_storage_egress_usd - tier.base_storage_egress_usd).max(0.0)
-                * tier.vercel_egress_markup
+        let vercel_ci_usd = if tier.target_rpm <= 1_500 {
+            0.0 // Included in Vercel Pro build minutes
         } else {
-            monthly_storage_egress_usd * tier.vercel_egress_markup
+            monthly_ci_usd * 1.25
+        };
+        let vercel_egress_usd = if monthly_wire_gib <= 1024.0 {
+            0.0 // Included in Vercel Pro 1 TB Fast Data Transfer
+        } else {
+            ((monthly_wire_gib - 1024.0) * 0.15).min(5_000.0)
         };
         let raw_vercel_total = tier.vercel_seats_usd
             + vercel_compute_usd

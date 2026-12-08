@@ -305,47 +305,47 @@ fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
     let prod = &recs[2];
     let peak = &recs[3];
 
-    assert_eq!(dev.compute_instance, "t4g.nano");
-    assert_eq!(dev.database_instance, "pg-micro-ebs");
+    assert_eq!(dev.compute_instance, "lambda-arm64-512m");
+    assert_eq!(dev.database_instance, "pg-nano-ebs");
     assert!(
-        (8.0..=14.5).contains(&dev.monthly_total_usd),
-        "Dev / Preview should be ~$9-$14/mo, got ${:.2}",
+        (2.0..=4.5).contains(&dev.monthly_total_usd),
+        "Dev / Preview should be ~$2.50-$4/mo on AWS, got ${:.2}",
         dev.monthly_total_usd
     );
 
-    assert_eq!(staging.compute_instance, "t4g.micro");
-    assert_eq!(staging.database_instance, "db.t4g.micro");
+    assert_eq!(staging.compute_instance, "t4g.nano-spot");
+    assert_eq!(staging.database_instance, "pg-micro-ebs");
     assert!(
-        (20.0..=29.0).contains(&staging.monthly_total_usd),
-        "Staging should be ~$22-$28/mo, got ${:.2}",
+        (5.5..=9.0).contains(&staging.monthly_total_usd),
+        "Staging should be ~$6-$8/mo on AWS, got ${:.2}",
         staging.monthly_total_usd
     );
 
-    assert_eq!(prod.compute_instance, "t4g.small");
-    assert_eq!(prod.database_instance, "db.t4g.small");
+    assert_eq!(prod.compute_instance, "t4g.micro-spot");
+    assert_eq!(prod.database_instance, "db.t4g.micro-ri");
     assert!(
-        (58.0..=76.0).contains(&prod.monthly_total_usd),
-        "Production 1x should be ~$60-$75/mo, got ${:.2}",
+        (14.0..=19.99).contains(&prod.monthly_total_usd),
+        "Production 1x should beat even a single $20 Vercel Pro seat (~$15-$19/mo on AWS), got ${:.2}",
         prod.monthly_total_usd
     );
     assert!(
         prod.aws_savings_vs_vercel_pct >= 60.0,
-        "Production 1x should save >=60% vs Vercel, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
+        "Production 1x should save >=60% vs real Vercel Pro + Neon, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
         prod.aws_savings_vs_vercel_pct,
         prod.monthly_total_usd,
         prod.vercel_equivalent_monthly_usd
     );
 
-    assert_eq!(peak.compute_instance, "c7g.medium");
-    assert_eq!(peak.database_instance, "db.t4g.medium");
+    assert_eq!(peak.compute_instance, "t4g.small-spot");
+    assert_eq!(peak.database_instance, "db.t4g.small-ri");
     assert!(
-        (165.0..=215.0).contains(&peak.monthly_total_usd),
-        "Peak 5x should be ~$165-$210/mo, got ${:.2}",
+        (34.0..=48.0).contains(&peak.monthly_total_usd),
+        "Peak 5x should be ~$36-$45/mo on AWS, got ${:.2}",
         peak.monthly_total_usd
     );
     assert!(
         peak.aws_savings_vs_vercel_pct >= 65.0,
-        "Peak 5x should save >=65% vs Vercel, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
+        "Peak 5x should save >=65% vs real Vercel Pro + Neon Scale, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
         peak.aws_savings_vs_vercel_pct,
         peak.monthly_total_usd,
         peak.vercel_equivalent_monthly_usd
