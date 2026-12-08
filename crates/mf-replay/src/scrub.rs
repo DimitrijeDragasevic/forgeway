@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use mf_fork::ShadowMasker;
-use mf_protocol::{sha256_hex, ReplayCorpus};
+use mf_protocol::{sha256_hex, ReplayCorpus, INTERNAL_BODY_BASE64_HEADER};
 
 use crate::ReplayError;
 
@@ -81,6 +81,10 @@ pub fn scrub_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, Str
     let mut out = BTreeMap::new();
     for (name, value) in headers {
         let lower = name.to_ascii_lowercase();
+        if lower == INTERNAL_BODY_BASE64_HEADER {
+            out.insert(lower, value.clone());
+            continue;
+        }
         let scrubbed_val = if is_sensitive_header(&lower) {
             if is_already_redacted(value) {
                 value.clone()
@@ -150,6 +154,10 @@ pub fn scrub_headers_with_masker(
     let mut out = BTreeMap::new();
     for (name, value) in headers {
         let lower = name.to_ascii_lowercase();
+        if lower == INTERNAL_BODY_BASE64_HEADER {
+            out.insert(lower, value.clone());
+            continue;
+        }
         let scrubbed_val = if is_sensitive_header(&lower) {
             if is_already_redacted(value) {
                 value.clone()

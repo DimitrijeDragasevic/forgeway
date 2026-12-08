@@ -23,7 +23,7 @@ use tokio::task::JoinHandle;
 
 use crate::http_client::{
     extract_connection_nominated_from_pairs, header_map_to_btree, is_hop_by_hop_or_framing,
-    send_http1_request, ParsedOrigin, MAX_HTTP_BODY_BYTES,
+    send_http1_request_with_tls, ParsedOrigin, MAX_HTTP_BODY_BYTES,
 };
 use crate::scrub::{scrub_body_text, scrub_headers, scrub_path_and_query};
 use crate::ReplayError;
@@ -41,6 +41,7 @@ struct StandinLogCursor {
 
 struct RecorderState {
     upstream: ParsedOrigin,
+    extra_ca_pem: Option<Vec<u8>>,
     scrub_pii: bool,
     seq: AtomicU64,
     exchanges: Mutex<Vec<RecordedExchange>>,
@@ -175,18 +176,35 @@ impl Drop for RecordingProxyHandle {
 }
 
 /// Starts a live async HTTP/1.1 recording reverse proxy bound to `bind_addr` that forwards
-/// requests to `upstream_origin` and records every inbound/response exchange.
+/// requests to `upstream_origin` (`http://` or `https://`) and records every inbound/response exchange.
 pub async fn start_recording_proxy(
     bind_addr: SocketAddr,
     upstream_origin: String,
     scrub_pii: bool,
 ) -> Result<RecordingProxyHandle, ReplayError> {
+    start_recording_proxy_with_tls(bind_addr, upstream_origin, scrub_pii, None).await
+}
+
+/// Starts a live async HTTP/1.1 recording reverse proxy bound to `bind_addr` that forwards
+/// requests to `upstream_origin` (`http://` or `https://`) with an optional custom CA PEM
+/// bundle for strict TLS verification of self-signed/corporate upstreams.
+pub async fn start_recording_proxy_with_tls(
+    bind_addr: SocketAddr,
+    upstream_origin: String,
+    scrub_pii: bool,
+    extra_ca_pem: Option<Vec<u8>>,
+) -> Result<RecordingProxyHandle, ReplayError> {
     let upstream = ParsedOrigin::parse(&upstream_origin)?;
+    if upstream.use_tls {
+        // Validate TLS configuration eagerly at startup rather than failing per request.
+        let _ = crate::http_client::build_tls_client_config(extra_ca_pem.as_deref())?;
+    }
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
 
     let state = Arc::new(RecorderState {
         upstream,
+        extra_ca_pem,
         scrub_pii,
         seq: AtomicU64::new(1),
         exchanges: Mutex::new(Vec::new()),
@@ -272,14 +290,13 @@ async fn handle_proxy_request(
         }
     };
 
-    let req_body_utf8 = String::from_utf8_lossy(&req_body_bytes).into_owned();
-
-    let upstream_resp = match send_http1_request(
+    let upstream_resp = match send_http1_request_with_tls(
         &state.upstream,
         &method,
         &path_and_query,
         &raw_req_headers,
-        req_body_bytes,
+        req_body_bytes.clone(),
+        state.extra_ca_pem.as_deref(),
     )
     .await
     {
@@ -299,8 +316,6 @@ async fn handle_proxy_request(
         .get(SQL_QUERIES_HEADER)
         .and_then(|v| v.trim().parse::<u64>().ok());
 
-    let resp_body_utf8 = String::from_utf8_lossy(&upstream_resp.body).into_owned();
-
     let recorded_req_headers: BTreeMap<String, String> = if state.scrub_pii {
         scrub_headers(&raw_req_headers)
     } else {
@@ -318,16 +333,24 @@ async fn handle_proxy_request(
     } else {
         path_and_query
     };
-    let recorded_req_body = if state.scrub_pii {
-        scrub_body_text(&req_body_utf8)
-    } else {
-        req_body_utf8
+
+    let mut inbound_request = HttpMessage {
+        method: Some(method),
+        path: Some(recorded_path),
+        status: None,
+        headers: recorded_req_headers,
+        body_utf8: String::new(),
     };
-    let recorded_resp_body = if state.scrub_pii {
-        scrub_body_text(&resp_body_utf8)
-    } else {
-        resp_body_utf8
+    populate_recorded_body(&mut inbound_request, &req_body_bytes, state.scrub_pii);
+
+    let mut recorded_response = HttpMessage {
+        method: None,
+        path: None,
+        status: Some(upstream_resp.status),
+        headers: recorded_resp_headers,
+        body_utf8: String::new(),
     };
+    populate_recorded_body(&mut recorded_response, &upstream_resp.body, state.scrub_pii);
 
     let mut outbound_calls = drain_attached_outbound_calls(&state);
     if state.scrub_pii {
@@ -341,20 +364,8 @@ async fn handle_proxy_request(
     let exchange = RecordedExchange {
         exchange_id: format!("ex-{seq_num:06}"),
         recorded_at_utc: now_utc_rfc3339(),
-        inbound_request: HttpMessage {
-            method: Some(method),
-            path: Some(recorded_path),
-            status: None,
-            headers: recorded_req_headers,
-            body_utf8: recorded_req_body,
-        },
-        recorded_response: HttpMessage {
-            method: None,
-            path: None,
-            status: Some(upstream_resp.status),
-            headers: recorded_resp_headers,
-            body_utf8: recorded_resp_body,
-        },
+        inbound_request,
+        recorded_response,
         outbound_calls,
         sql_query_count,
     };
@@ -469,7 +480,7 @@ fn parse_egress_log_lines(raw: &str) -> Vec<OutboundCall> {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            out.push(OutboundCall {
+            let mut call = OutboundCall {
                 target_origin,
                 method,
                 path_and_query: path,
@@ -477,16 +488,43 @@ fn parse_egress_log_lines(raw: &str) -> Vec<OutboundCall> {
                 status,
                 response_headers: BTreeMap::new(),
                 response_body_utf8,
-            });
+            };
+            if let Some(b64) = val
+                .get("response_body_base64")
+                .and_then(serde_json::Value::as_str)
+            {
+                if let Some(decoded) = mf_protocol::decode_base64(b64) {
+                    call.set_response_body_bytes_base64(&decoded);
+                }
+            }
+            out.push(call);
         }
     }
     out
 }
 
+fn populate_recorded_body(msg: &mut HttpMessage, raw_bytes: &[u8], scrub_pii: bool) {
+    match std::str::from_utf8(raw_bytes) {
+        Ok(utf8_text) => {
+            if scrub_pii {
+                msg.body_utf8 = scrub_body_text(utf8_text);
+            } else {
+                msg.body_utf8 = utf8_text.to_string();
+            }
+        }
+        Err(_) => {
+            // Preserve non-UTF-8 binary payloads bit-for-bit without U+FFFD corruption.
+            msg.set_body_bytes(raw_bytes);
+        }
+    }
+}
+
 fn scrub_outbound_call(mut call: OutboundCall) -> OutboundCall {
     call.path_and_query = scrub_path_and_query(&call.path_and_query);
     call.response_headers = scrub_headers(&call.response_headers);
-    call.response_body_utf8 = scrub_body_text(&call.response_body_utf8);
+    if !call.is_binary_response_body() {
+        call.response_body_utf8 = scrub_body_text(&call.response_body_utf8);
+    }
     call
 }
 

@@ -670,21 +670,232 @@ pub struct ForkHandle {
 // 3. Subsystem: L7 Record/Replay & Tri-Fork Proof (`mf-replay`)
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Reserved internal header key backing exact binary body base64 storage on
+/// [`HttpMessage`] and [`OutboundCall`] without changing struct literal shapes
+/// across downstream callers. Serialized cleanly as top-level `body_base64` /
+/// `response_body_base64` JSON fields and never transmitted on the wire.
+pub const INTERNAL_BODY_BASE64_HEADER: &str = "x-makefast-body-base64";
+
+const BINARY_PREVIEW_MAX_BYTES: usize = 512;
+
+/// Encodes `input` into standard RFC 4648 base64 (with `=` padding).
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if input.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Decodes a standard RFC 4648 base64 string (with optional ASCII whitespace).
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() {
+        return Some(Vec::new());
+    }
+    if !cleaned.len().is_multiple_of(4) {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    let num_chunks = cleaned.len() / 4;
+    for (idx, chunk) in cleaned.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == num_chunks;
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+
+        if pad2 && !pad3 {
+            return None;
+        }
+        if (pad2 || pad3) && !is_last {
+            return None;
+        }
+
+        let c = if pad2 { 0 } else { val(chunk[2])? };
+        let d = if pad3 { 0 } else { val(chunk[3])? };
+
+        out.push((a << 2) | (b >> 4));
+        if !pad2 {
+            out.push((b << 4) | (c >> 2));
+        }
+        if !pad3 {
+            out.push((c << 6) | d);
+        }
+    }
+    Some(out)
+}
+
+/// Removes any reserved internal replay metadata headers from `headers`
+/// (case-insensitive) so untrusted wire traffic can never spoof binary payloads.
+pub fn strip_internal_replay_headers(headers: &mut BTreeMap<String, String>) {
+    headers.retain(|k, _| !k.eq_ignore_ascii_case(INTERNAL_BODY_BASE64_HEADER));
+}
+
+fn lossy_binary_preview(bytes: &[u8]) -> String {
+    if bytes.len() <= BINARY_PREVIEW_MAX_BYTES {
+        String::from_utf8_lossy(bytes).into_owned()
+    } else {
+        let mut preview = String::from_utf8_lossy(&bytes[..BINARY_PREVIEW_MAX_BYTES]).into_owned();
+        preview.push_str("...");
+        preview
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct HttpMessage {
-    #[serde(default)]
     pub method: Option<String>,
-    #[serde(default)]
     pub path: Option<String>,
-    #[serde(default)]
     pub status: Option<u16>,
-    #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default)]
     pub body_utf8: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+struct HttpMessageWire<'a> {
+    #[serde(default)]
+    method: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default)]
+    path: Option<std::borrow::Cow<'a, str>>,
+    #[serde(default)]
+    status: Option<u16>,
+    #[serde(default)]
+    headers: std::borrow::Cow<'a, BTreeMap<String, String>>,
+    #[serde(default)]
+    body_utf8: std::borrow::Cow<'a, str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_base64: Option<std::borrow::Cow<'a, str>>,
+}
+
+impl Serialize for HttpMessage {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let body_base64 = self.body_base64().map(std::borrow::Cow::Borrowed);
+        let headers = if body_base64.is_some() {
+            let mut filtered = self.headers.clone();
+            strip_internal_replay_headers(&mut filtered);
+            std::borrow::Cow::Owned(filtered)
+        } else {
+            std::borrow::Cow::Borrowed(&self.headers)
+        };
+        let wire = HttpMessageWire {
+            method: self.method.as_deref().map(std::borrow::Cow::Borrowed),
+            path: self.path.as_deref().map(std::borrow::Cow::Borrowed),
+            status: self.status,
+            headers,
+            body_utf8: std::borrow::Cow::Borrowed(&self.body_utf8),
+            body_base64,
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for HttpMessage {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = HttpMessageWire::deserialize(deserializer)?;
+        let mut headers = wire.headers.into_owned();
+        if let Some(b64) = wire.body_base64 {
+            strip_internal_replay_headers(&mut headers);
+            headers.insert(INTERNAL_BODY_BASE64_HEADER.to_string(), b64.into_owned());
+        }
+        Ok(Self {
+            method: wire.method.map(std::borrow::Cow::into_owned),
+            path: wire.path.map(std::borrow::Cow::into_owned),
+            status: wire.status,
+            headers,
+            body_utf8: wire.body_utf8.into_owned(),
+        })
+    }
+}
+
+impl HttpMessage {
+    /// Returns the exact base64-encoded binary body if present.
+    pub fn body_base64(&self) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_BODY_BASE64_HEADER))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Returns `true` when this message carries an exact base64-encoded binary payload.
+    pub fn is_binary_body(&self) -> bool {
+        self.body_base64().is_some()
+    }
+
+    /// Stores `bytes` losslessly: valid UTF-8 is stored directly in `body_utf8` with no
+    /// base64 bloat, while non-UTF-8 binary payloads are stored bit-for-bit in
+    /// `body_base64` with a safe lossy preview in `body_utf8`.
+    pub fn set_body_bytes(&mut self, bytes: &[u8]) {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                strip_internal_replay_headers(&mut self.headers);
+                self.body_utf8 = text.to_string();
+            }
+            Err(_) => {
+                self.set_body_bytes_base64(bytes);
+            }
+        }
+    }
+
+    /// Explicitly stores `bytes` as exact base64 alongside a lossy UTF-8 preview.
+    pub fn set_body_bytes_base64(&mut self, bytes: &[u8]) {
+        strip_internal_replay_headers(&mut self.headers);
+        self.headers.insert(
+            INTERNAL_BODY_BASE64_HEADER.to_string(),
+            encode_base64(bytes),
+        );
+        self.body_utf8 = lossy_binary_preview(bytes);
+    }
+
+    /// Returns the exact raw body bytes (decoding `body_base64` when present,
+    /// otherwise `body_utf8.as_bytes()`).
+    pub fn raw_body_bytes(&self) -> Vec<u8> {
+        if let Some(b64) = self.body_base64() {
+            if let Some(decoded) = decode_base64(b64) {
+                return decoded;
+            }
+        }
+        self.body_utf8.as_bytes().to_vec()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct OutboundCall {
     pub target_origin: String,
     pub method: String,
@@ -693,6 +904,125 @@ pub struct OutboundCall {
     pub status: u16,
     pub response_headers: BTreeMap<String, String>,
     pub response_body_utf8: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct OutboundCallWire<'a> {
+    target_origin: std::borrow::Cow<'a, str>,
+    method: std::borrow::Cow<'a, str>,
+    path_and_query: std::borrow::Cow<'a, str>,
+    request_body_sha256: std::borrow::Cow<'a, str>,
+    status: u16,
+    response_headers: std::borrow::Cow<'a, BTreeMap<String, String>>,
+    response_body_utf8: std::borrow::Cow<'a, str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    response_body_base64: Option<std::borrow::Cow<'a, str>>,
+}
+
+impl Serialize for OutboundCall {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let response_body_base64 = self.response_body_base64().map(std::borrow::Cow::Borrowed);
+        let response_headers = if response_body_base64.is_some() {
+            let mut filtered = self.response_headers.clone();
+            strip_internal_replay_headers(&mut filtered);
+            std::borrow::Cow::Owned(filtered)
+        } else {
+            std::borrow::Cow::Borrowed(&self.response_headers)
+        };
+        let wire = OutboundCallWire {
+            target_origin: std::borrow::Cow::Borrowed(&self.target_origin),
+            method: std::borrow::Cow::Borrowed(&self.method),
+            path_and_query: std::borrow::Cow::Borrowed(&self.path_and_query),
+            request_body_sha256: std::borrow::Cow::Borrowed(&self.request_body_sha256),
+            status: self.status,
+            response_headers,
+            response_body_utf8: std::borrow::Cow::Borrowed(&self.response_body_utf8),
+            response_body_base64,
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for OutboundCall {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = OutboundCallWire::deserialize(deserializer)?;
+        let mut response_headers = wire.response_headers.into_owned();
+        if let Some(b64) = wire.response_body_base64 {
+            strip_internal_replay_headers(&mut response_headers);
+            response_headers.insert(INTERNAL_BODY_BASE64_HEADER.to_string(), b64.into_owned());
+        }
+        Ok(Self {
+            target_origin: wire.target_origin.into_owned(),
+            method: wire.method.into_owned(),
+            path_and_query: wire.path_and_query.into_owned(),
+            request_body_sha256: wire.request_body_sha256.into_owned(),
+            status: wire.status,
+            response_headers,
+            response_body_utf8: wire.response_body_utf8.into_owned(),
+        })
+    }
+}
+
+impl OutboundCall {
+    /// Returns the exact base64-encoded binary response body if present.
+    pub fn response_body_base64(&self) -> Option<&str> {
+        self.response_headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(INTERNAL_BODY_BASE64_HEADER))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Returns `true` when this outbound call carries an exact base64-encoded binary response.
+    pub fn is_binary_response_body(&self) -> bool {
+        self.response_body_base64().is_some()
+    }
+
+    /// Stores `bytes` losslessly: valid UTF-8 is stored in `response_body_utf8` with no
+    /// base64 bloat, while non-UTF-8 binary payloads are stored bit-for-bit in
+    /// `response_body_base64` with a safe lossy preview in `response_body_utf8`.
+    pub fn set_response_body_bytes(&mut self, bytes: &[u8]) {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                strip_internal_replay_headers(&mut self.response_headers);
+                self.response_body_utf8 = text.to_string();
+            }
+            Err(_) => {
+                self.set_response_body_bytes_base64(bytes);
+            }
+        }
+    }
+
+    /// Explicitly stores `bytes` as exact base64 alongside a lossy UTF-8 preview.
+    pub fn set_response_body_bytes_base64(&mut self, bytes: &[u8]) {
+        strip_internal_replay_headers(&mut self.response_headers);
+        self.response_headers.insert(
+            INTERNAL_BODY_BASE64_HEADER.to_string(),
+            encode_base64(bytes),
+        );
+        self.response_body_utf8 = lossy_binary_preview(bytes);
+    }
+
+    /// Returns the exact raw response body bytes (decoding `response_body_base64` when
+    /// present, otherwise `response_body_utf8.as_bytes()`).
+    pub fn raw_response_body_bytes(&self) -> Vec<u8> {
+        if let Some(b64) = self.response_body_base64() {
+            if let Some(decoded) = decode_base64(b64) {
+                return decoded;
+            }
+        }
+        self.response_body_utf8.as_bytes().to_vec()
+    }
+
+    /// Alias for [`Self::raw_response_body_bytes`].
+    pub fn raw_body_bytes(&self) -> Vec<u8> {
+        self.raw_response_body_bytes()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1879,5 +2209,67 @@ compose_file = "docker-compose.yml"
             .unwrap_err()
             .to_string();
         assert!(err.contains("[[app.databases]] `db`"), "{err}");
+    }
+
+    #[test]
+    fn base64_codec_and_binary_http_messages_round_trip_losslessly() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(decode_base64(""), Some(Vec::new()));
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(decode_base64("Zg=="), Some(b"f".to_vec()));
+        assert_eq!(decode_base64("Zm8="), Some(b"fo".to_vec()));
+        assert_eq!(decode_base64("Zm9v"), Some(b"foo".to_vec()));
+        assert_eq!(decode_base64("bad!"), None);
+        assert_eq!(decode_base64("A=AA"), None);
+
+        let all_bytes: Vec<u8> = (0u8..=255u8).collect();
+        let enc = encode_base64(&all_bytes);
+        assert_eq!(decode_base64(&enc), Some(all_bytes.clone()));
+
+        let mut msg = HttpMessage {
+            status: Some(200),
+            headers: BTreeMap::from([(
+                "content-type".to_string(),
+                "application/octet-stream".to_string(),
+            )]),
+            ..Default::default()
+        };
+        msg.set_body_bytes(&all_bytes);
+        assert!(msg.is_binary_body());
+        assert_eq!(msg.raw_body_bytes(), all_bytes);
+
+        let json = serde_json::to_string(&msg).expect("serialize binary HttpMessage");
+        assert!(json.contains("\"body_base64\""));
+        assert!(!json.contains(INTERNAL_BODY_BASE64_HEADER));
+        let round_tripped: HttpMessage =
+            serde_json::from_str(&json).expect("deserialize binary HttpMessage");
+        assert_eq!(round_tripped.raw_body_bytes(), all_bytes);
+
+        // Plain UTF-8 emits no body_base64 field.
+        let mut text_msg = HttpMessage::default();
+        text_msg.set_body_bytes(br#"{"ok":true}"#);
+        assert!(!text_msg.is_binary_body());
+        let text_json = serde_json::to_string(&text_msg).expect("serialize utf8 HttpMessage");
+        assert!(!text_json.contains("body_base64"));
+
+        // OutboundCall binary round-trip.
+        let mut call = OutboundCall {
+            target_origin: "https://api.example.com".to_string(),
+            method: "GET".to_string(),
+            path_and_query: "/blob".to_string(),
+            request_body_sha256: sha256_hex(b""),
+            status: 200,
+            response_headers: BTreeMap::new(),
+            response_body_utf8: String::new(),
+        };
+        call.set_response_body_bytes(&all_bytes);
+        let call_json = serde_json::to_string(&call).expect("serialize binary OutboundCall");
+        assert!(call_json.contains("\"response_body_base64\""));
+        assert!(!call_json.contains(INTERNAL_BODY_BASE64_HEADER));
+        let call_rt: OutboundCall =
+            serde_json::from_str(&call_json).expect("deserialize binary OutboundCall");
+        assert_eq!(call_rt.raw_body_bytes(), all_bytes);
     }
 }

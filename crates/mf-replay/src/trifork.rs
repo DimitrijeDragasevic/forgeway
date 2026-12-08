@@ -6,13 +6,13 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use mf_protocol::{
-    BehavioralDiffKind, DbLockProof, EndpointDelta, HttpMessage, ReplayCorpus, ReplayPolicyConfig,
-    TriForkProofReport,
+    sha256_hex, BehavioralDiffKind, DbLockProof, EndpointDelta, HttpMessage, ReplayCorpus,
+    ReplayPolicyConfig, TriForkProofReport,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::http_client::{send_http1_request, ParsedOrigin};
+use crate::http_client::{send_http1_request_with_tls, ParsedOrigin};
 use crate::ReplayError;
 
 const SQL_QUERIES_HEADER: &str = "x-mf-sql-queries";
@@ -214,66 +214,94 @@ pub fn evaluate_trifork_responses(
             }
         }
 
-        // 2. Body Comparison: JSON AST Noise Calibration & Diffing, or Plain Text Fallback
-        let parsed_a = parse_non_empty_json(&msg_a.body_utf8);
-        let parsed_b = parse_non_empty_json(&msg_b.body_utf8);
-        let parsed_cand = parse_non_empty_json(&msg_cand.body_utf8);
+        // 2. Body Comparison: Exact Raw Bytes for Binary, JSON AST Noise Calibration & Diffing, or Plain Text Fallback
+        let any_binary =
+            msg_a.is_binary_body() || msg_b.is_binary_body() || msg_cand.is_binary_body();
+        if any_binary {
+            let bytes_a = msg_a.raw_body_bytes();
+            let bytes_b = msg_b.raw_body_bytes();
+            let bytes_cand = msg_cand.raw_body_bytes();
+            if bytes_a == bytes_b && bytes_cand != bytes_a {
+                let first_diff = bytes_a
+                    .iter()
+                    .zip(bytes_cand.iter())
+                    .position(|(a, b)| a != b)
+                    .unwrap_or_else(|| bytes_a.len().min(bytes_cand.len()));
+                let sha_a = sha256_hex(&bytes_a);
+                let sha_c = sha256_hex(&bytes_cand);
+                deltas.push(meta.make_delta(
+                    BehavioralDiffKind::BodyTextChanged,
+                    "$".to_string(),
+                    format!("binary(len={}, sha256={})", bytes_a.len(), &sha_a[..16]),
+                    format!(
+                        "binary(len={}, sha256={}, first_diff_offset={first_diff})",
+                        bytes_cand.len(),
+                        &sha_c[..16]
+                    ),
+                    true,
+                ));
+            }
+        } else {
+            let parsed_a = parse_non_empty_json(&msg_a.body_utf8);
+            let parsed_b = parse_non_empty_json(&msg_b.body_utf8);
+            let parsed_cand = parse_non_empty_json(&msg_cand.body_utf8);
 
-        match (parsed_a, parsed_b, parsed_cand) {
-            (Some(val_a), Some(val_b), Some(val_cand)) => {
-                let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
-                collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
-                for (noise_path, info) in &exchange_noise {
-                    if noise_path == "$" && info.variable_length_array {
-                        all_noise_paths.insert("$[*]".to_string());
-                    } else {
-                        all_noise_paths.insert(noise_path.clone());
+            match (parsed_a, parsed_b, parsed_cand) {
+                (Some(val_a), Some(val_b), Some(val_cand)) => {
+                    let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
+                    collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
+                    for (noise_path, info) in &exchange_noise {
+                        if noise_path == "$" && info.variable_length_array {
+                            all_noise_paths.insert("$[*]".to_string());
+                        } else {
+                            all_noise_paths.insert(noise_path.clone());
+                        }
+                    }
+
+                    diff_json_values(
+                        &val_a,
+                        &val_cand,
+                        "$",
+                        &exchange_noise,
+                        policy,
+                        &meta,
+                        &mut deltas,
+                    );
+                }
+                (Some(val_a), Some(val_b), None) => {
+                    let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
+                    collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
+                    for (noise_path, info) in &exchange_noise {
+                        if noise_path == "$" && info.variable_length_array {
+                            all_noise_paths.insert("$[*]".to_string());
+                        } else {
+                            all_noise_paths.insert(noise_path.clone());
+                        }
+                    }
+
+                    let root_untyped_noise = exchange_noise.get("$").is_some_and(|info| {
+                        !info.variable_length_array && info.agreed_type.is_none()
+                    });
+                    if !root_untyped_noise {
+                        deltas.push(meta.make_delta(
+                            BehavioralDiffKind::BodyTextChanged,
+                            "$".to_string(),
+                            truncate_summary(&msg_a.body_utf8),
+                            truncate_summary(&msg_cand.body_utf8),
+                            true,
+                        ));
                     }
                 }
-
-                diff_json_values(
-                    &val_a,
-                    &val_cand,
-                    "$",
-                    &exchange_noise,
-                    policy,
-                    &meta,
-                    &mut deltas,
-                );
-            }
-            (Some(val_a), Some(val_b), None) => {
-                let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
-                collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
-                for (noise_path, info) in &exchange_noise {
-                    if noise_path == "$" && info.variable_length_array {
-                        all_noise_paths.insert("$[*]".to_string());
-                    } else {
-                        all_noise_paths.insert(noise_path.clone());
+                _ => {
+                    if msg_a.body_utf8 == msg_b.body_utf8 && msg_cand.body_utf8 != msg_a.body_utf8 {
+                        deltas.push(meta.make_delta(
+                            BehavioralDiffKind::BodyTextChanged,
+                            "$".to_string(),
+                            truncate_summary(&msg_a.body_utf8),
+                            truncate_summary(&msg_cand.body_utf8),
+                            true,
+                        ));
                     }
-                }
-
-                let root_untyped_noise = exchange_noise
-                    .get("$")
-                    .is_some_and(|info| !info.variable_length_array && info.agreed_type.is_none());
-                if !root_untyped_noise {
-                    deltas.push(meta.make_delta(
-                        BehavioralDiffKind::BodyTextChanged,
-                        "$".to_string(),
-                        truncate_summary(&msg_a.body_utf8),
-                        truncate_summary(&msg_cand.body_utf8),
-                        true,
-                    ));
-                }
-            }
-            _ => {
-                if msg_a.body_utf8 == msg_b.body_utf8 && msg_cand.body_utf8 != msg_a.body_utf8 {
-                    deltas.push(meta.make_delta(
-                        BehavioralDiffKind::BodyTextChanged,
-                        "$".to_string(),
-                        truncate_summary(&msg_a.body_utf8),
-                        truncate_summary(&msg_cand.body_utf8),
-                        true,
-                    ));
                 }
             }
         }
@@ -326,14 +354,26 @@ pub async fn replay_corpus_against_target(
     corpus: &ReplayCorpus,
     target_origin: &str,
 ) -> Result<(Vec<HttpMessage>, Vec<Option<u64>>), ReplayError> {
+    replay_corpus_against_target_with_tls(corpus, target_origin, None).await
+}
+
+/// Replays every recorded inbound request in `corpus` sequentially against `target_origin`
+/// (`http://` or `https://`), optionally trusting an extra CA PEM bundle for strict TLS
+/// verification of self-signed/corporate certificates.
+pub async fn replay_corpus_against_target_with_tls(
+    corpus: &ReplayCorpus,
+    target_origin: &str,
+    extra_ca_pem: Option<&[u8]>,
+) -> Result<(Vec<HttpMessage>, Vec<Option<u64>>), ReplayError> {
     let (responses, sql_counts, _latencies_ms) =
-        replay_corpus_against_target_timed(corpus, target_origin).await?;
+        replay_corpus_against_target_timed(corpus, target_origin, extra_ca_pem).await?;
     Ok((responses, sql_counts))
 }
 
 async fn replay_corpus_against_target_timed(
     corpus: &ReplayCorpus,
     target_origin: &str,
+    extra_ca_pem: Option<&[u8]>,
 ) -> Result<(Vec<HttpMessage>, Vec<Option<u64>>, Vec<u64>), ReplayError> {
     let origin = ParsedOrigin::parse(target_origin)?;
     let mut responses = Vec::with_capacity(corpus.exchanges.len());
@@ -343,15 +383,16 @@ async fn replay_corpus_against_target_timed(
     for exchange in &corpus.exchanges {
         let method = exchange.inbound_request.method.as_deref().unwrap_or("GET");
         let path = exchange.inbound_request.path.as_deref().unwrap_or("/");
-        let body = Bytes::from(exchange.inbound_request.body_utf8.clone());
+        let body = Bytes::from(exchange.inbound_request.raw_body_bytes());
 
         let started = Instant::now();
-        let raw_resp = send_http1_request(
+        let raw_resp = send_http1_request_with_tls(
             &origin,
             method,
             path,
             &exchange.inbound_request.headers,
             body,
+            extra_ca_pem,
         )
         .await?;
         let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -361,14 +402,15 @@ async fn replay_corpus_against_target_timed(
             .get(SQL_QUERIES_HEADER)
             .and_then(|v| v.trim().parse::<u64>().ok());
 
-        let body_utf8 = String::from_utf8_lossy(&raw_resp.body).into_owned();
-        responses.push(HttpMessage {
+        let mut msg = HttpMessage {
             method: Some(method.to_string()),
             path: Some(path.to_string()),
             status: Some(raw_resp.status),
             headers: raw_resp.headers,
-            body_utf8,
-        });
+            body_utf8: String::new(),
+        };
+        msg.set_body_bytes(&raw_resp.body);
+        responses.push(msg);
         sql_counts.push(sql_q);
         latencies_ms.push(elapsed_ms);
     }
@@ -376,15 +418,52 @@ async fn replay_corpus_against_target_timed(
     Ok((responses, sql_counts, latencies_ms))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ComparableResponseBody {
+    Text(String),
+    Binary(Vec<u8>),
+}
+
+impl ComparableResponseBody {
+    fn from_bytes(raw: &[u8]) -> Self {
+        match std::str::from_utf8(raw) {
+            Ok(text) => Self::Text(normalize_response_body(text)),
+            Err(_) => Self::Binary(raw.to_vec()),
+        }
+    }
+
+    fn summary(&self) -> String {
+        match self {
+            Self::Text(s) => truncate_summary(s),
+            Self::Binary(b) => {
+                let digest = sha256_hex(b);
+                format!("binary(len={}, sha256={})", b.len(), &digest[..16])
+            }
+        }
+    }
+}
+
 /// Replays every exchange in `corpus` against `target_origin` `runs` times sequentially,
 /// injecting `x-makefast-replay: 1` and optional `x-makefast-fixed-clock`, comparing status
-/// codes and normalized JSON/text response bodies across all runs, and computing real
+/// codes and normalized JSON/text/binary response bodies across all runs, and computing real
 /// `p50_ms` / `p95_ms` latency percentiles.
 pub async fn replay_corpus_repeatedly(
     corpus: &ReplayCorpus,
     target_origin: &str,
     runs: usize,
     fixed_clock_utc: Option<&str>,
+) -> Result<RepeatReplayReport, ReplayError> {
+    replay_corpus_repeatedly_with_tls(corpus, target_origin, runs, fixed_clock_utc, None).await
+}
+
+/// Variant of [`replay_corpus_repeatedly`] accepting an optional custom CA PEM bundle for
+/// strict TLS verification of `https://` targets.
+pub async fn replay_corpus_repeatedly_with_tls(
+    corpus: &ReplayCorpus,
+    target_origin: &str,
+    runs: usize,
+    fixed_clock_utc: Option<&str>,
+    extra_ca_pem: Option<&[u8]>,
 ) -> Result<RepeatReplayReport, ReplayError> {
     if runs == 0 {
         return Err(ReplayError::InvalidInput(
@@ -394,7 +473,7 @@ pub async fn replay_corpus_repeatedly(
 
     let origin = ParsedOrigin::parse(target_origin)?;
     let exchanges_per_run = corpus.exchanges.len();
-    let mut baseline: Vec<(u16, String)> = Vec::with_capacity(exchanges_per_run);
+    let mut baseline: Vec<(u16, ComparableResponseBody)> = Vec::with_capacity(exchanges_per_run);
     let mut latencies_ms: Vec<u64> = Vec::with_capacity(runs.saturating_mul(exchanges_per_run));
     let mut mismatches: Vec<String> = Vec::new();
     let mut identical_runs = 0usize;
@@ -405,20 +484,21 @@ pub async fn replay_corpus_repeatedly(
         for (ex_idx, exchange) in corpus.exchanges.iter().enumerate() {
             let method = exchange.inbound_request.method.as_deref().unwrap_or("GET");
             let path = exchange.inbound_request.path.as_deref().unwrap_or("/");
-            let body = Bytes::from(exchange.inbound_request.body_utf8.clone());
+            let body = Bytes::from(exchange.inbound_request.raw_body_bytes());
             let headers =
                 build_repeat_replay_headers(&exchange.inbound_request.headers, fixed_clock_utc);
 
             let started = Instant::now();
-            let raw_resp = send_http1_request(&origin, method, path, &headers, body).await?;
+            let raw_resp =
+                send_http1_request_with_tls(&origin, method, path, &headers, body, extra_ca_pem)
+                    .await?;
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             latencies_ms.push(elapsed_ms);
 
-            let body_utf8 = String::from_utf8_lossy(&raw_resp.body).into_owned();
-            let normalized_body = normalize_response_body(&body_utf8);
+            let comparable_body = ComparableResponseBody::from_bytes(&raw_resp.body);
 
             if run_idx == 0 {
-                baseline.push((raw_resp.status, normalized_body));
+                baseline.push((raw_resp.status, comparable_body));
             } else if let Some((base_status, base_body)) = baseline.get(ex_idx) {
                 if raw_resp.status != *base_status {
                     run_identical = false;
@@ -432,7 +512,7 @@ pub async fn replay_corpus_repeatedly(
                         raw_resp.status
                     ));
                 }
-                if normalized_body != *base_body {
+                if comparable_body != *base_body {
                     run_identical = false;
                     mismatches.push(format!(
                         "run {} exchange {} ({} {}): body mismatch baseline={} got={}",
@@ -440,8 +520,8 @@ pub async fn replay_corpus_repeatedly(
                         exchange.exchange_id,
                         method,
                         path,
-                        truncate_summary(base_body),
-                        truncate_summary(&normalized_body)
+                        base_body.summary(),
+                        comparable_body.summary()
                     ));
                 }
             }
@@ -477,10 +557,33 @@ pub async fn run_trifork_proof_live(
     policy: &ReplayPolicyConfig,
     db_lock_proof: Option<DbLockProof>,
 ) -> Result<TriForkProofReport, ReplayError> {
+    run_trifork_proof_live_with_tls(
+        corpus,
+        base_a_origin,
+        base_b_origin,
+        candidate_origin,
+        policy,
+        db_lock_proof,
+        None,
+    )
+    .await
+}
+
+/// Variant of [`run_trifork_proof_live`] accepting an optional custom CA PEM bundle for
+/// strict TLS verification of `https://` targets.
+pub async fn run_trifork_proof_live_with_tls(
+    corpus: &ReplayCorpus,
+    base_a_origin: &str,
+    base_b_origin: &str,
+    candidate_origin: &str,
+    policy: &ReplayPolicyConfig,
+    db_lock_proof: Option<DbLockProof>,
+    extra_ca_pem: Option<&[u8]>,
+) -> Result<TriForkProofReport, ReplayError> {
     let ((base_a, base_a_sql), (base_b, base_b_sql), (candidate, candidate_sql)) = tokio::try_join!(
-        replay_corpus_against_target(corpus, base_a_origin),
-        replay_corpus_against_target(corpus, base_b_origin),
-        replay_corpus_against_target(corpus, candidate_origin),
+        replay_corpus_against_target_with_tls(corpus, base_a_origin, extra_ca_pem),
+        replay_corpus_against_target_with_tls(corpus, base_b_origin, extra_ca_pem),
+        replay_corpus_against_target_with_tls(corpus, candidate_origin, extra_ca_pem),
     )?;
     let calibrated_base_sql = merge_base_sql_counts(&base_a_sql, &base_b_sql);
 
@@ -511,9 +614,9 @@ pub async fn run_trifork_proof_measured(
         (base_b, base_b_sql, _base_b_latencies),
         (candidate, candidate_sql, candidate_latencies),
     ) = tokio::try_join!(
-        replay_corpus_against_target_timed(corpus, base_a_origin),
-        replay_corpus_against_target_timed(corpus, base_b_origin),
-        replay_corpus_against_target_timed(corpus, candidate_origin),
+        replay_corpus_against_target_timed(corpus, base_a_origin, None),
+        replay_corpus_against_target_timed(corpus, base_b_origin, None),
+        replay_corpus_against_target_timed(corpus, candidate_origin, None),
     )?;
     let calibrated_base_sql = merge_base_sql_counts(&base_a_sql, &base_b_sql);
 

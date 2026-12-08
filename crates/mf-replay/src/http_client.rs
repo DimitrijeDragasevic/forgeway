@@ -1,6 +1,7 @@
-//! Shared HTTP/1.1 client transport and header conversion utilities.
+//! Shared HTTP/1.1 & HTTPS (TLS 1.2/1.3) client transport and header conversion utilities.
 
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -8,7 +9,11 @@ use http::header::{HeaderMap, HeaderName, HeaderValue, CONNECTION, HOST};
 use http::{Method, Request, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper_util::rt::TokioIo;
+use mf_protocol::INTERNAL_BODY_BASE64_HEADER;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
 use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
 
 use crate::ReplayError;
 
@@ -20,6 +25,7 @@ const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub(crate) struct ParsedOrigin {
     pub(crate) raw: String,
+    pub(crate) use_tls: bool,
     pub(crate) connect_host: String,
     pub(crate) port: u16,
     pub(crate) authority: String,
@@ -50,15 +56,18 @@ impl ParsedOrigin {
                     reason: e.to_string(),
                 })?;
 
-        match uri.scheme_str() {
-            Some("http") | None => {}
+        let use_tls = match uri.scheme_str() {
+            Some("http") | None => false,
+            Some("https") => true,
             Some(other) => {
                 return Err(ReplayError::InvalidUri {
                     uri: raw.to_string(),
-                    reason: format!("unsupported URI scheme `{other}` (expected `http`)"),
+                    reason: format!(
+                        "unsupported URI scheme `{other}` (expected `http` or `https`)"
+                    ),
                 });
             }
-        }
+        };
 
         let authority = uri
             .authority()
@@ -86,7 +95,7 @@ impl ParsedOrigin {
             });
         }
 
-        let port = uri.port_u16().unwrap_or(80);
+        let port = uri.port_u16().unwrap_or(if use_tls { 443 } else { 80 });
         let path = uri.path().trim_end_matches('/');
         let base_path = if path.is_empty() || path == "/" {
             String::new()
@@ -96,6 +105,7 @@ impl ParsedOrigin {
 
         Ok(Self {
             raw: raw.to_string(),
+            use_tls,
             connect_host,
             port,
             authority,
@@ -130,12 +140,48 @@ pub(crate) struct RawHttpResponse {
     pub(crate) body: Bytes,
 }
 
-pub(crate) async fn send_http1_request(
+/// Builds a strict TLS 1.2/1.3 `rustls::ClientConfig` backed by `webpki-roots`
+/// plus optional caller-provided custom CA PEM certificates (never disabling
+/// certificate or hostname verification).
+pub(crate) fn build_tls_client_config(
+    extra_ca_pem: Option<&[u8]>,
+) -> Result<Arc<rustls::ClientConfig>, ReplayError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+
+    if let Some(pem) = extra_ca_pem {
+        let mut added = 0usize;
+        for cert_res in CertificateDer::pem_slice_iter(pem) {
+            let cert = cert_res
+                .map_err(|e| ReplayError::Tls(format!("invalid extra CA PEM certificate: {e}")))?;
+            roots
+                .add(cert)
+                .map_err(|e| ReplayError::Tls(format!("rejected extra CA certificate: {e}")))?;
+            added += 1;
+        }
+        if added == 0 {
+            return Err(ReplayError::Tls(
+                "extra CA PEM contained no valid X.509 certificates".to_string(),
+            ));
+        }
+    }
+
+    let mut cfg = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(cfg))
+}
+
+pub(crate) async fn send_http1_request_with_tls(
     origin: &ParsedOrigin,
     method_str: &str,
     path_and_query: &str,
     headers: &BTreeMap<String, String>,
     body: Bytes,
+    extra_ca_pem: Option<&[u8]>,
 ) -> Result<RawHttpResponse, ReplayError> {
     let method = Method::from_bytes(method_str.trim().as_bytes())?;
     let target_pq = origin.resolve_path_and_query(path_and_query);
@@ -165,7 +211,46 @@ pub(crate) async fn send_http1_request(
     })?;
     let _ = stream.set_nodelay(true);
 
-    let io = TokioIo::new(stream);
+    if origin.use_tls {
+        let tls_cfg = build_tls_client_config(extra_ca_pem)?;
+        let server_name = ServerName::try_from(origin.connect_host.clone()).map_err(|e| {
+            ReplayError::Tls(format!(
+                "invalid TLS SNI server name `{}`: {e}",
+                origin.connect_host
+            ))
+        })?;
+        let connector = TlsConnector::from(tls_cfg);
+        let tls_stream =
+            tokio::time::timeout(HTTP_CONNECT_TIMEOUT, connector.connect(server_name, stream))
+                .await
+                .map_err(|_| ReplayError::Upstream {
+                    target: origin.raw.clone(),
+                    reason: format!(
+                        "TLS handshake timed out after {}s",
+                        HTTP_CONNECT_TIMEOUT.as_secs()
+                    ),
+                })?
+                .map_err(|e| {
+                    ReplayError::Tls(format!("TLS handshake with `{}` failed: {e}", origin.raw))
+                })?;
+
+        execute_http1_over_io(TokioIo::new(tls_stream), origin, method, uri, headers, body).await
+    } else {
+        execute_http1_over_io(TokioIo::new(stream), origin, method, uri, headers, body).await
+    }
+}
+
+async fn execute_http1_over_io<IO>(
+    io: IO,
+    origin: &ParsedOrigin,
+    method: Method,
+    uri: Uri,
+    headers: &BTreeMap<String, String>,
+    body: Bytes,
+) -> Result<RawHttpResponse, ReplayError>
+where
+    IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
     let (mut sender, conn) = tokio::time::timeout(
         HTTP_CONNECT_TIMEOUT,
         hyper::client::conn::http1::handshake(io),
@@ -249,11 +334,12 @@ pub(crate) async fn send_http1_request(
 
 pub(crate) fn header_map_to_pairs(map: &HeaderMap) -> Vec<(String, String)> {
     map.iter()
-        .map(|(name, value)| {
-            (
-                name.as_str().to_ascii_lowercase(),
-                String::from_utf8_lossy(value.as_bytes()).into_owned(),
-            )
+        .filter_map(|(name, value)| {
+            let key = name.as_str().to_ascii_lowercase();
+            if key == INTERNAL_BODY_BASE64_HEADER {
+                return None;
+            }
+            Some((key, String::from_utf8_lossy(value.as_bytes()).into_owned()))
         })
         .collect()
 }
@@ -262,6 +348,9 @@ pub(crate) fn header_map_to_btree(map: &HeaderMap) -> BTreeMap<String, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for (name, value) in map {
         let key = name.as_str().to_ascii_lowercase();
+        if key == INTERNAL_BODY_BASE64_HEADER {
+            continue;
+        }
         let val = String::from_utf8_lossy(value.as_bytes()).into_owned();
         if let Some(existing) = out.get_mut(&key) {
             // `Set-Cookie` values contain commas inside `Expires=` dates, so joining
@@ -348,17 +437,18 @@ pub(crate) fn append_btree_headers_to_map(
 }
 
 pub(crate) fn is_hop_by_hop_or_framing(lower_name: &str) -> bool {
-    matches!(
-        lower_name,
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "proxy-connection"
-            | "transfer-encoding"
-            | "te"
-            | "trailers"
-            | "upgrade"
-            | "content-length"
-    )
+    lower_name == INTERNAL_BODY_BASE64_HEADER
+        || matches!(
+            lower_name,
+            "connection"
+                | "keep-alive"
+                | "proxy-authenticate"
+                | "proxy-authorization"
+                | "proxy-connection"
+                | "transfer-encoding"
+                | "te"
+                | "trailers"
+                | "upgrade"
+                | "content-length"
+        )
 }

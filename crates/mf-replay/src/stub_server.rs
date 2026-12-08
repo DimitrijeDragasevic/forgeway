@@ -8,15 +8,18 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use http::header::{HeaderName, HeaderValue, CONTENT_TYPE, HOST};
-use http::{Request, Response, StatusCode, Uri};
+use http::{Method, Request, Response, StatusCode, Uri};
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use mf_protocol::{sha256_hex, OutboundCall};
+use rcgen::{BasicConstraints, Certificate, CertificateParams, DistinguishedName, IsCa, KeyPair};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsAcceptor;
 
 use crate::http_client::{
     extract_connection_nominated_from_btree, is_hop_by_hop_or_framing, MAX_HTTP_BODY_BYTES,
@@ -26,6 +29,14 @@ use crate::ReplayError;
 const SEALED_EGRESS_STATUS: u16 = 599;
 const SEALED_EGRESS_BODY: &str = r#"{"error":"makefast_network_sealed_unrecorded_egress"}"#;
 const TARGET_ORIGIN_HEADER: &str = "x-makefast-target-origin";
+const MAX_CACHED_LEAF_CERTS: usize = 256;
+
+struct StubCaMaterial {
+    ca_cert: Certificate,
+    ca_key: KeyPair,
+    ca_cert_pem: String,
+    ca_cert_der: Vec<u8>,
+}
 
 #[derive(Debug, Default)]
 struct StubQueue {
@@ -316,6 +327,7 @@ fn is_stub_server_local_host(host: &str, local_addr: SocketAddr) -> bool {
 fn extract_request_target_host(
     req: &Request<Incoming>,
     local_addr: SocketAddr,
+    tunnel_origin: Option<&str>,
 ) -> (Option<String>, bool) {
     if let Some(origin_hdr) = req
         .headers()
@@ -323,6 +335,12 @@ fn extract_request_target_host(
         .and_then(|v| v.to_str().ok())
     {
         if let Some(host) = normalize_origin_host(origin_hdr) {
+            return (Some(host), false);
+        }
+    }
+
+    if let Some(tunnel) = tunnel_origin {
+        if let Some(host) = normalize_origin_host(tunnel) {
             return (Some(host), false);
         }
     }
@@ -341,6 +359,30 @@ fn extract_request_target_host(
     (None, true)
 }
 
+fn extract_connect_host(authority: &str) -> String {
+    let trimmed = authority.trim();
+    if trimmed.is_empty() {
+        return "unknown.invalid".to_string();
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let inner = &rest[..end];
+            if !inner.is_empty() {
+                return inner.to_string();
+            }
+        }
+        return "unknown.invalid".to_string();
+    }
+    if trimmed.matches(':').count() == 1 {
+        let host = trimmed.split(':').next().unwrap_or("").trim();
+        if !host.is_empty() {
+            return host.to_string();
+        }
+        return "unknown.invalid".to_string();
+    }
+    trimmed.to_string()
+}
+
 fn normalize_path_and_query(pq: &str) -> String {
     if pq.is_empty() {
         "/".to_string()
@@ -356,11 +398,14 @@ struct EgressStubState {
     index: Mutex<StubIndex>,
     matched_calls: AtomicUsize,
     unmatched_blocked_calls: AtomicUsize,
+    ca: StubCaMaterial,
+    leaf_tls_cache: Mutex<HashMap<String, TlsAcceptor>>,
 }
 
 /// Handle to a running network-sealed outbound egress stub server.
 pub struct EgressStubHandle {
     pub local_addr: SocketAddr,
+    ca_cert_pem: String,
     state: Arc<EgressStubState>,
     shutdown_tx: Option<watch::Sender<bool>>,
     accept_task: Option<JoinHandle<()>>,
@@ -370,6 +415,12 @@ impl EgressStubHandle {
     /// Bound local socket address of the stub server.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// PEM-encoded ephemeral root CA certificate used to terminate HTTPS `CONNECT`
+    /// tunnels on this egress stub server.
+    pub fn ca_cert_pem(&self) -> &str {
+        &self.ca_cert_pem
     }
 
     /// Total number of outbound calls matched against recorded stubs.
@@ -418,6 +469,8 @@ pub async fn start_egress_stub_server(
     bind_addr: SocketAddr,
     stubs: Vec<OutboundCall>,
 ) -> Result<EgressStubHandle, ReplayError> {
+    let ca = generate_stub_ca()?;
+    let ca_cert_pem = ca.ca_cert_pem.clone();
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
 
@@ -426,6 +479,8 @@ pub async fn start_egress_stub_server(
         index: Mutex::new(StubIndex::new(stubs)),
         matched_calls: AtomicUsize::new(0),
         unmatched_blocked_calls: AtomicUsize::new(0),
+        ca,
+        leaf_tls_cache: Mutex::new(HashMap::new()),
     });
 
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
@@ -455,7 +510,8 @@ pub async fn start_egress_stub_server(
                             handle_stub_request(st, req)
                         });
                         let conn = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(io, svc);
+                            .serve_connection(io, svc)
+                            .with_upgrades();
                         tokio::pin!(conn);
                         tokio::select! {
                             _ = &mut conn => {}
@@ -472,6 +528,7 @@ pub async fn start_egress_stub_server(
 
     Ok(EgressStubHandle {
         local_addr,
+        ca_cert_pem,
         state,
         shutdown_tx: Some(shutdown_tx),
         accept_task: Some(accept_task),
@@ -482,6 +539,54 @@ async fn handle_stub_request(
     state: Arc<EgressStubState>,
     req: Request<Incoming>,
 ) -> Result<Response<Full<Bytes>>, Infallible> {
+    if req.method() == Method::CONNECT {
+        let authority = req
+            .uri()
+            .authority()
+            .map(|a| a.as_str().to_string())
+            .unwrap_or_else(|| "unknown.invalid:443".to_string());
+        let cert_host = extract_connect_host(&authority);
+        let tunnel_origin = format!("https://{authority}");
+        let st = Arc::clone(&state);
+
+        tokio::spawn(async move {
+            if let Ok(upgraded) = hyper::upgrade::on(req).await {
+                if let Ok(acceptor) = get_or_build_leaf_tls_acceptor(&st, &cert_host) {
+                    let io = TokioIo::new(upgraded);
+                    if let Ok(tls_stream) = acceptor.accept(io).await {
+                        let tls_io = TokioIo::new(tls_stream);
+                        let inner_state = Arc::clone(&st);
+                        let origin_clone = tunnel_origin.clone();
+                        let inner_svc = service_fn(move |inner_req: Request<Incoming>| {
+                            let inner_st = Arc::clone(&inner_state);
+                            let origin = origin_clone.clone();
+                            async move {
+                                handle_stub_request_inner(inner_st, inner_req, Some(origin)).await
+                            }
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(tls_io, inner_svc)
+                            .await;
+                    }
+                }
+            }
+        });
+
+        let ok_resp = Response::builder()
+            .status(StatusCode::OK)
+            .body(Full::new(Bytes::new()))
+            .unwrap_or_else(|_| sealed_599_response());
+        return Ok(ok_resp);
+    }
+
+    handle_stub_request_inner(state, req, None).await
+}
+
+async fn handle_stub_request_inner(
+    state: Arc<EgressStubState>,
+    req: Request<Incoming>,
+    tunnel_origin: Option<String>,
+) -> Result<Response<Full<Bytes>>, Infallible> {
     let method = req.method().as_str().to_ascii_uppercase();
     let path_and_query = req
         .uri()
@@ -489,7 +594,7 @@ async fn handle_stub_request(
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/".to_string());
     let (request_host, allow_host_agnostic_fallback) =
-        extract_request_target_host(&req, state.local_addr);
+        extract_request_target_host(&req, state.local_addr, tunnel_origin.as_deref());
 
     let body_bytes = match Limited::new(req.into_body(), MAX_HTTP_BODY_BYTES)
         .collect()
@@ -549,8 +654,9 @@ async fn handle_stub_request(
             }
         }
 
+        let resp_body = stub.raw_body_bytes();
         let resp = builder
-            .body(Full::new(Bytes::from(stub.response_body_utf8)))
+            .body(Full::new(Bytes::from(resp_body)))
             .unwrap_or_else(|_| sealed_599_response());
         Ok(resp)
     } else {
@@ -559,6 +665,71 @@ async fn handle_stub_request(
             .fetch_add(1, Ordering::Relaxed);
         Ok(sealed_599_response())
     }
+}
+
+fn generate_stub_ca() -> Result<StubCaMaterial, ReplayError> {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let mut dn = DistinguishedName::new();
+    dn.push(rcgen::DnType::CommonName, "Makefast Egress Stub CA");
+    params.distinguished_name = dn;
+    let ca_key = KeyPair::generate()
+        .map_err(|e| ReplayError::Tls(format!("generate egress stub CA key: {e}")))?;
+    let ca_cert = params
+        .self_signed(&ca_key)
+        .map_err(|e| ReplayError::Tls(format!("self-sign egress stub CA cert: {e}")))?;
+    let ca_cert_pem = ca_cert.pem();
+    let ca_cert_der = ca_cert.der().to_vec();
+    Ok(StubCaMaterial {
+        ca_cert,
+        ca_key,
+        ca_cert_pem,
+        ca_cert_der,
+    })
+}
+
+fn get_or_build_leaf_tls_acceptor(
+    state: &EgressStubState,
+    host: &str,
+) -> Result<TlsAcceptor, ReplayError> {
+    let cache_key = host.to_ascii_lowercase();
+    if let Ok(cache) = state.leaf_tls_cache.lock() {
+        if let Some(acceptor) = cache.get(&cache_key) {
+            return Ok(acceptor.clone());
+        }
+    }
+
+    let acceptor = build_leaf_tls_acceptor(&state.ca, host)?;
+    if let Ok(mut cache) = state.leaf_tls_cache.lock() {
+        if cache.len() >= MAX_CACHED_LEAF_CERTS {
+            cache.clear();
+        }
+        cache.insert(cache_key, acceptor.clone());
+    }
+    Ok(acceptor)
+}
+
+fn build_leaf_tls_acceptor(ca: &StubCaMaterial, host: &str) -> Result<TlsAcceptor, ReplayError> {
+    let leaf_params = CertificateParams::new(vec![host.to_string()])
+        .map_err(|e| ReplayError::Tls(format!("leaf cert params for `{host}`: {e}")))?;
+    let leaf_key =
+        KeyPair::generate().map_err(|e| ReplayError::Tls(format!("generate leaf key: {e}")))?;
+    let leaf_cert = leaf_params
+        .signed_by(&leaf_key, &ca.ca_cert, &ca.ca_key)
+        .map_err(|e| ReplayError::Tls(format!("sign leaf cert: {e}")))?;
+
+    let cert_chain = vec![
+        CertificateDer::from(leaf_cert.der().to_vec()),
+        CertificateDer::from(ca.ca_cert_der.clone()),
+    ];
+    let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut cfg = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(cert_chain, key_der)
+        .map_err(|e| ReplayError::Tls(format!("rustls ServerConfig: {e}")))?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(TlsAcceptor::from(Arc::new(cfg)))
 }
 
 fn sealed_599_response() -> Response<Full<Bytes>> {
