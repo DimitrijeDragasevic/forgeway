@@ -21,6 +21,7 @@
 # CHECK: S2-14 new — fork create on ZFS dataset clones via real ZFS snapshot/clone with write isolation and clean destroy
 # CHECK: S2-15 new — fork create on XFS reflink filesystem clones via real reflink CoW with write isolation and clean destroy
 # CHECK: S2-16 new — Linux bubblewrap agent sandbox blocks outbound network and scrubs host cloud secrets
+# CHECK: S2-17 new — masked PostgreSQL fork (without --no-mask) scrubs PII/secrets over SQL while preserving PK/FK joins and leaving source untouched
 
 set -euo pipefail
 
@@ -30,7 +31,7 @@ set -euo pipefail
 record_all_fail() {
   local reason="$1"
   local cid
-  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16; do
+  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16 S2-17; do
     fail_check "$cid" "$reason"
   done
 }
@@ -110,7 +111,7 @@ trap cleanup_guest EXIT
 
 # 1. Verify S1 left makefast.toml with [app] in $REPO_DIR
 if [ ! -f "$REPO_DIR/makefast.toml" ] || ! grep -q '\[\[app\.services\]\]' "$REPO_DIR/makefast.toml"; then
-  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16; do
+  for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16 S2-17; do
     emit "$cid" "FAIL" "S1 did not leave makefast.toml with [[app.services]] in repo"
   done
   exit 0
@@ -395,6 +396,64 @@ if [ "$F1_RC" -eq 0 ] && [ -n "$F1_PG_PID" ] && [ -n "$F1_SVC_PID" ] && [ -n "$F
   emit "S2-10" "PASS" "fork destroy stopped DB/service/stand-in, removed netns and Btrfs snapshot, and preserved source"
 else
   emit "S2-10" "FAIL" "fork destroy incomplete (f1_rc=$F1_RC d1_rc=$D1_RC pg_pid=${F1_PG_PID:-none} svc_pid=${F1_SVC_PID:-none} pg_dead=$PG_DEAD svc_dead=$SVC_DEAD netns_gone=$NETNS_GONE dir_gone=$DIR_GONE src_alive=$SRC_ALIVE)"
+fi
+
+# S2-17: Real masked PostgreSQL fork (default masking without --no-mask) preserves PK/FK joins & source immutability
+psql -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1 <<'SQL'
+CREATE TABLE IF NOT EXISTS s2_pii_users (
+  email TEXT PRIMARY KEY,
+  full_name TEXT NOT NULL,
+  api_token TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS s2_pii_orders (
+  id SERIAL PRIMARY KEY,
+  user_email TEXT NOT NULL REFERENCES s2_pii_users(email),
+  notes_json JSONB NOT NULL
+);
+TRUNCATE s2_pii_orders, s2_pii_users RESTART IDENTITY;
+INSERT INTO s2_pii_users (email, full_name, api_token) VALUES
+  ('alice.prod@acme.io', 'Alice Production', 'sk_live_ProdSecretToken123456'),
+  ('bob.prod@acme.io', 'Bob Production', 'ghp_1234567890abcdefghij1234567890');
+INSERT INTO s2_pii_orders (user_email, notes_json) VALUES
+  ('alice.prod@acme.io', '{"contact":"alice.prod@acme.io","ssn":"123-45-6789"}'::jsonb),
+  ('bob.prod@acme.io', '{"contact":"bob.prod@acme.io","phone":"+1-415-555-0199"}'::jsonb);
+CHECKPOINT;
+SQL
+
+FM_JSON="$RUN_DIR/f-masked.json"
+FM_ERR="$RUN_DIR/f-masked.err"
+FM_RC=0
+"$MF_BIN" --root "$REPO_DIR" --json fork create f-masked \
+  --source "$SRC_PGDATA" \
+  --target-root "$FORK_ROOT" \
+  --source-db-url "postgres://postgres@127.0.0.1:$SRC_PG_PORT/postgres" \
+  >"$FM_JSON" 2>"$FM_ERR" || FM_RC=$?
+
+if [ "$FM_RC" -eq 0 ]; then
+  CREATED_FORKS+=("f-masked")
+  FM_DB_PORT="$(jq -r '.db_port // empty' "$FM_JSON" 2>/dev/null || true)"
+  FM_FIELDS="$(jq -r '.masking.fields_masked // 0' "$FM_JSON" 2>/dev/null || echo 0)"
+  FM_SECRETS="$(jq -r '.masking.secrets_scrubbed // 0' "$FM_JSON" 2>/dev/null || echo 0)"
+  FM_DUMP="$(psql -h 127.0.0.1 -p "$FM_DB_PORT" -U postgres -tAc "SELECT string_agg(v, ' ') FROM (SELECT email || ' ' || full_name || ' ' || api_token AS v FROM s2_pii_users UNION ALL SELECT user_email || ' ' || notes_json::text FROM s2_pii_orders) t;" 2>/dev/null || true)"
+  FM_JOIN_CNT="$(psql -h 127.0.0.1 -p "$FM_DB_PORT" -U postgres -tAc "SELECT count(*) FROM s2_pii_orders o JOIN s2_pii_users u ON o.user_email = u.email;" 2>/dev/null || echo 0)"
+  FM_FK_CNT="$(psql -h 127.0.0.1 -p "$FM_DB_PORT" -U postgres -tAc "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conrelid = 's2_pii_orders'::regclass;" 2>/dev/null || echo 0)"
+  SRC_INTACT="$(psql -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -tAc "SELECT count(*) FROM s2_pii_users WHERE email = 'alice.prod@acme.io' AND api_token = 'sk_live_ProdSecretToken123456';" 2>/dev/null || echo 0)"
+  LEAKED=0
+  for raw_pat in 'alice.prod@acme.io' 'bob.prod@acme.io' 'Alice Production' 'Bob Production' 'sk_live_' 'ghp_' '123-45-6789' '415-555-0199'; do
+    if printf '%s' "$FM_DUMP" | grep -Fq "$raw_pat"; then
+      LEAKED=1
+    fi
+  done
+  "$MF_BIN" --root "$REPO_DIR" fork destroy f-masked >/dev/null 2>&1 || true
+  CREATED_FORKS=()
+  if [ "$FM_FIELDS" -gt 0 ] && [ "$FM_SECRETS" -gt 0 ] && [ "$LEAKED" -eq 0 ] && \
+     [ "$FM_JOIN_CNT" = "2" ] && [ "$FM_FK_CNT" = "1" ] && [ "$SRC_INTACT" = "1" ]; then
+    emit "S2-17" "PASS" "masked PostgreSQL fork scrubbed PII/secrets over SQL (fields=${FM_FIELDS}, secrets=${FM_SECRETS}), preserved PK/FK joins (2/2), and left source untouched"
+  else
+    emit "S2-17" "FAIL" "masked PostgreSQL fork check failed (fields=$FM_FIELDS secrets=$FM_SECRETS leaked=$LEAKED join=$FM_JOIN_CNT fk=$FM_FK_CNT src_intact=$SRC_INTACT)"
+  fi
+else
+  emit "S2-17" "FAIL" "masked fork create f-masked failed (rc=${FM_RC}): $(head -c 240 "$FM_ERR")"
 fi
 
 # S2-11..S2-13: Kubernetes cluster fork (k3s inside VM)

@@ -14,12 +14,13 @@ use mf_cli::MakefastEngine;
 use mf_fork::{
     allocate_free_loopback_port, clone_directory_cow, create_and_verify_sealed_network,
     create_cluster_fork, destroy_cluster_fork, detect_filesystem_type, is_pgdata_dir,
-    launch_fork_service, mask_sqlite_databases_in_fork, measure_cow_storage_bytes,
-    probe_fork_isolation, probe_postgres_ready_with_retry, remove_fork_storage,
-    resolve_app_runtime, start_detached_postgres, start_standin_server, stop_detached_postgres,
-    stop_pid_gracefully, teardown_sealed_network, validate_fork_id, wait_for_http_health,
-    ClusterForkRequest, ComputeLaunchSpec, FirecrackerDriver, NeonBranchClient,
-    PostgresBackupBarrier, ShadowMasker, StandinServerConfig,
+    launch_fork_service, mask_postgres_instance_in_fork_with_password,
+    mask_sqlite_databases_in_fork, measure_cow_storage_bytes, probe_fork_isolation,
+    probe_postgres_ready_with_retry, remove_fork_storage, resolve_app_runtime,
+    start_detached_postgres, start_standin_server, stop_detached_postgres, stop_pid_gracefully,
+    teardown_sealed_network, validate_fork_id, wait_for_http_health, ClusterForkRequest,
+    ComputeLaunchSpec, FirecrackerDriver, NeonBranchClient, PostgresBackupBarrier, ShadowMasker,
+    StandinServerConfig,
 };
 use mf_protocol::{
     now_utc_rfc3339, CloudProvider, ForkCommandRecord, ForkComputeMode, ForkDatabaseEndpoint,
@@ -82,7 +83,7 @@ pub struct ForkCreateArgs {
     /// Extra environment variables (`KEY=VALUE`) injected into the forked service.
     #[arg(long = "env")]
     pub env_vars: Vec<String>,
-    /// Disable PII/secret masking on text/SQLite files.
+    /// Disable PII/secret masking on text, SQLite, and forked PostgreSQL databases.
     #[arg(long)]
     pub no_mask: bool,
     #[arg(long, default_value = "makefast-default-salt")]
@@ -697,16 +698,21 @@ async fn create_laptop_fork(
             }
         }
 
-        // Optional PII/secret masking (kept per Decision 1; never mutates binary PGDATA pages).
+        // Optional PII/secret masking on text/SQLite files (never mutates binary PGDATA pages;
+        // live forked PostgreSQL databases are masked cleanly over SQL once started below).
         let do_mask = !args.no_mask && cfg.fork.mask_pii;
-        let masking = if do_mask && !mf_fork::is_linux_postgres_owned(&fork_dir) {
-            let masker = ShadowMasker::new(&args.salt);
-            let mut report = masker.mask_directory_in_place(&fork_dir)?;
-            let sq = mask_sqlite_databases_in_fork(&fork_dir, &masker)?;
-            report.files_scanned += sq.files_scanned;
-            report.fields_masked += sq.fields_masked;
-            report.secrets_scrubbed += sq.secrets_scrubbed;
-            Some(report)
+        let masker = do_mask.then(|| ShadowMasker::new(&args.salt));
+        let mut masking = if let Some(ref m) = masker {
+            if !mf_fork::is_linux_postgres_owned(&fork_dir) {
+                let mut report = m.mask_directory_in_place(&fork_dir)?;
+                let sq = mask_sqlite_databases_in_fork(&fork_dir, m)?;
+                report.files_scanned += sq.files_scanned;
+                report.fields_masked += sq.fields_masked;
+                report.secrets_scrubbed += sq.secrets_scrubbed;
+                Some(report)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -865,6 +871,33 @@ async fn create_laptop_fork(
                 connection_uri: pg_uri.clone(),
             });
             active_db_uri = Some(pg_uri);
+
+            // Mask PII/secrets inside the live isolated forked PostgreSQL instance over SQL
+            // (never touching the original source DB or raw binary PGDATA pages). Fail closed
+            // so any error triggers `rollback_laptop_fork` and destroys the fork cleanly.
+            if let Some(ref m) = masker {
+                let pg_report = mask_postgres_instance_in_fork_with_password(
+                    "127.0.0.1",
+                    port,
+                    &app_runtime.postgres_user,
+                    app_runtime.postgres_password.as_deref(),
+                    m,
+                )
+                .await
+                .with_context(|| {
+                    format!("PostgreSQL PII masking failed on forked instance 127.0.0.1:{port}")
+                })?;
+                match masking.as_mut() {
+                    Some(existing) => {
+                        existing.files_scanned += pg_report.files_scanned;
+                        existing.fields_masked += pg_report.fields_masked;
+                        existing.secrets_scrubbed += pg_report.secrets_scrubbed;
+                    }
+                    None => {
+                        masking = Some(pg_report);
+                    }
+                }
+            }
         }
 
         // 7. Start forked application service only when `--service-cmd` is explicitly provided.

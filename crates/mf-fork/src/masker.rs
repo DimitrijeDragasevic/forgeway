@@ -114,6 +114,9 @@ static RE_PHONE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid phone regex")
 });
 
+static RE_SSN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{3}-\d{2}-\d{4}\b").expect("valid SSN regex"));
+
 /// Single deterministic synthetic test account written into `.makefast/seeded_accounts.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeededAccount {
@@ -177,6 +180,7 @@ impl ShadowMasker {
 
         let text = self.mask_emails(&text, &mut fields_masked);
         let text = self.mask_phones(&text, &mut fields_masked);
+        let text = self.mask_ssns(&text, &mut fields_masked);
 
         (text, fields_masked, secrets_scrubbed)
     }
@@ -397,10 +401,82 @@ impl ShadowMasker {
             .into_owned()
     }
 
+    fn mask_ssns(&self, input: &str, fields_masked: &mut usize) -> String {
+        let bytes = input.as_bytes();
+        RE_SSN
+            .replace_all(input, |caps: &Captures<'_>| {
+                let m = caps.get(0).expect("group 0 always present");
+                let raw = m.as_str();
+
+                if is_already_masked_ssn(raw) {
+                    return raw.to_string();
+                }
+
+                let prev = m.start().checked_sub(1).map(|i| bytes[i]);
+                let next = bytes.get(m.end()).copied();
+                if prev.is_some_and(is_disallowed_phone_neighbor)
+                    || next.is_some_and(is_disallowed_phone_neighbor)
+                {
+                    return raw.to_string();
+                }
+
+                *fields_masked += 1;
+                self.mask_ssn_value(raw)
+            })
+            .into_owned()
+    }
+
     /// Produces a deterministic 96-bit (24-hex-char) HMAC-SHA256 scrubbed token
     /// (`SCRUBBED_<24hex>`) keyed by this masker's salt.
     pub fn scrub_token(&self, secret: &str) -> String {
         format!("SCRUBBED_{}", self.hmac_hex("secret", secret, 12))
+    }
+
+    /// Produces a deterministic format-preserving masked email
+    /// (`u_<12hex>@masked.invalid`) keyed by this masker's salt.
+    pub fn mask_email_value(&self, raw: &str) -> String {
+        let canonical = raw.trim().to_ascii_lowercase();
+        let hex12 = self.hmac_hex("email", &canonical, 6);
+        format!("u_{hex12}@masked.invalid")
+    }
+
+    /// Produces a deterministic format-preserving masked phone number
+    /// (`+1-555-XXX-XXXX`) keyed by this masker's salt.
+    pub fn mask_phone_value(&self, raw: &str) -> String {
+        let trimmed = raw.trim();
+        let canonical_digits = canonicalize_phone_digits(trimmed);
+        let key_input = if (10..=15).contains(&canonical_digits.len()) {
+            canonical_digits.as_str()
+        } else {
+            trimmed
+        };
+        let digest = self.hmac_digest("phone", key_input);
+        let raw32 = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+        let exchange = 200 + ((raw32 / 10_000) % 800);
+        let line_num = raw32 % 10_000;
+        format!("+1-555-{exchange:03}-{line_num:04}")
+    }
+
+    /// Produces a deterministic format-preserving synthetic SSN (`9XX-00-XXXX`,
+    /// using SSA-invalid area `900-999` and group `00`) keyed by this masker's salt.
+    pub fn mask_ssn_value(&self, raw: &str) -> String {
+        let digest = self.hmac_digest("ssn", raw.trim());
+        let raw32 = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+        let area = (raw32 / 10_000) % 100;
+        let serial = raw32 % 10_000;
+        format!("9{area:02}-00-{serial:04}")
+    }
+
+    /// Produces a deterministic masked personal-name token (`MASKED_NAME_<12hex>`)
+    /// keyed by this masker's salt.
+    pub fn mask_name_value(&self, raw: &str) -> String {
+        format!("MASKED_NAME_{}", self.hmac_hex("name", raw.trim(), 6))
+    }
+
+    /// Produces a deterministic masked postal-address token (`MASKED_ADDR_<12hex>`)
+    /// keyed by this masker's salt.
+    pub fn mask_address_value(&self, raw: &str) -> String {
+        format!("MASKED_ADDR_{}", self.hmac_hex("address", raw.trim(), 6))
     }
 
     fn hmac_hex(&self, domain: &str, value: &str, byte_len: usize) -> String {
@@ -443,6 +519,19 @@ pub(crate) fn is_already_scrubbed(val: &str) -> bool {
     val.starts_with("SCRUBBED_")
 }
 
+pub(crate) fn is_already_scrubbed_token(val: &str) -> bool {
+    val.strip_prefix("SCRUBBED_")
+        .is_some_and(|hex| hex.len() >= 4 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(crate) fn is_already_masked_pii_tag(val: &str) -> bool {
+    let rest = val
+        .strip_prefix("MASKED_NAME_")
+        .or_else(|| val.strip_prefix("MASKED_ADDR_"))
+        .or_else(|| val.strip_prefix("MASKED_"));
+    rest.is_some_and(|hex| hex.len() >= 4 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn should_skip_kv_value(val: &str, quoted: bool) -> bool {
     let trimmed = val.trim();
     if trimmed.is_empty() || is_already_scrubbed(trimmed) {
@@ -467,7 +556,7 @@ fn should_skip_kv_value(val: &str, quoted: bool) -> bool {
     false
 }
 
-fn is_exempt_email_domain(domain: &str) -> bool {
+pub(crate) fn is_exempt_email_domain(domain: &str) -> bool {
     let lower = domain.to_ascii_lowercase();
     lower == "masked.invalid"
         || lower == "example.com"
@@ -475,7 +564,7 @@ fn is_exempt_email_domain(domain: &str) -> bool {
         || lower.ends_with(".example.com")
 }
 
-fn is_already_masked_phone(raw: &str) -> bool {
+pub(crate) fn is_already_masked_phone(raw: &str) -> bool {
     raw.strip_prefix("+1-555-").is_some_and(|rest| {
         let bytes = rest.as_bytes();
         bytes.len() == 8
@@ -488,6 +577,38 @@ fn is_already_masked_phone(raw: &str) -> bool {
             && bytes[6].is_ascii_digit()
             && bytes[7].is_ascii_digit()
     })
+}
+
+pub(crate) fn is_already_masked_ssn(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() == 11
+        && bytes[0] == b'9'
+        && bytes[1].is_ascii_digit()
+        && bytes[2].is_ascii_digit()
+        && bytes[3] == b'-'
+        && bytes[4] == b'0'
+        && bytes[5] == b'0'
+        && bytes[6] == b'-'
+        && bytes[7].is_ascii_digit()
+        && bytes[8].is_ascii_digit()
+        && bytes[9].is_ascii_digit()
+        && bytes[10].is_ascii_digit()
+}
+
+pub(crate) fn is_already_masked_email_value(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case(SEEDED_ADMIN_EMAIL)
+        || trimmed.eq_ignore_ascii_case(SEEDED_MEMBER_EMAIL)
+    {
+        return true;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.chars().any(char::is_whitespace)
+        && !domain.chars().any(char::is_whitespace)
+        && is_exempt_email_domain(domain)
 }
 
 fn is_disallowed_phone_neighbor(b: u8) -> bool {
