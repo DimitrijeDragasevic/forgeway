@@ -39,6 +39,43 @@ export function AlarmsView({
     };
   }, [alarms]);
 
+  const severityDistribution = useMemo(() => {
+    const total = Math.max(1, alarms.length);
+    const items = [
+      {
+        key: 'critical',
+        label: 'Critical',
+        count: alarms.filter((a) => a.severity === 'critical').length,
+        cls: 'svg-bar-err',
+      },
+      {
+        key: 'high',
+        label: 'High',
+        count: alarms.filter((a) => a.severity === 'high').length,
+        cls: 'svg-bar-warn',
+      },
+      {
+        key: 'medium',
+        label: 'Medium',
+        count: alarms.filter((a) => a.severity === 'medium').length,
+        cls: 'svg-bar-cand',
+      },
+      {
+        key: 'low',
+        label: 'Low',
+        count: alarms.filter((a) => a.severity === 'low').length,
+        cls: 'svg-bar-ok',
+      },
+    ];
+    let offset = 0;
+    return items.map((item) => {
+      const width = (item.count / total) * 400;
+      const seg = { ...item, x: offset, width };
+      offset += width;
+      return seg;
+    });
+  }, [alarms]);
+
   const maxIncident5xx = Math.max(
     1,
     ...incidents.flatMap((inc) => [inc.before_5xx_count, inc.after_5xx_count ?? 0])
@@ -67,7 +104,49 @@ export function AlarmsView({
 
       {/* State & Severity Filter Toolbar */}
       {alarms.length > 0 && (
-        <div className="explorer-toolbar" data-testid="alarms-filter-toolbar">
+        <>
+          <div className="panel-card" style={{ marginBottom: 14 }} data-testid="alarms-severity-chart">
+            <div className="panel-card-header" style={{ marginBottom: 8 }}>
+              <div>
+                <div className="eyebrow-tag">SEVERITY DISTRIBUTION</div>
+                <h3 className="panel-title">Active Alarm Severity Breakdown</h3>
+              </div>
+              <div className="legend-row">
+                {severityDistribution
+                  .filter((seg) => seg.count > 0)
+                  .map((seg) => (
+                    <span key={seg.key} className="legend-item mono tabular">
+                      {`${seg.label}: ${seg.count}`}
+                    </span>
+                  ))}
+              </div>
+            </div>
+            <svg
+              viewBox="0 0 400 18"
+              className="dist-bar-svg"
+              role="img"
+              aria-label={`Alarm severity distribution across ${alarms.length} alarms`}
+            >
+              <rect x={0} y={2} width={400} height={14} rx={4} className="svg-bar-track" />
+              {severityDistribution
+                .filter((seg) => seg.width > 0)
+                .map((seg) => (
+                  <rect
+                    key={seg.key}
+                    x={seg.x}
+                    y={2}
+                    width={seg.width}
+                    height={14}
+                    rx={3}
+                    className={seg.cls}
+                  >
+                    <title>{`${seg.label}: ${seg.count}`}</title>
+                  </rect>
+                ))}
+            </svg>
+          </div>
+
+          <div className="explorer-toolbar" data-testid="alarms-filter-toolbar">
           <div className="filter-pills" role="group" aria-label="Filter alarms by state">
             {(
               [
@@ -102,6 +181,7 @@ export function AlarmsView({
             <option value="low">Low</option>
           </select>
         </div>
+        </>
       )}
 
       <div className="table-wrap">

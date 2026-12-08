@@ -2435,19 +2435,52 @@ fn format_epoch_ms_rfc3339(epoch_ms: i64) -> String {
         .to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
+/// Returns `true` when [`AwsEdgeTelemetry`] reflects real AWS / CloudFront edge
+/// observations rather than a purely local `/api/health` probe.
+fn is_aws_cloud_edge(edge: &AwsEdgeTelemetry) -> bool {
+    edge.cloudfront_detected
+        || edge.http3_advertised
+        || !edge.edge_pops.is_empty()
+        || edge.runtime_region.is_some()
+        || edge
+            .runtime_platform
+            .as_deref()
+            .map(|p| {
+                let lower = p.to_ascii_lowercase();
+                lower.contains("aws") || lower.contains("lambda") || lower.contains("cloudfront")
+            })
+            .unwrap_or(false)
+}
+
 /// Builds an [`AwsLiveDeploymentOverview`] from `config.aws` and the newest observed
-/// [`AwsEdgeTelemetry`] across `feature_profiles`, returning `None` when neither `[aws]`
-/// config metadata nor edge telemetry is present.
+/// [`AwsEdgeTelemetry`] across `feature_profiles`, preferring real AWS/CloudFront edge
+/// telemetry over local-only probes and returning `None` when neither `[aws]` config
+/// metadata nor edge telemetry is present.
 pub fn build_aws_live_overview(
     config: &MakefastConfig,
     feature_profiles: &[FeatureComparisonProfile],
 ) -> Option<AwsLiveDeploymentOverview> {
-    let latest_edge = feature_profiles.iter().find_map(|p| {
-        p.candidate_workload
-            .aws_edge_metrics
-            .clone()
-            .or_else(|| p.baseline_workload.aws_edge_metrics.clone())
-    });
+    let latest_edge = feature_profiles
+        .iter()
+        .find_map(|p| {
+            let cand = p.candidate_workload.aws_edge_metrics.as_ref();
+            let base = p.baseline_workload.aws_edge_metrics.as_ref();
+            if let Some(edge) = cand.filter(|e| is_aws_cloud_edge(e)) {
+                return Some(edge.clone());
+            }
+            if let Some(edge) = base.filter(|e| is_aws_cloud_edge(e)) {
+                return Some(edge.clone());
+            }
+            None
+        })
+        .or_else(|| {
+            feature_profiles.iter().find_map(|p| {
+                p.candidate_workload
+                    .aws_edge_metrics
+                    .clone()
+                    .or_else(|| p.baseline_workload.aws_edge_metrics.clone())
+            })
+        });
 
     if config.aws.is_empty() && latest_edge.is_none() {
         return None;
@@ -2704,5 +2737,37 @@ core id\t\t: 1
         )
         .unwrap();
         assert!(!unconstrained.enforced);
+    }
+
+    #[test]
+    fn aws_cloud_edge_classifier_prefers_cloudfront_over_local_probe() {
+        let local_edge = AwsEdgeTelemetry {
+            cloudfront_detected: false,
+            http3_advertised: false,
+            edge_pops: vec![],
+            cache_hits: 0,
+            cache_misses: 0,
+            cache_hit_rate_pct: 0.0,
+            cold_start_ms: Some(35.0),
+            warm_p50_ms: Some(8.3),
+            runtime_platform: Some("local".to_string()),
+            runtime_region: None,
+            db_health_latency_ms: Some(5.0),
+        };
+        let aws_edge = AwsEdgeTelemetry {
+            cloudfront_detected: true,
+            http3_advertised: true,
+            edge_pops: vec!["LAX54-P12".to_string()],
+            cache_hits: 0,
+            cache_misses: 36,
+            cache_hit_rate_pct: 0.0,
+            cold_start_ms: Some(2239.1),
+            warm_p50_ms: Some(767.1),
+            runtime_platform: Some("aws-lambda".to_string()),
+            runtime_region: Some("eu-central-1".to_string()),
+            db_health_latency_ms: Some(34.0),
+        };
+        assert!(!is_aws_cloud_edge(&local_edge));
+        assert!(is_aws_cloud_edge(&aws_edge));
     }
 }

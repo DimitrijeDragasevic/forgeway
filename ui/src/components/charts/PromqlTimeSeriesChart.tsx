@@ -129,7 +129,7 @@ export function PromqlTimeSeriesChart({
   const svgWidth = 820;
   const svgHeight = 256;
   const padLeft = 66;
-  const padRight = 22;
+  const padRight = 28;
   const padTop = 18;
   const padBottom = 34;
   const plotW = svgWidth - padLeft - padRight;
@@ -229,12 +229,18 @@ export function PromqlTimeSeriesChart({
 
           {xTicks.map((ts, idx) => {
             const x = xPos(ts);
+            const anchor =
+              xTicks.length > 1 && idx === 0
+                ? 'start'
+                : xTicks.length > 1 && idx === xTicks.length - 1
+                  ? 'end'
+                  : 'middle';
             return (
               <text
                 key={idx}
                 x={x}
                 y={svgHeight - 10}
-                textAnchor="middle"
+                textAnchor={anchor}
                 className="svg-axis-label tabular"
               >
                 {formatTs(ts)}

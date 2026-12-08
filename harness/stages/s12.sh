@@ -208,6 +208,14 @@ auth_snap_code="$(curl -sS -o "$S12_DIR/snapshot.json" -w '%{http_code}' \
   -H "Authorization: Bearer ${UI_TOK}" \
   "http://127.0.0.1:${UI_PORT}/api/extended-snapshot" || true)"
 
+promql_code="$(curl -sS -o "$S12_DIR/promql.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  "http://127.0.0.1:${UI_PORT}/api/v1/query?query=http_requests_total" || true)"
+
+tel_sum_code="$(curl -sS -o "$S12_DIR/telemetry-summary.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  "http://127.0.0.1:${UI_PORT}/api/v1/telemetry/summary" || true)"
+
 sse_code="$(curl -sS -D "$S12_DIR/sse.hdr" -o "$S12_DIR/sse.body" -w '%{http_code}' \
   -H "Authorization: Bearer ${UI_TOK}" \
   "http://127.0.0.1:${UI_PORT}/api/v1/events?once=true" || true)"
@@ -245,16 +253,23 @@ fi
 
 snap_ok=0
 if [ "$auth_snap_code" = "200" ] && [ -n "$PROFILE_ID" ] && \
-   jq -e --arg pid "$PROFILE_ID" 'any(.feature_profiles[]; .profile_id == $pid)' "$S12_DIR/snapshot.json" >/dev/null 2>&1; then
+   jq -e --arg pid "$PROFILE_ID" 'any(.feature_profiles[]; .profile_id == $pid) and (.telemetry_summary.total_spans > 0)' "$S12_DIR/snapshot.json" >/dev/null 2>&1; then
   snap_ok=1
 fi
 
+promql_ok=0
+if [ "$promql_code" = "200" ] && [ "$tel_sum_code" = "200" ] && \
+   jq -e '.status == "success"' "$S12_DIR/promql.json" >/dev/null 2>&1 && \
+   jq -e '.total_spans > 0 and (.services | length) >= 1' "$S12_DIR/telemetry-summary.json" >/dev/null 2>&1; then
+  promql_ok=1
+fi
+
 if [ "$ui_ready" -eq 1 ] && [ "$unauth_code" = "401" ] && \
-   [ "$prof_ok" -eq 1 ] && [ "$snap_ok" -eq 1 ] && \
+   [ "$prof_ok" -eq 1 ] && [ "$snap_ok" -eq 1 ] && [ "$promql_ok" -eq 1 ] && \
    [ "$sse_ok" -eq 1 ] && [ "$csrf_code" = "403" ] && [ "$ui_stopped" -eq 1 ]; then
-  pass_check "S12-03" "makefast ui self-test verified 401 unauth fail-closed, 200 profiles & extended-snapshot, 200 SSE stream, 403 cross-port Origin CSRF block, and clean shutdown"
+  pass_check "S12-03" "makefast ui self-test verified 401 unauth fail-closed, 200 profiles & extended-snapshot with live telemetry_summary, 200 live PromQL /api/v1/query & /api/v1/telemetry/summary, 200 SSE stream, 403 cross-port Origin CSRF block, and clean shutdown"
 else
-  fail_check "S12-03" "makefast ui self-test failed (ready=$ui_ready unauth=$unauth_code prof=$auth_prof_code/$prof_ok snap=$auth_snap_code/$snap_ok sse=$sse_code/$sse_ok csrf=$csrf_code stopped=$ui_stopped)"
+  fail_check "S12-03" "makefast ui self-test failed (ready=$ui_ready unauth=$unauth_code prof=$auth_prof_code/$prof_ok snap=$auth_snap_code/$snap_ok promql=$promql_code/$tel_sum_code/$promql_ok sse=$sse_code/$sse_ok csrf=$csrf_code stopped=$ui_stopped)"
 fi
 
 # ---------------------------------------------------------------------------

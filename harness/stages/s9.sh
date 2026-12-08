@@ -3,7 +3,7 @@
 # and Local AWS Emulator (zero cloud account).
 #
 # CHECK: S9-01 new — browser-replay-session proves 3/3 byte-identical DOM + PNG screenshots on dynamic page and exports Playwright spec
-# CHECK: S9-02 new — rollout tia-run auto-quarantines a same-SHA flaky test and aws-emulator serves S3 PUT/GET + STS GetCallerIdentity locally
+# CHECK: S9-02 new — rollout tia-run auto-quarantines a same-SHA flaky test and aws-emulator serves all 9 AWS services + /_makefast/status locally
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -123,6 +123,14 @@ STS_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -d 'Action=GetCalle
 curl -fsS -X PUT "http://127.0.0.1:${AWS_PORT}/s9-bucket" >/dev/null 2>&1 || true
 curl -fsS -X PUT --data-binary 'hello-local-s3' "http://127.0.0.1:${AWS_PORT}/s9-bucket/key.txt" >/dev/null 2>&1 || true
 S3_GET="$(curl -fsS "http://127.0.0.1:${AWS_PORT}/s9-bucket/key.txt" 2>/dev/null || true)"
+SQS_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AmazonSQS.CreateQueue' -H 'Content-Type: application/x-amz-json-1.0' -d '{"QueueName":"s9-jobs"}' 2>/dev/null || true)"
+DDB_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: DynamoDB_20120810.CreateTable' -H 'Content-Type: application/x-amz-json-1.0' -d '{"TableName":"s9-items","KeySchema":[{"AttributeName":"id","KeyType":"HASH"}],"AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],"BillingMode":"PAY_PER_REQUEST"}' 2>/dev/null || true)"
+KMS_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: TrentService.CreateKey' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Description":"s9-key"}' 2>/dev/null || true)"
+SEC_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: secretsmanager.CreateSecret' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Name":"s9/app-secret","SecretString":"s9-value"}' 2>/dev/null || true)"
+SSM_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AmazonSSM.PutParameter' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Name":"/s9/env","Value":"prod","Type":"String"}' 2>/dev/null || true)"
+IAM_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -d 'Action=CreateRole&RoleName=s9-lambda-exec&AssumeRolePolicyDocument=%7B%7D' 2>/dev/null || true)"
+EVB_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AWSEvents.PutEvents' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Entries":[{"Source":"reassistant.s9","DetailType":"TestEvent","Detail":"{}"}]}' 2>/dev/null || true)"
+EMU_STATUS="$(curl -fsS "http://127.0.0.1:${AWS_PORT}/_makefast/status" 2>/dev/null || true)"
 
 kill "$AWS_PID" 2>/dev/null || true
 wait "$AWS_PID" 2>/dev/null || true
@@ -131,8 +139,16 @@ AWS_PID=""
 if [ "$S9_TIA1_RC" -eq 0 ] && \
    jq -e 'any(.[]; .test_id == "tests/flake_test")' <<<"$S9_FLAKY_OUT" >/dev/null 2>&1 && \
    [[ "$STS_OUT" == *"GetCallerIdentityResult"* ]] && \
-   [ "$S3_GET" = "hello-local-s3" ]; then
-  pass_check "S9-02" "tia-run auto-quarantined same-SHA flaky test and aws-emulator served local S3 PUT/GET + STS GetCallerIdentity"
+   [ "$S3_GET" = "hello-local-s3" ] && \
+   [[ "$SQS_OUT" == *"QueueUrl"* ]] && \
+   [[ "$DDB_OUT" == *"TableDescription"* ]] && \
+   [[ "$KMS_OUT" == *"KeyMetadata"* ]] && \
+   [[ "$SEC_OUT" == *"ARN"* ]] && \
+   [[ "$SSM_OUT" == *"Version"* ]] && \
+   [[ "$IAM_OUT" == *"CreateRoleResult"* ]] && \
+   [[ "$EVB_OUT" == *"FailedEntryCount"* ]] && \
+   jq -e '.running == true and .total_requests >= 9 and (.services | length) == 9' <<<"$EMU_STATUS" >/dev/null 2>&1; then
+  pass_check "S9-02" "tia-run auto-quarantined same-SHA flaky test and aws-emulator served all 9 AWS services (S3, SQS, DynamoDB, STS, KMS, Secrets, SSM, IAM, EventBridge) + /_makefast/status"
 else
-  fail_check "S9-02" "flaky quarantine or AWS emulator failed (tia1=$S9_TIA1_RC tia2=$S9_TIA2_RC s3='$S3_GET')"
+  fail_check "S9-02" "flaky quarantine or 9-service AWS emulator failed (tia1=$S9_TIA1_RC s3='$S3_GET' status=${EMU_STATUS:0:220})"
 fi

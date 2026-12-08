@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Badge, formatNumber, formatUsd } from '../formatters';
 import type {
+  AwsEdgeTelemetry,
   AwsEmulatorServiceStatus,
   AwsEmulatorStatus,
   AwsLiveDeploymentOverview,
@@ -91,10 +92,24 @@ export function AwsCloudView({
 }: AwsCloudViewProps) {
   const [hoveredSvcId, setHoveredSvcId] = useState<string | null>(null);
 
+  const isCloudEdge = (e?: AwsEdgeTelemetry | null): boolean =>
+    Boolean(
+      e &&
+        (e.cloudfront_detected ||
+          e.http3_advertised ||
+          (e.edge_pops?.length ?? 0) > 0 ||
+          Boolean(e.runtime_region) ||
+          /aws|lambda|cloudfront/i.test(e.runtime_platform ?? ''))
+    );
+
+  const edgeCandidates = [
+    awsLive?.edge_telemetry ?? null,
+    latestProfile?.baseline_workload.aws_edge_metrics ?? null,
+    latestProfile?.candidate_workload.aws_edge_metrics ?? null,
+  ];
   const edgeTelemetry =
-    awsLive?.edge_telemetry ??
-    latestProfile?.candidate_workload.aws_edge_metrics ??
-    latestProfile?.baseline_workload.aws_edge_metrics ??
+    edgeCandidates.find((e) => isCloudEdge(e)) ??
+    edgeCandidates.find((e) => Boolean(e)) ??
     null;
 
   const prodTier =

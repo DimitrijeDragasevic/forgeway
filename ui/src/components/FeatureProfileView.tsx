@@ -514,10 +514,24 @@ export function FeatureProfileView({
   const prodVercel = resolveVercelComparison(prodTier);
   const selectedVercel = resolveVercelComparison(selectedTier);
   const emulatedTarget = activeProfile.emulated_target ?? null;
-  const activeEdgeTelemetry = candW.aws_edge_metrics ?? baseW.aws_edge_metrics ?? null;
-  const edgeSourceLabel = candW.aws_edge_metrics
+  const isCloudEdge = (e?: AwsEdgeTelemetry | null): boolean =>
+    Boolean(
+      e &&
+        (e.cloudfront_detected ||
+          e.http3_advertised ||
+          (e.edge_pops?.length ?? 0) > 0 ||
+          Boolean(e.runtime_region) ||
+          /aws|lambda|cloudfront/i.test(e.runtime_platform ?? ''))
+    );
+
+  const candEdge = candW.aws_edge_metrics ?? null;
+  const baseEdge = baseW.aws_edge_metrics ?? null;
+  const pickCandidateEdge =
+    isCloudEdge(candEdge) || (!isCloudEdge(baseEdge) && Boolean(candEdge));
+  const activeEdgeTelemetry = pickCandidateEdge ? candEdge : baseEdge;
+  const edgeSourceLabel = pickCandidateEdge
     ? activeProfile.candidate_ref
-    : baseW.aws_edge_metrics
+    : baseEdge
       ? activeProfile.baseline_ref
       : undefined;
 
