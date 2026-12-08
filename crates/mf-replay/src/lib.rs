@@ -27,6 +27,12 @@ pub enum ReplayError {
     #[error("SQLite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
+    #[error("PostgreSQL error: {0}")]
+    Postgres(String),
+
+    #[error("TLS error: {0}")]
+    Tls(String),
+
     #[error("invalid URI `{uri}`: {reason}")]
     InvalidUri { uri: String, reason: String },
 
