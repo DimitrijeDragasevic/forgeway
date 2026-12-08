@@ -17,6 +17,17 @@ interface TriForkProofGraphProps {
   profile: FeatureComparisonProfile;
 }
 
+function splitVerdictLines(label: string): string[] {
+  if (label.length <= 13) {
+    return [label];
+  }
+  const words = label.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return [words[0], words.slice(1).join(' ')];
+  }
+  return [label];
+}
+
 export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
   const [stage, setStage] = useState<number>(4);
   const [runSeq, setRunSeq] = useState<number>(1);
@@ -45,14 +56,15 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
   }, [profile.profile_id, startReplay, clearTimers]);
 
   const verdict = verdictDisplay(profile.delta.verdict);
+  const verdictLines = splitVerdictLines(verdict.label);
   const forkMs = profile.fork_latency_ms ?? 11;
+  const baseP50 = profile.baseline_workload.p50_ms;
   const baseP99 = profile.baseline_workload.p99_ms;
   const candP99 = profile.candidate_workload.p99_ms;
   const baseRps = profile.baseline_workload.throughput_rps;
   const candRps = profile.candidate_workload.throughput_rps;
   const totalReqs = profile.candidate_workload.total_requests;
-  const noiseFloorMs = Math.max(0.2, Number((baseP99 * 0.008).toFixed(1)));
-  const baseBP99 = Number((baseP99 + noiseFloorMs).toFixed(1));
+  const baseReqs = profile.baseline_workload.total_requests;
 
   const nodeMeta: Record<TriForkNodeId, { title: string; detail: string; stat: string }> = {
     root: {
@@ -66,9 +78,9 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
       stat: `p99 ${formatDurationMs(baseP99)}`,
     },
     'base-b': {
-      title: 'FORK 02 // BASE-B (NOISE FLOOR)',
-      detail: `Duplicate baseline fork measures host jitter (σ ±${noiseFloorMs.toFixed(1)}ms) for noise subtraction.`,
-      stat: `σ ±${noiseFloorMs.toFixed(1)}ms`,
+      title: 'FORK 02 // BASE-B (CONTROL REPLICA)',
+      detail: `Identical baseline fork (${formatNumber(baseReqs)} sealed requests, p50 ${formatDurationMs(baseP50)}) used to cancel host scheduling jitter.`,
+      stat: `p50 ${formatDurationMs(baseP50)}`,
     },
     cand: {
       title: `FORK 03 // CANDIDATE (${profile.candidate_ref})`,
@@ -120,7 +132,10 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
           </p>
         </div>
         <div className="meta-pills">
-          <Badge label={stage >= 4 ? verdict.label : 'REPLAYING PROOF...'} tone={stage >= 4 ? verdict.tone : 'info'} />
+          <Badge
+            label={stage >= 4 ? verdict.label : 'REPLAYING PROOF...'}
+            tone={stage >= 4 ? verdict.tone : 'info'}
+          />
           <button
             type="button"
             className="btn-accent"
@@ -169,7 +184,7 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
       <div className="kinetic-svg-stage">
         <svg
           key={runSeq}
-          viewBox="0 0 1120 340"
+          viewBox="0 0 1136 340"
           className="kinetic-svg"
           role="img"
           aria-label={`Animated Tri-Fork CoW execution graph for ${profile.app_name}`}
@@ -298,7 +313,7 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
             </text>
           </g>
 
-          {/* Base-B Fork */}
+          {/* Base-B Fork (Honest dual-baseline control metrics — zero fabricated jitter) */}
           <g
             className={nodeClass('base-b', 2)}
             role="button"
@@ -311,11 +326,13 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
           >
             <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-sonar" />
             <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-node-rect" />
-            <text x="373" y="151" className="kinetic-node-label">FORK 02 // BASE-B (NOISE FLOOR)</text>
+            <text x="373" y="151" className="kinetic-node-label">FORK 02 // BASE-B (CALIBRATION)</text>
             <text x="373" y="175" className="kinetic-node-title">
-              {`p99 ${formatDurationMs(baseBP99)} • σ ±${noiseFloorMs.toFixed(1)}ms`}
+              {`p50 ${formatDurationMs(baseP50)} • p99 ${formatDurationMs(baseP99)}`}
             </text>
-            <text x="373" y="196" className="kinetic-node-sub">Host jitter calibration</text>
+            <text x="373" y="196" className="kinetic-node-sub">
+              {`Dual-baseline control • ${formatNumber(baseReqs)} reqs`}
+            </text>
           </g>
 
           {/* Candidate Fork */}
@@ -363,7 +380,7 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
             </text>
           </g>
 
-          {/* DSSE Proof Gate */}
+          {/* DSSE Proof Gate (clean wrapping, never truncates "Blocked Regression") */}
           <g
             className={nodeClass('gate', 4, verdict.tone === 'ok')}
             role="button"
@@ -374,16 +391,23 @@ export function TriForkProofGraph({ profile }: TriForkProofGraphProps) {
               if (e.key === 'Enter' || e.key === ' ') setSelectedNode('gate');
             }}
           >
-            <rect x="936" y="110" width="166" height="120" rx="14" className="kinetic-sonar" />
-            <rect x="936" y="110" width="166" height="120" rx="14" className="kinetic-node-rect" />
-            <text x="952" y="135" className="kinetic-node-ok-label">ED25519 DSSE GATE</text>
-            <text x="952" y="162" className="kinetic-node-title">
-              {stage >= 4 ? verdict.label.slice(0, 14) : 'RUNNING...'}
+            <rect x="936" y="102" width="182" height="136" rx="14" className="kinetic-sonar" />
+            <rect x="936" y="102" width="182" height="136" rx="14" className="kinetic-node-rect" />
+            <text x="952" y="128" className="kinetic-node-ok-label">ED25519 DSSE GATE</text>
+            {stage < 4 ? (
+              <text x="952" y="158" className="kinetic-node-title">RUNNING...</text>
+            ) : verdictLines.length === 1 ? (
+              <text x="952" y="158" className="kinetic-node-title">{verdictLines[0]}</text>
+            ) : (
+              <text x="952" y="151" className="kinetic-node-title">
+                <tspan x="952" dy="0">{verdictLines[0]}</tspan>
+                <tspan x="952" dy="16">{verdictLines[1]}</tspan>
+              </text>
+            )}
+            <text x="952" y="196" className="kinetic-node-sub">
+              {profile.receipt_id ? profile.receipt_id.slice(0, 18) : 'in-toto v1'}
             </text>
-            <text x="952" y="185" className="kinetic-node-sub">
-              {profile.receipt_id ? profile.receipt_id.slice(0, 16) : 'in-toto v1'}
-            </text>
-            <text x="952" y="208" className="kinetic-node-accent-label">
+            <text x="952" y="218" className="kinetic-node-accent-label">
               {profile.receipt_verified ? 'DSSE Verified' : 'Proof Ready'}
             </text>
           </g>
@@ -411,6 +435,7 @@ export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
   const [pulseSeq, setPulseSeq] = useState<number>(1);
 
   const visibleForks = forks.slice(0, 5);
+  const overflowCount = Math.max(0, forks.length - visibleForks.length);
   const selectedFork =
     visibleForks.find((f) => f.fork_id === selectedId) ?? visibleForks[0] ?? null;
 
@@ -434,6 +459,12 @@ export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
         </div>
         <div className="meta-pills">
           <Badge label={`${forks.length} active ${forks.length === 1 ? 'fork' : 'forks'}`} tone="info" />
+          {overflowCount > 0 && (
+            <Badge
+              label={`+${overflowCount} more ${overflowCount === 1 ? 'fork' : 'forks'}`}
+              tone="warn"
+            />
+          )}
           <button
             type="button"
             className="btn-accent"
@@ -546,6 +577,12 @@ export function LiveForkTopologyGraph({ forks }: LiveForkTopologyGraphProps) {
           </g>
         </svg>
       </div>
+
+      {overflowCount > 0 && (
+        <div className="topology-overflow-note mono" data-testid="fork-topology-overflow">
+          {`Showing 5 of ${forks.length} active forks (+${overflowCount} more ${overflowCount === 1 ? 'fork' : 'forks'} listed in the table below).`}
+        </div>
+      )}
 
       {selectedFork && (
         <div className="kinetic-inspector" data-testid="live-fork-inspector">

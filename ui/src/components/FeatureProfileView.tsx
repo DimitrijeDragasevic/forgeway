@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useId, useMemo, useState } from 'react';
 import {
   Badge,
   formatBytes,
@@ -12,22 +12,29 @@ import {
   verdictDisplay,
 } from '../formatters';
 import type {
+  AwsEdgeTelemetry,
   EndpointLatencyStats,
   FeatureComparisonProfile,
   TrafficTierRecommendation,
 } from '../types';
+import { AwsVsVercelTierChart } from './charts/AwsVsVercelTierChart';
 import { BuildProfileChart } from './charts/BuildProfileChart';
 import { CiWaterfallChart } from './charts/CiWaterfallChart';
 import { CostBreakdownBar, HeadroomGauge } from './charts/CostBreakdownBar';
+import {
+  EndpointLatencyDeltaChart,
+  type EndpointComparisonDatum,
+} from './charts/EndpointLatencyDeltaChart';
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
 import { TriForkProofGraph } from './TriForkGraph';
 
-type EndpointFilter = 'all' | 'added' | 'changed' | 'regressed' | 'identical';
+type EndpointFilter = 'all' | 'added' | 'changed' | 'regressed' | 'removed' | 'identical';
 
 interface ClassifiedEndpoint {
   key: string;
   endpoint: EndpointLatencyStats;
   baselineEndpoint: EndpointLatencyStats | null;
+  candidateEndpoint: EndpointLatencyStats | null;
   category: Exclude<EndpointFilter, 'all'>;
   p99DeltaMs: number | null;
   p99DeltaPct: number | null;
@@ -39,53 +46,6 @@ interface FeatureProfileViewProps {
   onSelectProfile?: (profileId: string) => void;
 }
 
-function classifyEndpoint(
-  cand: EndpointLatencyStats,
-  base: EndpointLatencyStats | null
-): ClassifiedEndpoint {
-  const key = `${cand.method.toUpperCase()} ${cand.path}`;
-  const baseStatus = cand.baseline_status ?? (base ? pickPrimaryStatus(base) : null);
-  const candStatus = cand.candidate_status ?? pickPrimaryStatus(cand);
-
-  const p99DeltaMs = base ? cand.p99_ms - base.p99_ms : null;
-  const p99DeltaPct =
-    base && base.p99_ms > 0.0001 ? ((cand.p99_ms - base.p99_ms) / base.p99_ms) * 100 : null;
-
-  const isAdded =
-    baseStatus === null ||
-    (baseStatus === 404 && candStatus !== null && candStatus >= 200 && candStatus < 400);
-
-  const isRegressed =
-    !isAdded &&
-    ((p99DeltaPct !== null && p99DeltaPct > 15 && (p99DeltaMs ?? 0) > 2) ||
-      (candStatus !== null && candStatus >= 500 && (baseStatus === null || baseStatus < 500)) ||
-      (base !== null && cand.errors > base.errors));
-
-  const isChanged =
-    !isAdded &&
-    !isRegressed &&
-    (Boolean(cand.body_changed) ||
-      Boolean(cand.json_diff_summary) ||
-      (baseStatus !== null && candStatus !== null && baseStatus !== candStatus));
-
-  const category: Exclude<EndpointFilter, 'all'> = isAdded
-    ? 'added'
-    : isRegressed
-      ? 'regressed'
-      : isChanged
-        ? 'changed'
-        : 'identical';
-
-  return {
-    key,
-    endpoint: cand,
-    baselineEndpoint: base,
-    category,
-    p99DeltaMs,
-    p99DeltaPct,
-  };
-}
-
 function pickPrimaryStatus(ep: EndpointLatencyStats): number | null {
   if (ep.candidate_status != null) return ep.candidate_status;
   if (ep.baseline_status != null) return ep.baseline_status;
@@ -94,6 +54,79 @@ function pickPrimaryStatus(ep: EndpointLatencyStats): number | null {
   entries.sort((a, b) => Number(b[1]) - Number(a[1]));
   const parsed = Number.parseInt(entries[0][0], 10);
   return Number.isNaN(parsed) ? null : parsed;
+}
+
+function classifyEndpoint(
+  cand: EndpointLatencyStats | null,
+  base: EndpointLatencyStats | null
+): ClassifiedEndpoint {
+  if (!cand && base) {
+    const key = `${base.method.toUpperCase()} ${base.path}`;
+    return {
+      key,
+      endpoint: base,
+      baselineEndpoint: base,
+      candidateEndpoint: null,
+      category: 'removed',
+      p99DeltaMs: null,
+      p99DeltaPct: null,
+    };
+  }
+
+  const active = cand!;
+  const key = `${active.method.toUpperCase()} ${active.path}`;
+  const baseStatus = active.baseline_status ?? (base ? pickPrimaryStatus(base) : null);
+  const candStatus = active.candidate_status ?? pickPrimaryStatus(active);
+
+  const p99DeltaMs = base ? active.p99_ms - base.p99_ms : null;
+  const p99DeltaPct =
+    base && base.p99_ms > 0.0001 ? ((active.p99_ms - base.p99_ms) / base.p99_ms) * 100 : null;
+
+  const isRemoved =
+    baseStatus !== null &&
+    baseStatus >= 200 &&
+    baseStatus < 400 &&
+    candStatus === 404;
+
+  const isAdded =
+    !isRemoved &&
+    (baseStatus === null ||
+      (baseStatus === 404 && candStatus !== null && candStatus >= 200 && candStatus < 400));
+
+  const isRegressed =
+    !isRemoved &&
+    !isAdded &&
+    ((p99DeltaPct !== null && p99DeltaPct > 15 && (p99DeltaMs ?? 0) > 2) ||
+      (candStatus !== null && candStatus >= 500 && (baseStatus === null || baseStatus < 500)) ||
+      (base !== null && active.errors > base.errors));
+
+  const isChanged =
+    !isRemoved &&
+    !isAdded &&
+    !isRegressed &&
+    (Boolean(active.body_changed) ||
+      Boolean(active.json_diff_summary) ||
+      (baseStatus !== null && candStatus !== null && baseStatus !== candStatus));
+
+  const category: Exclude<EndpointFilter, 'all'> = isRemoved
+    ? 'removed'
+    : isAdded
+      ? 'added'
+      : isRegressed
+        ? 'regressed'
+        : isChanged
+          ? 'changed'
+          : 'identical';
+
+  return {
+    key,
+    endpoint: active,
+    baselineEndpoint: base,
+    candidateEndpoint: active,
+    category,
+    p99DeltaMs,
+    p99DeltaPct,
+  };
 }
 
 function methodBadgeClass(method: string): string {
@@ -119,6 +152,7 @@ function categoryBadgeTone(cat: Exclude<EndpointFilter, 'all'>) {
     case 'changed':
       return 'warn' as const;
     case 'regressed':
+    case 'removed':
       return 'err' as const;
     case 'identical':
       return 'ok' as const;
@@ -153,6 +187,172 @@ function resolveVercelComparison(tier: TrafficTierRecommendation | null | undefi
         ? (savingsUsd / vercelUsd) * 100
         : 0;
   return { vercelUsd, savingsUsd, savingsPct };
+}
+
+export function AwsEdgeTelemetryCard({
+  edge,
+  sourceLabel,
+}: {
+  edge: AwsEdgeTelemetry;
+  sourceLabel?: string;
+}) {
+  const clipId = `edge-cache-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const totalCacheOps = Math.max(0, edge.cache_hits + edge.cache_misses);
+  const hitPct =
+    totalCacheOps > 0
+      ? (edge.cache_hits / totalCacheOps) * 100
+      : Math.max(0, Math.min(100, edge.cache_hit_rate_pct));
+  const coldMs = edge.cold_start_ms ?? null;
+  const warmMs = edge.warm_p50_ms ?? null;
+  const maxColdWarm = Math.max(1, coldMs ?? 0, warmMs ?? 0);
+
+  return (
+    <div className="panel-card edge-telemetry-card" data-testid="aws-edge-telemetry-card">
+      <div className="panel-card-header">
+        <div>
+          <span className="eyebrow-tag">LIVE AWS CLOUDFRONT &amp; EDGE TELEMETRY</span>
+          <h3 className="panel-card-title">
+            {sourceLabel ? `Edge Delivery & Cold-Start Profile (${sourceLabel})` : 'Edge Delivery & Cold-Start Profile'}
+          </h3>
+          <p className="panel-card-subtitle">
+            Real CloudFront POP distribution, HTTP/3 negotiation, edge cache ratio, Lambda cold vs. warm latency, and deep DB health
+          </p>
+        </div>
+        <div className="meta-pills">
+          <Badge
+            label={edge.cloudfront_detected ? 'CloudFront Edge Active' : 'Direct Origin'}
+            tone={edge.cloudfront_detected ? 'ok' : 'neutral'}
+          />
+          <Badge
+            label={edge.http3_advertised ? 'HTTP/3 (QUIC)' : 'HTTP/2'}
+            tone={edge.http3_advertised ? 'info' : 'neutral'}
+          />
+          {edge.runtime_platform && (
+            <Badge
+              label={`${edge.runtime_platform}${edge.runtime_region ? ` • ${edge.runtime_region}` : ''}`}
+              tone="neutral"
+            />
+          )}
+        </div>
+      </div>
+
+      <div className="edge-telemetry-grid">
+        <div className="edge-metric-panel">
+          <div className="hw-bar-head">
+            <span className="hw-label">CloudFront Cache Hit / Miss Ratio</span>
+            <span className="hw-metric mono tabular">
+              {`${hitPct.toFixed(1)}% hit (${formatNumber(edge.cache_hits)} hit / ${formatNumber(edge.cache_misses)} miss)`}
+            </span>
+          </div>
+          <svg
+            viewBox="0 0 360 22"
+            className="edge-bar-svg"
+            role="img"
+            aria-label={`Edge cache hit rate ${hitPct.toFixed(1)} percent`}
+          >
+            <clipPath id={clipId}>
+              <rect x="0" y="3" width="360" height="16" rx="5" />
+            </clipPath>
+            <g clipPath={`url(#${clipId})`}>
+              <rect x="0" y="3" width={(hitPct / 100) * 360} height="16" className="svg-bar-ok">
+                <title>{`Cache Hits: ${edge.cache_hits} (${hitPct.toFixed(1)}%)`}</title>
+              </rect>
+              <rect
+                x={(hitPct / 100) * 360}
+                y="3"
+                width={Math.max(0, 360 - (hitPct / 100) * 360)}
+                height="16"
+                className="svg-bar-baseline"
+              >
+                <title>{`Cache Misses: ${edge.cache_misses}`}</title>
+              </rect>
+            </g>
+          </svg>
+          <div className="edge-pops-row">
+            <span className="hw-label">Observed Edge POPs:</span>
+            {edge.edge_pops.length > 0 ? (
+              <div className="meta-pills">
+                {edge.edge_pops.map((pop) => (
+                  <Badge key={pop} label={pop} tone="info" />
+                ))}
+              </div>
+            ) : (
+              <span className="mono muted-text">None reported</span>
+            )}
+          </div>
+        </div>
+
+        <div className="edge-metric-panel">
+          <div className="hw-bar-head">
+            <span className="hw-label">Cold-Start vs. Warm p50 Latency</span>
+            <span className="hw-metric mono tabular">
+              {coldMs != null && warmMs != null
+                ? `${formatDurationMs(coldMs)} cold → ${formatDurationMs(warmMs)} warm`
+                : coldMs != null
+                  ? `Cold ${formatDurationMs(coldMs)}`
+                  : warmMs != null
+                    ? `Warm ${formatDurationMs(warmMs)}`
+                    : '—'}
+            </span>
+          </div>
+          <svg
+            viewBox="0 0 360 54"
+            className="edge-coldwarm-svg"
+            role="img"
+            aria-label="Lambda cold start versus warm p50 latency comparison"
+          >
+            <text x="0" y="16" className="svg-axis-label">Cold</text>
+            <rect x="42" y="6" width="232" height="12" rx="4" className="svg-track-bg" />
+            <rect
+              x="42"
+              y="6"
+              width={coldMs != null ? Math.max(4, (coldMs / maxColdWarm) * 232) : 0}
+              height="12"
+              rx="4"
+              className="svg-bar-warn"
+            >
+              <title>{coldMs != null ? `Cold Start: ${formatDurationMs(coldMs)}` : 'No cold start sample'}</title>
+            </rect>
+            <text x="358" y="16" textAnchor="end" className="svg-bar-value tabular">
+              {coldMs != null ? formatDurationMs(coldMs) : '—'}
+            </text>
+
+            <text x="0" y="42" className="svg-axis-label">Warm</text>
+            <rect x="42" y="32" width="232" height="12" rx="4" className="svg-track-bg" />
+            <rect
+              x="42"
+              y="32"
+              width={warmMs != null ? Math.max(4, (warmMs / maxColdWarm) * 232) : 0}
+              height="12"
+              rx="4"
+              className="svg-bar-ok"
+            >
+              <title>{warmMs != null ? `Warm p50: ${formatDurationMs(warmMs)}` : 'No warm p50 sample'}</title>
+            </rect>
+            <text x="358" y="42" textAnchor="end" className="svg-bar-value-strong tabular">
+              {warmMs != null ? formatDurationMs(warmMs) : '—'}
+            </text>
+          </svg>
+        </div>
+
+        <div className="edge-metric-panel edge-db-panel">
+          <div className="hw-label">/api/health?deep=1 DB Latency</div>
+          <div className="edge-db-value mono tabular">
+            {edge.db_health_latency_ms != null
+              ? formatDurationMs(edge.db_health_latency_ms)
+              : '—'}
+          </div>
+          <div className="hw-secondary mono">
+            {edge.db_health_latency_ms != null
+              ? edge.db_health_latency_ms < 50
+                ? 'Healthy RDS / Postgres round-trip'
+                : 'Elevated DB round-trip latency'
+              : 'Deep health probe not recorded'}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 export function FeatureProfileView({
@@ -202,16 +402,30 @@ export function FeatureProfileView({
     onSelectProfile?.(nextId);
   };
 
+  // Merge endpoints from BOTH baseline_workload and candidate_workload so baseline-only
+  // removed endpoints appear with a Removed badge instead of disappearing silently.
   const classifiedEndpoints = useMemo(() => {
     if (!activeProfile) return [];
     const baseMap = new Map<string, EndpointLatencyStats>();
     for (const ep of activeProfile.baseline_workload.endpoints ?? []) {
       baseMap.set(`${ep.method.toUpperCase()} ${ep.path}`, ep);
     }
-    return (activeProfile.candidate_workload.endpoints ?? []).map((cand) => {
+    const seenKeys = new Set<string>();
+    const merged: ClassifiedEndpoint[] = [];
+
+    for (const cand of activeProfile.candidate_workload.endpoints ?? []) {
       const key = `${cand.method.toUpperCase()} ${cand.path}`;
-      return classifyEndpoint(cand, baseMap.get(key) ?? null);
-    });
+      seenKeys.add(key);
+      merged.push(classifyEndpoint(cand, baseMap.get(key) ?? null));
+    }
+
+    for (const [key, base] of baseMap.entries()) {
+      if (!seenKeys.has(key)) {
+        merged.push(classifyEndpoint(null, base));
+      }
+    }
+
+    return merged;
   }, [activeProfile]);
 
   const filterCounts = useMemo(() => {
@@ -220,6 +434,7 @@ export function FeatureProfileView({
       added: 0,
       changed: 0,
       regressed: 0,
+      removed: 0,
       identical: 0,
     };
     for (const item of classifiedEndpoints) {
@@ -242,6 +457,17 @@ export function FeatureProfileView({
       );
     });
   }, [classifiedEndpoints, endpointFilter, endpointQuery]);
+
+  const endpointChartData = useMemo<EndpointComparisonDatum[]>(() => {
+    return visibleEndpoints.map((item) => ({
+      key: item.key,
+      method: item.endpoint.method,
+      path: item.endpoint.path,
+      category: item.category,
+      baseline: item.baselineEndpoint,
+      candidate: item.candidateEndpoint,
+    }));
+  }, [visibleEndpoints]);
 
   if (!activeProfile) {
     return (
@@ -288,6 +514,12 @@ export function FeatureProfileView({
   const prodVercel = resolveVercelComparison(prodTier);
   const selectedVercel = resolveVercelComparison(selectedTier);
   const emulatedTarget = activeProfile.emulated_target ?? null;
+  const activeEdgeTelemetry = candW.aws_edge_metrics ?? baseW.aws_edge_metrics ?? null;
+  const edgeSourceLabel = candW.aws_edge_metrics
+    ? activeProfile.candidate_ref
+    : baseW.aws_edge_metrics
+      ? activeProfile.baseline_ref
+      : undefined;
 
   const toggleEndpointExpand = (key: string) => {
     setExpandedEndpoints((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -373,7 +605,6 @@ export function FeatureProfileView({
 
         {/* 4 Headline Delta Metric Cards */}
         <div className="headline-delta-grid">
-          {/* 1. P99 Latency */}
           <div className="delta-card" data-testid="metric-p99">
             <div className="delta-card-head">
               <span className="delta-card-label">P99 Latency</span>
@@ -405,7 +636,6 @@ export function FeatureProfileView({
             </div>
           </div>
 
-          {/* 2. Throughput (RPS) */}
           <div className="delta-card" data-testid="metric-rps">
             <div className="delta-card-head">
               <span className="delta-card-label">Throughput (RPS)</span>
@@ -437,7 +667,6 @@ export function FeatureProfileView({
             </div>
           </div>
 
-          {/* 3. Build Speed */}
           <div className="delta-card" data-testid="metric-build">
             <div className="delta-card-head">
               <span className="delta-card-label">Build Speed</span>
@@ -482,7 +711,6 @@ export function FeatureProfileView({
             </div>
           </div>
 
-          {/* 4. Prod AWS Monthly Cost */}
           <div className="delta-card" data-testid="metric-cost">
             <div className="delta-card-head">
               <span className="delta-card-label">Prod AWS Monthly Cost</span>
@@ -529,6 +757,11 @@ export function FeatureProfileView({
         </div>
       </div>
 
+      {/* Live AWS Edge Telemetry Strip/Card when populated */}
+      {activeEdgeTelemetry && (
+        <AwsEdgeTelemetryCard edge={activeEdgeTelemetry} sourceLabel={edgeSourceLabel} />
+      )}
+
       {/* Kinetic CoW Tri-Fork Execution Graph */}
       <TriForkProofGraph profile={activeProfile} />
 
@@ -567,7 +800,14 @@ export function FeatureProfileView({
                 {`${usedRamGib.toFixed(1)} / ${hardware.total_ram_gib.toFixed(1)} GiB`}
               </span>
             </div>
-            <div className="util-track" role="progressbar" aria-valuenow={Math.round(ramPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Host RAM utilization">
+            <div
+              className="util-track"
+              role="progressbar"
+              aria-valuenow={Math.round(ramPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Host RAM utilization"
+            >
               <div className="util-fill util-fill-cyan" style={{ width: `${ramPct.toFixed(1)}%` }} />
             </div>
             <div className="hw-secondary mono tabular">
@@ -582,7 +822,14 @@ export function FeatureProfileView({
                 {`${hardware.disk_free_gib.toFixed(1)} / ${hardware.disk_total_gib.toFixed(1)} GiB`}
               </span>
             </div>
-            <div className="util-track" role="progressbar" aria-valuenow={Math.round(diskPct)} aria-valuemin={0} aria-valuemax={100} aria-label="Host disk usage">
+            <div
+              className="util-track"
+              role="progressbar"
+              aria-valuenow={Math.round(diskPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Host disk usage"
+            >
               <div className="util-fill util-fill-emerald" style={{ width: `${diskPct.toFixed(1)}%` }} />
             </div>
             <div className="hw-secondary mono tabular">
@@ -688,8 +935,20 @@ export function FeatureProfileView({
               label={`${delta.endpoints_regressed} regressed`}
               tone={delta.endpoints_regressed > 0 ? 'err' : 'ok'}
             />
+            {filterCounts.removed > 0 && (
+              <Badge label={`${filterCounts.removed} removed`} tone="err" />
+            )}
           </div>
         </div>
+
+        {/* Horizontal Grouped Endpoint Latency Chart */}
+        {endpointChartData.length > 0 && (
+          <EndpointLatencyDeltaChart
+            endpoints={endpointChartData}
+            baselineLabel={activeProfile.baseline_ref}
+            candidateLabel={activeProfile.candidate_ref}
+          />
+        )}
 
         <div className="explorer-toolbar">
           <div className="filter-pills" role="group" aria-label="Filter endpoints by diff status">
@@ -699,6 +958,7 @@ export function FeatureProfileView({
                 { id: 'added', label: 'Added' },
                 { id: 'changed', label: 'Changed' },
                 { id: 'regressed', label: 'Regressed' },
+                { id: 'removed', label: 'Removed' },
                 { id: 'identical', label: 'Identical' },
               ] as const
             ).map((f) => (
@@ -744,16 +1004,20 @@ export function FeatureProfileView({
               <tbody>
                 {visibleEndpoints.map((item) => {
                   const { endpoint: ep, category, p99DeltaMs } = item;
+                  const isRemoved = category === 'removed';
                   const baseStatus =
                     ep.baseline_status ??
                     (item.baselineEndpoint ? pickPrimaryStatus(item.baselineEndpoint) : null);
-                  const candStatus = ep.candidate_status ?? pickPrimaryStatus(ep);
+                  const candStatus = item.candidateEndpoint
+                    ? item.candidateEndpoint.candidate_status ??
+                      pickPrimaryStatus(item.candidateEndpoint)
+                    : null;
                   const isExpanded = Boolean(expandedEndpoints[item.key]);
                   const hasDiff = Boolean(ep.json_diff_summary);
 
                   return (
                     <Fragment key={item.key}>
-                      <tr className={category === 'regressed' ? 'row-regressed' : ''}>
+                      <tr className={category === 'regressed' || isRemoved ? 'row-regressed' : ''}>
                         <td>
                           <div className="endpoint-cell">
                             <span className={methodBadgeClass(ep.method)}>
@@ -763,26 +1027,36 @@ export function FeatureProfileView({
                           </div>
                         </td>
                         <td className="mono tabular">
-                          {`${baseStatus ?? '—'} → ${candStatus ?? '—'}`}
+                          {`${baseStatus ?? '—'} → ${isRemoved && candStatus === null ? 'Removed' : (candStatus ?? '—')}`}
                         </td>
                         <td className="mono tabular">
-                          <span>
-                            {`${ep.p50_ms.toFixed(1)} / ${ep.p95_ms.toFixed(1)} / `}
-                            <strong>{ep.p99_ms.toFixed(1)}ms</strong>
-                          </span>
-                          {p99DeltaMs !== null && (
-                            <span
-                              className={`inline-delta ${p99DeltaMs > 2 ? 'delta-err' : p99DeltaMs < -1 ? 'delta-ok' : 'delta-neutral'}`}
-                            >
-                              {` (${formatDeltaMs(p99DeltaMs)})`}
+                          {isRemoved && !item.candidateEndpoint ? (
+                            <span className="muted-text">
+                              {`Base ${ep.p50_ms.toFixed(1)} / ${ep.p95_ms.toFixed(1)} / ${ep.p99_ms.toFixed(1)}ms`}
                             </span>
+                          ) : (
+                            <>
+                              <span>
+                                {`${ep.p50_ms.toFixed(1)} / ${ep.p95_ms.toFixed(1)} / `}
+                                <strong>{ep.p99_ms.toFixed(1)}ms</strong>
+                              </span>
+                              {p99DeltaMs !== null && (
+                                <span
+                                  className={`inline-delta ${p99DeltaMs > 2 ? 'delta-err' : p99DeltaMs < -1 ? 'delta-ok' : 'delta-neutral'}`}
+                                >
+                                  {` (${formatDeltaMs(p99DeltaMs)})`}
+                                </span>
+                              )}
+                            </>
                           )}
                         </td>
-                        <td className="mono tabular">{ep.rps.toFixed(1)}</td>
+                        <td className="mono tabular">
+                          {isRemoved && !item.candidateEndpoint ? '—' : ep.rps.toFixed(1)}
+                        </td>
                         <td className="mono tabular">{formatBytes(ep.avg_bytes)}</td>
                         <td>
                           <Badge
-                            label={category.toUpperCase()}
+                            label={category === 'removed' ? 'Removed' : category.toUpperCase()}
                             tone={categoryBadgeTone(category)}
                           />
                         </td>
@@ -857,6 +1131,13 @@ export function FeatureProfileView({
           <div className="empty">No AWS traffic-tier recommendations available for this profile.</div>
         ) : (
           <>
+            {/* Interactive 4-Tier Grouped SVG Chart: AWS Direct vs Vercel Pro + Neon */}
+            <AwsVsVercelTierChart
+              recommendations={activeProfile.recommendations}
+              selectedTierName={selectedTier.tier_name}
+              onSelectTier={setSelectedTierName}
+            />
+
             {/* Selected Tier Deep-Dive Card */}
             <div className="tier-deepdive" data-testid="selected-tier-deepdive">
               <div className="tier-deepdive-main">
