@@ -30,9 +30,9 @@ import type {
 } from './types';
 
 const ACCENT_OPTIONS: Array<{ id: ConsoleAccent; label: string }> = [
-  { id: 'ember', label: 'Ember' },
   { id: 'gold', label: 'Gold' },
   { id: 'mono', label: 'Noir' },
+  { id: 'ember', label: 'Ember' },
   { id: 'crimson', label: 'Crimson' },
 ];
 
@@ -161,7 +161,7 @@ export function App() {
   const [pollIntervalMs, setPollIntervalMs] = useState(5000);
   const [audibleEnabled, setAudibleEnabled] = useState(false);
   const [theme, setTheme] = useState<ConsoleTheme>('dark');
-  const [accent, setAccent] = useState<ConsoleAccent>('ember');
+  const [accent, setAccent] = useState<ConsoleAccent>('gold');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [sseState, setSseState] = useState<SseConnectionState>('connecting');

@@ -34,7 +34,7 @@ export function CommandPalette({
   tabs,
   profiles,
   theme,
-  accent = 'ember',
+  accent = 'gold',
   onSelectTab,
   onSelectProfile,
   onToggleTheme,
@@ -102,9 +102,9 @@ export function CommandPalette({
       ...(onSelectAccent
         ? (
             [
-              { id: 'ember', label: 'Accent: Ember Forge (Orange)' },
-              { id: 'gold', label: 'Accent: Stealth Gold (Yellow)' },
+              { id: 'gold', label: 'Accent: Noir & Gold (Default)' },
               { id: 'mono', label: 'Accent: Monochrome Noir (White)' },
+              { id: 'ember', label: 'Accent: Ember Forge (Orange)' },
               { id: 'crimson', label: 'Accent: Crimson Noir (Red)' },
             ] as Array<{ id: ConsoleAccent; label: string }>
           ).map((a) => ({

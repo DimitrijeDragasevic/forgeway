@@ -3,7 +3,7 @@
 #
 # CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
 # CHECK: S7-02 new — makefast mcp serves 16 platform tools over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
-# CHECK: S7-03 new — embedded Web Console enforces Kinetic Design System tokens (#070709, #ff5a1f, kineticMarch) with zero legacy blue tokens
+# CHECK: S7-03 new — embedded Web Console enforces Kinetic Noir & Gold Design System (#050506, #f5c518, kineticMarch) with zero legacy blue tokens
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -49,12 +49,12 @@ else
 fi
 
 DESIGN_BUNDLE="${SPA_HTML}${MANIFEST_JSON}${ICON_SVG}${SPA_CSS}"
-if jq -e '.theme_color == "#070709" and .background_color == "#070709"' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
-   printf '%s' "$ICON_SVG" | grep -qi '#ff5a1f' && \
+if jq -e '.theme_color == "#050506" and .background_color == "#050506"' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
+   printf '%s' "$ICON_SVG" | grep -qi '#f5c518' && \
    printf '%s' "$SPA_CSS" | grep -q 'kineticMarch' && \
-   printf '%s' "$SPA_CSS" | grep -qi '#ff5a1f' && \
+   printf '%s' "$SPA_CSS" | grep -qi '#f5c518' && \
    ! printf '%s' "$DESIGN_BUNDLE" | grep -qiE '#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb'; then
-  pass_check "S7-03" "embedded Web Console enforced Kinetic Design System (#070709, #ff5a1f, kineticMarch) with zero legacy blue tokens"
+  pass_check "S7-03" "embedded Web Console enforced Kinetic Noir & Gold Design System (#050506, #f5c518, kineticMarch) with zero legacy blue tokens"
 else
   fail_check "S7-03" "embedded Web Console design system enforcement failed (css_href=${CSS_HREF:-none})"
 fi

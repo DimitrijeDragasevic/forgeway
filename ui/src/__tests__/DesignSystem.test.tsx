@@ -163,18 +163,18 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     }
 
     const stylesCssRaw = contentsByPath.get('src/styles.css') ?? '';
-    expect(stylesCssRaw).toContain('--surface-0: #070709;');
-    expect(stylesCssRaw).toContain('--accent: #ff5a1f;');
-    expect(stylesCssRaw).toContain("[data-accent='ember']");
+    expect(stylesCssRaw).toContain('--surface-0: #050506;');
+    expect(stylesCssRaw).toContain('--accent: #f5c518;');
     expect(stylesCssRaw).toContain("[data-accent='gold']");
     expect(stylesCssRaw).toContain("[data-accent='mono']");
+    expect(stylesCssRaw).toContain("[data-accent='ember']");
     expect(stylesCssRaw).toContain("[data-accent='crimson']");
     expect(stylesCssRaw).toContain('@keyframes kineticMarch');
     expect(stylesCssRaw).toContain('@keyframes kineticShoot');
     expect(stylesCssRaw).toContain('@keyframes kineticSonar');
   });
 
-  it('defaults to Ember accent and switches cleanly across Ember, Gold, Noir, and Crimson', async () => {
+  it('defaults to Noir & Gold accent and switches cleanly across Gold, Noir, Ember, and Crimson', async () => {
     const mockSnapshot: ConsoleExtendedSnapshot = {
       snapshot: {
         project_name: 'checkout-service',
@@ -212,19 +212,19 @@ describe('Makefast Kinetic Design System Enforcement', () => {
 
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
-    expect(shell).toHaveAttribute('data-accent', 'ember');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Gold' }));
     expect(shell).toHaveAttribute('data-accent', 'gold');
 
     fireEvent.click(screen.getByRole('button', { name: 'Noir' }));
     expect(shell).toHaveAttribute('data-accent', 'mono');
 
+    fireEvent.click(screen.getByRole('button', { name: 'Ember' }));
+    expect(shell).toHaveAttribute('data-accent', 'ember');
+
     fireEvent.click(screen.getByRole('button', { name: 'Crimson' }));
     expect(shell).toHaveAttribute('data-accent', 'crimson');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ember' }));
-    expect(shell).toHaveAttribute('data-accent', 'ember');
+    fireEvent.click(screen.getByRole('button', { name: 'Gold' }));
+    expect(shell).toHaveAttribute('data-accent', 'gold');
   });
 
   it('animates the Tri-Fork execution graph start-to-end and supports node inspection', () => {

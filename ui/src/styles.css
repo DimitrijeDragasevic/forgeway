@@ -1,17 +1,17 @@
 /* ==========================================================================
    Makefast Kinetic Flagship Design System
-   92% Matte Carbon Monochrome + Switchable Single Signature Accent
-   (Ember Orange | Stealth Gold | Monochrome Noir | Crimson Red)
+   Noir Carbon Monochrome + Precision Gold Default (#f5c518)
+   Switchable Single Signature Accent (Gold | Noir | Ember | Crimson)
    Zero legacy blue. 100% air-gapped precision engineering tokens.
    ========================================================================== */
 
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --surface-0: #070709;
-  --surface-1: #0e0e11;
-  --surface-2: #15151a;
-  --surface-3: #1e1e25;
+  --surface-0: #050506;
+  --surface-1: #0b0b0d;
+  --surface-2: #131316;
+  --surface-3: #1c1c21;
 
   --border-subtle: rgba(255, 255, 255, 0.075);
   --border-default: rgba(255, 255, 255, 0.13);
@@ -21,11 +21,11 @@
   --text-secondary: #a8a8b2;
   --text-muted: #6e6e7a;
 
-  /* Default Signature Accent: Ember Forge */
-  --accent: #ff5a1f;
-  --accent-bright: #ff8252;
-  --accent-ink: #09090b;
-  --accent-rgb: 255, 90, 31;
+  /* Default Signature Accent: Noir & Precision Gold */
+  --accent: #f5c518;
+  --accent-bright: #fde047;
+  --accent-ink: #070708;
+  --accent-rgb: 245, 197, 24;
 
   /* Semantic Palette — Restrained so the signature accent owns hierarchy */
   --accent-primary: var(--accent);
@@ -107,10 +107,10 @@
   --text-secondary: #3f3f46;
   --text-muted: #71717a;
 
-  --accent: #ea580c;
-  --accent-bright: #c2410c;
+  --accent: #ca8a04;
+  --accent-bright: #a16207;
   --accent-ink: #ffffff;
-  --accent-rgb: 234, 88, 12;
+  --accent-rgb: 202, 138, 4;
 
   --accent-primary: var(--accent);
   --accent-cyan: var(--accent-bright);
@@ -132,6 +132,13 @@
     radial-gradient(rgba(9, 9, 11, 0.055) 1px, transparent 1px),
     radial-gradient(900px 360px at 50% -10%, rgba(var(--accent-rgb), 0.07), transparent 65%);
   --ambient-size: 28px 28px, 100% 100%;
+}
+
+[data-theme='light'][data-accent='ember'] {
+  --accent: #ea580c;
+  --accent-bright: #c2410c;
+  --accent-ink: #ffffff;
+  --accent-rgb: 234, 88, 12;
 }
 
 [data-theme='light'][data-accent='gold'] {
