@@ -42,6 +42,8 @@ import type {
 
 const ACCENT_OPTIONS: Array<{ id: ConsoleAccent; label: string }> = [
   { id: 'gold', label: 'Gold' },
+  { id: 'psionic', label: 'Psionic' },
+  { id: 'void', label: 'Void' },
   { id: 'mono', label: 'Noir' },
   { id: 'ember', label: 'Ember' },
   { id: 'crimson', label: 'Crimson' },
@@ -717,10 +719,29 @@ export function App() {
             aria-label="Go to Fleet Overview"
             onClick={() => selectTab('overview')}
           >
-            <svg viewBox="0 0 64 64" width="28" height="28" className="brand-logo" aria-hidden="true">
-              <rect x="4" y="4" width="56" height="56" rx="14" fill="var(--surface-0)" stroke="var(--accent)" strokeWidth="3.2" />
-              <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="var(--text-primary)" />
-              <circle cx="49" cy="15" r="4" fill="var(--accent)" />
+            <svg viewBox="0 0 64 64" width="30" height="30" className="brand-logo" aria-hidden="true">
+              <polygon
+                points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"
+                fill="var(--surface-0)"
+                stroke="var(--accent)"
+                strokeWidth="3.2"
+              />
+              <polygon
+                points="32,10 50,20.5 50,43.5 32,54 14,43.5 14,20.5"
+                fill="none"
+                stroke="var(--accent)"
+                strokeOpacity="0.35"
+                strokeWidth="1.2"
+              />
+              <polygon points="32,14 42,32 32,50 22,32" fill="var(--psionic)" />
+              <polygon points="32,14 42,32 32,32" fill="var(--psionic-bright)" opacity="0.65" />
+              <path
+                d="M16 24l7 16 4-9M48 24l-7 16-4-9"
+                fill="none"
+                stroke="var(--accent)"
+                strokeWidth="2.6"
+                strokeLinecap="square"
+              />
             </svg>
             <span className="brand-title">{snapshot.project_name}</span>
           </button>

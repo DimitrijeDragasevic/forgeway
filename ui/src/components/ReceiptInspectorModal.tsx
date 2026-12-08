@@ -75,13 +75,40 @@ export function ReceiptInspectorModal({
     >
       <div className="receipt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="panel-card-header">
-          <div style={{ minWidth: 0 }}>
-            <span className="eyebrow-tag">
-              {sourceLabel
-                ? `ED25519 DSSE ATTESTATION RECEIPT • ${sourceLabel.toUpperCase()}`
-                : 'ED25519 DSSE ATTESTATION RECEIPT'}
-            </span>
-            <h3 className="panel-card-title mono">{receiptId}</h3>
+          <div className="receipt-header-brand" style={{ minWidth: 0 }}>
+            <svg
+              viewBox="0 0 36 36"
+              width="32"
+              height="32"
+              className={`crystal-seal ${
+                receipt || profile?.receipt_verified
+                  ? 'crystal-seal-verified'
+                  : 'crystal-seal-unverified'
+              }`}
+              aria-hidden="true"
+            >
+              <polygon
+                points="18,2 32,10 32,26 18,34 4,26 4,10"
+                fill="var(--surface-0)"
+                stroke="var(--accent)"
+                strokeWidth="1.6"
+              />
+              <polygon
+                points="18,6 25,18 18,30 11,18"
+                fill={
+                  receipt || profile?.receipt_verified ? 'var(--psionic)' : 'var(--accent-rose)'
+                }
+              />
+              <polygon points="18,6 25,18 18,18" fill="#ffffff" opacity="0.45" />
+            </svg>
+            <div style={{ minWidth: 0 }}>
+              <span className="eyebrow-tag">
+                {sourceLabel
+                  ? `ED25519 DSSE CRYSTAL SEAL • ${sourceLabel.toUpperCase()}`
+                  : 'ED25519 DSSE CRYSTAL SEAL'}
+              </span>
+              <h3 className="panel-card-title mono">{receiptId}</h3>
+            </div>
           </div>
           <div className="meta-pills">
             {receipt && (

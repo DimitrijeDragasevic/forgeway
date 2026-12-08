@@ -30,7 +30,7 @@ export type AlarmState = 'firing' | 'acknowledged' | 'resolved';
 
 export type SseConnectionState = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
 export type ConsoleTheme = 'dark' | 'light';
-export type ConsoleAccent = 'ember' | 'gold' | 'mono' | 'crimson';
+export type ConsoleAccent = 'ember' | 'gold' | 'psionic' | 'void' | 'mono' | 'crimson';
 
 export interface MaskingReport {
   files_scanned: number;

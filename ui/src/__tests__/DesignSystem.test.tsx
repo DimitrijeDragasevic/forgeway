@@ -165,7 +165,11 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     const stylesCssRaw = contentsByPath.get('src/styles.css') ?? '';
     expect(stylesCssRaw).toContain('--surface-0: #050506;');
     expect(stylesCssRaw).toContain('--accent: #f5c518;');
+    expect(stylesCssRaw).toContain('--psionic: #00e5ff;');
+    expect(stylesCssRaw).toContain('--clip-chamfer-md:');
     expect(stylesCssRaw).toContain("[data-accent='gold']");
+    expect(stylesCssRaw).toContain("[data-accent='psionic']");
+    expect(stylesCssRaw).toContain("[data-accent='void']");
     expect(stylesCssRaw).toContain("[data-accent='mono']");
     expect(stylesCssRaw).toContain("[data-accent='ember']");
     expect(stylesCssRaw).toContain("[data-accent='crimson']");
@@ -213,6 +217,12 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
     expect(shell).toHaveAttribute('data-accent', 'gold');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Psionic' }));
+    expect(shell).toHaveAttribute('data-accent', 'psionic');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Void' }));
+    expect(shell).toHaveAttribute('data-accent', 'void');
 
     fireEvent.click(screen.getByRole('button', { name: 'Noir' }));
     expect(shell).toHaveAttribute('data-accent', 'mono');

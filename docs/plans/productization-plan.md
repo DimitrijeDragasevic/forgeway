@@ -86,9 +86,10 @@ Following LocalStack's March 2026 token-wall shift, AWS released its own Officia
 
 ---
 
-## 5. Brand & Legal Posture (Hold Rename Until Wedge + Clearance Lock)
+## 5. Brand & Legal Posture (Selected Brand: **Warpgrid**)
 
-- **Hold the 201k-LOC repo-wide rename (`makefast` -> `forgeway`)** until the immediate credibility/correctness foundation is merged, Wedge 1/2 is validated, and we confirm a clean brand (noting `forgeway.com` belongs to a UK industrial adhesives firm and `forgeway.app` is an existing software utility).
+- **Selected brand & theme:** **Warpgrid** (`warpgrid` CLI, `warpgrid.toml`, `.warpgrid/`, `wg-*` crates) with a futuristic Protoss-inspired **Gilded Void & Psionic Cyan** visual identity (`#050506` obsidian, `#f5c518` gilded alloy, `#00e5ff` psionic plasma cyan, `#a855f7` void violet, chamfered bevel geometry). Avoids `Warpgate` (collides with `warp-tech/warpgate` Rust bastion) and literal Blizzard/StarCraft IP.
+- **Hold the 201k-LOC repo-wide rename** until Milestone B/C validates the core workflow and legal/trademark clearance confirms `Warpgrid` across Class 9/42.
 - **Early legal review before scaling traffic-replay marketing:** Screen **US 11,379,559** (EMC — traffic replay against cloned app), **US 12,287,728** (Meticulous — deterministic browser session replay), Terraform external-binary BSL compliance, and Class 9/42 trademark clearance.
 
 ---
