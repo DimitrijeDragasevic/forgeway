@@ -148,6 +148,9 @@ impl InteractiveConsoleHandler for MockInteractiveConsole {
             changelog: guard.changelog.clone(),
             push_subscriptions_count: 0,
             feature_profiles: Vec::new(),
+            telemetry_summary: Default::default(),
+            aws_emulator: None,
+            aws_live: None,
         })
     }
 

@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,14 +20,22 @@ use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use mf_forge_mcp::StateStore;
+use mf_forge_mcp::{PrApprovalRecord, StateStore};
+use mf_incident::IncidentStore;
 use mf_protocol::{
     now_utc_rfc3339, sha256_hex, ApprovalMode, ControlEvent, ControlJob, DashboardSnapshot,
-    ForkHandle, ProofRunSummary, SignedAuditReceipt,
+    ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt, TelemetryConsoleSummary,
 };
-use mf_telemetry::TelemetryStore;
+use mf_telemetry::{
+    build_aws_live_overview, evaluate_promql_instant, evaluate_promql_range,
+    generate_service_observability, list_prometheus_labels, load_emulator_status_file,
+    parse_prom_step_ms, parse_prom_timestamp_ms, AlarmEngine, AlarmStore, TelemetryError,
+    TelemetryStore,
+};
 use mf_ui::{
-    ConsoleDistAssets, ConsoleExtendedSnapshot, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
+    validate_push_subscription_request, AckAlarmRequest, ApprovePrRequest, ConsoleDistAssets,
+    ConsoleExtendedSnapshot, DestroyForkRequest, PushSubscriptionRegistry, PushSubscriptionRequest,
+    PushSubscriptionStore, VapidKeyPair, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
     MANIFEST_JSON, SERVICE_WORKER_JS,
 };
 use serde::{Deserialize, Serialize};
@@ -155,6 +164,15 @@ pub struct ControlPlaneServer {
     pg_audit_signer: Option<ReceiptSigner>,
     audit_target: Option<(Arc<ActionAuditStore>, ReceiptSigner)>,
     telemetry_store: Option<Arc<TelemetryStore>>,
+    alarm_store: Option<Arc<AlarmStore>>,
+    incident_store: Option<Arc<IncidentStore>>,
+    push_store: Option<Arc<PushSubscriptionStore>>,
+    push_registry: PushSubscriptionRegistry,
+    vapid_keys: Option<VapidKeyPair>,
+    fallback_vapid_pub: String,
+    makefast_config: Option<MakefastConfig>,
+    repo_root: Option<PathBuf>,
+    bound_addr: Mutex<Option<SocketAddr>>,
     event_seq: AtomicU64,
     recent_events: Mutex<VecDeque<ControlEvent>>,
     event_tx: broadcast::Sender<ControlEvent>,
@@ -205,6 +223,15 @@ impl ControlPlaneServer {
             pg_audit_signer: None,
             audit_target: None,
             telemetry_store: None,
+            alarm_store: None,
+            incident_store: None,
+            push_store: None,
+            push_registry: PushSubscriptionRegistry::new(),
+            vapid_keys: None,
+            fallback_vapid_pub: VapidKeyPair::generate().public_key_base64url(),
+            makefast_config: None,
+            repo_root: None,
+            bound_addr: Mutex::new(None),
             event_seq: AtomicU64::new(1),
             recent_events: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
@@ -281,10 +308,53 @@ impl ControlPlaneServer {
         self
     }
 
-    /// Attaches a [`TelemetryStore`] so `/api/extended-snapshot` and `/api/v1/profiles` expose
-    /// persisted A/B feature comparison profiles.
+    /// Attaches a [`TelemetryStore`] so `/api/extended-snapshot`, `/api/v1/profiles`,
+    /// `/api/v1/telemetry/summary`, and `/api/v1/query*` expose live telemetry and profiles.
     pub fn with_telemetry_store(mut self, store: Arc<TelemetryStore>) -> Self {
         self.telemetry_store = Some(store);
+        self
+    }
+
+    /// Attaches an [`AlarmStore`] so `/api/extended-snapshot` surfaces active SLO alarms
+    /// and `POST /api/actions/ack-alarm` acknowledges alarms directly.
+    pub fn with_alarm_store(mut self, store: Arc<AlarmStore>) -> Self {
+        self.alarm_store = Some(store);
+        self
+    }
+
+    /// Attaches an [`IncidentStore`] so `/api/snapshot` and `/api/extended-snapshot`
+    /// surface recent incident reproduction reports.
+    pub fn with_incident_store(mut self, store: Arc<IncidentStore>) -> Self {
+        self.incident_store = Some(store);
+        self
+    }
+
+    /// Attaches a [`PushSubscriptionStore`] backing `POST /api/push/subscribe` and
+    /// `push_subscriptions_count` on `/api/extended-snapshot`.
+    pub fn with_push_store(mut self, store: Arc<PushSubscriptionStore>) -> Self {
+        self.push_store = Some(store);
+        self
+    }
+
+    /// Configures a persistent [`VapidKeyPair`] for `GET /api/push/vapid-public-key`.
+    pub fn with_vapid_keys(mut self, keys: VapidKeyPair) -> Self {
+        self.vapid_keys = Some(keys);
+        self
+    }
+
+    /// Attaches the project's [`MakefastConfig`] so `cloud`, generated Perses dashboards,
+    /// and live `[aws]` deployment metadata are surfaced with full parity to `makefast ui`.
+    pub fn with_makefast_config(mut self, config: MakefastConfig) -> Self {
+        self.project_name = config.project.name.clone();
+        self.approval_mode = config.approval.mode;
+        self.makefast_config = Some(config);
+        self
+    }
+
+    /// Attaches the repository root directory so `.makefast/aws-emulator-status.json` is
+    /// surfaced automatically on `/api/extended-snapshot`.
+    pub fn with_repo_root(mut self, repo_root: PathBuf) -> Self {
+        self.repo_root = Some(repo_root);
         self
     }
 
@@ -454,6 +524,9 @@ impl ControlPlaneServer {
 
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
+        if let Ok(mut guard) = self.bound_addr.lock() {
+            *guard = Some(local_addr);
+        }
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
@@ -752,6 +825,51 @@ async fn handle_http_request(
             }
             handle_get_profiles(server, query.as_deref()).await
         }
+
+        (Method::GET, "/api/v1/query") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_promql_instant(server, query.as_deref()).await
+        }
+
+        (Method::GET, "/api/v1/query_range") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_promql_range(server, query.as_deref()).await
+        }
+
+        (Method::GET, "/api/v1/labels") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_promql_labels(server).await
+        }
+
+        (Method::GET, "/api/v1/telemetry/summary") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            handle_get_telemetry_summary(server).await
+        }
+
+        (Method::GET, "/api/push/vapid-public-key") => {
+            let pub_key = server
+                .vapid_keys
+                .as_ref()
+                .map(|k| k.public_key_base64url())
+                .unwrap_or_else(|| server.fallback_vapid_pub.clone());
+            console_json_response(StatusCode::OK, &json!({ "public_key": pub_key }))
+        }
+
+        (
+            Method::POST,
+            "/api/actions/ack-alarm"
+            | "/api/actions/approve-pr"
+            | "/api/actions/destroy-fork"
+            | "/api/push/subscribe",
+        ) => handle_post_console_action(server, &path, req).await,
 
         (Method::GET, "/api/v1/events") => {
             if let Err(resp) = authorize_api_request(&server, &req).await {
@@ -1889,15 +2007,26 @@ async fn build_dashboard_snapshot(
     .await
     .map_err(|e| ControlError::InvalidInput(format!("task join error: {e}")))??;
 
+    let recent_incidents = if let Some(inc_store) = server.incident_store.as_ref() {
+        let inc = Arc::clone(inc_store);
+        tokio::task::spawn_blocking(move || inc.list_incidents(limit))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
     Ok(DashboardSnapshot {
         project_name: server.project_name.clone(),
         approval_mode: server.approval_mode,
-        cloud: None,
+        cloud: server.makefast_config.as_ref().and_then(|c| c.project.cloud),
         public_key_hex: server.public_key_hex(),
         active_forks,
         recent_runs,
         recent_receipts,
-        recent_incidents: Vec::new(),
+        recent_incidents,
         queued_jobs,
     })
 }
@@ -1945,9 +2074,9 @@ async fn handle_get_extended_snapshot(
         .and_then(Result::ok)
         .unwrap_or_default();
 
-    let feature_profiles = if let Some(tel_store) = server.telemetry_store.as_ref() {
-        let tel = Arc::clone(tel_store);
-        tokio::task::spawn_blocking(move || tel.list_feature_profiles(20))
+    let active_alarms = if let Some(alm_store) = server.alarm_store.as_ref() {
+        let alm = Arc::clone(alm_store);
+        tokio::task::spawn_blocking(move || alm.list_active_alarms())
             .await
             .ok()
             .and_then(Result::ok)
@@ -1956,25 +2085,673 @@ async fn handle_get_extended_snapshot(
         Vec::new()
     };
 
+    let (feature_profiles, telemetry_summary, discovered_services) =
+        if let Some(tel_store) = server.telemetry_store.as_ref() {
+            let tel = Arc::clone(tel_store);
+            tokio::task::spawn_blocking(move || {
+                let profiles = tel.list_feature_profiles(20).unwrap_or_default();
+                let summary = tel.console_summary().unwrap_or_default();
+                let discovered = tel.discovered_services().unwrap_or_default();
+                (profiles, summary, discovered)
+            })
+            .await
+            .unwrap_or_else(|_| (Vec::new(), TelemetryConsoleSummary::default(), Vec::new()))
+        } else {
+            (Vec::new(), TelemetryConsoleSummary::default(), Vec::new())
+        };
+
+    let effective_cfg = server
+        .makefast_config
+        .clone()
+        .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+    let dashboards = if server.makefast_config.is_some() || !discovered_services.is_empty() {
+        generate_service_observability(&effective_cfg, &discovered_services, 0.99, 250.0).dashboards
+    } else {
+        Vec::new()
+    };
+
+    let push_subscriptions_count = {
+        let store_count = if let Some(ps) = server.push_store.as_ref() {
+            let ps_clone = Arc::clone(ps);
+            tokio::task::spawn_blocking(move || ps_clone.len().unwrap_or(0))
+                .await
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        store_count.max(server.push_registry.len())
+    };
+
+    let aws_emulator = server
+        .repo_root
+        .as_ref()
+        .and_then(|root| load_emulator_status_file(&root.join(".makefast").join("aws-emulator-status.json")));
+    let aws_live = build_aws_live_overview(&effective_cfg, &feature_profiles);
+
     let extended = ConsoleExtendedSnapshot {
         snapshot,
-        active_alarms: Vec::new(),
-        dashboards: Vec::new(),
+        active_alarms,
+        dashboards,
         changelog,
-        push_subscriptions_count: 0,
+        push_subscriptions_count,
         feature_profiles,
+        telemetry_summary,
+        aws_emulator,
+        aws_live,
     };
-    let body = serde_json::to_vec(&extended)
+    console_json_response(StatusCode::OK, &extended)
+}
+
+fn console_json_response<T: Serialize>(status: StatusCode, payload: &T) -> Response<ControlBody> {
+    let body = serde_json::to_vec(payload)
         .map(Bytes::from)
         .unwrap_or_else(|_| Bytes::from_static(br#"{"error":"serialization failed"}"#));
     Response::builder()
-        .status(StatusCode::OK)
+        .status(status)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(ControlBody::Full(Full::new(body.clone())))
         .unwrap_or_else(|_| Response::new(ControlBody::Full(Full::new(body))))
+}
+
+fn console_error_response(status: StatusCode, message: impl Into<String>) -> Response<ControlBody> {
+    console_json_response(status, &json!({ "error": message.into() }))
+}
+
+fn prom_api_error_response(status: StatusCode, message: impl Into<String>) -> Response<ControlBody> {
+    console_json_response(
+        status,
+        &json!({
+            "status": "error",
+            "errorType": if status == StatusCode::BAD_REQUEST { "bad_data" } else { "internal" },
+            "error": message.into(),
+        }),
+    )
+}
+
+fn parse_query_param_decoded(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        let mut parts = pair.splitn(2, '=');
+        let k = parts.next().unwrap_or("");
+        let v = parts.next().unwrap_or("");
+        if percent_decode_form(k) == key {
+            return Some(percent_decode_form(v));
+        }
+    }
+    None
+}
+
+fn percent_decode_form(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+async fn handle_get_promql_instant(
+    server: Arc<ControlPlaneServer>,
+    query: Option<&str>,
+) -> Response<ControlBody> {
+    let Some(promql_query) = parse_query_param_decoded(query, "query")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return prom_api_error_response(
+            StatusCode::BAD_REQUEST,
+            "missing required query parameter `query`",
+        );
+    };
+    let eval_time_ms = match parse_query_param_decoded(query, "time")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_ts) => match parse_prom_timestamp_ms(&raw_ts) {
+            Ok(ms) => Some(ms),
+            Err(err) => return prom_api_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        None => None,
+    };
+
+    let Some(tel_store) = server.telemetry_store.as_ref() else {
+        return console_json_response(
+            StatusCode::OK,
+            &json!({
+                "status": "success",
+                "data": { "resultType": "vector", "result": [] }
+            }),
+        );
+    };
+
+    let store = Arc::clone(tel_store);
+    match tokio::task::spawn_blocking(move || {
+        evaluate_promql_instant(&store, &promql_query, eval_time_ms)
+    })
+    .await
+    {
+        Ok(Ok(res)) => console_json_response(StatusCode::OK, &res.to_prometheus_api_json()),
+        Ok(Err(TelemetryError::InvalidInput(msg))) => {
+            prom_api_error_response(StatusCode::BAD_REQUEST, msg)
+        }
+        Ok(Err(err)) => prom_api_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(join_err) => prom_api_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("promql query task panicked: {join_err}"),
+        ),
+    }
+}
+
+async fn handle_get_promql_range(
+    server: Arc<ControlPlaneServer>,
+    query: Option<&str>,
+) -> Response<ControlBody> {
+    let Some(promql_query) = parse_query_param_decoded(query, "query")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    else {
+        return prom_api_error_response(
+            StatusCode::BAD_REQUEST,
+            "missing required query parameter `query`",
+        );
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let end_ms = match parse_query_param_decoded(query, "end")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_end) => match parse_prom_timestamp_ms(&raw_end) {
+            Ok(ms) => ms,
+            Err(err) => return prom_api_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        None => now_ms,
+    };
+    let start_ms = match parse_query_param_decoded(query, "start")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_start) => match parse_prom_timestamp_ms(&raw_start) {
+            Ok(ms) => ms,
+            Err(err) => return prom_api_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        None => end_ms.saturating_sub(3_600_000),
+    };
+    let step_ms = match parse_query_param_decoded(query, "step")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw_step) => match parse_prom_step_ms(&raw_step) {
+            Ok(ms) => ms,
+            Err(err) => return prom_api_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        None => 60_000,
+    };
+
+    let Some(tel_store) = server.telemetry_store.as_ref() else {
+        return console_json_response(
+            StatusCode::OK,
+            &json!({
+                "status": "success",
+                "data": { "resultType": "matrix", "result": [] }
+            }),
+        );
+    };
+
+    let store = Arc::clone(tel_store);
+    match tokio::task::spawn_blocking(move || {
+        evaluate_promql_range(&store, &promql_query, start_ms, end_ms, step_ms)
+    })
+    .await
+    {
+        Ok(Ok(res)) => console_json_response(StatusCode::OK, &res.to_prometheus_api_json()),
+        Ok(Err(TelemetryError::InvalidInput(msg))) => {
+            prom_api_error_response(StatusCode::BAD_REQUEST, msg)
+        }
+        Ok(Err(err)) => prom_api_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(join_err) => prom_api_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("promql query_range task panicked: {join_err}"),
+        ),
+    }
+}
+
+async fn handle_get_promql_labels(server: Arc<ControlPlaneServer>) -> Response<ControlBody> {
+    let Some(tel_store) = server.telemetry_store.as_ref() else {
+        return console_json_response(StatusCode::OK, &json!({ "status": "success", "data": [] }));
+    };
+    let store = Arc::clone(tel_store);
+    match tokio::task::spawn_blocking(move || list_prometheus_labels(&store)).await {
+        Ok(Ok(labels)) => console_json_response(
+            StatusCode::OK,
+            &json!({
+                "status": "success",
+                "data": labels,
+            }),
+        ),
+        Ok(Err(err)) => prom_api_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(join_err) => prom_api_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("promql labels task panicked: {join_err}"),
+        ),
+    }
+}
+
+async fn handle_get_telemetry_summary(server: Arc<ControlPlaneServer>) -> Response<ControlBody> {
+    let Some(tel_store) = server.telemetry_store.as_ref() else {
+        return console_json_response(StatusCode::OK, &TelemetryConsoleSummary::default());
+    };
+    let store = Arc::clone(tel_store);
+    match tokio::task::spawn_blocking(move || store.console_summary()).await {
+        Ok(Ok(summary)) => console_json_response(StatusCode::OK, &summary),
+        Ok(Err(err)) => console_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(join_err) => console_error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("telemetry summary task panicked: {join_err}"),
+        ),
+    }
+}
+
+fn is_allowed_loopback_origin(origin: &str, bound_addr: SocketAddr) -> bool {
+    let trimmed = origin.trim().to_ascii_lowercase();
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else {
+        return false;
+    };
+    let (host_port, trail) = rest.split_once('/').unwrap_or((rest, ""));
+    if !trail.is_empty() || host_port.contains('?') || host_port.contains('#') {
+        return false;
+    }
+
+    let (host, port_opt): (&str, Option<&str>) =
+        if let Some(after_bracket) = host_port.strip_prefix("[::1]") {
+            if after_bracket.is_empty() {
+                ("[::1]", None)
+            } else if let Some(p) = after_bracket.strip_prefix(':') {
+                ("[::1]", Some(p))
+            } else {
+                return false;
+            }
+        } else if let Some((h, p)) = host_port.rsplit_once(':') {
+            (h, Some(p))
+        } else {
+            (host_port, None)
+        };
+
+    if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return false;
+    }
+
+    let origin_port = match port_opt {
+        None => default_port,
+        Some(p) => {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return false;
+            }
+            match p.parse::<u16>() {
+                Ok(port) if port > 0 => port,
+                _ => return false,
+            }
+        }
+    };
+
+    origin_port == bound_addr.port()
+}
+
+fn is_json_content_type(content_type: Option<&header::HeaderValue>) -> bool {
+    let Some(raw) = content_type.and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let media_type = raw.split(';').next().unwrap_or("").trim();
+    media_type.eq_ignore_ascii_case("application/json")
+}
+
+async fn authorize_console_mutation(
+    server: &ControlPlaneServer,
+    req: &Request<Incoming>,
+) -> Result<(), Box<Response<ControlBody>>> {
+    if server.jwks_verifier().is_some() || server.oidc_config().is_some() {
+        authorize_api_request(server, req).await?;
+        return Ok(());
+    }
+    if let Some(expected) = server
+        .config
+        .agent_bearer_token
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        if verify_bearer_auth(Some(expected), req.headers().get(header::AUTHORIZATION)) {
+            return Ok(());
+        }
+        return Err(Box::new(console_error_response(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid bearer token",
+        )));
+    }
+    let allow_loopback_unauth =
+        server.allow_unauthenticated_loopback && server.bound_is_loopback.load(Ordering::Relaxed);
+    if allow_loopback_unauth {
+        Ok(())
+    } else {
+        Err(Box::new(console_error_response(
+            StatusCode::UNAUTHORIZED,
+            "authentication required on console action endpoints",
+        )))
+    }
+}
+
+async fn handle_post_console_action(
+    server: Arc<ControlPlaneServer>,
+    path: &str,
+    req: Request<Incoming>,
+) -> Response<ControlBody> {
+    if let Some(origin_val) = req.headers().get(header::ORIGIN) {
+        let bound_opt = server.bound_addr.lock().ok().and_then(|g| *g);
+        let origin_ok = match (origin_val.to_str().ok(), bound_opt) {
+            (Some(orig), Some(addr)) => is_allowed_loopback_origin(orig, addr),
+            _ => false,
+        };
+        if !origin_ok {
+            return console_error_response(
+                StatusCode::FORBIDDEN,
+                "forbidden cross-origin console request",
+            );
+        }
+    }
+
+    if let Err(resp) = authorize_console_mutation(&server, &req).await {
+        return *resp;
+    }
+
+    if !is_json_content_type(req.headers().get(header::CONTENT_TYPE)) {
+        return console_error_response(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Content-Type must be application/json",
+        );
+    }
+
+    let body_bytes = match read_limited_body(req.into_body()).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+
+    match path {
+        "/api/actions/ack-alarm" => {
+            let parsed: AckAlarmRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return console_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid ack-alarm JSON: {e}"),
+                    );
+                }
+            };
+            if parsed.alarm_id.trim().is_empty() || parsed.actor.trim().is_empty() {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "alarm_id and actor must not be empty",
+                );
+            }
+            let Some(alm_store) = server.alarm_store.as_ref() else {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "alarm store is not configured on this control plane",
+                );
+            };
+            let alm_clone = Arc::clone(alm_store);
+            let alarm_id = parsed.alarm_id.clone();
+            let actor = parsed.actor.clone();
+            match tokio::task::spawn_blocking(move || {
+                AlarmEngine::new(alm_clone).acknowledge_alarm(&alarm_id, &actor)
+            })
+            .await
+            {
+                Ok(Ok(alarm)) => {
+                    server
+                        .record_audit(
+                            &parsed.actor,
+                            "alarm.ack",
+                            &alarm.alarm_id,
+                            true,
+                            json!({ "service": alarm.service }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "alarm.acknowledged",
+                        format!("Alarm `{}` acknowledged by {}", alarm.alarm_id, parsed.actor),
+                        json!({ "alarm_id": alarm.alarm_id, "actor": parsed.actor }),
+                    );
+                    console_json_response(
+                        StatusCode::OK,
+                        &json!({
+                            "acknowledged": true,
+                            "alarm": alarm,
+                        }),
+                    )
+                }
+                Ok(Err(err)) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("ack-alarm task panicked: {join_err}"),
+                ),
+            }
+        }
+        "/api/actions/approve-pr" => {
+            let parsed: ApprovePrRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return console_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid approve-pr JSON: {e}"),
+                    );
+                }
+            };
+            if parsed.repo.trim().is_empty()
+                || parsed.commit_sha.trim().is_empty()
+                || parsed.actor.trim().is_empty()
+            {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "repo, commit_sha, and actor must not be empty",
+                );
+            }
+            let record = PrApprovalRecord {
+                repo: parsed.repo.clone(),
+                pr_number: parsed.pr_number,
+                commit_sha: parsed.commit_sha.clone(),
+                actor_handle: parsed.actor.clone(),
+                approved: parsed.approved,
+                source: "console".to_string(),
+                recorded_at_utc: now_utc_rfc3339(),
+            };
+            let store = Arc::clone(&server.state_store);
+            let rec_for_store = record.clone();
+            match tokio::task::spawn_blocking(move || store.record_pr_approval(&rec_for_store))
+                .await
+            {
+                Ok(Ok(())) => {
+                    let target = format!("{}#{}", record.repo, record.pr_number);
+                    server
+                        .record_audit(
+                            &record.actor_handle,
+                            if record.approved {
+                                "pr.approve"
+                            } else {
+                                "pr.reject"
+                            },
+                            &target,
+                            true,
+                            json!({
+                                "commit_sha": record.commit_sha,
+                                "approved": record.approved,
+                            }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "pr.approval_recorded",
+                        format!(
+                            "PR {target} {} by {}",
+                            if record.approved { "approved" } else { "rejected" },
+                            record.actor_handle
+                        ),
+                        json!({
+                            "repo": record.repo,
+                            "pr_number": record.pr_number,
+                            "approved": record.approved,
+                        }),
+                    );
+                    let detail = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
+                    console_json_response(
+                        StatusCode::OK,
+                        &json!({
+                            "recorded": true,
+                            "repo": parsed.repo,
+                            "pr_number": parsed.pr_number,
+                            "commit_sha": parsed.commit_sha,
+                            "actor": parsed.actor,
+                            "approved": parsed.approved,
+                            "detail": detail,
+                        }),
+                    )
+                }
+                Ok(Err(err)) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("approve-pr task panicked: {join_err}"),
+                ),
+            }
+        }
+        "/api/actions/destroy-fork" => {
+            let parsed: DestroyForkRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return console_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid destroy-fork JSON: {e}"),
+                    );
+                }
+            };
+            if parsed.fork_id.trim().is_empty() {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "fork_id must not be empty",
+                );
+            }
+            let store = Arc::clone(&server.state_store);
+            let fork_id = parsed.fork_id.clone();
+            match tokio::task::spawn_blocking(move || store.remove_fork(&fork_id)).await {
+                Ok(Ok(removed)) => {
+                    server
+                        .record_audit(
+                            "console-operator",
+                            "fork.destroy",
+                            &parsed.fork_id,
+                            true,
+                            json!({ "removed": removed }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "fork.destroyed",
+                        format!("Fork `{}` destroyed (removed={removed})", parsed.fork_id),
+                        json!({ "fork_id": parsed.fork_id, "removed": removed }),
+                    );
+                    console_json_response(
+                        StatusCode::OK,
+                        &json!({
+                            "fork_id": parsed.fork_id,
+                            "removed": removed,
+                        }),
+                    )
+                }
+                Ok(Err(err)) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("destroy-fork task panicked: {join_err}"),
+                ),
+            }
+        }
+        "/api/push/subscribe" => {
+            let parsed: PushSubscriptionRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return console_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid push subscription JSON: {e}"),
+                    );
+                }
+            };
+            if let Err(err) = validate_push_subscription_request(&parsed) {
+                return console_error_response(StatusCode::BAD_REQUEST, err.to_string());
+            }
+            let store_count = if let Some(ps) = server.push_store.as_ref() {
+                let ps_clone = Arc::clone(ps);
+                let sub_clone = parsed.clone();
+                match tokio::task::spawn_blocking(move || ps_clone.upsert(&sub_clone)).await {
+                    Ok(Ok(c)) => c,
+                    Ok(Err(err)) => {
+                        return console_error_response(StatusCode::BAD_REQUEST, err.to_string());
+                    }
+                    Err(join_err) => {
+                        return console_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("push subscribe task panicked: {join_err}"),
+                        );
+                    }
+                }
+            } else {
+                0
+            };
+            let count = server.push_registry.upsert(parsed.clone()).max(store_count);
+            server
+                .record_audit(
+                    "console-pwa",
+                    "push.subscribe",
+                    &parsed.endpoint,
+                    true,
+                    json!({ "push_subscriptions_count": count }),
+                )
+                .await;
+            server.publish_event(
+                "push.subscribed",
+                format!("PWA Web Push subscription registered (total={count})"),
+                json!({ "push_subscriptions_count": count }),
+            );
+            console_json_response(
+                StatusCode::OK,
+                &json!({
+                    "subscribed": true,
+                    "push_subscriptions_count": count,
+                }),
+            )
+        }
+        _ => console_error_response(StatusCode::NOT_FOUND, "not found"),
+    }
 }
 
 async fn handle_get_profiles(

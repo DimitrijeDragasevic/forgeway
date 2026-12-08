@@ -19,9 +19,9 @@ use mf_protocol::{
 use mf_replay::load_corpus;
 use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
-    build_feature_comparison_profile, detect_host_hardware_profile, measure_command_profile,
-    measure_http_workload, parse_emulated_target_preset, EndpointResponseSample,
-    HttpBenchmarkTarget,
+    build_feature_comparison_profile, detect_host_hardware_profile, generate_service_observability,
+    ingest_workload_telemetry, measure_command_profile, measure_http_workload,
+    parse_emulated_target_preset, EndpointResponseSample, HttpBenchmarkTarget,
 };
 
 #[derive(Debug, Subcommand)]
@@ -427,6 +427,35 @@ async fn run_compare(
     profile.receipt_verified = verified;
 
     engine.telemetry_store().save_feature_profile(&profile)?;
+
+    // Feed live OTLP spans + Prometheus RED/AWS metrics into TelemetryStore and evaluate
+    // SLO alarm rules so PromQL, Perses dashboards, and Alarms immediately reflect the run.
+    let telemetry_service = profile.app_name.clone();
+    if profile.baseline_workload.total_requests > 0 {
+        let _ = ingest_workload_telemetry(
+            engine.telemetry_store(),
+            &telemetry_service,
+            &profile.baseline_workload,
+        );
+    }
+    if profile.candidate_workload.total_requests > 0 {
+        let _ = ingest_workload_telemetry(
+            engine.telemetry_store(),
+            &telemetry_service,
+            &profile.candidate_workload,
+        );
+    }
+    if profile.baseline_workload.total_requests > 0 || profile.candidate_workload.total_requests > 0 {
+        let obs = generate_service_observability(
+            engine.config(),
+            std::slice::from_ref(&telemetry_service),
+            0.99,
+            250.0,
+        );
+        let _ = engine
+            .alarm_engine()
+            .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules);
+    }
 
     if let Some(ref out_path) = args.out {
         if let Some(parent) = out_path.parent() {

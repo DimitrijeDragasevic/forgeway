@@ -557,12 +557,15 @@ enum Commands {
         action: Box<AlarmCommands>,
     },
 
-    /// Start the local AWS S3/SQS/DynamoDB/STS stand-in emulator (zero cloud account needed).
+    /// Start the local AWS 9-service emulator (S3/SQS/DynamoDB/STS/KMS/SecretsManager/SSM/IAM/EventBridge).
     AwsEmulator {
         #[arg(long, default_value = "127.0.0.1:4566")]
         bind: SocketAddr,
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Emulated AWS region (defaults to `makefast.toml` `[aws].region`, `AWS_REGION`, or `us-east-1`).
+        #[arg(long)]
+        region: Option<String>,
     },
 
     /// Inspect or verify Ed25519-signed Makefast Change Log entries.
@@ -803,15 +806,17 @@ struct RunAutonomousArgs {
 
 #[derive(Debug, Args)]
 struct DriftArgs {
+    /// Cloud provider (defaults to `makefast.toml` `[project].cloud`).
     #[arg(long, value_enum)]
-    cloud: CloudArg,
+    cloud: Option<CloudArg>,
     /// Offline inventory JSON path; if omitted, live read-only cloud discovery runs over HTTPS.
     #[arg(long)]
     inventory: Option<PathBuf>,
     #[arg(long)]
     live_endpoint: Option<String>,
-    #[arg(long, default_value = "us-east-1")]
-    aws_region: String,
+    /// AWS region (defaults to `makefast.toml` `[aws].region`, `AWS_REGION`, or `us-east-1`).
+    #[arg(long)]
+    aws_region: Option<String>,
     #[arg(long)]
     aws_access_key: Option<String>,
     #[arg(long)]
@@ -830,6 +835,9 @@ struct DriftArgs {
     tfstate: Option<PathBuf>,
     #[arg(long)]
     import_out: Option<PathBuf>,
+    /// Exit with non-zero status code (2) when one or more drift findings are detected.
+    #[arg(long)]
+    fail_on_drift: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1159,6 +1167,7 @@ enum AuditCommands {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let cli = Cli::parse();
     match run(cli).await {
         Ok(code) => code,
@@ -1387,7 +1396,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 None => None,
             };
 
-            let (summary, engine_label) = match from_json {
+            let (summary, engine_label, raw_plan_json) = match from_json {
                 Some(path) => {
                     let raw = fs::read_to_string(&path)?;
                     let summary = read_plan_json(&raw)?;
@@ -1395,7 +1404,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         Some(v) => format!("Saved plan (engine {v})"),
                         None => "Saved plan".to_string(),
                     };
-                    (summary, label)
+                    (summary, label, raw)
                 }
                 None => {
                     let (plan_dir, timeout, var_files, backend_config, binary) =
@@ -1470,9 +1479,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                     let out = out?;
                     let summary = read_plan_json(&out.plan_json)?;
-                    (summary, format!("{} {}", out.engine, out.engine_version))
+                    (
+                        summary,
+                        format!("{} {}", out.engine, out.engine_version),
+                        out.plan_json,
+                    )
                 }
             };
+
+            let blast_radius = mf_gate::score_plan_json(&raw_plan_json, None).ok();
 
             let print_json = |comment: Option<&(
                 mf_forge_mcp::PullRequestInfo,
@@ -1485,6 +1500,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         "dir": dir,
                         "engine": engine_label,
                         "plan": summary,
+                        "blast_radius": blast_radius,
                         "comment": comment.map(|(pr, c)| serde_json::json!({
                             "pull_request": pr.number,
                             "comment_id": c.comment_id,
@@ -1500,6 +1516,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             if !cli.json {
                 println!("{engine_label} plan for {dir}\n");
                 print!("{}", summary.render_text());
+                if let Some(ref br) = blast_radius {
+                    println!(
+                        "Blast Radius: risk={:?} | est. monthly delta={:+.2} USD/mo | destructive={} | iam/network={} | policy_passed={}",
+                        br.risk_floor,
+                        br.estimated_monthly_delta_usd,
+                        br.destructive_resources.len(),
+                        br.iam_or_network_changes.len(),
+                        br.passed_policy,
+                    );
+                }
                 io::Write::flush(&mut io::stdout())?;
             }
 
@@ -2219,8 +2245,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 engine.config().project.name.clone(),
                 engine.config().approval.mode,
             )
+            .with_makefast_config(engine.config().clone())
+            .with_repo_root(engine.root_dir().to_path_buf())
             .with_audit_store(Arc::clone(engine.audit_store()), engine.signer().clone())
-            .with_telemetry_store(Arc::clone(engine.telemetry_store()));
+            .with_telemetry_store(Arc::clone(engine.telemetry_store()))
+            .with_alarm_store(Arc::clone(engine.alarm_store()))
+            .with_incident_store(Arc::clone(engine.incident_store()))
+            .with_push_store(Arc::clone(engine.push_store()))
+            .with_vapid_keys(engine.vapid_keys().clone());
             if let Some(pg_url) =
                 database_url.or_else(|| std::env::var("MAKEFAST_DATABASE_URL").ok())
             {
@@ -2711,7 +2743,41 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ca_cert,
                 tfstate,
                 import_out,
+                fail_on_drift,
             } = *d_args;
+            let loaded_cfg = mf_cli::read_makefast_toml_raw(&cli.root)?
+                .map(|(p, raw)| {
+                    MakefastConfig::from_toml_str(&raw)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
+                })
+                .transpose()?;
+            let resolved_cloud: CloudProvider = cloud
+                .map(CloudProvider::from)
+                .or_else(|| loaded_cfg.as_ref().and_then(|c| c.project.cloud))
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "cloud provider is required: pass --cloud <aws|gcp|azure> or set `[project].cloud` in makefast.toml"
+                    )
+                })?;
+            let resolved_aws_region = aws_region
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    loaded_cfg
+                        .as_ref()
+                        .and_then(|c| c.aws.region.clone())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("AWS_REGION")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("AWS_DEFAULT_REGION")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "us-east-1".to_string());
             let ca_pem = match ca_cert {
                 Some(ref p) => Some(fs::read(p)?),
                 None => None,
@@ -2733,7 +2799,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 client.discover_namespace(&ns).await?
             } else {
-                match CloudProvider::from(cloud) {
+                match resolved_cloud {
                     CloudProvider::Aws => {
                         let ak = aws_access_key
                             .or_else(|| std::env::var("AWS_ACCESS_KEY_ID").ok())
@@ -2748,7 +2814,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         let sess = std::env::var("AWS_SESSION_TOKEN").ok();
                         let mut client = AwsLiveDiscoveryClient::new(
                             AwsCredentials::new(ak, sk, sess),
-                            aws_region,
+                            resolved_aws_region,
                         );
                         if let Some(ref ep) = live_endpoint {
                             client = client.with_endpoints(ep.clone(), ep.clone());
@@ -2807,8 +2873,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Some(p) => Some(fs::read_to_string(p)?),
                 None => None,
             };
-            let report =
-                detect_drift_and_generate_imports(cloud.into(), &parsed_inv, raw_state.as_deref())?;
+            let report = detect_drift_and_generate_imports(
+                resolved_cloud,
+                &parsed_inv,
+                raw_state.as_deref(),
+            )?;
 
             if let Some(out_hcl) = import_out {
                 fs::write(out_hcl, &report.generated_import_hcl)?;
@@ -2828,7 +2897,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     println!("\n{}", report.generated_import_hcl);
                 }
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(if fail_on_drift && !report.findings.is_empty() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            })
         }
 
         Commands::Stack { audit } => {
@@ -3865,16 +3938,53 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         }
 
-        Commands::AwsEmulator { bind, state_dir } => {
-            let emu = match &state_dir {
+        Commands::AwsEmulator {
+            bind,
+            state_dir,
+            region,
+        } => {
+            let loaded_cfg = mf_cli::read_makefast_toml_raw(&cli.root)?
+                .map(|(p, raw)| {
+                    MakefastConfig::from_toml_str(&raw)
+                        .map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))
+                })
+                .transpose()?;
+            let resolved_region = region
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    loaded_cfg
+                        .as_ref()
+                        .and_then(|c| c.aws.region.clone())
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("AWS_REGION")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .or_else(|| {
+                    std::env::var("AWS_DEFAULT_REGION")
+                        .ok()
+                        .filter(|s| !s.trim().is_empty())
+                })
+                .unwrap_or_else(|| "us-east-1".to_string());
+            let status_file = cli
+                .root
+                .join(".makefast")
+                .join("aws-emulator-status.json");
+            let emu_server = match &state_dir {
                 Some(dir) if dir.join("s3_manifest.json").is_file() => {
-                    Arc::new(AwsEmulatorServer::open_from_dir(dir)?)
+                    AwsEmulatorServer::open_from_dir(dir)?
                 }
-                _ => Arc::new(AwsEmulatorServer::new()),
-            };
+                _ => AwsEmulatorServer::new(),
+            }
+            .with_region(resolved_region.clone())
+            .with_status_file(status_file);
+            let emu = Arc::new(emu_server);
             let handle = Arc::clone(&emu).start_http_server(bind).await?;
             eprintln!(
-                "Makefast Local AWS Emulator (9 services: S3/SQS/DynamoDB/STS/KMS/SecretsManager/SSM/IAM/EventBridge) listening on http://{}",
+                "Makefast Local AWS Emulator (9 services: S3/SQS/DynamoDB/STS/KMS/SecretsManager/SSM/IAM/EventBridge, region={}) listening on http://{}",
+                resolved_region,
                 handle.local_addr()
             );
             tokio::signal::ctrl_c().await?;

@@ -2,22 +2,25 @@
 //! Benchmarker, AWS Traffic-Tier Machine Sizing & Cloud Cost Recommendation Engine,
 //! and Feature A/B Comparison Delta Evaluator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use mf_protocol::{
-    BuildTimingReport, CiStepReport, EmulatedTargetSpec, EndpointLatencyStats,
-    FeatureComparisonDelta, FeatureComparisonProfile, HostHardwareProfile,
-    TrafficTierRecommendation, WorkloadProfile, now_utc_rfc3339, sha256_hex,
+    AwsEdgeTelemetry, AwsLiveDeploymentOverview, BuildTimingReport, CiStepReport,
+    EmulatedTargetSpec, EndpointLatencyStats, FeatureComparisonDelta, FeatureComparisonProfile,
+    HostHardwareProfile, MakefastConfig, TrafficTierRecommendation, WorkloadProfile,
+    now_utc_rfc3339, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::store::{MetricPoint, SpanRecord, TelemetryStore};
 use crate::TelemetryError;
 
 /// Single HTTP endpoint request specification for [`measure_http_workload`].
@@ -692,6 +695,7 @@ pub(crate) fn parse_linux_time_v_stderr(stderr: &str) -> (f64, u64, u64) {
 
 #[derive(Debug)]
 struct SingleRequestOutcome {
+    dispatch_idx: usize,
     method: String,
     path: String,
     latency_ms: f64,
@@ -699,11 +703,26 @@ struct SingleRequestOutcome {
     is_error: bool,
     bytes: u64,
     sample_body: Option<String>,
+    x_cache: Option<String>,
+    x_amz_cf_pop: Option<String>,
+    via: Option<String>,
+    alt_svc: Option<String>,
+    has_aws_request_id: bool,
+    has_cf_id: bool,
+}
+
+fn header_value_string(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
 }
 
 /// Benchmarks real HTTP endpoints concurrently against `base_url` over `rounds` passes with
-/// bounded `concurrency`, returning sorted latency percentiles, RPS, status counts, and
-/// sample responses for A/B diffing.
+/// bounded `concurrency`, returning sorted latency percentiles, RPS, status counts,
+/// sample responses for A/B diffing, and observed AWS CloudFront/Lambda edge telemetry.
 pub async fn measure_http_workload(
     label: impl Into<String>,
     base_url: &str,
@@ -711,6 +730,8 @@ pub async fn measure_http_workload(
     rounds: usize,
     concurrency: usize,
 ) -> Result<MeasuredWorkload, TelemetryError> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     let base = base_url.trim().trim_end_matches('/').to_string();
     if base.is_empty() || (!base.starts_with("http://") && !base.starts_with("https://")) {
         return Err(TelemetryError::InvalidUri {
@@ -740,9 +761,12 @@ pub async fn measure_http_workload(
     let mut join_set: JoinSet<SingleRequestOutcome> = JoinSet::new();
 
     let wall_start = Instant::now();
+    let mut next_dispatch_idx = 0usize;
 
     for round_idx in 0..rounds {
         for target in requests {
+            let dispatch_idx = next_dispatch_idx;
+            next_dispatch_idx += 1;
             let sem_clone = Arc::clone(&sem);
             let client_clone = client.clone();
             let method_str = target.method.trim().to_ascii_uppercase();
@@ -750,13 +774,17 @@ pub async fn measure_http_workload(
             let url = format!("{base}{path_str}");
             let headers = target.headers.clone();
             let body_opt = target.body_utf8.clone();
-            let capture_sample = round_idx == 0;
+            let path_no_query = path_str.split('?').next().unwrap_or(&path_str);
+            let capture_sample = round_idx == 0
+                || path_no_query == "/api/health"
+                || path_no_query.ends_with("/api/health");
 
             join_set.spawn(async move {
                 let _permit = match sem_clone.acquire_owned().await {
                     Ok(p) => p,
                     Err(_) => {
                         return SingleRequestOutcome {
+                            dispatch_idx,
                             method: method_str,
                             path: path_str,
                             latency_ms: 0.0,
@@ -764,6 +792,12 @@ pub async fn measure_http_workload(
                             is_error: true,
                             bytes: 0,
                             sample_body: None,
+                            x_cache: None,
+                            x_amz_cf_pop: None,
+                            via: None,
+                            alt_svc: None,
+                            has_aws_request_id: false,
+                            has_cf_id: false,
                         };
                     }
                 };
@@ -783,6 +817,12 @@ pub async fn measure_http_workload(
                 match resp_res {
                     Ok(resp) => {
                         let code = resp.status().as_u16();
+                        let x_cache = header_value_string(resp.headers(), "x-cache");
+                        let x_amz_cf_pop = header_value_string(resp.headers(), "x-amz-cf-pop");
+                        let via = header_value_string(resp.headers(), "via");
+                        let alt_svc = header_value_string(resp.headers(), "alt-svc");
+                        let has_aws_request_id = resp.headers().contains_key("x-amzn-requestid");
+                        let has_cf_id = resp.headers().contains_key("x-amz-cf-id");
                         let bytes = resp.bytes().await.unwrap_or_default();
                         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                         let sample_body = if capture_sample {
@@ -792,6 +832,7 @@ pub async fn measure_http_workload(
                             None
                         };
                         SingleRequestOutcome {
+                            dispatch_idx,
                             method: method_str,
                             path: path_str,
                             latency_ms: elapsed_ms,
@@ -799,11 +840,18 @@ pub async fn measure_http_workload(
                             is_error: code >= 500,
                             bytes: bytes.len() as u64,
                             sample_body,
+                            x_cache,
+                            x_amz_cf_pop,
+                            via,
+                            alt_svc,
+                            has_aws_request_id,
+                            has_cf_id,
                         }
                     }
                     Err(_) => {
                         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                         SingleRequestOutcome {
+                            dispatch_idx,
                             method: method_str,
                             path: path_str,
                             latency_ms: elapsed_ms,
@@ -811,6 +859,12 @@ pub async fn measure_http_workload(
                             is_error: true,
                             bytes: 0,
                             sample_body: None,
+                            x_cache: None,
+                            x_amz_cf_pop: None,
+                            via: None,
+                            alt_svc: None,
+                            has_aws_request_id: false,
+                            has_cf_id: false,
                         }
                     }
                 }
@@ -824,7 +878,18 @@ pub async fn measure_http_workload(
     let mut per_endpoint_bytes: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut samples: BTreeMap<(String, String), EndpointResponseSample> = BTreeMap::new();
     let mut all_latencies: Vec<f64> = Vec::with_capacity(requests.len() * rounds);
+    let mut indexed_latencies: Vec<(usize, f64)> = Vec::with_capacity(requests.len() * rounds);
     let mut total_errors = 0u64;
+
+    let mut cloudfront_detected = false;
+    let mut http3_advertised = false;
+    let mut has_aws_lambda_headers = false;
+    let mut edge_pops_set: BTreeSet<String> = BTreeSet::new();
+    let mut cache_hits = 0u64;
+    let mut cache_misses = 0u64;
+    let mut runtime_platform: Option<String> = None;
+    let mut runtime_region: Option<String> = None;
+    let mut db_health_latency_ms: Option<f64> = None;
 
     while let Some(res) = join_set.join_next().await {
         let Ok(outcome) = res else {
@@ -833,6 +898,7 @@ pub async fn measure_http_workload(
         };
         let key = (outcome.method.clone(), outcome.path.clone());
         all_latencies.push(outcome.latency_ms);
+        indexed_latencies.push((outcome.dispatch_idx, outcome.latency_ms));
         per_endpoint_latencies
             .entry(key.clone())
             .or_default()
@@ -849,6 +915,82 @@ pub async fn measure_http_workload(
             *per_endpoint_errors.entry(key.clone()).or_insert(0) += 1;
         }
         *per_endpoint_bytes.entry(key.clone()).or_insert(0) += outcome.bytes;
+
+        if outcome.has_aws_request_id || outcome.has_cf_id {
+            has_aws_lambda_headers = true;
+        }
+        if outcome.has_cf_id {
+            cloudfront_detected = true;
+        }
+        if let Some(ref xc) = outcome.x_cache {
+            cloudfront_detected = true;
+            let lower = xc.to_ascii_lowercase();
+            if lower.contains("refreshhit")
+                || lower.starts_with("hit")
+                || lower.contains(" hit")
+            {
+                cache_hits = cache_hits.saturating_add(1);
+            } else if lower.contains("miss") || lower.contains("error") {
+                cache_misses = cache_misses.saturating_add(1);
+            }
+        }
+        if let Some(ref pop) = outcome.x_amz_cf_pop {
+            cloudfront_detected = true;
+            edge_pops_set.insert(pop.clone());
+        }
+        if let Some(ref via_hdr) = outcome.via {
+            if via_hdr.to_ascii_lowercase().contains("cloudfront") {
+                cloudfront_detected = true;
+            }
+        }
+        if let Some(ref alt) = outcome.alt_svc {
+            if alt.to_ascii_lowercase().contains("h3") {
+                http3_advertised = true;
+            }
+        }
+
+        if let Some(ref body_str) = outcome.sample_body {
+            let path_no_query = outcome.path.split('?').next().unwrap_or(&outcome.path);
+            let is_health_route =
+                path_no_query == "/api/health" || path_no_query.ends_with("/api/health");
+            if is_health_route
+                || (runtime_platform.is_none()
+                    && runtime_region.is_none()
+                    && db_health_latency_ms.is_none())
+            {
+                if let Ok(parsed_json) = serde_json::from_str::<Value>(body_str) {
+                    if let Some(plat) = parsed_json
+                        .pointer("/runtime/platform")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if is_health_route || runtime_platform.is_none() {
+                            runtime_platform = Some(plat.to_string());
+                        }
+                    }
+                    if let Some(reg) = parsed_json
+                        .pointer("/runtime/region")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if is_health_route || runtime_region.is_none() {
+                            runtime_region = Some(reg.to_string());
+                        }
+                    }
+                    if let Some(db_ms) = parsed_json
+                        .pointer("/checks/database/latencyMs")
+                        .and_then(Value::as_f64)
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                    {
+                        if is_health_route || db_health_latency_ms.is_none() {
+                            db_health_latency_ms = Some(round3(db_ms));
+                        }
+                    }
+                }
+            }
+        }
 
         if outcome.sample_body.is_some() || !samples.contains_key(&key) {
             let body_sha = outcome
@@ -873,6 +1015,56 @@ pub async fn measure_http_workload(
     };
     let (_, p50_ms, _, p95_ms, p99_ms, max_ms) = compute_latency_percentiles(&all_latencies);
     let throughput_rps = round2((total_requests as f64) / wall_secs);
+
+    let aws_edge_detected = cloudfront_detected
+        || has_aws_lambda_headers
+        || http3_advertised
+        || !edge_pops_set.is_empty()
+        || cache_hits > 0
+        || cache_misses > 0
+        || runtime_platform.is_some()
+        || runtime_region.is_some()
+        || db_health_latency_ms.is_some();
+
+    let aws_edge_metrics = if aws_edge_detected {
+        indexed_latencies.sort_by_key(|(idx, _)| *idx);
+        let first_req_ms = indexed_latencies.first().map(|(_, lat)| *lat);
+        let warm_samples: Vec<f64> = if indexed_latencies.len() > 1 {
+            indexed_latencies[1..].iter().map(|(_, lat)| *lat).collect()
+        } else {
+            all_latencies.clone()
+        };
+        let warm_p50_val = compute_latency_percentiles(&warm_samples).1;
+        let warm_p50_ms = if !warm_samples.is_empty() {
+            Some(warm_p50_val)
+        } else {
+            None
+        };
+        let cold_start_ms = first_req_ms
+            .filter(|&lat| lat.is_finite() && lat > warm_p50_val && lat > 0.0)
+            .map(round3);
+        let total_cache_events = cache_hits.saturating_add(cache_misses);
+        let cache_hit_rate_pct = if total_cache_events > 0 {
+            round2(((cache_hits as f64) / (total_cache_events as f64)) * 100.0)
+        } else {
+            0.0
+        };
+        Some(AwsEdgeTelemetry {
+            cloudfront_detected,
+            http3_advertised,
+            edge_pops: edge_pops_set.into_iter().collect(),
+            cache_hits,
+            cache_misses,
+            cache_hit_rate_pct,
+            cold_start_ms,
+            warm_p50_ms,
+            runtime_platform,
+            runtime_region,
+            db_health_latency_ms,
+        })
+    } else {
+        None
+    };
 
     let mut endpoints = Vec::with_capacity(per_endpoint_latencies.len());
     for ((method, path), lats) in per_endpoint_latencies {
@@ -925,7 +1117,7 @@ pub async fn measure_http_workload(
         estimated_cpu_cores_used: est_cores,
         sql_queries_total: 0,
         endpoints,
-        aws_edge_metrics: None,
+        aws_edge_metrics,
     };
 
     Ok(MeasuredWorkload { workload, samples })
@@ -1092,6 +1284,8 @@ pub fn parse_emulated_target_preset(spec: &str) -> Result<(String, f64, u64), Te
         "aws-t4g-nano" => Ok(("aws-t4g-nano".to_string(), 0.5, 512)),
         "aws-t4g-micro" => Ok(("aws-t4g-micro".to_string(), 1.0, 1024)),
         "aws-t4g-small" => Ok(("aws-t4g-small".to_string(), 2.0, 2048)),
+        "aws-lambda-arm64-512" => Ok(("aws-lambda-arm64-512".to_string(), 0.5, 512)),
+        "aws-lambda-arm64-1024" => Ok(("aws-lambda-arm64-1024".to_string(), 1.0, 1024)),
         _ => {
             if let Some((vcpu_str, ram_str)) = trimmed.split_once(':') {
                 let vcpus: f64 = vcpu_str.trim().parse().map_err(|_| {
@@ -1121,7 +1315,8 @@ pub fn parse_emulated_target_preset(spec: &str) -> Result<(String, f64, u64), Te
             } else {
                 Err(TelemetryError::InvalidInput(format!(
                     "unknown emulated target `{trimmed}`; expected one of: aws-fargate-nano, \
-                     vercel-fn-512, aws-t4g-nano, aws-t4g-micro, aws-t4g-small, or <vcpus>:<ram_mb>"
+                     vercel-fn-512, aws-t4g-nano, aws-t4g-micro, aws-t4g-small, \
+                     aws-lambda-arm64-512, aws-lambda-arm64-1024, or <vcpus>:<ram_mb>"
                 )))
             }
         }
@@ -1999,6 +2194,296 @@ pub fn build_feature_comparison_profile(
         receipt_verified,
         emulated_target: None,
     }
+}
+
+/// Writes real OTLP [`SpanRecord`]s and [`MetricPoint`]s (`http_requests_total`,
+/// `http_request_duration_ms`, `http_request_errors_total`, `aws_cloudfront_cache_hit_ratio`,
+/// `aws_lambda_memory_rss_mb`) derived from a measured [`WorkloadProfile`] into `store`,
+/// returning the total number of spans + metric points ingested.
+pub fn ingest_workload_telemetry(
+    store: &TelemetryStore,
+    service: &str,
+    workload: &WorkloadProfile,
+) -> Result<usize, TelemetryError> {
+    let service_name = {
+        let trimmed = service.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else if !workload.label.trim().is_empty() {
+            workload.label.trim().to_string()
+        } else {
+            "service".to_string()
+        }
+    };
+
+    let now_ms = Utc::now().timestamp_millis();
+    let window_ms = 10_000i64;
+    let start_ms = now_ms - window_ms;
+    let start_ts = format_epoch_ms_rfc3339(start_ms);
+    let end_ts = format_epoch_ms_rfc3339(now_ms);
+    let trace_seed = sha256_hex(
+        format!(
+            "{service_name}:{}:{}:{now_ms}",
+            workload.label, workload.origin
+        )
+        .as_bytes(),
+    );
+    let trace_id = trace_seed[..32].to_string();
+
+    let mut spans = Vec::new();
+    let mut metrics = Vec::new();
+    let mut span_seq = 0u64;
+
+    let mut base_labels = BTreeMap::new();
+    base_labels.insert("service".to_string(), service_name.clone());
+    if !workload.label.trim().is_empty() {
+        base_labels.insert("workload".to_string(), workload.label.trim().to_string());
+    }
+    if !workload.origin.trim().is_empty() {
+        base_labels.insert("origin".to_string(), workload.origin.trim().to_string());
+    }
+
+    if !workload.endpoints.is_empty() {
+        for ep in &workload.endpoints {
+            let emitted_count = (ep.requests as usize).clamp(1, 100);
+            let error_slots = if ep.requests == 0 {
+                0usize
+            } else {
+                (((ep.errors as f64) / (ep.requests as f64)) * (emitted_count as f64)).round()
+                    as usize
+            }
+            .min(emitted_count);
+            let ok_status = ep
+                .status_codes
+                .keys()
+                .copied()
+                .find(|&c| c < 500)
+                .or(ep.candidate_status.filter(|&c| c < 500))
+                .or(ep.baseline_status.filter(|&c| c < 500))
+                .unwrap_or(200);
+            let err_status = ep
+                .status_codes
+                .keys()
+                .copied()
+                .find(|&c| c >= 500)
+                .unwrap_or(500);
+
+            for idx in 0..emitted_count {
+                span_seq += 1;
+                let frac = if emitted_count <= 1 {
+                    1.0
+                } else {
+                    (idx as f64) / ((emitted_count - 1) as f64)
+                };
+                let duration_ms = if frac >= 0.99 {
+                    sanitize_nonneg(ep.p99_ms.max(ep.max_ms))
+                } else if frac >= 0.95 {
+                    sanitize_nonneg(ep.p95_ms)
+                } else if frac >= 0.90 {
+                    sanitize_nonneg(ep.p90_ms)
+                } else if frac >= 0.50 {
+                    sanitize_nonneg(ep.p50_ms)
+                } else {
+                    sanitize_nonneg(ep.min_ms.max(ep.p50_ms * 0.5))
+                };
+                let is_err = idx >= emitted_count.saturating_sub(error_slots);
+                let ts_ms = start_ms + ((window_ms as f64) * frac).round() as i64;
+                let mut attrs = BTreeMap::new();
+                attrs.insert("http.method".to_string(), ep.method.clone());
+                attrs.insert("http.route".to_string(), ep.path.clone());
+                attrs.insert("workload.label".to_string(), workload.label.clone());
+                if !workload.origin.is_empty() {
+                    attrs.insert("http.origin".to_string(), workload.origin.clone());
+                }
+                let span_id = format!("{:016x}", span_seq ^ (now_ms as u64 & 0xffff_0000));
+                spans.push(SpanRecord {
+                    trace_id: trace_id.clone(),
+                    span_id,
+                    service_name: service_name.clone(),
+                    operation_name: format!("{} {}", ep.method, ep.path),
+                    http_route: Some(ep.path.clone()),
+                    status_code: if is_err { err_status } else { ok_status },
+                    duration_ms,
+                    is_error: is_err,
+                    attributes: attrs,
+                    recorded_at_utc: format_epoch_ms_rfc3339(ts_ms),
+                });
+            }
+
+            let mut ep_labels = base_labels.clone();
+            ep_labels.insert("method".to_string(), ep.method.clone());
+            ep_labels.insert("route".to_string(), ep.path.clone());
+
+            // Emit start + end counter samples so both instant queries and `rate(...[5m])`
+            // produce live non-empty series immediately.
+            metrics.push(MetricPoint {
+                service_name: service_name.clone(),
+                metric_name: "http_requests_total".to_string(),
+                labels: ep_labels.clone(),
+                value: 0.0,
+                recorded_at_utc: start_ts.clone(),
+            });
+            metrics.push(MetricPoint {
+                service_name: service_name.clone(),
+                metric_name: "http_requests_total".to_string(),
+                labels: ep_labels.clone(),
+                value: ep.requests as f64,
+                recorded_at_utc: end_ts.clone(),
+            });
+
+            metrics.push(MetricPoint {
+                service_name: service_name.clone(),
+                metric_name: "http_request_errors_total".to_string(),
+                labels: ep_labels.clone(),
+                value: 0.0,
+                recorded_at_utc: start_ts.clone(),
+            });
+            metrics.push(MetricPoint {
+                service_name: service_name.clone(),
+                metric_name: "http_request_errors_total".to_string(),
+                labels: ep_labels.clone(),
+                value: ep.errors as f64,
+                recorded_at_utc: end_ts.clone(),
+            });
+
+            for (quantile, val) in [("0.50", ep.p50_ms), ("0.95", ep.p95_ms), ("0.99", ep.p99_ms)] {
+                let mut q_labels = ep_labels.clone();
+                q_labels.insert("quantile".to_string(), quantile.to_string());
+                metrics.push(MetricPoint {
+                    service_name: service_name.clone(),
+                    metric_name: "http_request_duration_ms".to_string(),
+                    labels: q_labels,
+                    value: sanitize_nonneg(val),
+                    recorded_at_utc: end_ts.clone(),
+                });
+            }
+        }
+    } else if workload.total_requests > 0 {
+        metrics.push(MetricPoint {
+            service_name: service_name.clone(),
+            metric_name: "http_requests_total".to_string(),
+            labels: base_labels.clone(),
+            value: 0.0,
+            recorded_at_utc: start_ts.clone(),
+        });
+        metrics.push(MetricPoint {
+            service_name: service_name.clone(),
+            metric_name: "http_requests_total".to_string(),
+            labels: base_labels.clone(),
+            value: workload.total_requests as f64,
+            recorded_at_utc: end_ts.clone(),
+        });
+        metrics.push(MetricPoint {
+            service_name: service_name.clone(),
+            metric_name: "http_request_errors_total".to_string(),
+            labels: base_labels.clone(),
+            value: 0.0,
+            recorded_at_utc: start_ts.clone(),
+        });
+        metrics.push(MetricPoint {
+            service_name: service_name.clone(),
+            metric_name: "http_request_errors_total".to_string(),
+            labels: base_labels.clone(),
+            value: workload.total_errors as f64,
+            recorded_at_utc: end_ts.clone(),
+        });
+        for (quantile, val) in [
+            ("0.50", workload.p50_ms),
+            ("0.95", workload.p95_ms),
+            ("0.99", workload.p99_ms),
+        ] {
+            let mut q_labels = base_labels.clone();
+            q_labels.insert("quantile".to_string(), quantile.to_string());
+            metrics.push(MetricPoint {
+                service_name: service_name.clone(),
+                metric_name: "http_request_duration_ms".to_string(),
+                labels: q_labels,
+                value: sanitize_nonneg(val),
+                recorded_at_utc: end_ts.clone(),
+            });
+        }
+    }
+
+    if let Some(ref edge) = workload.aws_edge_metrics {
+        metrics.push(MetricPoint {
+            service_name: service_name.clone(),
+            metric_name: "aws_cloudfront_cache_hit_ratio".to_string(),
+            labels: base_labels.clone(),
+            value: (sanitize_nonneg(edge.cache_hit_rate_pct) / 100.0).clamp(0.0, 1.0),
+            recorded_at_utc: end_ts.clone(),
+        });
+    }
+
+    if workload.peak_rss_mb.is_finite() && workload.peak_rss_mb > 0.0 {
+        metrics.push(MetricPoint {
+            service_name: service_name.clone(),
+            metric_name: "aws_lambda_memory_rss_mb".to_string(),
+            labels: base_labels,
+            value: round2(workload.peak_rss_mb),
+            recorded_at_utc: end_ts,
+        });
+    }
+
+    let spans_written = store.insert_spans(&spans)?;
+    let metrics_written = store.insert_metrics(&metrics)?;
+    Ok(spans_written + metrics_written)
+}
+
+fn format_epoch_ms_rfc3339(epoch_ms: i64) -> String {
+    DateTime::<Utc>::from_timestamp_millis(epoch_ms)
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Builds an [`AwsLiveDeploymentOverview`] from `config.aws` and the newest observed
+/// [`AwsEdgeTelemetry`] across `feature_profiles`, returning `None` when neither `[aws]`
+/// config metadata nor edge telemetry is present.
+pub fn build_aws_live_overview(
+    config: &MakefastConfig,
+    feature_profiles: &[FeatureComparisonProfile],
+) -> Option<AwsLiveDeploymentOverview> {
+    let latest_edge = feature_profiles.iter().find_map(|p| {
+        p.candidate_workload
+            .aws_edge_metrics
+            .clone()
+            .or_else(|| p.baseline_workload.aws_edge_metrics.clone())
+    });
+
+    if config.aws.is_empty() && latest_edge.is_none() {
+        return None;
+    }
+
+    let region = config
+        .aws
+        .region
+        .clone()
+        .or_else(|| latest_edge.as_ref().and_then(|e| e.runtime_region.clone()))
+        .unwrap_or_else(|| "us-east-1".to_string());
+    let architecture = config
+        .aws
+        .architecture
+        .clone()
+        .or_else(|| {
+            latest_edge
+                .as_ref()
+                .and_then(|e| e.runtime_platform.clone())
+        })
+        .unwrap_or_else(|| "aws-serverless".to_string());
+
+    Some(AwsLiveDeploymentOverview {
+        account_id: config.aws.account_id.clone(),
+        region,
+        architecture,
+        live_url: config.aws.live_url.clone(),
+        cloudfront_distribution_id: config.aws.cloudfront_distribution_id.clone(),
+        cloudfront_domain: config.aws.cloudfront_domain.clone(),
+        lambda_function_name: config.aws.lambda_function_name.clone(),
+        s3_assets_bucket: config.aws.s3_assets_bucket.clone(),
+        ecr_repository: config.aws.ecr_repository.clone(),
+        cloudformation_stack: config.aws.cloudformation_stack.clone(),
+        acm_certificate_arn: config.aws.acm_certificate_arn.clone(),
+        edge_telemetry: latest_edge,
+    })
 }
 
 #[cfg(test)]

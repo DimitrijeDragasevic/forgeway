@@ -8,7 +8,9 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use mf_protocol::{now_utc_rfc3339, FeatureComparisonProfile};
+use mf_protocol::{
+    now_utc_rfc3339, FeatureComparisonProfile, TelemetryConsoleSummary, TelemetryServiceOverview,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -925,6 +927,48 @@ impl TelemetryStore {
             out.push(parsed);
         }
         Ok(out)
+    }
+
+    /// Returns aggregate OTLP span/metric/log counts and per-service SLO summaries
+    /// for the Makefast Web Console (`/api/extended-snapshot` & `/api/v1/telemetry/summary`).
+    pub fn console_summary(&self) -> Result<TelemetryConsoleSummary, TelemetryError> {
+        let (total_spans, total_metrics, total_logs) = {
+            let conn = self.lock_conn()?;
+            let spans: i64 =
+                conn.query_row("SELECT COUNT(*) FROM otel_spans", [], |row| row.get(0))?;
+            let metrics: i64 =
+                conn.query_row("SELECT COUNT(*) FROM otel_metrics", [], |row| row.get(0))?;
+            let logs: i64 =
+                conn.query_row("SELECT COUNT(*) FROM otel_logs", [], |row| row.get(0))?;
+            (
+                u64::try_from(spans).unwrap_or(0),
+                u64::try_from(metrics).unwrap_or(0),
+                u64::try_from(logs).unwrap_or(0),
+            )
+        };
+
+        let discovered = self.discovered_services()?;
+        let mut services = Vec::with_capacity(discovered.len());
+        for svc in discovered {
+            let slo = self.service_slo_summary(&svc, 1_000)?;
+            services.push(TelemetryServiceOverview {
+                service: slo.service_name,
+                total_spans: slo.total_spans,
+                error_spans: slo.error_spans,
+                error_rate: slo.error_rate,
+                p50_ms: slo.p50_ms,
+                p95_ms: slo.p95_ms,
+                p99_ms: slo.p99_ms,
+                top_failing_route: slo.top_failing_route,
+            });
+        }
+
+        Ok(TelemetryConsoleSummary {
+            total_spans,
+            total_metrics,
+            total_logs,
+            services,
+        })
     }
 
     /// Retrieves a single persisted [`FeatureComparisonProfile`] by `profile_id`.

@@ -2348,6 +2348,7 @@ dependencies = [
  "hyper-util",
  "mf-forge-mcp",
  "mf-gate",
+ "mf-incident",
  "mf-protocol",
  "mf-telemetry",
  "mf-ui",
