@@ -381,6 +381,7 @@ fn build_perses_dashboard(
             format!("Inbound request span throughput (req/s) for `{service_name}`"),
             "TimeSeriesChart",
             json!({ "unit": { "kind": "Decimal" } }),
+            format!(r#"sum(rate(http_requests_total{{service="{service_name}"}}[5m]))"#),
             format!(
                 "SELECT toStartOfMinute(recorded_at_utc) AS ts, count() / 60.0 AS rps \
                  FROM otel_spans WHERE service_name = '{service_name}' GROUP BY ts ORDER BY ts"
@@ -405,6 +406,9 @@ fn build_perses_dashboard(
                     ]
                 }
             }),
+            format!(
+                r#"100 * sum(rate(http_request_errors_total{{service="{service_name}"}}[5m])) / clamp_min(sum(rate(http_requests_total{{service="{service_name}"}}[5m])), 1e-9)"#
+            ),
             format!(
                 "SELECT toStartOfMinute(recorded_at_utc) AS ts, \
                  100.0 * countIf(is_error = 1) / greatest(count(), 1) AS error_rate_pct \
@@ -431,6 +435,9 @@ fn build_perses_dashboard(
                 }
             }),
             format!(
+                r#"histogram_quantile(0.99, sum by (le) (rate(http_request_duration_ms_bucket{{service="{service_name}"}}[5m])))"#
+            ),
+            format!(
                 "SELECT toStartOfMinute(recorded_at_utc) AS ts, \
                  quantileExact(0.50)(duration_ms) AS p50_ms, \
                  quantileExact(0.95)(duration_ms) AS p95_ms, \
@@ -448,6 +455,9 @@ fn build_perses_dashboard(
             "TimeSeriesChart",
             json!({ "unit": { "kind": "Milliseconds" } }),
             format!(
+                r#"topk(10, sum by (route) (rate(http_requests_total{{service="{service_name}"}}[5m])))"#
+            ),
+            format!(
                 "SELECT operation_name, count() AS calls, quantileExact(0.95)(duration_ms) AS p95_ms \
                  FROM otel_spans WHERE service_name = '{service_name}' \
                  GROUP BY operation_name ORDER BY calls DESC LIMIT 20"
@@ -462,6 +472,7 @@ fn build_perses_dashboard(
             format!("Firing and acknowledged Makefast SLO alarms for `{service_name}`"),
             "StatChart",
             json!({ "calculation": "last-number" }),
+            format!(r#"sum(http_request_errors_total{{service="{service_name}"}})"#),
             format!(
                 "SELECT count() AS active_alarms FROM alarms \
                  WHERE service = '{service_name}' AND state IN ('firing', 'acknowledged')"
@@ -556,6 +567,7 @@ fn make_panel(
     description: String,
     chart_kind: &str,
     chart_spec: Value,
+    promql_query: String,
     sql_query: String,
     service_name: &str,
 ) -> PersesPanel {
@@ -577,6 +589,7 @@ fn make_panel(
                     spec: json!({
                         "datasource": "makefast_telemetry",
                         "service": service_name,
+                        "query": promql_query,
                         "sql": sql_query,
                     }),
                 },

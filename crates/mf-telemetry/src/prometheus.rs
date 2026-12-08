@@ -585,15 +585,16 @@ async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
                 reason: e.to_string(),
             })?;
 
-    match uri.scheme_str() {
-        Some("http") | None => {}
+    let is_https = match uri.scheme_str() {
+        Some("http") | None => false,
+        Some("https") => true,
         Some(other) => {
             return Err(TelemetryError::InvalidUri {
                 uri: raw_url.to_string(),
-                reason: format!("unsupported URI scheme `{other}` (expected `http`)"),
+                reason: format!("unsupported URI scheme `{other}` (expected `http` or `https`)"),
             });
         }
-    }
+    };
 
     let authority = uri
         .authority()
@@ -614,15 +615,15 @@ async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
         .unwrap_or(host_raw)
         .to_string();
     let literal_ip = validate_scrape_host_and_ip(&connect_host, raw_url)?;
-    let port = uri.port_u16().unwrap_or(80);
+    let port = uri.port_u16().unwrap_or(if is_https { 443 } else { 80 });
     let path_and_query = uri
         .path_and_query()
         .map(|pq| pq.as_str().to_string())
         .unwrap_or_else(|| "/metrics".to_string());
 
     let scrape_fut = async move {
-        let target_addr: SocketAddr = if let Some(ip) = literal_ip {
-            SocketAddr::new(ip, port)
+        let resolved_addrs: Vec<SocketAddr> = if let Some(ip) = literal_ip {
+            vec![SocketAddr::new(ip, port)]
         } else {
             let resolved: Vec<SocketAddr> = lookup_host((connect_host.as_str(), port))
                 .await
@@ -640,8 +641,65 @@ async fn fetch_http1_get(raw_url: &str) -> Result<Bytes, TelemetryError> {
             for addr in &resolved {
                 validate_scrape_ip(addr.ip(), raw_url)?;
             }
-            resolved[0]
+            resolved
         };
+
+        if is_https {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut client_builder = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(PROMETHEUS_SCRAPE_TIMEOUT);
+            if literal_ip.is_none() {
+                client_builder = client_builder.resolve_to_addrs(&connect_host, &resolved_addrs);
+            }
+            let client = client_builder.build().map_err(|e| TelemetryError::Upstream {
+                target: raw_url.to_string(),
+                reason: format!("failed building rustls HTTPS client: {e}"),
+            })?;
+            let target_url = format!("https://{authority}{path_and_query}");
+            let mut resp = client
+                .get(&target_url)
+                .header(ACCEPT, "text/plain; version=0.0.4; charset=utf-8")
+                .send()
+                .await
+                .map_err(|e| TelemetryError::Upstream {
+                    target: raw_url.to_string(),
+                    reason: e.to_string(),
+                })?;
+
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(TelemetryError::Upstream {
+                    target: raw_url.to_string(),
+                    reason: format!("HTTP {}", status.as_u16()),
+                });
+            }
+
+            if let Some(len) = resp.content_length() {
+                if len > MAX_PROMETHEUS_SCRAPE_BYTES as u64 {
+                    return Err(TelemetryError::InvalidPayload(format!(
+                        "Prometheus endpoint exceeded {MAX_PROMETHEUS_SCRAPE_BYTES} byte limit"
+                    )));
+                }
+            }
+
+            let mut buf = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| TelemetryError::Upstream {
+                target: raw_url.to_string(),
+                reason: e.to_string(),
+            })? {
+                if buf.len().saturating_add(chunk.len()) > MAX_PROMETHEUS_SCRAPE_BYTES {
+                    return Err(TelemetryError::InvalidPayload(format!(
+                        "Prometheus endpoint exceeded {MAX_PROMETHEUS_SCRAPE_BYTES} byte limit"
+                    )));
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            return Ok(Bytes::from(buf));
+        }
+
+        let target_addr = resolved_addrs[0];
 
         let stream =
             TcpStream::connect(target_addr)

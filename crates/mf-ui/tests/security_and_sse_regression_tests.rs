@@ -127,6 +127,9 @@ impl InteractiveConsoleHandler for SecurityTestHandler {
             changelog: Vec::new(),
             push_subscriptions_count: 0,
             feature_profiles: self.profiles.clone(),
+            telemetry_summary: Default::default(),
+            aws_emulator: None,
+            aws_live: None,
         })
     }
 

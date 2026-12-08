@@ -18,9 +18,12 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    now_utc_rfc3339, DashboardSnapshot, FeatureComparisonProfile, ProtocolError,
+    now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, DashboardSnapshot,
+    FeatureComparisonProfile, ProtocolError, TelemetryConsoleSummary,
 };
-use mf_telemetry::{ActiveAlarm, PersesDashboardSpec};
+use mf_telemetry::{
+    parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -65,6 +68,12 @@ pub struct ConsoleExtendedSnapshot {
     pub push_subscriptions_count: usize,
     #[serde(default)]
     pub feature_profiles: Vec<FeatureComparisonProfile>,
+    #[serde(default)]
+    pub telemetry_summary: TelemetryConsoleSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_emulator: Option<AwsEmulatorStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_live: Option<AwsLiveDeploymentOverview>,
 }
 
 /// Alias for [`ConsoleExtendedSnapshot`].
@@ -180,6 +189,43 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
     /// Optional hook returning a persistent base64url VAPID public key for `GET /api/push/vapid-public-key`.
     fn vapid_public_key_base64url(&self) -> Option<String> {
         None
+    }
+
+    /// Evaluates an instant PromQL expression (`GET /api/v1/query`).
+    fn query_promql_instant(
+        &self,
+        _query: &str,
+        _time_sec: Option<f64>,
+    ) -> Result<Value, UiError> {
+        Ok(json!({
+            "status": "success",
+            "data": {
+                "resultType": "vector",
+                "result": [],
+            }
+        }))
+    }
+
+    /// Evaluates a range PromQL expression (`GET /api/v1/query_range`).
+    fn query_promql_range(
+        &self,
+        _query: &str,
+        _start_sec: f64,
+        _end_sec: f64,
+        _step_sec: f64,
+    ) -> Result<Value, UiError> {
+        Ok(json!({
+            "status": "success",
+            "data": {
+                "resultType": "matrix",
+                "result": [],
+            }
+        }))
+    }
+
+    /// Lists distinct Prometheus label names (`GET /api/v1/labels`).
+    fn list_promql_labels(&self) -> Result<Vec<String>, UiError> {
+        Ok(Vec::new())
     }
 }
 
@@ -1798,6 +1844,178 @@ async fn handle_interactive_ui_request(
             }
             handle_ui_sse_events(event_tx, query.as_deref(), shutdown_rx)
         }
+        (Method::GET, "/api/v1/query") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let Some(promql_query) = parse_query_param_decoded(query.as_deref(), "query")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                return full_to_ui_body(prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required query parameter `query`",
+                ));
+            };
+            let time_sec = match parse_query_param_decoded(query.as_deref(), "time")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw_time) => match parse_prom_timestamp_ms(&raw_time) {
+                    Ok(ms) => Some((ms as f64) / 1_000.0),
+                    Err(err) => {
+                        return full_to_ui_body(prom_error_response(
+                            StatusCode::BAD_REQUEST,
+                            err.to_string(),
+                        ));
+                    }
+                },
+                None => None,
+            };
+            let res = tokio::task::spawn_blocking(move || {
+                handler.query_promql_instant(&promql_query, time_sec)
+            })
+            .await;
+            full_to_ui_body(match res {
+                Ok(Ok(val)) => serialize_json_response(&normalize_prom_success_envelope(val)),
+                Ok(Err(err)) => prom_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => prom_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("promql query task panicked: {join_err}"),
+                ),
+            })
+        }
+        (Method::GET, "/api/v1/query_range") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let Some(promql_query) = parse_query_param_decoded(query.as_deref(), "query")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                return full_to_ui_body(prom_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "missing required query parameter `query`",
+                ));
+            };
+            let now_sec = (chrono::Utc::now().timestamp_millis() as f64) / 1_000.0;
+            let end_sec = match parse_query_param_decoded(query.as_deref(), "end")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw_end) => match parse_prom_timestamp_ms(&raw_end) {
+                    Ok(ms) => (ms as f64) / 1_000.0,
+                    Err(err) => {
+                        return full_to_ui_body(prom_error_response(
+                            StatusCode::BAD_REQUEST,
+                            err.to_string(),
+                        ));
+                    }
+                },
+                None => now_sec,
+            };
+            let start_sec = match parse_query_param_decoded(query.as_deref(), "start")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw_start) => match parse_prom_timestamp_ms(&raw_start) {
+                    Ok(ms) => (ms as f64) / 1_000.0,
+                    Err(err) => {
+                        return full_to_ui_body(prom_error_response(
+                            StatusCode::BAD_REQUEST,
+                            err.to_string(),
+                        ));
+                    }
+                },
+                None => end_sec - 3_600.0,
+            };
+            let step_sec = match parse_query_param_decoded(query.as_deref(), "step")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw_step) => match parse_prom_step_ms(&raw_step) {
+                    Ok(ms) => (ms as f64) / 1_000.0,
+                    Err(err) => {
+                        return full_to_ui_body(prom_error_response(
+                            StatusCode::BAD_REQUEST,
+                            err.to_string(),
+                        ));
+                    }
+                },
+                None => 60.0,
+            };
+            let res = tokio::task::spawn_blocking(move || {
+                handler.query_promql_range(&promql_query, start_sec, end_sec, step_sec)
+            })
+            .await;
+            full_to_ui_body(match res {
+                Ok(Ok(val)) => serialize_json_response(&normalize_prom_success_envelope(val)),
+                Ok(Err(err)) => prom_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => prom_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("promql query_range task panicked: {join_err}"),
+                ),
+            })
+        }
+        (Method::GET, "/api/v1/labels") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let res = tokio::task::spawn_blocking(move || handler.list_promql_labels()).await;
+            full_to_ui_body(match res {
+                Ok(Ok(labels)) => serialize_json_response(&json!({
+                    "status": "success",
+                    "data": labels,
+                })),
+                Ok(Err(err)) => {
+                    prom_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => prom_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("promql labels task panicked: {join_err}"),
+                ),
+            })
+        }
+        (Method::GET, "/api/v1/telemetry/summary") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
+            full_to_ui_body(match res {
+                Ok(Ok(ext)) => serialize_json_response(&ext.telemetry_summary),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("telemetry summary task panicked: {join_err}"),
+                ),
+            })
+        }
         (
             Method::POST,
             "/api/actions/ack-alarm"
@@ -2024,7 +2242,11 @@ async fn handle_interactive_ui_request(
             | "/api/extended-snapshot"
             | "/api/push/vapid-public-key"
             | "/api/v1/events"
-            | "/api/v1/profiles",
+            | "/api/v1/profiles"
+            | "/api/v1/query"
+            | "/api/v1/query_range"
+            | "/api/v1/labels"
+            | "/api/v1/telemetry/summary",
         ) => full_to_ui_body(method_not_allowed_response("GET")),
         (
             _,
@@ -2067,6 +2289,76 @@ fn parse_query_bool(query: Option<&str>, key: &str) -> bool {
         }
     }
     false
+}
+
+fn parse_query_param_decoded(query: Option<&str>, key: &str) -> Option<String> {
+    let q = query?;
+    for pair in q.split('&') {
+        let mut parts = pair.splitn(2, '=');
+        let k = parts.next().unwrap_or("");
+        let v = parts.next().unwrap_or("");
+        if percent_decode_form(k) == key {
+            return Some(percent_decode_form(v));
+        }
+    }
+    None
+}
+
+fn percent_decode_form(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn normalize_prom_success_envelope(val: Value) -> Value {
+    if val.get("status").is_some() {
+        val
+    } else {
+        json!({
+            "status": "success",
+            "data": val,
+        })
+    }
+}
+
+fn prom_error_response(status: StatusCode, message: impl Into<String>) -> Response<Full<Bytes>> {
+    build_response(
+        status,
+        "application/json",
+        "no-store",
+        Bytes::from(
+            json!({
+                "status": "error",
+                "errorType": if status == StatusCode::BAD_REQUEST { "bad_data" } else { "internal" },
+                "error": message.into(),
+            })
+            .to_string(),
+        ),
+    )
 }
 
 fn handle_ui_sse_events(

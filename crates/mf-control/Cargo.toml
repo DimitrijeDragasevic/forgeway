@@ -8,6 +8,7 @@ license.workspace = true
 mf-protocol.workspace = true
 mf-forge-mcp.workspace = true
 mf-gate.workspace = true
+mf-incident.workspace = true
 mf-telemetry.workspace = true
 mf-ui.workspace = true
 base64.workspace = true

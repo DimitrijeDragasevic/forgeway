@@ -46,13 +46,14 @@ use mf_protocol::{
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
-    format_cli_alarm_banner, generate_service_observability, ActiveAlarm, AlarmEngine, AlarmStore,
-    TelemetryStore,
+    build_aws_live_overview, evaluate_promql_instant, evaluate_promql_range,
+    format_cli_alarm_banner, generate_service_observability, list_prometheus_labels,
+    load_emulator_status_file, ActiveAlarm, AlarmEngine, AlarmStore, TelemetryStore,
 };
 use mf_ui::{
     AckAlarmRequest, ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest,
     InteractiveConsoleHandler, PushSubscriptionRegistry, PushSubscriptionRequest,
-    PushSubscriptionStore, VapidKeyPair,
+    PushSubscriptionStore, UiError, VapidKeyPair,
 };
 
 /// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, audit log, job queue, policy config, and DSSE signing.
@@ -357,6 +358,38 @@ impl MakefastEngine {
             .unwrap_or_default()
     }
 
+    fn extract_proof_run_metrics(&self, bundle: &ProofBundleInput) -> (Option<f64>, Option<u64>) {
+        let browser_diff_pixels = bundle
+            .browser
+            .as_ref()
+            .map(|b| b.route_proofs.iter().map(|r| r.diff_pixels).sum::<u64>());
+
+        let profile_p99_delta = self
+            .telemetry_store
+            .list_feature_profiles(5)
+            .ok()
+            .and_then(|profiles| {
+                profiles
+                    .into_iter()
+                    .find(|p| {
+                        p.candidate_ref == bundle.candidate_commit
+                            || p.app_name == bundle.repo
+                            || p.app_name == self.config.project.name
+                    })
+                    .map(|p| p.delta.p99_delta_ms)
+            });
+
+        let tri_fork_p99_delta_ms = if let Some(ref tf) = bundle.tri_fork {
+            profile_p99_delta
+                .or_else(|| tf.db_lock_proof.as_ref().map(|l| l.max_access_exclusive_ms as f64))
+                .or(Some(0.0))
+        } else {
+            profile_p99_delta
+        };
+
+        (tri_fork_p99_delta_ms, browser_diff_pixels)
+    }
+
     fn collect_checks_ran(council_check_name: &str, bundle: &ProofBundleInput) -> Vec<String> {
         let mut checks_ran = vec![council_check_name.to_string()];
         if bundle.tri_fork.is_some() {
@@ -455,6 +488,7 @@ impl MakefastEngine {
             receipt.receipt_id
         );
         let run_id = format!("run-{}", &sha256_hex(run_id_seed.as_bytes())[..12]);
+        let (tri_fork_p99_delta_ms, browser_diff_pixels) = self.extract_proof_run_metrics(&bundle);
         let summary = ProofRunSummary {
             run_id,
             created_at_utc: now_utc_rfc3339(),
@@ -463,8 +497,8 @@ impl MakefastEngine {
             candidate_commit: bundle.candidate_commit.clone(),
             decision: decision.clone(),
             receipt_id: Some(receipt.receipt_id.clone()),
-            tri_fork_p99_delta_ms: None,
-            browser_diff_pixels: None,
+            tri_fork_p99_delta_ms,
+            browser_diff_pixels,
         };
         self.store
             .record_proof_run(&summary)
@@ -579,6 +613,7 @@ impl MakefastEngine {
             receipt.receipt_id
         );
         let run_id = format!("run-{}", &sha256_hex(run_id_seed.as_bytes())[..12]);
+        let (tri_fork_p99_delta_ms, browser_diff_pixels) = self.extract_proof_run_metrics(&bundle);
         self.store
             .record_proof_run(&ProofRunSummary {
                 run_id,
@@ -588,8 +623,8 @@ impl MakefastEngine {
                 candidate_commit: bundle.candidate_commit.clone(),
                 decision: decision.clone(),
                 receipt_id: Some(receipt.receipt_id.clone()),
-                tri_fork_p99_delta_ms: None,
-                browser_diff_pixels: None,
+                tri_fork_p99_delta_ms,
+                browser_diff_pixels,
             })
             .map_err(forge_err_to_protocol)?;
 
@@ -780,6 +815,7 @@ impl MakefastOperations for MakefastEngine {
             receipt.receipt_id
         );
         let run_id = format!("run-{}", &sha256_hex(run_id_seed.as_bytes())[..12]);
+        let (tri_fork_p99_delta_ms, browser_diff_pixels) = self.extract_proof_run_metrics(&bundle);
         let summary = ProofRunSummary {
             run_id,
             created_at_utc: now_utc_rfc3339(),
@@ -788,8 +824,8 @@ impl MakefastOperations for MakefastEngine {
             candidate_commit: bundle.candidate_commit.clone(),
             decision: decision.clone(),
             receipt_id: Some(receipt.receipt_id.clone()),
-            tri_fork_p99_delta_ms: None,
-            browser_diff_pixels: None,
+            tri_fork_p99_delta_ms,
+            browser_diff_pixels,
         };
         self.store
             .record_proof_run(&summary)
@@ -827,6 +863,13 @@ impl InteractiveConsoleHandler for MakefastEngine {
             .telemetry_store
             .list_feature_profiles(20)
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        let telemetry_summary = self
+            .telemetry_store
+            .console_summary()
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        let aws_emulator =
+            load_emulator_status_file(&self.state_dir.join("aws-emulator-status.json"));
+        let aws_live = build_aws_live_overview(&self.config, &feature_profiles);
         Ok(ConsoleExtendedSnapshot {
             snapshot,
             active_alarms,
@@ -837,6 +880,9 @@ impl InteractiveConsoleHandler for MakefastEngine {
                 .len()
                 .unwrap_or_else(|_| self.push_registry.len()),
             feature_profiles,
+            telemetry_summary,
+            aws_emulator,
+            aws_live,
         })
     }
 
@@ -923,6 +969,38 @@ impl InteractiveConsoleHandler for MakefastEngine {
 
     fn vapid_public_key_base64url(&self) -> Option<String> {
         Some(self.vapid_keys.public_key_base64url())
+    }
+
+    fn query_promql_instant(
+        &self,
+        query: &str,
+        time_sec: Option<f64>,
+    ) -> Result<serde_json::Value, UiError> {
+        let eval_time_ms = time_sec
+            .filter(|t| t.is_finite())
+            .map(|t| (t * 1_000.0).round() as i64);
+        let res = evaluate_promql_instant(&self.telemetry_store, query, eval_time_ms)
+            .map_err(|e| UiError::Http(e.to_string()))?;
+        Ok(res.to_prometheus_api_json())
+    }
+
+    fn query_promql_range(
+        &self,
+        query: &str,
+        start_sec: f64,
+        end_sec: f64,
+        step_sec: f64,
+    ) -> Result<serde_json::Value, UiError> {
+        let start_ms = (start_sec * 1_000.0).round() as i64;
+        let end_ms = (end_sec * 1_000.0).round() as i64;
+        let step_ms = ((step_sec * 1_000.0).round() as i64).max(1);
+        let res = evaluate_promql_range(&self.telemetry_store, query, start_ms, end_ms, step_ms)
+            .map_err(|e| UiError::Http(e.to_string()))?;
+        Ok(res.to_prometheus_api_json())
+    }
+
+    fn list_promql_labels(&self) -> Result<Vec<String>, UiError> {
+        list_prometheus_labels(&self.telemetry_store).map_err(|e| UiError::Http(e.to_string()))
     }
 }
 

@@ -185,7 +185,7 @@ fn extract_push_origin_with_policy(
 }
 
 /// Validates a [`PushSubscriptionRequest`] prior to persisting or registering it in memory.
-pub(crate) fn validate_push_subscription_request(
+pub fn validate_push_subscription_request(
     sub: &PushSubscriptionRequest,
 ) -> Result<(), UiError> {
     let ep = sub.endpoint.trim();

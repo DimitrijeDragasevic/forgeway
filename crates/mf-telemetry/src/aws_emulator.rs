@@ -9,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -26,7 +26,9 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
-use mf_protocol::{now_utc_rfc3339, sha256_hex};
+use mf_protocol::{
+    now_utc_rfc3339, sha256_hex, AwsEmulatorServiceMetric, AwsEmulatorStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::net::TcpListener;
@@ -259,11 +261,72 @@ struct EmulatorState {
     eventbridge_events: Vec<EventBridgeRecord>,
 }
 
+#[derive(Default)]
+struct EmulatorMetrics {
+    req_s3: AtomicU64,
+    req_sqs: AtomicU64,
+    req_dynamodb: AtomicU64,
+    req_sts: AtomicU64,
+    req_kms: AtomicU64,
+    req_secretsmanager: AtomicU64,
+    req_ssm: AtomicU64,
+    req_iam: AtomicU64,
+    req_events: AtomicU64,
+    total_requests: AtomicU64,
+    total_errors: AtomicU64,
+    snapshot_count: AtomicU64,
+    sts_assumed_sessions: AtomicU64,
+}
+
+impl EmulatorMetrics {
+    fn record_service(&self, service: &str, is_error: bool) {
+        self.total_requests.fetch_add(1, Ordering::Relaxed);
+        if is_error {
+            self.total_errors.fetch_add(1, Ordering::Relaxed);
+        }
+        match service {
+            "s3" => {
+                self.req_s3.fetch_add(1, Ordering::Relaxed);
+            }
+            "sqs" => {
+                self.req_sqs.fetch_add(1, Ordering::Relaxed);
+            }
+            "dynamodb" => {
+                self.req_dynamodb.fetch_add(1, Ordering::Relaxed);
+            }
+            "sts" => {
+                self.req_sts.fetch_add(1, Ordering::Relaxed);
+            }
+            "kms" => {
+                self.req_kms.fetch_add(1, Ordering::Relaxed);
+            }
+            "secretsmanager" => {
+                self.req_secretsmanager.fetch_add(1, Ordering::Relaxed);
+            }
+            "ssm" => {
+                self.req_ssm.fetch_add(1, Ordering::Relaxed);
+            }
+            "iam" => {
+                self.req_iam.fetch_add(1, Ordering::Relaxed);
+            }
+            "events" => {
+                self.req_events.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Local AWS HTTP/1.1 emulator supporting S3 (with CoW-friendly directory snapshots),
 /// SQS (JSON `AmazonSQS.*` and Query/Form `Action=*`), DynamoDB (`DynamoDB_20120810.*`),
-/// and STS (`GetCallerIdentity` & `AssumeRoleWithWebIdentity`).
+/// STS, KMS (AES-256-GCM), Secrets Manager, SSM Parameter Store, IAM, and EventBridge.
 pub struct AwsEmulatorServer {
     state: Mutex<EmulatorState>,
+    region: String,
+    status_file: Option<PathBuf>,
+    endpoint: Mutex<String>,
+    running: AtomicBool,
+    metrics: EmulatorMetrics,
 }
 
 impl Default for AwsEmulatorServer {
@@ -274,7 +337,9 @@ impl Default for AwsEmulatorServer {
 
 impl std::fmt::Debug for AwsEmulatorServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AwsEmulatorServer").finish_non_exhaustive()
+        f.debug_struct("AwsEmulatorServer")
+            .field("region", &self.region)
+            .finish_non_exhaustive()
     }
 }
 
@@ -283,7 +348,33 @@ impl AwsEmulatorServer {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(EmulatorState::default()),
+            region: AWS_LOCAL_REGION.to_string(),
+            status_file: None,
+            endpoint: Mutex::new(String::new()),
+            running: AtomicBool::new(false),
+            metrics: EmulatorMetrics::default(),
         }
+    }
+
+    /// Configures the emulated AWS region (defaults to `"us-east-1"`).
+    pub fn with_region(mut self, region: impl Into<String>) -> Self {
+        let trimmed = region.into().trim().to_string();
+        if !trimmed.is_empty() {
+            self.region = trimmed;
+        }
+        self
+    }
+
+    /// Returns the configured emulated AWS region.
+    pub fn region(&self) -> &str {
+        &self.region
+    }
+
+    /// Configures a status JSON file (e.g. `.makefast/aws-emulator-status.json`) persisted
+    /// automatically on startup, snapshot/save, periodically while running, and on shutdown.
+    pub fn with_status_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.status_file = Some(path.into());
+        self
     }
 
     /// Creates an [`AwsEmulatorServer`] initialized from a directory snapshot written by
@@ -292,6 +383,154 @@ impl AwsEmulatorServer {
         let server = Self::new();
         server.load_from_dir(dir)?;
         Ok(server)
+    }
+
+    /// Returns a live [`AwsEmulatorStatus`] snapshot with real resource & request counts
+    /// across all 9 emulated AWS services.
+    pub fn status(&self) -> AwsEmulatorStatus {
+        let endpoint = match self.endpoint.lock() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        };
+        let (
+            s3_buckets,
+            s3_objects,
+            sqs_queues,
+            sqs_messages,
+            ddb_tables,
+            ddb_items,
+            kms_keys,
+            kms_aliases,
+            secrets_count,
+            ssm_params,
+            iam_roles,
+            eb_events,
+        ) = match self.state.lock() {
+            Ok(guard) => {
+                let s3_b = guard.s3_buckets.len() as u64;
+                let s3_o: u64 = guard
+                    .s3_buckets
+                    .values()
+                    .map(|b| b.objects.len() as u64)
+                    .sum();
+                let sqs_q = guard.sqs_queues.len() as u64;
+                let sqs_m: u64 = guard
+                    .sqs_queues
+                    .values()
+                    .map(|q| q.messages.len() as u64)
+                    .sum();
+                let ddb_t = guard.dynamo_tables.len() as u64;
+                let ddb_i: u64 = guard
+                    .dynamo_tables
+                    .values()
+                    .map(|t| t.items.len() as u64)
+                    .sum();
+                (
+                    s3_b,
+                    s3_o,
+                    sqs_q,
+                    sqs_m,
+                    ddb_t,
+                    ddb_i,
+                    guard.kms_keys.len() as u64,
+                    guard.kms_aliases.len() as u64,
+                    guard.secrets.len() as u64,
+                    guard.ssm_parameters.len() as u64,
+                    guard.iam_roles.len() as u64,
+                    guard.eventbridge_events.len() as u64,
+                )
+            }
+            Err(_) => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        };
+
+        let sts_assumed = self.metrics.sts_assumed_sessions.load(Ordering::Relaxed);
+        let sts_identities = 1u64.saturating_add(sts_assumed);
+
+        let services = vec![
+            AwsEmulatorServiceMetric {
+                service: "s3".to_string(),
+                resources: s3_buckets,
+                requests: self.metrics.req_s3.load(Ordering::Relaxed),
+                detail: format!("{s3_buckets} buckets, {s3_objects} objects"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "sqs".to_string(),
+                resources: sqs_queues,
+                requests: self.metrics.req_sqs.load(Ordering::Relaxed),
+                detail: format!("{sqs_queues} queues, {sqs_messages} messages"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "dynamodb".to_string(),
+                resources: ddb_tables,
+                requests: self.metrics.req_dynamodb.load(Ordering::Relaxed),
+                detail: format!("{ddb_tables} tables, {ddb_items} items"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "sts".to_string(),
+                resources: sts_identities,
+                requests: self.metrics.req_sts.load(Ordering::Relaxed),
+                detail: format!("{sts_identities} identities ({sts_assumed} assumed)"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "kms".to_string(),
+                resources: kms_keys,
+                requests: self.metrics.req_kms.load(Ordering::Relaxed),
+                detail: format!("{kms_keys} keys, {kms_aliases} aliases"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "secretsmanager".to_string(),
+                resources: secrets_count,
+                requests: self.metrics.req_secretsmanager.load(Ordering::Relaxed),
+                detail: format!("{secrets_count} secrets"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "ssm".to_string(),
+                resources: ssm_params,
+                requests: self.metrics.req_ssm.load(Ordering::Relaxed),
+                detail: format!("{ssm_params} parameters"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "iam".to_string(),
+                resources: iam_roles,
+                requests: self.metrics.req_iam.load(Ordering::Relaxed),
+                detail: format!("{iam_roles} roles"),
+            },
+            AwsEmulatorServiceMetric {
+                service: "events".to_string(),
+                resources: eb_events,
+                requests: self.metrics.req_events.load(Ordering::Relaxed),
+                detail: format!("{eb_events} events"),
+            },
+        ];
+
+        AwsEmulatorStatus {
+            running: self.running.load(Ordering::Relaxed),
+            endpoint,
+            region: self.region.clone(),
+            updated_at_utc: now_utc_rfc3339(),
+            total_requests: self.metrics.total_requests.load(Ordering::Relaxed),
+            total_errors: self.metrics.total_errors.load(Ordering::Relaxed),
+            snapshot_count: self.metrics.snapshot_count.load(Ordering::Relaxed),
+            services,
+        }
+    }
+
+    /// Atomically persists the current 9-service [`AwsEmulatorStatus`] JSON to `path`.
+    pub fn save_status_file(&self, path: &Path) -> Result<(), TelemetryError> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        reject_symlink_path(path)?;
+        let payload = serde_json::to_vec_pretty(&self.status())?;
+        write_atomic_private_file(path, &payload)
+    }
+
+    fn flush_configured_status_file(&self) {
+        if let Some(ref path) = self.status_file {
+            let _ = self.save_status_file(path);
+        }
     }
 
     fn lock_state(&self) -> Result<MutexGuard<'_, EmulatorState>, TelemetryError> {
@@ -418,6 +657,8 @@ impl AwsEmulatorServer {
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
         let dst_manifest = root.join("s3_manifest.json");
         write_atomic_private_file(&dst_manifest, &manifest_bytes)?;
+        self.metrics.snapshot_count.fetch_add(1, Ordering::Relaxed);
+        self.flush_configured_status_file();
         Ok(())
     }
 
@@ -528,7 +769,7 @@ impl AwsEmulatorServer {
         Ok(())
     }
 
-    /// Binds `bind_addr` and starts serving AWS S3, SQS, DynamoDB, and STS endpoints.
+    /// Binds `bind_addr` and starts serving all 9 AWS Emulator services plus `/_makefast/status`.
     pub async fn start_http_server(
         self: Arc<Self>,
         bind_addr: SocketAddr,
@@ -536,12 +777,24 @@ impl AwsEmulatorServer {
         let listener = TcpListener::bind(bind_addr).await?;
         let local_addr = listener.local_addr()?;
 
+        if let Ok(mut ep) = self.endpoint.lock() {
+            *ep = format!("http://{local_addr}");
+        }
+        self.running.store(true, Ordering::Relaxed);
+        self.flush_configured_status_file();
+
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
         let conn_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_AWS_CONNS));
 
+        let server_for_handle = Arc::clone(&self);
+        let region_for_handle = self.region.clone();
+
         let join_handle = tokio::spawn(async move {
             let mut conn_tasks = JoinSet::new();
+            let mut status_tick = tokio::time::interval(Duration::from_secs(5));
+            status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            status_tick.tick().await;
 
             loop {
                 while conn_tasks.try_join_next().is_some() {}
@@ -550,6 +803,9 @@ impl AwsEmulatorServer {
                     _ = &mut shutdown_rx => {
                         let _ = conn_shutdown_tx.send(true);
                         break;
+                    }
+                    _ = status_tick.tick() => {
+                        self.flush_configured_status_file();
                     }
                     Some(_) = conn_tasks.join_next(), if !conn_tasks.is_empty() => {}
                     accept_res = listener.accept() => {
@@ -603,19 +859,35 @@ impl AwsEmulatorServer {
             }
 
             while conn_tasks.join_next().await.is_some() {}
+            self.running.store(false, Ordering::Relaxed);
+            self.flush_configured_status_file();
         });
 
         Ok(AwsEmulatorHandle {
             local_addr,
+            region: region_for_handle,
+            server: server_for_handle,
             shutdown_tx: Some(shutdown_tx),
             join_handle: Some(join_handle),
         })
     }
 }
 
+/// Loads a persisted [`AwsEmulatorStatus`] JSON file written by [`AwsEmulatorServer::save_status_file`],
+/// returning `None` if the file does not exist, is a symlink, or cannot be parsed.
+pub fn load_emulator_status_file(path: &Path) -> Option<AwsEmulatorStatus> {
+    if reject_symlink_path(path).is_err() {
+        return None;
+    }
+    let raw = read_bounded_regular_file(path, 2 * 1024 * 1024).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
 /// Handle to a running [`AwsEmulatorServer`].
 pub struct AwsEmulatorHandle {
     pub local_addr: SocketAddr,
+    region: String,
+    server: Arc<AwsEmulatorServer>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     join_handle: Option<JoinHandle<()>>,
 }
@@ -624,6 +896,7 @@ impl std::fmt::Debug for AwsEmulatorHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AwsEmulatorHandle")
             .field("local_addr", &self.local_addr)
+            .field("region", &self.region)
             .finish_non_exhaustive()
     }
 }
@@ -651,16 +924,13 @@ impl AwsEmulatorHandle {
             "AWS_SECRET_ACCESS_KEY".to_string(),
             "makefast-local-secret-access-key".to_string(),
         );
-        env.insert(
-            "AWS_DEFAULT_REGION".to_string(),
-            AWS_LOCAL_REGION.to_string(),
-        );
-        env.insert("AWS_REGION".to_string(), AWS_LOCAL_REGION.to_string());
+        env.insert("AWS_DEFAULT_REGION".to_string(), self.region.clone());
+        env.insert("AWS_REGION".to_string(), self.region.clone());
         env.insert("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string());
         env
     }
 
-    /// Gracefully stops the listener and awaits active connections.
+    /// Gracefully stops the listener, marks status `running: false`, and awaits active connections.
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
@@ -668,6 +938,8 @@ impl AwsEmulatorHandle {
         if let Some(jh) = self.join_handle.take() {
             let _ = jh.await;
         }
+        self.server.running.store(false, Ordering::Relaxed);
+        self.server.flush_configured_status_file();
     }
 }
 
@@ -692,9 +964,25 @@ async fn handle_aws_request(
     let query = req.uri().query().map(str::to_string);
     let headers = req.headers().clone();
 
+    // 0. Internal Makefast 9-service emulator status endpoint (`GET /_makefast/status`)
+    if method == Method::GET && path == "/_makefast/status" {
+        let status = server.status();
+        let bytes = serde_json::to_vec(&status).unwrap_or_else(|_| b"{}".to_vec());
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Full::new(Bytes::from(bytes)))
+            .unwrap_or_else(|_| Response::new(Full::new(Bytes::new())));
+    }
+
     let body = match read_limited_aws_body(req.into_body()).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => {
+            server.metrics.total_requests.fetch_add(1, Ordering::Relaxed);
+            server.metrics.total_errors.fetch_add(1, Ordering::Relaxed);
+            return resp;
+        }
     };
 
     // 1. Dispatch AWS JSON RPC protocols (`X-Amz-Target`: DynamoDB, SQS, KMS, Secrets Manager, SSM, EventBridge)
@@ -707,28 +995,52 @@ async fn handle_aws_request(
             .strip_prefix("DynamoDB_20120810.")
             .or_else(|| amz_target.strip_prefix("DynamoDB."))
         {
-            return handle_dynamodb_json(&server, op, &body);
+            let resp = handle_dynamodb_json(&server, op, &body);
+            server
+                .metrics
+                .record_service("dynamodb", resp.status().as_u16() >= 400);
+            return resp;
         }
         if let Some(op) = amz_target.strip_prefix("AmazonSQS.") {
-            return handle_sqs_json(&server, local_addr, op, &body);
+            let resp = handle_sqs_json(&server, local_addr, op, &body);
+            server
+                .metrics
+                .record_service("sqs", resp.status().as_u16() >= 400);
+            return resp;
         }
         if let Some(op) = amz_target
             .strip_prefix("TrentService.")
             .or_else(|| amz_target.strip_prefix("AWSKMS."))
         {
-            return handle_kms_json(&server, op, &body);
+            let resp = handle_kms_json(&server, op, &body);
+            server
+                .metrics
+                .record_service("kms", resp.status().as_u16() >= 400);
+            return resp;
         }
         if let Some(op) = amz_target.strip_prefix("secretsmanager.") {
-            return handle_secretsmanager_json(&server, op, &body);
+            let resp = handle_secretsmanager_json(&server, op, &body);
+            server
+                .metrics
+                .record_service("secretsmanager", resp.status().as_u16() >= 400);
+            return resp;
         }
         if let Some(op) = amz_target.strip_prefix("AmazonSSM.") {
-            return handle_ssm_json(&server, op, &body);
+            let resp = handle_ssm_json(&server, op, &body);
+            server
+                .metrics
+                .record_service("ssm", resp.status().as_u16() >= 400);
+            return resp;
         }
         if let Some(op) = amz_target
             .strip_prefix("AWSEvents.")
             .or_else(|| amz_target.strip_prefix("AmazonEventBridge."))
         {
-            return handle_eventbridge_json(&server, op, &body);
+            let resp = handle_eventbridge_json(&server, op, &body);
+            server
+                .metrics
+                .record_service("events", resp.status().as_u16() >= 400);
+            return resp;
         }
     }
 
@@ -737,14 +1049,31 @@ async fn handle_aws_request(
     if let Some(action) = form_params.get("Action").map(String::as_str) {
         match action {
             "GetCallerIdentity" | "AssumeRoleWithWebIdentity" | "AssumeRole" => {
-                return handle_sts_action(action, &form_params);
+                let resp = handle_sts_action(action, &form_params);
+                let is_err = resp.status().as_u16() >= 400;
+                if !is_err && matches!(action, "AssumeRoleWithWebIdentity" | "AssumeRole") {
+                    server
+                        .metrics
+                        .sts_assumed_sessions
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                server.metrics.record_service("sts", is_err);
+                return resp;
             }
             "CreateRole" | "GetRole" | "ListRoles" => {
-                return handle_iam_action(&server, action, &form_params);
+                let resp = handle_iam_action(&server, action, &form_params);
+                server
+                    .metrics
+                    .record_service("iam", resp.status().as_u16() >= 400);
+                return resp;
             }
             "CreateQueue" | "GetQueueUrl" | "ListQueues" | "SendMessage" | "ReceiveMessage"
             | "DeleteMessage" => {
-                return handle_sqs_query(&server, local_addr, &path, action, &form_params);
+                let resp = handle_sqs_query(&server, local_addr, &path, action, &form_params);
+                server
+                    .metrics
+                    .record_service("sqs", resp.status().as_u16() >= 400);
+                return resp;
             }
             _ => {}
         }
@@ -765,7 +1094,11 @@ async fn handle_aws_request(
     }
 
     // 4. S3 Path-Style REST protocol (`/{bucket}` & `/{bucket}/{key..}`)
-    handle_s3_request(&server, method, &path, query.as_deref(), &headers, body)
+    let resp = handle_s3_request(&server, method, &path, query.as_deref(), &headers, body);
+    server
+        .metrics
+        .record_service("s3", resp.status().as_u16() >= 400);
+    resp
 }
 
 // ---------------------------------------------------------------------------
