@@ -215,6 +215,9 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     });
 
     expect(screen.getByTestId('holo-galaxy-backdrop')).toBeInTheDocument();
+    expect(screen.getByTestId('three-galaxy-canvas')).toBeInTheDocument();
+    expect(screen.getByTestId('three-nexus-core')).toBeInTheDocument();
+    expect(screen.getByTestId('three-warp-prism')).toBeInTheDocument();
     expect(screen.getByTestId('holo-hud-strip')).toBeInTheDocument();
     expect(screen.getByTestId('holo-hud-strip')).toHaveTextContent('WARPGRID // 4033');
 

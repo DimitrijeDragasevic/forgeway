@@ -16,6 +16,7 @@ import {
   type FeatureLabSection,
 } from '../navigation';
 import type { FeatureComparisonProfile, ForkHandle } from '../types';
+import { ThreeWarpPrismCanvas } from './three/ThreeWarpPrismCanvas';
 
 export type TriForkNodeId = 'root' | 'base-a' | 'base-b' | 'cand' | 'prover' | 'gate';
 
@@ -293,6 +294,7 @@ export function TriForkProofGraph({
           className="holo-warp-prism-underlay"
           decoding="async"
         />
+        <ThreeWarpPrismCanvas />
         <div className="holo-graph-scanline" aria-hidden="true" />
         <svg
           key={runSeq}

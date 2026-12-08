@@ -5599,3 +5599,266 @@ tr:last-child td {
   overflow: hidden;
   min-height: 0;
 }
+
+
+/* ==========================================================================
+   THREE.JS 3D WEBGL LAYERS & VARIED SCULPTURAL NON-SQUARE ALIEN GEOMETRY
+   Breaks box monotony: curved floating helm, orbital pill dock, crescent wing
+   HUD, circular arc medallions, organic capsules, and panoramic lens stages.
+   ========================================================================== */
+
+/* Three.js WebGL Mount Containers */
+.three-galaxy-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.three-canvas-layer {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+.three-nexus-host {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+
+.three-nexus-aura {
+  position: absolute;
+  inset: 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 12px);
+  object-fit: contain;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+  opacity: 0.72;
+  filter: saturate(1.18) drop-shadow(0 0 18px rgba(var(--psionic-rgb), 0.55));
+  pointer-events: none;
+}
+
+.three-nexus-webgl {
+  position: relative;
+  z-index: 2;
+  width: 112px !important;
+  height: 112px !important;
+  display: block;
+  filter: drop-shadow(0 0 14px rgba(var(--psionic-rgb), 0.65));
+}
+
+.three-prism-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.85;
+}
+
+.three-prism-webgl {
+  width: 100% !important;
+  height: 100% !important;
+  display: block;
+}
+
+.holo-graph-stage > .kinetic-svg {
+  position: relative;
+  z-index: 2;
+}
+
+/* 1. Floating Curved Starship Helm Topbar (No rigid wall-to-wall bar) */
+.topbar {
+  top: 0.65rem;
+  margin: 0 1.15rem;
+  border-radius: 34px;
+  padding: 0.55rem 1.15rem;
+  border: 1px solid rgba(var(--psionic-rgb), 0.24);
+  background:
+    linear-gradient(100deg, rgba(var(--accent-rgb), 0.08), rgba(var(--psionic-rgb), 0.06) 55%, rgba(var(--void-violet-rgb), 0.07)),
+    rgba(8, 10, 17, 0.72);
+  box-shadow:
+    0 18px 44px -20px rgba(0, 0, 0, 0.9),
+    0 0 28px -12px rgba(var(--psionic-rgb), 0.3);
+}
+
+[data-theme='light'] .topbar {
+  background: rgba(255, 255, 255, 0.88);
+}
+
+.topbar-deck-open .topbar-deck-inner {
+  clip-path: none;
+  border-radius: 22px;
+  border: 1px solid rgba(var(--psionic-rgb), 0.2);
+}
+
+/* 2. Floating Orbital Pill Dock Sidebar */
+.workspace-frame {
+  padding-top: 0.65rem;
+}
+
+.sidebar-rail {
+  margin: 0.25rem 0 1rem 1.05rem;
+  border-radius: 32px;
+  border: 1px solid rgba(var(--accent-rgb), 0.2);
+  padding: 0.85rem 0.65rem;
+  box-shadow: 0 20px 46px -24px rgba(0, 0, 0, 0.88);
+}
+
+.rail-tab-btn {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.52rem 0.85rem;
+}
+
+.rail-tab-active {
+  box-shadow: 0 0 20px -8px rgba(var(--psionic-rgb), 0.6), inset 0 0 0 1px rgba(var(--psionic-rgb), 0.5);
+}
+
+/* 3. Sculptural Sweeping Crescent Wing HUD Strip */
+.holo-hud-strip {
+  clip-path: none;
+  border-radius: 56px 18px 56px 18px;
+  padding: 0.85rem 1.4rem;
+  background:
+    radial-gradient(circle at 8% 50%, rgba(var(--psionic-rgb), 0.14), transparent 36%),
+    radial-gradient(circle at 92% 50%, rgba(var(--accent-rgb), 0.12), transparent 34%),
+    rgba(7, 9, 16, 0.68);
+}
+
+.holo-nexus-stage {
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+}
+
+.holo-era-chip,
+.holo-state-chip {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.14rem 0.6rem;
+}
+
+.holo-wave-block {
+  clip-path: none;
+  border-radius: 24px;
+  background: rgba(5, 7, 13, 0.44);
+  border: 1px solid rgba(var(--psionic-rgb), 0.16);
+}
+
+.holo-depth-dial {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.24rem 0.35rem;
+}
+
+.holo-depth-dial-btn {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.24rem 0.72rem;
+}
+
+/* Circular / Pill Orbital Medallion Gauges */
+.holo-gauge-card {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.28rem 0.95rem 0.28rem 0.32rem;
+  background:
+    radial-gradient(circle at 26px 50%, rgba(var(--psionic-rgb), 0.12), transparent 60%),
+    rgba(7, 9, 16, 0.66);
+}
+
+/* 4. Varied Organic Shapes Across Content Surfaces (Zero Uniform Box Grid!) */
+.card,
+.panel-card {
+  clip-path: none;
+  border-radius: 26px;
+  border: 1px solid rgba(var(--accent-rgb), 0.16);
+  background:
+    linear-gradient(160deg, rgba(var(--psionic-rgb), 0.03), transparent 45%, rgba(var(--accent-rgb), 0.025)),
+    rgba(9, 11, 18, 0.64);
+  backdrop-filter: blur(20px) saturate(145%);
+}
+
+.card::before,
+.panel-card::before {
+  left: 28px;
+  right: 28px;
+}
+
+/* Verdict Hero: Asymmetric Alien Blade Wing */
+.verdict-hero {
+  border-radius: 44px 14px 44px 14px !important;
+  background:
+    radial-gradient(circle at 12% 20%, rgba(var(--psionic-rgb), 0.16), transparent 45%),
+    radial-gradient(circle at 88% 80%, rgba(var(--accent-rgb), 0.16), transparent 45%),
+    rgba(8, 11, 18, 0.72) !important;
+  border: 1px solid rgba(var(--psionic-rgb), 0.32) !important;
+}
+
+/* KPI Metrics: Sculpted Organic Capsules with Radial Glow */
+.kpi-card,
+.metric-card {
+  border-radius: 28px !important;
+  clip-path: none !important;
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(var(--accent-rgb), 0.11), transparent 72%),
+    rgba(9, 12, 20, 0.66) !important;
+}
+
+/* Progressive Depth Pods: Sweeping Full-Pill Wing Ribbons */
+.holo-depth-trigger {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.72rem 1.25rem;
+}
+
+.holo-depth-pod-open > .holo-depth-trigger {
+  border-radius: 26px 26px 12px 12px;
+}
+
+.holo-layer-chip,
+.holo-depth-badge {
+  clip-path: none;
+  border-radius: 999px;
+  padding: 0.18rem 0.62rem;
+}
+
+/* Panoramic Curved Starship Observatory Lens for Tri-Fork Stage */
+.holo-graph-stage {
+  clip-path: none;
+  border-radius: 38px 16px 38px 16px;
+}
+
+.kinetic-step {
+  clip-path: none;
+  border-radius: 22px;
+}
+
+/* Sculpted Curved Vault Modals & Pill Thruster Buttons */
+.receipt-modal,
+.cmd-modal {
+  clip-path: none;
+  border-radius: 32px;
+}
+
+.status-banner {
+  clip-path: none;
+  border-radius: 999px;
+  padding-left: 1.15rem;
+  padding-right: 1.15rem;
+}
+
+.btn-accent,
+.cmd-trigger,
+.theme-toggle,
+.btn-ghost-sm {
+  clip-path: none;
+  border-radius: 999px;
+}

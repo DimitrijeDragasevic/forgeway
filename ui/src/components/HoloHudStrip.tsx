@@ -1,6 +1,7 @@
 import type { ConsoleNavigator } from '../navigation';
 import type { ConsoleExtendedSnapshot, SseConnectionState } from '../types';
 import type { ConsoleDepthLevel } from './HoloDepthPod';
+import { ThreeNexusCore } from './three/ThreeNexusCore';
 
 interface HoloHudStripProps {
   data: ConsoleExtendedSnapshot;
@@ -135,18 +136,13 @@ export function HoloHudStrip({
     >
       <div className="holo-hud-scanbeam" aria-hidden="true" />
 
-      {/* Left: Volumetric 3D Rendered Protoss Khaydarin Nexus Hologram */}
+      {/* Left: Interactive 3D Three.js Protoss Khaydarin Crystal Nexus Core */}
       <div className="holo-core-block">
         <div className="holo-nexus-stage" aria-hidden="true">
-          <img
-            src="/holo/nexus-hologram.jpg"
-            alt=""
-            className={`holo-nexus-img ${firingAlarms > 0 ? 'holo-nexus-img-alert' : ''}`}
-            decoding="async"
-          />
+          <ThreeNexusCore alertMode={firingAlarms > 0} />
           <svg viewBox="0 0 120 120" className="holo-nexus-reticle">
-            <circle cx="60" cy="60" r="56" className="holo-ring holo-ring-outer" />
-            <circle cx="60" cy="60" r="46" className="holo-ring holo-ring-mid" />
+            <circle cx="60" cy="60" r="57" className="holo-ring holo-ring-outer" />
+            <circle cx="60" cy="60" r="49" className="holo-ring holo-ring-mid" />
           </svg>
         </div>
 
