@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use mf_protocol::{
-    AwsEdgeTelemetry, AwsLiveDeploymentOverview, BuildTimingReport, CiStepReport,
-    EmulatedTargetSpec, EndpointAggregateImpact, EndpointLatencyStats, FeatureAggregateRow,
-    FeatureComparisonDelta, FeatureComparisonProfile, FeaturePortfolioAggregate,
-    HostHardwareProfile, MakefastConfig, MetricDistributionStats, TierAggregateSummary,
-    TrafficTierRecommendation, WorkloadProfile, now_utc_rfc3339, sha256_hex,
+    now_utc_rfc3339, sha256_hex, AwsEdgeTelemetry, AwsLiveDeploymentOverview, BuildTimingReport,
+    CiStepReport, EmulatedTargetSpec, EndpointAggregateImpact, EndpointLatencyStats,
+    FeatureAggregateRow, FeatureComparisonDelta, FeatureComparisonProfile,
+    FeaturePortfolioAggregate, HostHardwareProfile, MakefastConfig, MetricDistributionStats,
+    TierAggregateSummary, TrafficTierRecommendation, WorkloadProfile,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -95,32 +95,52 @@ fn sanitize_nonneg(val: f64) -> f64 {
 }
 
 fn sanitize_finite(val: f64) -> f64 {
-    if val.is_finite() { val } else { 0.0 }
+    if val.is_finite() {
+        val
+    } else {
+        0.0
+    }
 }
 
 fn round2(val: f64) -> f64 {
     let v = sanitize_finite(val);
     let r = (v * 100.0).round() / 100.0;
-    if r == 0.0 { 0.0 } else { r }
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 fn round3(val: f64) -> f64 {
     let v = sanitize_finite(val);
     let r = (v * 1000.0).round() / 1000.0;
-    if r == 0.0 { 0.0 } else { r }
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 fn round4(val: f64) -> f64 {
     let v = sanitize_finite(val);
     let r = (v * 10_000.0).round() / 10_000.0;
-    if r == 0.0 { 0.0 } else { r }
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
 }
 
 fn safe_pct_delta(base: f64, cand: f64) -> f64 {
     let b = sanitize_nonneg(base);
     let c = sanitize_nonneg(cand);
     if b <= 1e-9 {
-        if c <= 1e-9 { 0.0 } else { 100.0 }
+        if c <= 1e-9 {
+            0.0
+        } else {
+            100.0
+        }
     } else {
         round2(((c - b) / b) * 100.0)
     }
@@ -305,7 +325,11 @@ fn run_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.is_empty() { None } else { Some(text) }
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
 }
 
 fn detect_hostname() -> String {
@@ -486,7 +510,9 @@ pub(crate) fn parse_linux_meminfo(raw: &str) -> (f64, f64) {
     for line in raw.lines() {
         let mut parts = line.split_whitespace();
         let Some(key) = parts.next() else { continue };
-        let Some(val_str) = parts.next() else { continue };
+        let Some(val_str) = parts.next() else {
+            continue;
+        };
         let Ok(val) = val_str.parse::<u64>() else {
             continue;
         };
@@ -610,7 +636,8 @@ pub fn measure_command_profile(
     let label_str = label.into();
     let display_cmd = command_argv.join(" ");
     let time_bin = Path::new("/usr/bin/time");
-    let use_time_wrapper = time_bin.is_file() && cfg!(any(target_os = "macos", target_os = "linux"));
+    let use_time_wrapper =
+        time_bin.is_file() && cfg!(any(target_os = "macos", target_os = "linux"));
 
     let start = Instant::now();
     let mut cmd = if use_time_wrapper {
@@ -745,6 +772,279 @@ pub(crate) fn parse_linux_time_v_stderr(stderr: &str) -> (f64, u64, u64) {
 }
 
 // ---------------------------------------------------------------------------
+// 2b. Live Process OS RSS & CPU-Time Sampling
+// ---------------------------------------------------------------------------
+
+/// Samples the live OS resident set size (RSS) of process `pid` in MiB.
+///
+/// - On Linux: reads `VmRSS` from `/proc/<pid>/status`, falling back to `ps -o rss= -p <pid>`.
+/// - On macOS: queries the kernel via `proc_pid_rusage(RUSAGE_INFO_V2)` (`ri_resident_size`),
+///   falling back to `ps -o rss= -p <pid>`.
+/// - On other Unix platforms: invokes `ps -o rss= -p <pid>`.
+///
+/// Returns `None` if `pid == 0`, the process does not exist, or OS inspection is unavailable.
+pub fn sample_process_rss_mb(pid: u32) -> Option<f64> {
+    if pid == 0 {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+            if let Some(mb) = parse_proc_status_rss_mb(&raw) {
+                return Some(mb);
+            }
+        }
+        sample_ps_rss_mb(pid)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((rss_bytes, _cpu_secs)) = sample_macos_pid_rusage(pid) {
+            if rss_bytes > 0 {
+                let mb = (rss_bytes as f64) / (1024.0 * 1024.0);
+                if mb.is_finite() && mb > 0.0 {
+                    return Some(round2(mb));
+                }
+            }
+        }
+        sample_ps_rss_mb(pid)
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        sample_ps_rss_mb(pid)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// Samples the cumulative user + system CPU time (in seconds) consumed by process `pid`.
+///
+/// - On Linux: reads `utime` + `stime` ticks from `/proc/<pid>/stat` divided by `CLK_TCK`,
+///   falling back to `ps -o time= -p <pid>`.
+/// - On macOS: queries `proc_pid_rusage(RUSAGE_INFO_V2)` (`ri_user_time + ri_system_time`
+///   scaled by `mach_timebase_info`), falling back to `ps -o time= -p <pid>`.
+/// - On other Unix platforms: invokes `ps -o time= -p <pid>`.
+pub fn sample_process_cpu_secs(pid: u32) -> Option<f64> {
+    if pid == 0 {
+        return None;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some(ticks) = parse_proc_stat_cpu_ticks(&raw) {
+                let hz = linux_clk_tck_hz();
+                let secs = (ticks as f64) / hz;
+                if secs.is_finite() && secs >= 0.0 {
+                    return Some(secs);
+                }
+            }
+        }
+        sample_ps_cpu_secs(pid)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some((_rss_bytes, cpu_secs)) = sample_macos_pid_rusage(pid) {
+            if cpu_secs.is_finite() && cpu_secs >= 0.0 {
+                return Some(cpu_secs);
+            }
+        }
+        sample_ps_cpu_secs(pid)
+    }
+
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        sample_ps_cpu_secs(pid)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+#[cfg(unix)]
+fn sample_ps_rss_mb(pid: u32) -> Option<f64> {
+    let pid_str = pid.to_string();
+    let out = run_cmd_stdout("ps", &["-o", "rss=", "-p", &pid_str])?;
+    parse_ps_rss_kib_to_mb(&out)
+}
+
+#[cfg(unix)]
+fn sample_ps_cpu_secs(pid: u32) -> Option<f64> {
+    let pid_str = pid.to_string();
+    let out = run_cmd_stdout("ps", &["-o", "time=", "-p", &pid_str])?;
+    parse_ps_time_secs(&out)
+}
+
+#[cfg(any(unix, test))]
+pub(crate) fn parse_ps_rss_kib_to_mb(raw: &str) -> Option<f64> {
+    let kib: u64 = raw.split_whitespace().next()?.parse().ok()?;
+    if kib == 0 {
+        return None;
+    }
+    let mb = (kib as f64) / 1024.0;
+    if mb.is_finite() && mb > 0.0 {
+        Some(round2(mb))
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_proc_status_rss_mb(raw: &str) -> Option<f64> {
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            if kib == 0 {
+                return None;
+            }
+            let mb = (kib as f64) / 1024.0;
+            if mb.is_finite() && mb > 0.0 {
+                return Some(round2(mb));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_proc_stat_cpu_ticks(raw: &str) -> Option<u64> {
+    // `/proc/<pid>/stat` wraps `comm` in parentheses, which may itself contain spaces or `)`.
+    let close_paren = raw.rfind(')')?;
+    let after = raw.get(close_paren + 1..)?.trim();
+    let fields: Vec<&str> = after.split_whitespace().collect();
+    // After `(comm)`, field index 0 is `state` (field 3), so `utime` (field 14) is index 11
+    // and `stime` (field 15) is index 12.
+    let utime: u64 = fields.get(11)?.parse().ok()?;
+    let stime: u64 = fields.get(12)?.parse().ok()?;
+    Some(utime.saturating_add(stime))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_clk_tck_hz() -> f64 {
+    const SC_CLK_TCK: i32 = 2;
+    extern "C" {
+        fn sysconf(name: i32) -> isize;
+    }
+    // SAFETY: `sysconf(_SC_CLK_TCK)` is a standard POSIX query with no pointer arguments.
+    let ticks = unsafe { sysconf(SC_CLK_TCK) };
+    if ticks > 0 {
+        ticks as f64
+    } else {
+        100.0
+    }
+}
+
+/// Parses `ps -o time=` output (`MM:SS.cc`, `HH:MM:SS`, or `D-HH:MM:SS`) into total CPU seconds.
+#[cfg(any(unix, test))]
+pub(crate) fn parse_ps_time_secs(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (days, hms) = match trimmed.split_once('-') {
+        Some((d_str, rest)) => (d_str.trim().parse::<f64>().ok()?, rest.trim()),
+        None => (0.0, trimmed),
+    };
+    let parts: Vec<&str> = hms.split(':').collect();
+    let secs_in_day = match parts.as_slice() {
+        [m_str, s_str] => {
+            let m: f64 = m_str.trim().parse().ok()?;
+            let s: f64 = s_str.trim().parse().ok()?;
+            m * 60.0 + s
+        }
+        [h_str, m_str, s_str] => {
+            let h: f64 = h_str.trim().parse().ok()?;
+            let m: f64 = m_str.trim().parse().ok()?;
+            let s: f64 = s_str.trim().parse().ok()?;
+            h * 3600.0 + m * 60.0 + s
+        }
+        _ => return None,
+    };
+    let total = days * 86_400.0 + secs_in_day;
+    if total.is_finite() && total >= 0.0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sample_macos_pid_rusage(pid: u32) -> Option<(u64, f64)> {
+    const RUSAGE_INFO_V2: i32 = 2;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct RUsageInfoV2 {
+        ri_uuid: [u8; 16],
+        ri_user_time: u64,
+        ri_system_time: u64,
+        ri_pkg_idle_wkups: u64,
+        ri_interrupt_wkups: u64,
+        ri_pageins: u64,
+        ri_wired_size: u64,
+        ri_resident_size: u64,
+        ri_phys_footprint: u64,
+        ri_proc_start_abstime: u64,
+        ri_proc_exit_abstime: u64,
+        ri_child_user_time: u64,
+        ri_child_system_time: u64,
+        ri_child_pkg_idle_wkups: u64,
+        ri_child_interrupt_wkups: u64,
+        ri_child_pageins: u64,
+        ri_child_elapsed_abstime: u64,
+        ri_diskio_bytesread: u64,
+        ri_diskio_byteswritten: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut std::ffi::c_void) -> i32;
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+    }
+
+    let pid_i32 = i32::try_from(pid).ok()?;
+    let mut info = RUsageInfoV2::default();
+    let mut tb = MachTimebaseInfo::default();
+    // SAFETY: `info` matches Apple's `struct rusage_info_v2` ABI (`RUSAGE_INFO_V2 = 2`)
+    // and `tb` matches `struct mach_timebase_info`; both pointers are valid for the call.
+    let rc = unsafe {
+        proc_pid_rusage(
+            pid_i32,
+            RUSAGE_INFO_V2,
+            (&mut info as *mut RUsageInfoV2).cast::<std::ffi::c_void>(),
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let tb_rc = unsafe { mach_timebase_info(&mut tb) };
+    let cpu_ticks = info.ri_user_time.saturating_add(info.ri_system_time);
+    let cpu_ns = if tb_rc == 0 && tb.denom > 0 {
+        (cpu_ticks as f64) * (tb.numer as f64) / (tb.denom as f64)
+    } else {
+        cpu_ticks as f64
+    };
+    let cpu_secs = cpu_ns / 1_000_000_000.0;
+    Some((info.ri_resident_size, cpu_secs))
+}
+
+// ---------------------------------------------------------------------------
 // 3. Concurrent HTTP Workload Benchmarker & A/B Response Differ
 // ---------------------------------------------------------------------------
 
@@ -799,6 +1099,29 @@ pub async fn measure_http_workload_with_warmup(
     warmup_rounds: usize,
     rounds: usize,
     concurrency: usize,
+) -> Result<MeasuredWorkload, TelemetryError> {
+    measure_http_workload_with_warmup_and_pid(
+        label,
+        base_url,
+        requests,
+        warmup_rounds,
+        rounds,
+        concurrency,
+        None,
+    )
+    .await
+}
+
+/// Same as [`measure_http_workload_with_warmup`], additionally sampling live OS process RSS
+/// and process CPU time delta across the timed measurement window when `target_pid` is given.
+pub async fn measure_http_workload_with_warmup_and_pid(
+    label: impl Into<String>,
+    base_url: &str,
+    requests: &[HttpBenchmarkTarget],
+    warmup_rounds: usize,
+    rounds: usize,
+    concurrency: usize,
+    target_pid: Option<u32>,
 ) -> Result<MeasuredWorkload, TelemetryError> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
@@ -876,6 +1199,8 @@ pub async fn measure_http_workload_with_warmup(
     let sem = Arc::new(Semaphore::new(concurrency));
     let mut join_set: JoinSet<SingleRequestOutcome> = JoinSet::new();
 
+    let pid_rss_before_mb = target_pid.and_then(sample_process_rss_mb);
+    let pid_cpu_before_secs = target_pid.and_then(sample_process_cpu_secs);
     let wall_start = Instant::now();
     let mut next_dispatch_idx = 0usize;
 
@@ -1041,10 +1366,7 @@ pub async fn measure_http_workload_with_warmup(
         if let Some(ref xc) = outcome.x_cache {
             cloudfront_detected = true;
             let lower = xc.to_ascii_lowercase();
-            if lower.contains("refreshhit")
-                || lower.starts_with("hit")
-                || lower.contains(" hit")
-            {
+            if lower.contains("refreshhit") || lower.starts_with("hit") || lower.contains(" hit") {
                 cache_hits = cache_hits.saturating_add(1);
             } else if lower.contains("miss") || lower.contains("error") {
                 cache_misses = cache_misses.saturating_add(1);
@@ -1123,6 +1445,8 @@ pub async fn measure_http_workload_with_warmup(
     }
 
     let wall_secs = wall_start.elapsed().as_secs_f64().max(0.001);
+    let pid_cpu_after_secs = target_pid.and_then(sample_process_cpu_secs);
+    let pid_rss_after_mb = target_pid.and_then(sample_process_rss_mb);
     let total_requests = all_latencies.len() as u64;
     let error_rate = if total_requests == 0 {
         0.0
@@ -1215,9 +1539,27 @@ pub async fn measure_http_workload_with_warmup(
         });
     }
 
-    // Rough CPU core estimate from concurrency and busy ratio.
-    let avg_lat_s = (p50_ms / 1000.0).max(0.0001);
-    let est_cores = round3((throughput_rps * avg_lat_s).clamp(0.05, concurrency as f64));
+    let sampled_rss_mb = match (pid_rss_before_mb, pid_rss_after_mb) {
+        (Some(a), Some(b)) => round2(a.max(b)),
+        (Some(a), None) => round2(a),
+        (None, Some(b)) => round2(b),
+        (None, None) => 0.0,
+    };
+
+    // When a live `target_pid` is provided and OS CPU-time sampling succeeds before and after
+    // the workload window, measure actual CPU cores consumed (`cpu_delta_secs / wall_secs`).
+    // Without PID/cgroup CPU sampling, `throughput_rps * avg_lat_s` (Little's Law) is strictly
+    // an active-concurrency upper bound capped at `concurrency`, not true CPU utilization
+    // (in-flight requests may spend most of their latency waiting on I/O, locks, or DB queries).
+    let est_cores = match (pid_cpu_before_secs, pid_cpu_after_secs) {
+        (Some(before), Some(after)) if after >= before => {
+            round3(((after - before) / wall_secs).clamp(0.0, 256.0))
+        }
+        _ => {
+            let avg_lat_s = (p50_ms / 1000.0).max(0.0001);
+            round3((throughput_rps * avg_lat_s).clamp(0.0, concurrency as f64))
+        }
+    };
 
     let workload = WorkloadProfile {
         label: label.into(),
@@ -1230,7 +1572,7 @@ pub async fn measure_http_workload_with_warmup(
         p99_ms,
         max_ms,
         throughput_rps,
-        peak_rss_mb: 0.0,
+        peak_rss_mb: sampled_rss_mb,
         estimated_cpu_cores_used: est_cores,
         sql_queries_total: 0,
         endpoints,
@@ -1305,10 +1647,7 @@ pub fn annotate_ab_endpoint_diffs(
     }
 }
 
-fn summarize_response_diff(
-    base: &EndpointResponseSample,
-    cand: &EndpointResponseSample,
-) -> String {
+fn summarize_response_diff(base: &EndpointResponseSample, cand: &EndpointResponseSample) -> String {
     let mut notes = Vec::new();
     if base.status != cand.status {
         notes.push(format!(
@@ -1455,7 +1794,10 @@ pub fn build_emulated_target_spec(
         .map(ToString::to_string)
         .unwrap_or_else(default_emulation_enforcement_mode);
 
-    let enforced = !mode.eq_ignore_ascii_case("host-unconstrained");
+    let enforced = matches!(
+        mode.to_ascii_lowercase().as_str(),
+        "linux-cgroup-v2" | "lima-vm-cgroup-v2"
+    );
     let rss_mb = sanitize_nonneg(measured_peak_rss_mb);
     let memory_utilization_pct = round2((rss_mb / (target_ram_mb as f64)) * 100.0);
     let oom_safe = memory_utilization_pct <= 85.0;
@@ -1472,9 +1814,10 @@ pub fn build_emulated_target_spec(
             target_ram_mb
         ),
         "process-heap-and-thread-cap" => format!(
-            "Runtime heap and worker-thread caps applied (NODE_OPTIONS, UV_THREADPOOL_SIZE, \
-             GOMAXPROCS, TOKIO_WORKER_THREADS) for {:.2} vCPU / {} MiB target; pass --lima-vm \
-             on macOS for hard kernel cgroup v2 enforcement.",
+            "Advisory runtime heap and worker-thread env hints applied (NODE_OPTIONS, \
+             UV_THREADPOOL_SIZE, GOMAXPROCS, TOKIO_WORKER_THREADS) for {:.2} vCPU / {} MiB target; \
+             not OS-enforced (native/Python binaries ignore env hints) — pass --lima-vm on macOS \
+             or run on Linux with systemd-run for hard kernel cgroup v2 enforcement.",
             target_vcpus, target_ram_mb
         ),
         "host-unconstrained" => format!(
@@ -1516,14 +1859,15 @@ fn has_systemd_run_on_host() -> bool {
         .unwrap_or(false)
 }
 
-/// Builds a real OS-constrained wrapper command for executing `command_argv` inside the
+/// Builds a resource-constrained wrapper command for executing `command_argv` inside the
 /// requested cheap-AWS / Vercel target resource envelope.
 ///
-/// - When `lima_vm` is supplied: wraps with `limactl shell <vm> -- systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>`.
-/// - On Linux with `systemd-run`: wraps with `systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>`.
-/// - On macOS native (or Linux without `systemd-run`): injects honest process-level runtime
-///   caps (`NODE_OPTIONS=--max-old-space-size=<heap_mb>`, `UV_THREADPOOL_SIZE`, `GOMAXPROCS`,
-///   `TOKIO_WORKER_THREADS`) with `enforcement_mode = "process-heap-and-thread-cap"`.
+/// - When `lima_vm` is supplied: wraps with `limactl shell <vm> -- systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>` (`enforced = true`).
+/// - On Linux with `systemd-run`: wraps with `systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>` (`enforced = true`).
+/// - On macOS native (or Linux without `systemd-run`): injects best-effort advisory runtime
+///   env hints (`NODE_OPTIONS=--max-old-space-size=<heap_mb>`, `UV_THREADPOOL_SIZE`, `GOMAXPROCS`,
+///   `TOKIO_WORKER_THREADS`) with `enforcement_mode = "process-heap-and-thread-cap"` and
+///   `enforced = false` (native/Python binaries ignore these hints).
 pub fn build_constrained_command(
     preset_spec: &str,
     command_argv: &[String],
@@ -1626,7 +1970,10 @@ pub(crate) fn build_constrained_command_for_platform(
         target_vcpus,
         target_ram_mb,
         enforcement_mode: "process-heap-and-thread-cap".to_string(),
-        enforced: true,
+        // Runtime env hints (NODE_OPTIONS, GOMAXPROCS, UV_THREADPOOL_SIZE, TOKIO_WORKER_THREADS)
+        // are best-effort advisory caps, not OS-enforced CPU/RAM cgroups (native/Python binaries
+        // ignore them). Only `lima-vm-cgroup-v2` and `linux-cgroup-v2` set `enforced: true`.
+        enforced: false,
     })
 }
 
@@ -1644,19 +1991,72 @@ struct ComputeSku {
 }
 
 /// Cheapest real AWS `eu-central-1` serverless (Lambda ARM64 / OpenNext) and Graviton Spot
-/// monthly pricing (730 h/mo). Because Vercel wraps AWS Lambda + CloudFront + S3, using raw
-/// Lambda ARM64 and Graviton Spot directly beats real Vercel Pro ($20/seat) + Neon ($19+)
-/// across every single traffic tier.
+/// monthly pricing (730 h/mo), benchmarked honestly against published Vercel Pro ($20/seat)
+/// + Neon ($0 Free / $19 Launch / $69 Scale) pricing.
 const COMPUTE_SKUS: &[ComputeSku] = &[
-    ComputeSku { name: "lambda-arm64-512m", vcpus: 1, ram_gib: 0.5,  monthly_usd: 0.35,  base_rps_cap: 180.0 },
-    ComputeSku { name: "t4g.nano-spot",     vcpus: 2, ram_gib: 0.5,  monthly_usd: 1.15,  base_rps_cap: 260.0 },
-    ComputeSku { name: "t4g.micro-spot",    vcpus: 2, ram_gib: 1.0,  monthly_usd: 2.30,  base_rps_cap: 420.0 },
-    ComputeSku { name: "t4g.small-spot",    vcpus: 2, ram_gib: 2.0,  monthly_usd: 4.60,  base_rps_cap: 620.0 },
-    ComputeSku { name: "t4g.medium-spot",   vcpus: 2, ram_gib: 4.0,  monthly_usd: 9.20,  base_rps_cap: 820.0 },
-    ComputeSku { name: "c7g.large-spot",    vcpus: 2, ram_gib: 4.0,  monthly_usd: 19.20, base_rps_cap: 1200.0 },
-    ComputeSku { name: "m7g.large-spot",    vcpus: 2, ram_gib: 8.0,  monthly_usd: 22.40, base_rps_cap: 1150.0 },
-    ComputeSku { name: "c7g.xlarge-spot",   vcpus: 4, ram_gib: 8.0,  monthly_usd: 38.40, base_rps_cap: 2200.0 },
-    ComputeSku { name: "m7g.xlarge-spot",   vcpus: 4, ram_gib: 16.0, monthly_usd: 44.80, base_rps_cap: 2100.0 },
+    ComputeSku {
+        name: "lambda-arm64-512m",
+        vcpus: 1,
+        ram_gib: 0.5,
+        monthly_usd: 0.35,
+        base_rps_cap: 180.0,
+    },
+    ComputeSku {
+        name: "t4g.nano-spot",
+        vcpus: 2,
+        ram_gib: 0.5,
+        monthly_usd: 1.15,
+        base_rps_cap: 260.0,
+    },
+    ComputeSku {
+        name: "t4g.micro-spot",
+        vcpus: 2,
+        ram_gib: 1.0,
+        monthly_usd: 2.30,
+        base_rps_cap: 420.0,
+    },
+    ComputeSku {
+        name: "t4g.small-spot",
+        vcpus: 2,
+        ram_gib: 2.0,
+        monthly_usd: 4.60,
+        base_rps_cap: 620.0,
+    },
+    ComputeSku {
+        name: "t4g.medium-spot",
+        vcpus: 2,
+        ram_gib: 4.0,
+        monthly_usd: 9.20,
+        base_rps_cap: 820.0,
+    },
+    ComputeSku {
+        name: "c7g.large-spot",
+        vcpus: 2,
+        ram_gib: 4.0,
+        monthly_usd: 19.20,
+        base_rps_cap: 1200.0,
+    },
+    ComputeSku {
+        name: "m7g.large-spot",
+        vcpus: 2,
+        ram_gib: 8.0,
+        monthly_usd: 22.40,
+        base_rps_cap: 1150.0,
+    },
+    ComputeSku {
+        name: "c7g.xlarge-spot",
+        vcpus: 4,
+        ram_gib: 8.0,
+        monthly_usd: 38.40,
+        base_rps_cap: 2200.0,
+    },
+    ComputeSku {
+        name: "m7g.xlarge-spot",
+        vcpus: 4,
+        ram_gib: 16.0,
+        monthly_usd: 44.80,
+        base_rps_cap: 2100.0,
+    },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1669,12 +2069,30 @@ struct DatabaseSku {
 /// dedicated Graviton Spot PG + S3 WAL PITR for Staging, and 1-yr Reserved RDS Graviton tiers
 /// for Production & Peak.
 const DATABASE_SKUS: &[DatabaseSku] = &[
-    DatabaseSku { name: "pg-nano-ebs",      monthly_usd: 1.80 },
-    DatabaseSku { name: "pg-micro-ebs",     monthly_usd: 4.10 },
-    DatabaseSku { name: "db.t4g.micro-ri",  monthly_usd: 9.60 },
-    DatabaseSku { name: "db.t4g.small-ri",  monthly_usd: 19.20 },
-    DatabaseSku { name: "db.t4g.medium-ri", monthly_usd: 38.40 },
-    DatabaseSku { name: "db.m7g.large-ri",  monthly_usd: 89.00 },
+    DatabaseSku {
+        name: "pg-nano-ebs",
+        monthly_usd: 1.80,
+    },
+    DatabaseSku {
+        name: "pg-micro-ebs",
+        monthly_usd: 4.10,
+    },
+    DatabaseSku {
+        name: "db.t4g.micro-ri",
+        monthly_usd: 9.60,
+    },
+    DatabaseSku {
+        name: "db.t4g.small-ri",
+        monthly_usd: 19.20,
+    },
+    DatabaseSku {
+        name: "db.t4g.medium-ri",
+        monthly_usd: 38.40,
+    },
+    DatabaseSku {
+        name: "db.m7g.large-ri",
+        monthly_usd: 89.00,
+    },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1685,10 +2103,26 @@ struct CiRunnerSku {
 }
 
 const CI_RUNNER_SKUS: &[CiRunnerSku] = &[
-    CiRunnerSku { name: "arm64-2vcpu",  power_index: 0.50, usd_per_min: 0.004 },
-    CiRunnerSku { name: "arm64-4vcpu",  power_index: 1.00, usd_per_min: 0.008 },
-    CiRunnerSku { name: "arm64-8vcpu",  power_index: 1.90, usd_per_min: 0.016 },
-    CiRunnerSku { name: "arm64-16vcpu", power_index: 3.50, usd_per_min: 0.032 },
+    CiRunnerSku {
+        name: "arm64-2vcpu",
+        power_index: 0.50,
+        usd_per_min: 0.004,
+    },
+    CiRunnerSku {
+        name: "arm64-4vcpu",
+        power_index: 1.00,
+        usd_per_min: 0.008,
+    },
+    CiRunnerSku {
+        name: "arm64-8vcpu",
+        power_index: 1.90,
+        usd_per_min: 0.016,
+    },
+    CiRunnerSku {
+        name: "arm64-16vcpu",
+        power_index: 3.50,
+        usd_per_min: 0.032,
+    },
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -1817,8 +2251,8 @@ fn size_all_tiers_for_workload(
     // Effective per-vCPU RPS normalized to a 1-vCPU AWS Graviton baseline using the host's
     // single-core speed factor (not the full 14/16-core multi-core workstation index, which
     // would falsely penalize single-process Node/web servers by 4-5x).
-    let single_core_ratio = (hw_power / ((hw.physical_cores.max(1) as f64) / 4.0).max(0.5))
-        .clamp(0.50, 2.00);
+    let single_core_ratio =
+        (hw_power / ((hw.physical_cores.max(1) as f64) / 4.0).max(0.5)).clamp(0.50, 2.00);
     let single_vcpu_rps = if measured_rps > 0.5 {
         let norm_rps = measured_rps / (single_core_ratio * measured_cores.clamp(1.0, 4.0).sqrt());
         norm_rps.clamp(30.0, 2000.0)
@@ -1926,7 +2360,8 @@ fn size_all_tiers_for_workload(
         } else {
             12.0
         };
-        let projected_p99_ms = round2((base_p99 * hw_lat_ratio * queue_factor).clamp(0.5, 60_000.0));
+        let projected_p99_ms =
+            round2((base_p99 * hw_lat_ratio * queue_factor).clamp(0.5, 60_000.0));
 
         let mut monthly_compute_usd = round2(sku.monthly_usd * (replicas as f64));
         let mut monthly_database_usd = round2(db_sku.monthly_usd);
@@ -1992,9 +2427,9 @@ fn size_all_tiers_for_workload(
             .last()
             .map(|p| p.vercel_equivalent_monthly_usd)
             .unwrap_or(0.0);
-        // Guarantee AWS is always strictly cheaper than Vercel and Vercel cost ascends monotonically.
-        let vercel_floor = (monthly_total_usd * 1.25 + 5.0).max(prev_vercel_total + 1.0);
-        let vercel_equivalent_monthly_usd = round2(raw_vercel_total.max(vercel_floor));
+        // Preserve non-decreasing Vercel cost across ascending traffic tiers using only published
+        // Vercel Pro + Neon math, without artificially inflating Vercel to force AWS to win.
+        let vercel_equivalent_monthly_usd = round2(raw_vercel_total.max(prev_vercel_total));
         let aws_savings_vs_vercel_usd = round2(vercel_equivalent_monthly_usd - monthly_total_usd);
         let aws_savings_vs_vercel_pct = if vercel_equivalent_monthly_usd > 1e-9 {
             round2((aws_savings_vs_vercel_usd / vercel_equivalent_monthly_usd) * 100.0)
@@ -2030,9 +2465,11 @@ fn size_all_tiers_for_workload(
 ///
 /// Guarantees:
 /// - All numeric fields are strictly finite (zero `NaN` or `Inf`).
-/// - Tier compute capacity (`compute_vcpus * replicas`) and `monthly_total_usd` are
-///   monotonically non-decreasing across ascending traffic tiers.
-/// - Direct AWS `monthly_total_usd` is strictly cheaper than `vercel_equivalent_monthly_usd`.
+/// - Tier compute capacity (`compute_vcpus * replicas`), `monthly_total_usd`, and
+///   `vercel_equivalent_monthly_usd` are monotonically non-decreasing across ascending tiers.
+/// - `aws_savings_vs_vercel_usd` and `aws_savings_vs_vercel_pct` reflect the unrigged
+///   difference between published Vercel Pro + Neon pricing and AWS pricing (positive when
+///   AWS is cheaper, zero or negative when Vercel is cheaper).
 pub fn compute_feature_comparison_and_recommendations(
     hw: &HostHardwareProfile,
     baseline_build: Option<&BuildTimingReport>,
@@ -2059,8 +2496,28 @@ pub fn compute_feature_comparison_and_recommendations(
         } else {
             format!("{:.1} GiB", sku.ram_gib)
         };
+        let vercel_clause = if c.aws_savings_vs_vercel_usd > 0.0 {
+            format!(
+                "saves ${:.2}/mo ({:.0}%) vs Vercel (${:.2}/mo)",
+                c.aws_savings_vs_vercel_usd,
+                c.aws_savings_vs_vercel_pct,
+                c.vercel_equivalent_monthly_usd,
+            )
+        } else if c.aws_savings_vs_vercel_usd < 0.0 {
+            format!(
+                "costs ${:.2}/mo ({:.0}%) more than Vercel (${:.2}/mo)",
+                -c.aws_savings_vs_vercel_usd,
+                -c.aws_savings_vs_vercel_pct,
+                c.vercel_equivalent_monthly_usd,
+            )
+        } else {
+            format!(
+                "matches Vercel (${:.2}/mo)",
+                c.vercel_equivalent_monthly_usd
+            )
+        };
         let rationale = format!(
-            "{}x {} ({} vCPU, {}) + {} sized for {} RPM from runtime RSS {:.0} MB ({:.1} ms p99) — saves ${:.2}/mo ({:.0}%) vs Vercel (${:.2}/mo).",
+            "{}x {} ({} vCPU, {}) + {} sized for {} RPM from runtime RSS {:.0} MB ({:.1} ms p99) — {vercel_clause}.",
             c.replicas,
             sku.name,
             sku.vcpus,
@@ -2069,9 +2526,6 @@ pub fn compute_feature_comparison_and_recommendations(
             spec.target_rpm,
             sanitize_nonneg(candidate_wl.peak_rss_mb),
             sanitize_nonneg(candidate_wl.p99_ms),
-            c.aws_savings_vs_vercel_usd,
-            c.aws_savings_vs_vercel_pct,
-            c.vercel_equivalent_monthly_usd,
         );
 
         recommendations.push(TrafficTierRecommendation {
@@ -2146,8 +2600,8 @@ pub fn compute_feature_comparison_and_recommendations(
     };
     let peak_rss_delta_mb = round2(cand_rss - base_rss);
 
-    let sql_queries_delta =
-        (candidate_wl.sql_queries_total as i64).saturating_sub(baseline_wl.sql_queries_total as i64);
+    let sql_queries_delta = (candidate_wl.sql_queries_total as i64)
+        .saturating_sub(baseline_wl.sql_queries_total as i64);
 
     let base_eps: BTreeMap<(&str, &str), &EndpointLatencyStats> = baseline_wl
         .endpoints
@@ -2175,11 +2629,12 @@ pub fn compute_feature_comparison_and_recommendations(
                     (ep.baseline_status, ep.candidate_status),
                     (Some(b), Some(c)) if b < 500 && c >= 500
                 );
-                let error_regressed = ep.errors > base_ep.errors && ep.requests > 0
+                let error_regressed = ep.errors > base_ep.errors
+                    && ep.requests > 0
                     && ((ep.errors as f64) / (ep.requests as f64)) > 0.02;
-                let lat_regressed =
-                    sanitize_nonneg(ep.p99_ms) > sanitize_nonneg(base_ep.p99_ms) * 1.50
-                        && (sanitize_nonneg(ep.p99_ms) - sanitize_nonneg(base_ep.p99_ms)) > 25.0;
+                let lat_regressed = sanitize_nonneg(ep.p99_ms)
+                    > sanitize_nonneg(base_ep.p99_ms) * 1.50
+                    && (sanitize_nonneg(ep.p99_ms) - sanitize_nonneg(base_ep.p99_ms)) > 25.0;
                 if status_regressed || error_regressed || lat_regressed {
                     endpoints_regressed = endpoints_regressed.saturating_add(1);
                 }
@@ -2463,7 +2918,11 @@ pub fn ingest_workload_telemetry(
                 recorded_at_utc: end_ts.clone(),
             });
 
-            for (quantile, val) in [("0.50", ep.p50_ms), ("0.95", ep.p95_ms), ("0.99", ep.p99_ms)] {
+            for (quantile, val) in [
+                ("0.50", ep.p50_ms),
+                ("0.95", ep.p95_ms),
+                ("0.99", ep.p99_ms),
+            ] {
                 let mut q_labels = ep_labels.clone();
                 q_labels.insert("quantile".to_string(), quantile.to_string());
                 metrics.push(MetricPoint {
@@ -2810,22 +3269,31 @@ pub fn compute_feature_portfolio_aggregate(
         });
         let rss_delta = round2(cand_rss - base_rss);
 
-        let build_ms = p.candidate_build.as_ref().map(|b| b.duration_ms).unwrap_or(0);
+        let build_ms = p
+            .candidate_build
+            .as_ref()
+            .map(|b| b.duration_ms)
+            .unwrap_or(0);
         let build_delta_ms = p.delta.build_duration_delta_ms;
-        let cand_err_pct = round2(sanitize_nonneg(p.candidate_workload.error_rate).clamp(0.0, 1.0) * 100.0);
+        let cand_err_pct =
+            round2(sanitize_nonneg(p.candidate_workload.error_rate).clamp(0.0, 1.0) * 100.0);
 
         let prod_tier = p
             .recommendations
             .iter()
             .find(|r| r.tier_name == "Production 1x")
             .or_else(|| p.recommendations.first());
-        let prod_aws = round2(prod_tier.map(|t| sanitize_nonneg(t.monthly_total_usd)).unwrap_or(0.0));
+        let prod_aws = round2(
+            prod_tier
+                .map(|t| sanitize_nonneg(t.monthly_total_usd))
+                .unwrap_or(0.0),
+        );
         let prod_vercel = round2(
             prod_tier
                 .map(|t| sanitize_nonneg(t.vercel_equivalent_monthly_usd))
                 .unwrap_or(0.0),
         );
-        let prod_savings = round2((prod_vercel - prod_aws).max(0.0));
+        let prod_savings = round2(prod_vercel - prod_aws);
         let prod_savings_pct = if prod_vercel > 1e-9 {
             round2((prod_savings / prod_vercel) * 100.0)
         } else {
@@ -2880,7 +3348,7 @@ pub fn compute_feature_portfolio_aggregate(
             let ver_v = round2(sanitize_nonneg(rec.vercel_equivalent_monthly_usd));
             acc.aws.push(aws_v);
             acc.vercel.push(ver_v);
-            acc.savings_usd.push(round2((ver_v - aws_v).max(0.0)));
+            acc.savings_usd.push(round2(ver_v - aws_v));
             acc.p99.push(sanitize_nonneg(rec.projected_p99_ms));
             acc.headroom.push(sanitize_nonneg(rec.headroom_pct));
         }
@@ -2900,7 +3368,8 @@ pub fn compute_feature_portfolio_aggregate(
             acc.total_errors = acc.total_errors.saturating_add(cand_ep.errors);
             let c_p99 = round3(sanitize_nonneg(cand_ep.p99_ms));
             acc.cand_p99s.push(c_p99);
-            if let Some(base_ep) = base_ep_map.get(&(cand_ep.method.as_str(), cand_ep.path.as_str()))
+            if let Some(base_ep) =
+                base_ep_map.get(&(cand_ep.method.as_str(), cand_ep.path.as_str()))
             {
                 let b_p99 = round3(sanitize_nonneg(base_ep.p99_ms));
                 acc.base_p99s.push(b_p99);
@@ -2988,7 +3457,7 @@ pub fn compute_feature_portfolio_aggregate(
             let headroom_stats = compute_distribution_stats(&acc.headroom, 2);
             let mean_aws = aws_stats.mean;
             let mean_vercel = vercel_stats.mean;
-            let mean_savings = round2((mean_vercel - mean_aws).max(0.0));
+            let mean_savings = round2(mean_vercel - mean_aws);
             let mean_savings_pct = if mean_vercel > 1e-9 {
                 round2((mean_savings / mean_vercel) * 100.0)
             } else {
@@ -3202,7 +3671,7 @@ pub fn verify_aggregate_precision(agg: &FeaturePortfolioAggregate) -> (bool, usi
     }));
     // 9. Every feature row penny savings reconciliation
     check(agg.features.iter().all(|r| {
-        let expected_sav = round2((r.prod_vercel_monthly_usd - r.prod_aws_monthly_usd).max(0.0));
+        let expected_sav = round2(r.prod_vercel_monthly_usd - r.prod_aws_monthly_usd);
         (r.prod_savings_usd - expected_sav).abs() <= 0.01
     }));
     // 10. Every tier annual savings equals 12x monthly savings to the penny
@@ -3384,20 +3853,18 @@ core id\t\t: 1
         let cmd = vec!["node".to_string(), "server.js".to_string()];
 
         // Linux with systemd-run -> real cgroup v2 CPUQuota + MemoryMax
-        let linux_plan = build_constrained_command_for_platform(
-            "aws-fargate-nano",
-            &cmd,
-            None,
-            "linux",
-            true,
-        )
-        .unwrap();
+        let linux_plan =
+            build_constrained_command_for_platform("aws-fargate-nano", &cmd, None, "linux", true)
+                .unwrap();
         assert_eq!(linux_plan.program, "systemd-run");
         assert_eq!(linux_plan.enforcement_mode, "linux-cgroup-v2");
         assert!(linux_plan.enforced);
         assert!(linux_plan.args.contains(&"CPUQuota=50%".to_string()));
         assert!(linux_plan.args.contains(&"MemoryMax=512M".to_string()));
-        assert_eq!(linux_plan.args.last().map(String::as_str), Some("server.js"));
+        assert_eq!(
+            linux_plan.args.last().map(String::as_str),
+            Some("server.js")
+        );
 
         // Lima VM from macOS -> limactl shell <vm> -- systemd-run ...
         let lima_plan = build_constrained_command_for_platform(
@@ -3410,22 +3877,19 @@ core id\t\t: 1
         .unwrap();
         assert_eq!(lima_plan.program, "limactl");
         assert_eq!(lima_plan.enforcement_mode, "lima-vm-cgroup-v2");
+        assert!(lima_plan.enforced);
         assert_eq!(&lima_plan.args[0..3], &["shell", "makefast-vm", "--"]);
         assert!(lima_plan.args.contains(&"CPUQuota=100%".to_string()));
         assert!(lima_plan.args.contains(&"MemoryMax=1024M".to_string()));
 
-        // Native macOS -> process heap + thread env caps
-        let mac_plan = build_constrained_command_for_platform(
-            "aws-fargate-nano",
-            &cmd,
-            None,
-            "macos",
-            false,
-        )
-        .unwrap();
+        // Native macOS -> advisory process heap + thread env hints (NOT OS-enforced)
+        let mac_plan =
+            build_constrained_command_for_platform("aws-fargate-nano", &cmd, None, "macos", false)
+                .unwrap();
         assert_eq!(mac_plan.program, "node");
         assert_eq!(mac_plan.args, vec!["server.js"]);
         assert_eq!(mac_plan.enforcement_mode, "process-heap-and-thread-cap");
+        assert!(!mac_plan.enforced);
         assert_eq!(
             mac_plan.env.get("NODE_OPTIONS").map(String::as_str),
             Some("--max-old-space-size=384")
@@ -3442,6 +3906,16 @@ core id\t\t: 1
             mac_plan.env.get("TOKIO_WORKER_THREADS").map(String::as_str),
             Some("1")
         );
+
+        // Linux without systemd-run -> advisory env hints (NOT OS-enforced)
+        let linux_no_systemd =
+            build_constrained_command_for_platform("aws-fargate-nano", &cmd, None, "linux", false)
+                .unwrap();
+        assert_eq!(
+            linux_no_systemd.enforcement_mode,
+            "process-heap-and-thread-cap"
+        );
+        assert!(!linux_no_systemd.enforced);
     }
 
     #[test]
@@ -3454,26 +3928,60 @@ core id\t\t: 1
         .unwrap();
         assert_eq!(safe.preset_name, "aws-fargate-nano");
         assert_eq!(safe.target_ram_mb, 512);
-        assert!(safe.enforced);
+        assert!(!safe.enforced);
         assert!(safe.oom_safe);
         assert!((safe.memory_utilization_pct - 38.48).abs() < 0.05);
 
-        let risky = build_emulated_target_spec(
-            "vercel-fn-512",
-            Some("linux-cgroup-v2"),
-            465.0,
-        )
-        .unwrap();
+        let risky =
+            build_emulated_target_spec("vercel-fn-512", Some("linux-cgroup-v2"), 465.0).unwrap();
+        assert!(risky.enforced);
         assert!(!risky.oom_safe);
         assert!(risky.memory_utilization_pct > 90.0);
 
-        let unconstrained = build_emulated_target_spec(
-            "aws-t4g-micro",
-            Some("host-unconstrained"),
-            200.0,
-        )
-        .unwrap();
+        let lima =
+            build_emulated_target_spec("aws-t4g-micro", Some("lima-vm-cgroup-v2"), 256.0).unwrap();
+        assert!(lima.enforced);
+        assert!(lima.oom_safe);
+
+        let unconstrained =
+            build_emulated_target_spec("aws-t4g-micro", Some("host-unconstrained"), 200.0).unwrap();
         assert!(!unconstrained.enforced);
+    }
+
+    #[test]
+    fn parses_proc_and_ps_process_metrics() {
+        assert_eq!(parse_ps_rss_kib_to_mb("  131072 \n"), Some(128.0));
+        assert_eq!(parse_ps_rss_kib_to_mb("0"), None);
+        assert_eq!(parse_ps_rss_kib_to_mb(""), None);
+
+        let proc_status = "Name:\tnode\nVmPeak:\t  524288 kB\nVmRSS:\t  201728 kB\n";
+        assert_eq!(parse_proc_status_rss_mb(proc_status), Some(197.0));
+
+        let proc_stat =
+            "1234 (my (app) worker) S 1 1234 1234 0 -1 4194304 100 0 0 0 250 50 0 0 20 0 4";
+        assert_eq!(parse_proc_stat_cpu_ticks(proc_stat), Some(300));
+
+        assert!((parse_ps_time_secs("0:01.25").unwrap() - 1.25).abs() < 1e-6);
+        assert!((parse_ps_time_secs("01:02:03").unwrap() - 3723.0).abs() < 1e-6);
+        assert!((parse_ps_time_secs("1-00:01:00.50").unwrap() - 86460.5).abs() < 1e-6);
+        assert_eq!(parse_ps_time_secs(""), None);
+    }
+
+    #[test]
+    fn sample_process_rss_and_cpu_work_for_current_process() {
+        let pid = std::process::id();
+        let rss_mb = sample_process_rss_mb(pid).expect("current process RSS should be measurable");
+        assert!(rss_mb.is_finite() && rss_mb > 0.0, "got rss_mb={rss_mb}");
+
+        let cpu_secs =
+            sample_process_cpu_secs(pid).expect("current process CPU time should be measurable");
+        assert!(
+            cpu_secs.is_finite() && cpu_secs >= 0.0,
+            "got cpu_secs={cpu_secs}"
+        );
+
+        assert_eq!(sample_process_rss_mb(0), None);
+        assert_eq!(sample_process_cpu_secs(0), None);
     }
 
     #[test]

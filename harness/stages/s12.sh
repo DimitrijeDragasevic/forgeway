@@ -3,9 +3,9 @@
 # and "Makefast Tests Makefast" Self-Hosting UI / SSE / CSRF Gate.
 #
 # CHECK: S12-01 new — makefast profile hardware reports real host CPU model, positive cores, positive RAM GiB, and finite positive compute_power_index
-# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands with emulated target, signs verified Ed25519 DSSE receipt, emits 4 strictly monotonic AWS tiers cheaper than Vercel, and persists to profile list
+# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands with PID RSS/CPU sampling and emulated target, signs verified Ed25519 DSSE receipt, emits 4 strictly monotonic AWS tiers with honest unrigged Vercel math, and persists to profile list
 # CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
-# CHECK: S12-04 new — makefast profile sandbox-run enforces cheapest-AWS target resource caps on a real child process
+# CHECK: S12-04 new — makefast profile sandbox-run injects cheapest-AWS target env caps and reports enforced=false for advisory process-heap-and-thread-cap vs enforced=true for Linux/Lima cgroup v2 modes
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -113,6 +113,8 @@ run_cmd S12_COMPARE "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile compar
   --candidate-ref feat/feature-x \
   --baseline-url "http://127.0.0.1:${BASE_PORT}" \
   --candidate-url "http://127.0.0.1:${CAND_PORT}" \
+  --baseline-pid "$SRV_PID" \
+  --candidate-pid "$SRV_PID" \
   --endpoint GET:/health \
   --endpoint GET:/api/items \
   --endpoint GET:/api/feature-x \
@@ -142,6 +144,8 @@ if [ "$S12_COMPARE_RC" -eq 0 ] && [ "$S12_LIST_RC" -eq 0 ] && [ -n "$PROFILE_ID"
      .candidate_build.succeeded == true and
      (.baseline_workload.endpoints | length) == 3 and
      (.candidate_workload.endpoints | length) == 3 and
+     (.baseline_workload.peak_rss_mb > 0) and
+     (.candidate_workload.peak_rss_mb > 0) and
      all(.baseline_workload.endpoints[]; .p50_ms >= 0 and .p50_ms <= .p95_ms and .p95_ms <= .p99_ms) and
      all(.candidate_workload.endpoints[]; .p50_ms >= 0 and .p50_ms <= .p95_ms and .p95_ms <= .p99_ms) and
      any(.candidate_workload.endpoints[]; .path == "/api/feature-x" and .baseline_status == 404 and .candidate_status == 200 and .body_changed == true) and
@@ -154,10 +158,14 @@ if [ "$S12_COMPARE_RC" -eq 0 ] && [ "$S12_LIST_RC" -eq 0 ] && [ -n "$PROFILE_ID"
      (.recommendations[0].monthly_total_usd < .recommendations[1].monthly_total_usd) and
      (.recommendations[1].monthly_total_usd < .recommendations[2].monthly_total_usd) and
      (.recommendations[2].monthly_total_usd < .recommendations[3].monthly_total_usd) and
-     all(.recommendations[]; .monthly_total_usd < .vercel_equivalent_monthly_usd and .aws_savings_vs_vercel_usd > 0 and .aws_savings_vs_vercel_pct > 0) and
+     (.recommendations[0].vercel_equivalent_monthly_usd <= .recommendations[1].vercel_equivalent_monthly_usd) and
+     (.recommendations[1].vercel_equivalent_monthly_usd <= .recommendations[2].vercel_equivalent_monthly_usd) and
+     (.recommendations[2].vercel_equivalent_monthly_usd <= .recommendations[3].vercel_equivalent_monthly_usd) and
+     all(.recommendations[]; (((.vercel_equivalent_monthly_usd - .monthly_total_usd) - .aws_savings_vs_vercel_usd) | fabs) <= 0.01) and
      (.emulated_target.preset_name == "aws-fargate-nano") and
      (.emulated_target.target_ram_mb == 512) and
-     (.emulated_target.target_vcpus == 0.5)
+     (.emulated_target.target_vcpus == 0.5) and
+     (.emulated_target.enforced == (.emulated_target.enforcement_mode == "linux-cgroup-v2" or .emulated_target.enforcement_mode == "lima-vm-cgroup-v2"))
    ' <<<"$S12_COMPARE_OUT" >/dev/null 2>&1 && \
    jq -e --arg pid "$PROFILE_ID" 'any(.[]; .profile_id == $pid)' <<<"$S12_LIST_OUT" >/dev/null 2>&1; then
   compare_ok=1
@@ -273,15 +281,29 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# S12-04: Constrained target-machine sandbox execution (cheap AWS / Vercel cap)
+# S12-04: Constrained target-machine sandbox execution & honest enforcement reporting
 # ---------------------------------------------------------------------------
 run_cmd S12_SANDBOX "$MAKEFAST_BIN" --root "$S12_DIR/repo" profile sandbox-run \
   --target aws-fargate-nano -- sh -c 'printf "NODE_OPTIONS=%s\nUV_THREADPOOL_SIZE=%s\n" "${NODE_OPTIONS:-}" "${UV_THREADPOOL_SIZE:-}"'
 
-if [ "$S12_SANDBOX_RC" -eq 0 ] && \
+run_cmd S12_SANDBOX_JSON "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile sandbox-run \
+  --target aws-fargate-nano -- sh -c 'echo ok'
+
+run_cmd S12_SANDBOX_LIMA "$MAKEFAST_BIN" --root "$S12_DIR/repo" --json profile sandbox-run \
+  --target aws-t4g-micro --lima-vm makefast-vm --dry-run -- node server.js
+
+if [ "$S12_SANDBOX_RC" -eq 0 ] && [ "$S12_SANDBOX_JSON_RC" -eq 0 ] && [ "$S12_SANDBOX_LIMA_RC" -eq 0 ] && \
    grep -q -- '--max-old-space-size=' <<<"$S12_SANDBOX_OUT" && \
-   grep -q -- 'UV_THREADPOOL_SIZE=1' <<<"$S12_SANDBOX_OUT"; then
-  pass_check "S12-04" "profile sandbox-run enforced aws-fargate-nano (0.5 vCPU / 512 MiB) heap and thread caps on a live child process"
+   grep -q -- 'UV_THREADPOOL_SIZE=1' <<<"$S12_SANDBOX_OUT" && \
+   jq -e '
+     (.plan.enforcement_mode == "linux-cgroup-v2" and .plan.enforced == true and .emulated_target.enforced == true) or
+     (.plan.enforcement_mode == "lima-vm-cgroup-v2" and .plan.enforced == true and .emulated_target.enforced == true) or
+     (.plan.enforcement_mode == "process-heap-and-thread-cap" and .plan.enforced == false and .emulated_target.enforced == false)
+   ' <<<"$S12_SANDBOX_JSON_OUT" >/dev/null 2>&1 && \
+   jq -e '.enforcement_mode == "lima-vm-cgroup-v2" and .enforced == true' <<<"$S12_SANDBOX_LIMA_OUT" >/dev/null 2>&1; then
+  sb_mode="$(jq -r '.plan.enforcement_mode' <<<"$S12_SANDBOX_JSON_OUT")"
+  sb_enforced="$(jq -r '.plan.enforced' <<<"$S12_SANDBOX_JSON_OUT")"
+  pass_check "S12-04" "profile sandbox-run applied aws-fargate-nano caps with honest enforcement (host mode=${sb_mode}, enforced=${sb_enforced}; lima-vm-cgroup-v2 enforced=true)"
 else
-  fail_check "S12-04" "profile sandbox-run failed (rc=$S12_SANDBOX_RC out=${S12_SANDBOX_OUT:0:220})"
+  fail_check "S12-04" "profile sandbox-run failed (rc=$S12_SANDBOX_RC json_rc=$S12_SANDBOX_JSON_RC lima_rc=$S12_SANDBOX_LIMA_RC out=${S12_SANDBOX_OUT:0:220})"
 fi

@@ -181,7 +181,10 @@ fn self_test_hardware_profile_matches_os_ground_truth_and_differential_text() {
 
     assert_eq!(hw.os, std::env::consts::OS);
     assert_eq!(hw.arch, std::env::consts::ARCH);
-    assert!(!hw.cpu_model.trim().is_empty(), "cpu_model must not be empty");
+    assert!(
+        !hw.cpu_model.trim().is_empty(),
+        "cpu_model must not be empty"
+    );
     assert!(hw.physical_cores >= 1);
     assert!(hw.logical_cores >= hw.physical_cores);
     assert!(hw.total_ram_gib > 0.0 && hw.total_ram_gib.is_finite());
@@ -191,14 +194,23 @@ fn self_test_hardware_profile_matches_os_ground_truth_and_differential_text() {
     // Cross-check directly against OS ground truth.
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = Command::new("sysctl").args(["-n", "hw.physicalcpu"]).output() {
+        if let Ok(out) = Command::new("sysctl")
+            .args(["-n", "hw.physicalcpu"])
+            .output()
+        {
             if out.status.success() {
                 if let Ok(phys) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
-                    assert_eq!(hw.physical_cores, phys, "physical_cores mismatch with sysctl");
+                    assert_eq!(
+                        hw.physical_cores, phys,
+                        "physical_cores mismatch with sysctl"
+                    );
                 }
             }
         }
-        if let Ok(out) = Command::new("sysctl").args(["-n", "hw.logicalcpu"]).output() {
+        if let Ok(out) = Command::new("sysctl")
+            .args(["-n", "hw.logicalcpu"])
+            .output()
+        {
             if out.status.success() {
                 if let Ok(logi) = String::from_utf8_lossy(&out.stdout).trim().parse::<u32>() {
                     assert_eq!(hw.logical_cores, logi, "logical_cores mismatch with sysctl");
@@ -223,7 +235,11 @@ fn self_test_hardware_profile_matches_os_ground_truth_and_differential_text() {
     {
         if let Ok(meminfo) = fs::read_to_string("/proc/meminfo") {
             if let Some(line) = meminfo.lines().find(|l| l.starts_with("MemTotal:")) {
-                if let Some(kib) = line.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
+                if let Some(kib) = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse::<u64>().ok())
+                {
                     let expected_gib = (kib as f64) / (1024.0 * 1024.0);
                     assert!(
                         (hw.total_ram_gib - expected_gib).abs() < 0.25,
@@ -239,8 +255,14 @@ fn self_test_hardware_profile_matches_os_ground_truth_and_differential_text() {
     let text_out = run_cli(dir.path(), false, &["profile", "hardware"]);
     assert_eq!(json_out.status.code(), text_out.status.code());
     let text = String::from_utf8_lossy(&text_out.stdout);
-    assert!(text.contains(&hw.hostname), "text missing hostname:\n{text}");
-    assert!(text.contains(&hw.cpu_model), "text missing cpu_model:\n{text}");
+    assert!(
+        text.contains(&hw.hostname),
+        "text missing hostname:\n{text}"
+    );
+    assert!(
+        text.contains(&hw.cpu_model),
+        "text missing cpu_model:\n{text}"
+    );
     assert!(
         text.contains(&format!(
             "{} physical / {} logical",
@@ -361,9 +383,9 @@ fn self_test_stack_audit_enforces_zero_placeholder_digests() {
     for entry in arr {
         let name = entry["name"].as_str().expect("component name");
         let digest = entry["oci_digest"].as_str().expect("oci_digest");
-        let hex_part = digest
-            .strip_prefix("sha256:")
-            .unwrap_or_else(|| panic!("component `{name}` digest missing sha256: prefix: {digest}"));
+        let hex_part = digest.strip_prefix("sha256:").unwrap_or_else(|| {
+            panic!("component `{name}` digest missing sha256: prefix: {digest}")
+        });
         assert_eq!(
             hex_part.len(),
             64,
@@ -443,7 +465,10 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "makefast record proxy did not become ready");
+        assert!(
+            Instant::now() < deadline,
+            "makefast record proxy did not become ready"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -469,7 +494,10 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
                 break;
             }
         }
-        assert!(Instant::now() < wait_deadline, "makefast record did not exit after max-requests");
+        assert!(
+            Instant::now() < wait_deadline,
+            "makefast record did not exit after max-requests"
+        );
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
     assert!(corpus_path.is_file(), "recorded corpus.json must exist");
@@ -503,6 +531,7 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
     // 3. `makefast profile compare` benchmarks v1 vs v2 + differential `profile list`
     // -----------------------------------------------------------------------
     let profile_file = dir.path().join("self-profile.json");
+    let self_pid = std::process::id().to_string();
     let cmp_out = run_cli_async(
         &repo,
         true,
@@ -521,6 +550,10 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
             &format!("http://{base_addr}"),
             "--candidate-url",
             &format!("http://{cand_addr}"),
+            "--baseline-pid",
+            &self_pid,
+            "--candidate-pid",
+            &self_pid,
             "--endpoint",
             "GET:/healthz",
             "--endpoint",
@@ -554,6 +587,16 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         serde_json::from_slice(&cmp_out.stdout).expect("parse FeatureComparisonProfile");
     assert!(profile.receipt_verified, "DSSE receipt must be verified");
     assert!(profile.receipt_id.is_some(), "receipt_id must be present");
+    assert!(
+        profile.baseline_workload.peak_rss_mb > 0.0,
+        "expected real OS RSS captured via --baseline-pid, got {}",
+        profile.baseline_workload.peak_rss_mb
+    );
+    assert!(
+        profile.candidate_workload.peak_rss_mb > 0.0,
+        "expected real OS RSS captured via --candidate-pid, got {}",
+        profile.candidate_workload.peak_rss_mb
+    );
     assert_eq!(profile.baseline_workload.endpoints.len(), 3);
     assert_eq!(profile.candidate_workload.endpoints.len(), 3);
     for ep in profile
@@ -627,11 +670,20 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
     assert_eq!(listed[0].profile_id, profile.profile_id);
 
     let list_text = String::from_utf8_lossy(&list_text_out.stdout);
-    assert!(list_text.contains(&profile.profile_id), "text:\n{list_text}");
+    assert!(
+        list_text.contains(&profile.profile_id),
+        "text:\n{list_text}"
+    );
     assert!(list_text.contains("makefast-self"), "text:\n{list_text}");
-    assert!(list_text.contains(&profile.delta.verdict), "text:\n{list_text}");
+    assert!(
+        list_text.contains(&profile.delta.verdict),
+        "text:\n{list_text}"
+    );
     if let Some(ref rid) = profile.receipt_id {
-        assert!(list_text.contains(rid), "text missing receipt_id:\n{list_text}");
+        assert!(
+            list_text.contains(rid),
+            "text missing receipt_id:\n{list_text}"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -682,8 +734,12 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
     assert!(receipt_path.is_file());
     assert!(comment_path.is_file());
 
-    let verify_out =
-        run_cli_async(&repo, true, &["receipt-verify", receipt_path.to_str().unwrap()]).await;
+    let verify_out = run_cli_async(
+        &repo,
+        true,
+        &["receipt-verify", receipt_path.to_str().unwrap()],
+    )
+    .await;
     assert_eq!(verify_out.status.code(), Some(0));
     let verify_json = parse_json(&verify_out, "receipt-verify");
     assert_eq!(verify_json["verified"], true);
@@ -741,7 +797,10 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
                 break;
             }
         }
-        assert!(Instant::now() < ui_deadline, "makefast ui did not become ready");
+        assert!(
+            Instant::now() < ui_deadline,
+            "makefast ui did not become ready"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
@@ -771,10 +830,8 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         .await
         .unwrap();
     assert_eq!(prof_resp.status(), StatusCode::OK);
-    let prof_json: Value = serde_json::from_slice(
-        &prof_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let prof_json: Value =
+        serde_json::from_slice(&prof_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert!(
         prof_json["profiles"]
             .as_array()
@@ -797,10 +854,8 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         .await
         .unwrap();
     assert_eq!(snap_resp.status(), StatusCode::OK);
-    let snap: ConsoleExtendedSnapshot = serde_json::from_slice(
-        &snap_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let snap: ConsoleExtendedSnapshot =
+        serde_json::from_slice(&snap_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert!(
         snap.feature_profiles
             .iter()
@@ -813,7 +868,9 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         .request(
             Request::builder()
                 .method(Method::GET)
-                .uri(format!("http://127.0.0.1:{ui_port}/api/v1/events?once=true"))
+                .uri(format!(
+                    "http://127.0.0.1:{ui_port}/api/v1/events?once=true"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
@@ -830,11 +887,13 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         ct.contains("text/event-stream"),
         "expected text/event-stream, got `{ct}`"
     );
-    let sse_body = String::from_utf8_lossy(
-        &sse_resp.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .to_string();
-    assert!(sse_body.contains("event: makefast"), "SSE body:\n{sse_body}");
+    let sse_body =
+        String::from_utf8_lossy(&sse_resp.into_body().collect().await.unwrap().to_bytes())
+            .to_string();
+    assert!(
+        sse_body.contains("event: makefast"),
+        "SSE body:\n{sse_body}"
+    );
     assert!(sse_body.contains("\"connected\""), "SSE body:\n{sse_body}");
 
     // 5e. Cross-port Origin CSRF on POST `/api/actions/ack-alarm` must be rejected with 403.
@@ -861,4 +920,68 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
     let _ = cand_stop.send(());
     let _ = base_task.await;
     let _ = cand_task.await;
+}
+
+#[test]
+fn self_test_sandbox_run_reports_honest_enforcement_status() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Native host sandbox-run: `enforced` must be true ONLY for kernel cgroup v2 modes.
+    let host_out = run_cli(
+        dir.path(),
+        true,
+        &[
+            "profile",
+            "sandbox-run",
+            "--target",
+            "aws-fargate-nano",
+            "--",
+            "sh",
+            "-c",
+            "echo ok",
+        ],
+    );
+    assert_eq!(
+        host_out.status.code(),
+        Some(0),
+        "sandbox-run failed: {}",
+        String::from_utf8_lossy(&host_out.stderr)
+    );
+    let host_json = parse_json(&host_out, "sandbox-run --json");
+    let mode = host_json["plan"]["enforcement_mode"]
+        .as_str()
+        .expect("plan.enforcement_mode");
+    let expected_enforced = matches!(mode, "linux-cgroup-v2" | "lima-vm-cgroup-v2");
+    assert_eq!(
+        host_json["plan"]["enforced"].as_bool(),
+        Some(expected_enforced),
+        "plan.enforced mismatch for mode `{mode}`: {host_json}"
+    );
+    assert_eq!(
+        host_json["emulated_target"]["enforced"].as_bool(),
+        Some(expected_enforced),
+        "emulated_target.enforced mismatch for mode `{mode}`: {host_json}"
+    );
+
+    // Lima VM dry-run: real kernel cgroup v2 inside Lima VM reports `enforced == true`.
+    let lima_out = run_cli(
+        dir.path(),
+        true,
+        &[
+            "profile",
+            "sandbox-run",
+            "--target",
+            "aws-t4g-micro",
+            "--lima-vm",
+            "makefast-vm",
+            "--dry-run",
+            "--",
+            "node",
+            "server.js",
+        ],
+    );
+    assert_eq!(lima_out.status.code(), Some(0));
+    let lima_json = parse_json(&lima_out, "sandbox-run --lima-vm --dry-run");
+    assert_eq!(lima_json["enforcement_mode"], "lima-vm-cgroup-v2");
+    assert_eq!(lima_json["enforced"], true);
 }

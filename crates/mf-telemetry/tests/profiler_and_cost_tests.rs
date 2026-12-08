@@ -18,10 +18,11 @@ use mf_protocol::{
     BuildTimingReport, CiStepReport, EndpointLatencyStats, HostHardwareProfile, WorkloadProfile,
 };
 use mf_telemetry::{
-    annotate_ab_endpoint_diffs, build_feature_comparison_profile,
-    compute_feature_comparison_and_recommendations, compute_host_power_index,
-    compute_latency_percentiles, detect_host_hardware_profile, measure_command_profile,
-    measure_http_workload, HttpBenchmarkTarget, TelemetryStore,
+    annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
+    build_feature_comparison_profile, compute_feature_comparison_and_recommendations,
+    compute_host_power_index, compute_latency_percentiles, detect_host_hardware_profile,
+    measure_command_profile, measure_http_workload, measure_http_workload_with_warmup_and_pid,
+    sample_process_rss_mb, HttpBenchmarkTarget, TelemetryStore,
 };
 use proptest::prelude::*;
 use tokio::net::TcpListener;
@@ -151,12 +152,20 @@ async fn live_http_workload_ab_comparison_detects_diffs_regression_and_persists_
 
     let hw = detect_host_hardware_profile();
     let dir = tempfile::tempdir().unwrap();
-    let base_build =
-        measure_command_profile("baseline", &["true".to_string()], dir.path(), &BTreeMap::new())
-            .unwrap();
-    let cand_build =
-        measure_command_profile("candidate", &["true".to_string()], dir.path(), &BTreeMap::new())
-            .unwrap();
+    let base_build = measure_command_profile(
+        "baseline",
+        &["true".to_string()],
+        dir.path(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let cand_build = measure_command_profile(
+        "candidate",
+        &["true".to_string()],
+        dir.path(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
 
     let profile = build_feature_comparison_profile(
         "checkout-app",
@@ -533,9 +542,14 @@ proptest! {
             prop_assert!(rec.monthly_total_usd.is_finite() && rec.monthly_total_usd >= 0.0);
             prop_assert!(rec.baseline_monthly_total_usd.is_finite() && rec.baseline_monthly_total_usd >= 0.0);
             prop_assert!(rec.monthly_delta_usd.is_finite());
-            prop_assert!(rec.vercel_equivalent_monthly_usd.is_finite() && rec.vercel_equivalent_monthly_usd > rec.monthly_total_usd);
-            prop_assert!(rec.aws_savings_vs_vercel_usd.is_finite() && rec.aws_savings_vs_vercel_usd > 0.0);
-            prop_assert!(rec.aws_savings_vs_vercel_pct.is_finite() && rec.aws_savings_vs_vercel_pct > 0.0 && rec.aws_savings_vs_vercel_pct < 100.0);
+            prop_assert!(rec.vercel_equivalent_monthly_usd.is_finite() && rec.vercel_equivalent_monthly_usd >= 0.0);
+            let expected_savings =
+                ((rec.vercel_equivalent_monthly_usd - rec.monthly_total_usd) * 100.0).round() / 100.0;
+            prop_assert!(
+                rec.aws_savings_vs_vercel_usd.is_finite()
+                    && (rec.aws_savings_vs_vercel_usd - expected_savings).abs() <= 0.01
+            );
+            prop_assert!(rec.aws_savings_vs_vercel_pct.is_finite() && rec.aws_savings_vs_vercel_pct < 100.0);
             prop_assert!(rec.headroom_pct.is_finite() && rec.headroom_pct >= 0.0);
         }
 
@@ -550,7 +564,7 @@ proptest! {
             prop_assert!(next.monthly_ci_usd >= prev.monthly_ci_usd);
             prop_assert!(next.monthly_storage_egress_usd >= prev.monthly_storage_egress_usd);
             prop_assert!(next.monthly_total_usd >= prev.monthly_total_usd);
-            prop_assert!(next.vercel_equivalent_monthly_usd > prev.vercel_equivalent_monthly_usd);
+            prop_assert!(next.vercel_equivalent_monthly_usd >= prev.vercel_equivalent_monthly_usd);
         }
     }
 }
@@ -649,6 +663,227 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
     assert_eq!(agg.review_perf_pct, 15.0);
     assert_eq!(agg.blocked_regression_pct, 15.0);
     assert_eq!(agg.tiers.len(), 4);
-    assert!(agg.precision_verified, "all 12 mathematical invariants must pass");
+    assert!(
+        agg.precision_verified,
+        "all 12 mathematical invariants must pass"
+    );
     assert_eq!(agg.invariants_checked, 12);
+}
+
+#[test]
+fn vercel_cost_model_is_unrigged_and_allows_negative_savings_when_vercel_is_cheaper() {
+    let hw = HostHardwareProfile {
+        hostname: "m4-max.local".to_string(),
+        os: "macos".to_string(),
+        arch: "aarch64".to_string(),
+        cpu_model: "Apple M4 Max".to_string(),
+        physical_cores: 16,
+        logical_cores: 16,
+        total_ram_gib: 64.0,
+        available_ram_gib: 40.0,
+        disk_total_gib: 1000.0,
+        disk_free_gib: 500.0,
+        load_avg_1m: 1.0,
+        load_avg_5m: 1.0,
+        load_avg_15m: 1.0,
+        compute_power_index: compute_host_power_index("aarch64", "Apple M4 Max", 16, 16, 64.0),
+        machine_tier: "workstation".to_string(),
+    };
+
+    // Case 1: Heavy build duration on Dev / Preview pushes AWS CI runner cost above Vercel
+    // Pro's $20/mo seat (which includes Dev/Staging build minutes). Vercel MUST remain $20.00
+    // with zero artificial `+25% + $5` markup floor, yielding honest negative AWS savings.
+    let heavy_build = BuildTimingReport {
+        label: "candidate".to_string(),
+        command: "cargo build --release".to_string(),
+        duration_ms: 1_200_000, // 20-minute build on a high-power workstation
+        peak_rss_mb: 1_024.0,
+        cpu_user_ms: 8_000_000,
+        cpu_sys_ms: 400_000,
+        exit_code: 0,
+        succeeded: true,
+        artifact_size_bytes: None,
+    };
+
+    let light_wl = WorkloadProfile {
+        label: "candidate".to_string(),
+        origin: "http://127.0.0.1:3000".to_string(),
+        total_requests: 500,
+        total_errors: 0,
+        error_rate: 0.0,
+        p50_ms: 4.0,
+        p95_ms: 8.0,
+        p99_ms: 12.0,
+        max_ms: 20.0,
+        throughput_rps: 500.0,
+        peak_rss_mb: 160.0,
+        estimated_cpu_cores_used: 0.5,
+        sql_queries_total: 500,
+        endpoints: vec![],
+        aws_edge_metrics: None,
+    };
+
+    let (_delta, heavy_recs) = compute_feature_comparison_and_recommendations(
+        &hw,
+        Some(&heavy_build),
+        Some(&heavy_build),
+        &light_wl,
+        &light_wl,
+        &[],
+        None,
+    );
+    let dev = &heavy_recs[0];
+    assert_eq!(dev.tier_name, "Dev / Preview");
+    assert!(
+        (dev.vercel_equivalent_monthly_usd - 20.0).abs() < 0.01,
+        "Dev / Preview Vercel cost must equal exact published $20.00 seat (no artificial floor), got ${:.2}",
+        dev.vercel_equivalent_monthly_usd
+    );
+    assert!(
+        dev.monthly_total_usd > dev.vercel_equivalent_monthly_usd,
+        "Expected heavy CI AWS cost (${:.2}) to exceed Vercel Pro seat (${:.2})",
+        dev.monthly_total_usd,
+        dev.vercel_equivalent_monthly_usd
+    );
+    assert!(
+        dev.aws_savings_vs_vercel_usd < 0.0,
+        "Expected negative savings when Vercel is cheaper, got ${:.2}",
+        dev.aws_savings_vs_vercel_usd
+    );
+    assert!(
+        dev.aws_savings_vs_vercel_pct < 0.0,
+        "Expected negative savings pct when Vercel is cheaper, got {:.2}%",
+        dev.aws_savings_vs_vercel_pct
+    );
+    assert!(
+        dev.rationale.contains("more than Vercel"),
+        "Rationale should honestly state AWS costs more than Vercel, got: {}",
+        dev.rationale
+    );
+
+    // Case 2: Minimal workload matches exact published Vercel Pro + Neon baseline ($20 Dev, $39 Staging).
+    let tiny_build = BuildTimingReport {
+        label: "candidate".to_string(),
+        command: "true".to_string(),
+        duration_ms: 1_000,
+        peak_rss_mb: 32.0,
+        cpu_user_ms: 100,
+        cpu_sys_ms: 10,
+        exit_code: 0,
+        succeeded: true,
+        artifact_size_bytes: None,
+    };
+    let (_delta2, tiny_recs) = compute_feature_comparison_and_recommendations(
+        &hw,
+        Some(&tiny_build),
+        Some(&tiny_build),
+        &light_wl,
+        &light_wl,
+        &[],
+        None,
+    );
+    assert!((tiny_recs[0].vercel_equivalent_monthly_usd - 20.0).abs() < 0.01);
+    assert!((tiny_recs[1].vercel_equivalent_monthly_usd - 39.0).abs() < 0.01);
+}
+
+#[test]
+fn sandbox_enforcement_flags_only_true_for_kernel_cgroup_v2_modes() {
+    let linux = build_emulated_target_spec("aws-fargate-nano", Some("linux-cgroup-v2"), 128.0)
+        .expect("linux cgroup spec");
+    assert!(linux.enforced, "linux-cgroup-v2 must report enforced=true");
+
+    let lima = build_emulated_target_spec("aws-t4g-micro", Some("lima-vm-cgroup-v2"), 256.0)
+        .expect("lima cgroup spec");
+    assert!(lima.enforced, "lima-vm-cgroup-v2 must report enforced=true");
+
+    let env_hints = build_emulated_target_spec(
+        "aws-fargate-nano",
+        Some("process-heap-and-thread-cap"),
+        128.0,
+    )
+    .expect("process-heap-and-thread-cap spec");
+    assert!(
+        !env_hints.enforced,
+        "process-heap-and-thread-cap env hints are advisory and must report enforced=false"
+    );
+
+    let unconstrained =
+        build_emulated_target_spec("aws-fargate-nano", Some("host-unconstrained"), 128.0)
+            .expect("host-unconstrained spec");
+    assert!(!unconstrained.enforced);
+
+    let cmd = vec!["node".to_string(), "server.js".to_string()];
+    let lima_plan = build_constrained_command("aws-fargate-nano", &cmd, Some("makefast-vm"))
+        .expect("lima plan");
+    assert_eq!(lima_plan.enforcement_mode, "lima-vm-cgroup-v2");
+    assert!(lima_plan.enforced);
+
+    let host_plan = build_constrained_command("aws-fargate-nano", &cmd, None).expect("host plan");
+    let expected_enforced = matches!(
+        host_plan.enforcement_mode.as_str(),
+        "linux-cgroup-v2" | "lima-vm-cgroup-v2"
+    );
+    assert_eq!(
+        host_plan.enforced, expected_enforced,
+        "host plan mode `{}` had mismatched enforced={}",
+        host_plan.enforcement_mode, host_plan.enforced
+    );
+}
+
+#[tokio::test]
+async fn sample_process_rss_mb_and_pid_workload_capture_live_process_metrics() {
+    let pid = std::process::id();
+    let rss_mb = sample_process_rss_mb(pid).expect("sample_process_rss_mb(self) must return Some");
+    assert!(
+        rss_mb > 0.0 && rss_mb.is_finite(),
+        "expected finite positive RSS MB, got {rss_mb}"
+    );
+
+    let (addr, stop_tx, task) = spawn_mock_http_service(false).await;
+    let targets = vec![HttpBenchmarkTarget::get("/health")];
+
+    let with_pid = measure_http_workload_with_warmup_and_pid(
+        "pid-sampled",
+        &format!("http://{addr}"),
+        &targets,
+        0,
+        4,
+        2,
+        Some(pid),
+    )
+    .await
+    .expect("measure with pid");
+    assert!(
+        with_pid.workload.peak_rss_mb > 0.0 && with_pid.workload.peak_rss_mb.is_finite(),
+        "expected live sampled RSS > 0, got {}",
+        with_pid.workload.peak_rss_mb
+    );
+    assert!(
+        with_pid.workload.estimated_cpu_cores_used >= 0.0
+            && with_pid.workload.estimated_cpu_cores_used.is_finite(),
+        "expected finite non-negative CPU cores, got {}",
+        with_pid.workload.estimated_cpu_cores_used
+    );
+
+    let without_pid = measure_http_workload_with_warmup_and_pid(
+        "no-pid",
+        &format!("http://{addr}"),
+        &targets,
+        0,
+        4,
+        2,
+        None,
+    )
+    .await
+    .expect("measure without pid");
+    assert_eq!(without_pid.workload.peak_rss_mb, 0.0);
+    assert!(
+        without_pid.workload.estimated_cpu_cores_used >= 0.0
+            && without_pid.workload.estimated_cpu_cores_used <= 2.0,
+        "Little's-Law bound must be capped by concurrency (2.0), got {}",
+        without_pid.workload.estimated_cpu_cores_used
+    );
+
+    let _ = stop_tx.send(());
+    let _ = task.await;
 }

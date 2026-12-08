@@ -21,7 +21,8 @@ use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
     build_feature_comparison_profile, compute_feature_portfolio_aggregate,
     detect_host_hardware_profile, generate_service_observability, ingest_workload_telemetry,
-    measure_command_profile, measure_http_workload_with_warmup, parse_emulated_target_preset,
+    measure_command_profile, measure_http_workload_with_warmup,
+    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset, sample_process_rss_mb,
     save_live_aws_edge_file, EndpointResponseSample, HttpBenchmarkTarget,
 };
 
@@ -154,6 +155,14 @@ pub struct ProfileCompareArgs {
     #[arg(long)]
     pub candidate_rss_mb: Option<f64>,
 
+    /// Live OS PID of the baseline server process for automatic RSS and CPU-time sampling.
+    #[arg(long)]
+    pub baseline_pid: Option<u32>,
+
+    /// Live OS PID of the candidate server process for automatic RSS and CPU-time sampling.
+    #[arg(long)]
+    pub candidate_pid: Option<u32>,
+
     /// Measured Copy-on-Write fork creation latency in milliseconds.
     #[arg(long)]
     pub fork_ms: Option<u64>,
@@ -199,13 +208,7 @@ pub async fn run_profile_command(
             } else {
                 println!(
                     "{:<20} {:<18} {:<18} {:<18} {:>9} {:>11} {:<18}",
-                    "PROFILE ID",
-                    "APP",
-                    "FEATURE",
-                    "VERDICT",
-                    "P99 d%",
-                    "PROD $/MO",
-                    "RECEIPT"
+                    "PROFILE ID", "APP", "FEATURE", "VERDICT", "P99 d%", "PROD $/MO", "RECEIPT"
                 );
                 for p in &profiles {
                     println!(
@@ -323,7 +326,10 @@ pub async fn run_profile_command(
             .await
             .with_context(|| format!("failed probing live AWS edge URL `{live_url}`"))?;
             if let Some(ref edge) = measured.workload.aws_edge_metrics {
-                let path = engine.root_dir().join(".makefast").join("aws-edge-live.json");
+                let path = engine
+                    .root_dir()
+                    .join(".makefast")
+                    .join("aws-edge-live.json");
                 save_live_aws_edge_file(&path, edge)?;
             }
             if json_mode {
@@ -345,11 +351,7 @@ pub async fn run_profile_command(
     }
 }
 
-fn run_sandbox(
-    engine: &MakefastEngine,
-    args: SandboxRunArgs,
-    json_mode: bool,
-) -> Result<ExitCode> {
+fn run_sandbox(engine: &MakefastEngine, args: SandboxRunArgs, json_mode: bool) -> Result<ExitCode> {
     let plan = build_constrained_command(&args.target, &args.command, args.lima_vm.as_deref())?;
 
     if args.dry_run {
@@ -357,8 +359,12 @@ fn run_sandbox(
             println!("{}", serde_json::to_string_pretty(&plan)?);
         } else {
             println!(
-                "Target Sandbox Plan: {} ({:.2} vCPU / {} MiB, mode={})",
-                plan.preset_name, plan.target_vcpus, plan.target_ram_mb, plan.enforcement_mode
+                "Target Sandbox Plan: {} ({:.2} vCPU / {} MiB, mode={}, enforced={})",
+                plan.preset_name,
+                plan.target_vcpus,
+                plan.target_ram_mb,
+                plan.enforcement_mode,
+                plan.enforced
             );
             println!("  Command : {} {}", plan.program, plan.args.join(" "));
             for (k, v) in &plan.env {
@@ -394,8 +400,12 @@ fn run_sandbox(
     }
 
     eprintln!(
-        "[makefast sandbox-run] target={} ({:.2} vCPU / {} MiB) mode={}",
-        plan.preset_name, plan.target_vcpus, plan.target_ram_mb, plan.enforcement_mode
+        "[makefast sandbox-run] target={} ({:.2} vCPU / {} MiB) mode={} enforced={}",
+        plan.preset_name,
+        plan.target_vcpus,
+        plan.target_ram_mb,
+        plan.enforcement_mode,
+        plan.enforced
     );
     let mut cmd = Command::new(&plan.program);
     cmd.args(&plan.args).current_dir(engine.root_dir());
@@ -472,35 +482,49 @@ async fn run_compare(
     }
 
     let (mut baseline_wl, baseline_samples) = if let Some(ref url) = args.baseline_url {
-        let m = measure_http_workload_with_warmup(
+        let m = measure_http_workload_with_warmup_and_pid(
             "baseline",
             url,
             &targets,
             args.warmup_rounds,
             args.rounds,
             args.concurrency,
+            args.baseline_pid,
         )
-            .await
-            .with_context(|| format!("failed benchmarking baseline URL `{url}`"))?;
+        .await
+        .with_context(|| format!("failed benchmarking baseline URL `{url}`"))?;
         (m.workload, m.samples)
     } else {
-        (empty_workload("baseline", ""), BTreeMap::new())
+        let mut wl = empty_workload("baseline", "");
+        if let Some(pid) = args.baseline_pid {
+            if let Some(rss_mb) = sample_process_rss_mb(pid) {
+                wl.peak_rss_mb = rss_mb;
+            }
+        }
+        (wl, BTreeMap::new())
     };
 
     let (mut candidate_wl, candidate_samples) = if let Some(ref url) = args.candidate_url {
-        let m = measure_http_workload_with_warmup(
+        let m = measure_http_workload_with_warmup_and_pid(
             "candidate",
             url,
             &targets,
             args.warmup_rounds,
             args.rounds,
             args.concurrency,
+            args.candidate_pid,
         )
-            .await
-            .with_context(|| format!("failed benchmarking candidate URL `{url}`"))?;
+        .await
+        .with_context(|| format!("failed benchmarking candidate URL `{url}`"))?;
         (m.workload, m.samples)
     } else {
-        (empty_workload("candidate", ""), BTreeMap::new())
+        let mut wl = empty_workload("candidate", "");
+        if let Some(pid) = args.candidate_pid {
+            if let Some(rss_mb) = sample_process_rss_mb(pid) {
+                wl.peak_rss_mb = rss_mb;
+            }
+        }
+        (wl, BTreeMap::new())
     };
 
     apply_rss_override(&mut baseline_wl, args.baseline_rss_mb);
@@ -604,7 +628,8 @@ async fn run_compare(
             &profile.candidate_workload,
         );
     }
-    if profile.baseline_workload.total_requests > 0 || profile.candidate_workload.total_requests > 0 {
+    if profile.baseline_workload.total_requests > 0 || profile.candidate_workload.total_requests > 0
+    {
         let obs = generate_service_observability(
             engine.config(),
             std::slice::from_ref(&telemetry_service),
@@ -806,11 +831,12 @@ fn print_comparison_summary(
     );
     if let Some(ref em) = profile.emulated_target {
         println!(
-            "  Emulated Target   : {} ({:.2} vCPU / {} MiB, mode={}, mem {:.1}%, {})",
+            "  Emulated Target   : {} ({:.2} vCPU / {} MiB, mode={}, enforced={}, mem {:.1}%, {})",
             em.preset_name,
             em.target_vcpus,
             em.target_ram_mb,
             em.enforcement_mode,
+            em.enforced,
             em.memory_utilization_pct,
             if em.oom_safe { "OOM Safe" } else { "Near OOM" },
         );
