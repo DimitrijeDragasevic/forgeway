@@ -463,6 +463,8 @@ impl MakefastEngine {
             candidate_commit: bundle.candidate_commit.clone(),
             decision: decision.clone(),
             receipt_id: Some(receipt.receipt_id.clone()),
+            tri_fork_p99_delta_ms: None,
+            browser_diff_pixels: None,
         };
         self.store
             .record_proof_run(&summary)
@@ -586,6 +588,8 @@ impl MakefastEngine {
                 candidate_commit: bundle.candidate_commit.clone(),
                 decision: decision.clone(),
                 receipt_id: Some(receipt.receipt_id.clone()),
+                tri_fork_p99_delta_ms: None,
+                browser_diff_pixels: None,
             })
             .map_err(forge_err_to_protocol)?;
 
@@ -784,6 +788,8 @@ impl MakefastOperations for MakefastEngine {
             candidate_commit: bundle.candidate_commit.clone(),
             decision: decision.clone(),
             receipt_id: Some(receipt.receipt_id.clone()),
+            tri_fork_p99_delta_ms: None,
+            browser_diff_pixels: None,
         };
         self.store
             .record_proof_run(&summary)

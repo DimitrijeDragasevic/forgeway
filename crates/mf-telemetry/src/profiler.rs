@@ -925,6 +925,7 @@ pub async fn measure_http_workload(
         estimated_cpu_cores_used: est_cores,
         sql_queries_total: 0,
         endpoints,
+        aws_edge_metrics: None,
     };
 
     Ok(MeasuredWorkload { workload, samples })

@@ -862,6 +862,8 @@ impl ClusterAgentWorker {
             candidate_commit: job.commit_sha.clone(),
             decision: decision.clone(),
             receipt_id: Some(receipt.receipt_id.clone()),
+            tri_fork_p99_delta_ms: None,
+            browser_diff_pixels: None,
         };
         let summary_out = summary.clone();
 

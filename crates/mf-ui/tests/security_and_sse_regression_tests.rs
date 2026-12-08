@@ -65,6 +65,7 @@ impl SecurityTestHandler {
             estimated_cpu_cores_used: 0.5,
             sql_queries_total: 40,
             endpoints: Vec::new(),
+            aws_edge_metrics: None,
         };
         let profile = build_feature_comparison_profile(
             "sec-demo-app",

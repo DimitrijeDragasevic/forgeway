@@ -109,6 +109,8 @@ fn sample_snapshot() -> DashboardSnapshot {
                 candidate_commit: "9f8e7d6c5b4a3210fedcba98".to_string(),
                 decision: decision_pass.clone(),
                 receipt_id: Some("rcpt-001".to_string()),
+                tri_fork_p99_delta_ms: None,
+                browser_diff_pixels: None,
             },
             ProofRunSummary {
                 run_id: "run-102".to_string(),
@@ -118,6 +120,8 @@ fn sample_snapshot() -> DashboardSnapshot {
                 candidate_commit: "1234567890abcdef12345678".to_string(),
                 decision: decision_block,
                 receipt_id: None,
+                tri_fork_p99_delta_ms: None,
+                browser_diff_pixels: None,
             },
         ],
         recent_receipts: vec![SignedAuditReceipt {

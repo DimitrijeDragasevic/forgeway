@@ -241,6 +241,8 @@ fn arb_proof_run() -> impl Strategy<Value = ProofRunSummary> {
                     candidate_commit,
                     decision,
                     receipt_id,
+                    tri_fork_p99_delta_ms: None,
+                    browser_diff_pixels: None,
                 }
             },
         )
@@ -470,6 +472,7 @@ fn arb_extended_snapshot() -> impl Strategy<Value = ConsoleExtendedSnapshot> {
                     services: Vec::new(),
                     replay: ReplayPolicyConfig::default(),
                     browser: BrowserPolicyConfig::default(),
+                    aws: Default::default(),
                 };
                 let dashboards: Vec<PersesDashboardSpec> = if dashboard_count == 0 {
                     Vec::new()
@@ -938,6 +941,7 @@ async fn differential_live_ui_server_snapshots_match_direct_handler_exactly() {
         services: Vec::new(),
         replay: ReplayPolicyConfig::default(),
         browser: BrowserPolicyConfig::default(),
+        aws: Default::default(),
     };
     let obs = generate_service_observability(
         &cfg,
@@ -1023,6 +1027,8 @@ async fn differential_live_ui_server_snapshots_match_direct_handler_exactly() {
                 candidate_commit: "cafebabe901".to_string(),
                 decision: decision.clone(),
                 receipt_id: Some("rcpt-diff-901".to_string()),
+                tri_fork_p99_delta_ms: None,
+                browser_diff_pixels: None,
             }],
             recent_receipts: vec![SignedAuditReceipt {
                 receipt_id: "rcpt-diff-901".to_string(),

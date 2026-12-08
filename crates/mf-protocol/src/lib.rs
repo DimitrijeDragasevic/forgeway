@@ -79,6 +79,52 @@ pub struct MakefastConfig {
     pub replay: ReplayPolicyConfig,
     #[serde(default)]
     pub browser: BrowserPolicyConfig,
+    /// Optional `[aws]` live production deployment metadata (account, region, CloudFront, Lambda, S3, ECR, ACM).
+    #[serde(default, skip_serializing_if = "AwsDeploymentConfig::is_empty")]
+    pub aws: AwsDeploymentConfig,
+}
+
+/// `[aws]` section of `makefast.toml` linking a project to its live AWS Serverless or BYOC stack.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsDeploymentConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudfront_distribution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudfront_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lambda_function_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_assets_bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecr_repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudformation_stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acm_certificate_arn: Option<String>,
+}
+
+impl AwsDeploymentConfig {
+    pub fn is_empty(&self) -> bool {
+        self.account_id.is_none()
+            && self.region.is_none()
+            && self.architecture.is_none()
+            && self.live_url.is_none()
+            && self.cloudfront_distribution_id.is_none()
+            && self.cloudfront_domain.is_none()
+            && self.lambda_function_name.is_none()
+            && self.s3_assets_bucket.is_none()
+            && self.ecr_repository.is_none()
+            && self.cloudformation_stack.is_none()
+            && self.acm_certificate_arn.is_none()
+    }
 }
 
 /// `[project]` section of `makefast.toml`.
@@ -541,6 +587,7 @@ impl MakefastConfig {
             services: Vec::new(),
             replay: ReplayPolicyConfig::default(),
             browser: BrowserPolicyConfig::default(),
+            aws: AwsDeploymentConfig::default(),
         }
     }
 
@@ -896,6 +943,10 @@ pub struct ProofRunSummary {
     pub candidate_commit: String,
     pub decision: GateDecision,
     pub receipt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tri_fork_p99_delta_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_diff_pixels: Option<u64>,
 }
 
 /// Service interface bridging the unified orchestrator (`mf-cli`) and the
@@ -1303,6 +1354,102 @@ pub struct EndpointLatencyStats {
     pub json_diff_summary: Option<String>,
 }
 
+/// Live AWS CloudFront / Lambda edge telemetry observed during HTTP workload benchmarking.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AwsEdgeTelemetry {
+    pub cloudfront_detected: bool,
+    pub http3_advertised: bool,
+    #[serde(default)]
+    pub edge_pops: Vec<String>,
+    pub cache_hits: u64,
+    pub cache_misses: u64,
+    pub cache_hit_rate_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_start_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_health_latency_ms: Option<f64>,
+}
+
+/// Per-service counters reported by the local 9-service AWS Emulator.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsEmulatorServiceMetric {
+    pub service: String,
+    pub resources: u64,
+    pub requests: u64,
+    pub detail: String,
+}
+
+/// Live or last-persisted status snapshot of the local 9-service AWS Emulator.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsEmulatorStatus {
+    pub running: bool,
+    pub endpoint: String,
+    pub region: String,
+    pub updated_at_utc: String,
+    pub total_requests: u64,
+    pub total_errors: u64,
+    pub snapshot_count: u64,
+    #[serde(default)]
+    pub services: Vec<AwsEmulatorServiceMetric>,
+}
+
+/// Per-service RED/SLO overview surfaced in the Web Console.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryServiceOverview {
+    pub service: String,
+    pub total_spans: u64,
+    pub error_spans: u64,
+    pub error_rate: f64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_failing_route: Option<String>,
+}
+
+/// Aggregated OTLP telemetry counts and per-service SLO summaries for the Web Console.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConsoleSummary {
+    pub total_spans: u64,
+    pub total_metrics: u64,
+    pub total_logs: u64,
+    #[serde(default)]
+    pub services: Vec<TelemetryServiceOverview>,
+}
+
+/// Live AWS deployment inventory and latest observed edge telemetry surfaced in the Web Console.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AwsLiveDeploymentOverview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    pub region: String,
+    pub architecture: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudfront_distribution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudfront_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lambda_function_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub s3_assets_bucket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ecr_repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloudformation_stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acm_certificate_arn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_telemetry: Option<AwsEdgeTelemetry>,
+}
+
 /// Aggregated HTTP workload benchmark profile for a baseline or candidate build.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkloadProfile {
@@ -1321,6 +1468,8 @@ pub struct WorkloadProfile {
     pub sql_queries_total: u64,
     #[serde(default)]
     pub endpoints: Vec<EndpointLatencyStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aws_edge_metrics: Option<AwsEdgeTelemetry>,
 }
 
 /// Execution result of a CI verification step attached to a feature comparison profile.

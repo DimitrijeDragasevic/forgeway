@@ -414,6 +414,7 @@ fn arb_makefast_config() -> impl Strategy<Value = MakefastConfig> {
                     services,
                     replay,
                     browser,
+                    aws: Default::default(),
                 }
             },
         )

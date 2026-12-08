@@ -363,6 +363,8 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
             candidate_commit: "2222bbbb".to_string(),
             decision: sample_decision,
             receipt_id: Some(sample_receipt.receipt_id.clone()),
+            tri_fork_p99_delta_ms: None,
+            browser_diff_pixels: None,
         })
         .unwrap();
 

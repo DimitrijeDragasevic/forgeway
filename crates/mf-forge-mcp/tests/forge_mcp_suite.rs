@@ -252,6 +252,8 @@ fn sqlite_state_store_wal_persistence_and_crud() {
                 candidate_commit: "1111111".to_string(),
                 decision: d_shadow,
                 receipt_id: Some("rcpt-01".to_string()),
+                tri_fork_p99_delta_ms: None,
+                browser_diff_pixels: None,
             })
             .expect("record run-01");
         store
@@ -263,6 +265,8 @@ fn sqlite_state_store_wal_persistence_and_crud() {
                 candidate_commit: "2222222".to_string(),
                 decision: d_auto.clone(),
                 receipt_id: Some("rcpt-02".to_string()),
+                tri_fork_p99_delta_ms: None,
+                browser_diff_pixels: None,
             })
             .expect("record run-02");
 

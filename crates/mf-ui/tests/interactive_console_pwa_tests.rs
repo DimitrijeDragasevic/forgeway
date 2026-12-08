@@ -57,6 +57,7 @@ impl MockInteractiveConsole {
             services: Vec::new(),
             replay: ReplayPolicyConfig::default(),
             browser: BrowserPolicyConfig::default(),
+            aws: Default::default(),
         };
         let obs_bundle =
             generate_service_observability(&cfg, &["payments-api".to_string()], 0.999, 200.0);

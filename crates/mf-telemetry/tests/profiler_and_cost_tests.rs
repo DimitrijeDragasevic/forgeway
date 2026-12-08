@@ -287,6 +287,7 @@ fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
             body_changed: false,
             json_diff_summary: None,
         }],
+        aws_edge_metrics: None,
     };
 
     let (_delta, recs) = compute_feature_comparison_and_recommendations(
@@ -487,6 +488,7 @@ proptest! {
                     body_changed: false,
                     json_diff_summary: None,
                 }],
+                aws_edge_metrics: None,
             }
         };
 
