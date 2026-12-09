@@ -1036,7 +1036,7 @@ export function FeatureProfileView({
             onClick={() => jumpToSection('cost')}
           >
             <div className="delta-card-head">
-              <span className="delta-card-label">Prod AWS Monthly Cost</span>
+              <span className="delta-card-label">Prod AWS Cost</span>
               <span
                 className={`delta-chip tabular ${costLower ? 'delta-ok' : 'delta-warn'}`}
               >

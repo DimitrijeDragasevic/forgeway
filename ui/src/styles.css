@@ -5796,7 +5796,9 @@ select,
 }
 
 .profile-select-wrap .profile-select {
-  background-image: none;
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  background-image: none !important;
 }
 
 .profile-select-wrap::after {
@@ -6980,7 +6982,7 @@ th {
 
 /* Spacious Centered Workspace (No 274px Sidebar Wall) */
 .main-stage-centered {
-  max-width: 1200px;
+  max-width: 1280px;
   width: 100%;
   margin: 0 auto;
   padding: 1.25rem 1.4rem 3.2rem;
