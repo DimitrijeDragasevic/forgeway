@@ -802,7 +802,7 @@ export function FeatureProfileView({
               >
                 {sortedProfiles.map((p) => (
                   <option key={p.profile_id} value={p.profile_id}>
-                    {`${p.app_name} / ${p.feature_name} (${p.baseline_ref} → ${p.candidate_ref})`}
+                    {`${p.app_name} :: ${p.feature_name}`}
                   </option>
                 ))}
               </select>

@@ -249,14 +249,36 @@ export function LatencyComparisonChart({
                   ? 'svg-delta-warn'
                   : 'svg-delta-ok';
 
-            // Guaranteed non-overlapping label coordinates with generous diamond clearance
-            const candHigherOnScreen = yCand <= yBase;
-            const baseLabelY = candHigherOnScreen
-              ? Math.min(padTop + plotH - 5, Math.max(yBase + 21, yCand + 22))
-              : Math.max(15, yBase - 13);
-            const candLabelY = candHigherOnScreen
-              ? Math.max(15, yCand - 13)
-              : Math.min(padTop + plotH - 5, Math.max(yCand + 21, yBase + 22));
+            // Guaranteed 2D collision-free label placement (even when nodes sit near bottom axis!)
+            const vGap = Math.abs(yCand - yBase);
+            const bottomLimit = padTop + plotH - 5;
+            let baseLabelX = cx;
+            let candLabelX = cx;
+            let baseAnchor: 'middle' | 'end' | 'start' = 'middle';
+            let candAnchor: 'middle' | 'end' | 'start' = 'middle';
+            let baseLabelY: number;
+            let candLabelY: number;
+
+            if (vGap >= 24) {
+              // Plenty of vertical separation: place each label cleanly above its own diamond
+              baseLabelY = Math.max(15, yBase - 12);
+              candLabelY = Math.max(15, yCand - 13);
+            } else {
+              const candHigherOnScreen = yCand <= yBase;
+              const lowerY = Math.max(yBase, yCand);
+              if (lowerY + 21 <= bottomLimit) {
+                baseLabelY = candHigherOnScreen ? lowerY + 21 : Math.max(15, yBase - 12);
+                candLabelY = candHigherOnScreen ? Math.max(15, yCand - 13) : lowerY + 21;
+              } else {
+                // Both points near bottom axis: split horizontally left/right above diamonds
+                baseLabelX = cx - 8;
+                candLabelX = cx + 8;
+                baseAnchor = 'end';
+                candAnchor = 'start';
+                baseLabelY = Math.max(15, yBase - 11);
+                candLabelY = Math.max(15, yCand - 11);
+              }
+            }
 
             return (
               <g
@@ -321,9 +343,9 @@ export function LatencyComparisonChart({
                   strokeWidth={2}
                 />
                 <text
-                  x={cx}
+                  x={baseLabelX}
                   y={baseLabelY}
-                  textAnchor="middle"
+                  textAnchor={baseAnchor}
                   className="svg-bar-value tabular"
                 >
                   {formatNodeLabel(pair.baseVal)}
@@ -337,9 +359,9 @@ export function LatencyComparisonChart({
                   strokeWidth={1.3}
                 />
                 <text
-                  x={cx}
+                  x={candLabelX}
                   y={candLabelY}
-                  textAnchor="middle"
+                  textAnchor={candAnchor}
                   className="svg-bar-value-strong tabular"
                 >
                   {formatNodeLabel(pair.candVal)}
