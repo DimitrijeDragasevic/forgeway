@@ -270,6 +270,27 @@ async fn console_dist_assets_serves_compiled_vite_react_bundle_air_gapped_and_va
         assert!(!body.is_empty());
     }
 
+    // Verify `/sw.js` is served with `no-cache`, is strictly network-only (never caches HTML/JS shells),
+    // purges legacy caches on activate, and retains Web Push handlers.
+    let (sw_status, sw_headers, sw_bytes) = http_get(addr, "/sw.js").await;
+    assert_eq!(sw_status, StatusCode::OK);
+    assert_eq!(
+        sw_headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    let sw_text = std::str::from_utf8(&sw_bytes).expect("UTF-8 sw.js");
+    for forbidden in ["caches.match", "cache.put", "cache.addAll", "event.respondWith"] {
+        assert!(
+            !sw_text.contains(forbidden),
+            "embedded /sw.js must be strictly network-only (found `{forbidden}`)"
+        );
+    }
+    assert!(sw_text.contains("caches.delete"));
+    assert!(sw_text.contains("addEventListener('push'"));
+    assert!(sw_text.contains("addEventListener('notificationclick'"));
+
     // Verify `GET /api/push/vapid-public-key` returns a valid 65-byte uncompressed P-256 curve point
     let (status, _, vapid_body) = http_get(addr, "/api/push/vapid-public-key").await;
     assert_eq!(status, StatusCode::OK);

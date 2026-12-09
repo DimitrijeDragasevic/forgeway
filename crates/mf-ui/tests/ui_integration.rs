@@ -332,11 +332,17 @@ async fn web_console_server_serves_pwa_assets_strict_csp_and_live_snapshot_json(
     assert!(!sw_body.contains("http://") && !sw_body.contains("https://"));
     assert!(
         sw_body.contains("url.pathname.startsWith('/api/')"),
-        "service worker must explicitly bypass caching /api/* responses"
+        "service worker must explicitly bypass /api/* responses"
     );
+    for forbidden in ["caches.match", "cache.put", "cache.addAll", "event.respondWith"] {
+        assert!(
+            !sw_body.contains(forbidden),
+            "service worker must be strictly network-only (found `{forbidden}`)"
+        );
+    }
     assert!(
-        !sw_body.contains("cache.put(req, clone)\n      }\n      return res;\n    })\n    .catch(() => caches.match(req))"),
-        "service worker must never cache authenticated /api/* responses"
+        sw_body.contains("caches.delete"),
+        "service worker must purge legacy offline caches on activate"
     );
 
     // 4. GET /icon.svg

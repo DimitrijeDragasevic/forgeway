@@ -258,30 +258,22 @@ pub const MANIFEST_JSON: &str = r##"{
 }
 "##;
 
-/// Self-contained offline-capable Service Worker with PWA Web Push notifications served at `/sw.js`.
+/// Network-only Service Worker for PWA Web Push notifications served at `/sw.js`.
+/// Never caches HTML, JS/CSS assets, or `/api/*` responses so stopping the server
+/// never leaves a stale cached shell running in the browser.
 pub const SERVICE_WORKER_JS: &str = r##"'use strict';
 
-const CACHE_NAME = 'makefast-ui-v2';
-const SHELL_ASSETS = ['/', '/manifest.webmanifest', '/icon.svg'];
-
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS))
-  );
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
-      )
-    )
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -290,15 +282,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) {
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
-  if (url.pathname.startsWith('/api/')) {
-    return;
-  }
-  event.respondWith(
-    caches.match(req).then((cached) => cached || fetch(req))
-  );
+  // Strictly network-only: never respond from Cache Storage.
 });
 
 self.addEventListener('push', (event) => {
@@ -1359,7 +1346,12 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
       });
 
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('/sw.js').catch(function () {});
+        navigator.serviceWorker
+          .register('/sw.js', { updateViaCache: 'none' })
+          .then(function (reg) {
+            return reg.update();
+          })
+          .catch(function () {});
       }
 
       switchTab(activeTab);

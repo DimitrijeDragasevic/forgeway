@@ -1,26 +1,21 @@
 'use strict';
 
-const CACHE_NAME = 'makefast-console-pwa-v5';
-const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+// Network-only Service Worker for Makefast Console Web Push notifications.
+// Never cache HTML, JS/CSS bundles, or API responses so stopping the local
+// server immediately stops serving the console instead of booting a stale shell.
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS))
-  );
+self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
+  // Purge any legacy offline caches left behind by older console versions.
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
-      )
-    )
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -31,50 +26,12 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Only handle same-origin static assets; never intercept cross-origin requests.
-  if (url.origin !== self.location.origin) {
+  // Never intercept cross-origin or /api/* requests.
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
 
-  // SECURITY (NEW-23): Never cache any /api/* route so Cache-Control: no-store
-  // is strictly respected and authenticated snapshots are never retained after logout.
-  if (url.pathname.startsWith('/api/')) {
-    return;
-  }
-
-  // Static hashed assets: cache-first with network population.
-  if (url.pathname.startsWith('/assets/')) {
-    event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) {
-          return cached;
-        }
-        return fetch(req).then((res) => {
-          if (res.ok && res.type === 'basic') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        });
-      })
-    );
-    return;
-  }
-
-  // Static app-shell assets only.
-  if (SHELL_ASSETS.includes(url.pathname)) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res.ok && res.type === 'basic') {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => caches.match(req))
-    );
-  }
+  // Strictly network-only: let the browser perform normal network fetches.
 });
 
 self.addEventListener('push', (event) => {
