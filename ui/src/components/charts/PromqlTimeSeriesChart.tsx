@@ -357,17 +357,34 @@ export function PromqlTimeSeriesChart({
                 {areaPath && (
                   <path d={areaPath} fill={`url(#prom-area-${gradBaseId})`} />
                 )}
-                <path d={linePath} className={`prom-line ${s.strokeCls}`} />
-                {s.points.length <= 24 &&
-                  s.points.map((p, ptIdx) => (
-                    <circle
-                      key={ptIdx}
-                      cx={xPos(p.ts)}
-                      cy={yPos(p.val)}
-                      r={2.5}
-                      className={`prom-dot ${s.strokeCls}`}
-                    />
-                  ))}
+                <path
+                  d={linePath}
+                  className={`prom-line-aura ${s.strokeCls}`}
+                  fill="none"
+                  strokeWidth={6}
+                  opacity={0.18}
+                />
+                <path
+                  d={linePath}
+                  className={`prom-line khala-dotted-march ${s.strokeCls}`}
+                  strokeDasharray="2.8 5.5"
+                />
+                <path
+                  d={linePath}
+                  className={`prom-line khala-force-surge-beam ${s.strokeCls}`}
+                />
+                {s.points.length <= 28 &&
+                  s.points.map((p, ptIdx) => {
+                    const cx = xPos(p.ts);
+                    const cy = yPos(p.val);
+                    return (
+                      <polygon
+                        key={ptIdx}
+                        points={`${cx},${cy - 3.6} ${cx + 3.6},${cy} ${cx},${cy + 3.6} ${cx - 3.6},${cy}`}
+                        className={`prom-dot ${s.strokeCls}`}
+                      />
+                    );
+                  })}
               </g>
             );
           })}

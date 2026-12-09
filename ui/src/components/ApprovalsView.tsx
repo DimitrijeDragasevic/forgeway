@@ -7,6 +7,7 @@ import {
   type SequencedJourneyIntent,
 } from '../navigation';
 import type { ProofRunSummary, SignedChangeLogEntry } from '../types';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 type ApprovalSubmitResult = { ok: boolean; error?: string } | boolean | void;
 
@@ -147,6 +148,34 @@ export function ApprovalsView({
 
   return (
     <section aria-label="Approvals and Change Log">
+      <ProtossRelicDeck
+        archetype="approvals"
+        imageSrc="/holo/protoss-council-tribunal.jpg"
+        eyebrow="HIGH COUNCIL TRIBUNAL // 3-PILLAR GOVERNANCE"
+        title="Security • Reliability • FinOps Judgment Seal"
+        subtitle="Three-role AI Review Council consensus paired with human Ed25519 cryptographic PR sign-off"
+        metrics={[
+          {
+            label: 'Signed Ledger',
+            value: String(changelog.length),
+            sub: 'ED25519 DSSE',
+            tone: 'gold',
+          },
+          {
+            label: 'Council Pass',
+            value: `${passPct.toFixed(0)}%`,
+            sub: `${councilPassed}/${changelog.length} passed`,
+            tone: 'cyan',
+          },
+          {
+            label: 'Executor',
+            value: actor || 'operator',
+            sub: 'AUTHORIZED',
+            tone: 'gold',
+          },
+        ]}
+      />
+
       <div className="panel-card" style={{ marginBottom: '1.25rem' }}>
         <div className="section-header">
           <h2 className="section-title">

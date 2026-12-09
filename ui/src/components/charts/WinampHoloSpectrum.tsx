@@ -8,15 +8,16 @@ interface WinampHoloSpectrumProps {
 }
 
 /**
- * Live 32-Band Pixelized Holographic Winamp / MilkDrop Spectrum Analyzer.
- * Renders stacked crisp glowing LED pixel blocks with gravity-falling peak-hold
- * caps on a pixelated HTML5 canvas (with graceful no-op fallback in JSDOM).
+ * Live 60fps Protoss Khala Force Dotted-Line Telemetry Conduit.
+ * Replaces music-player equalizer bars with a precision dotted trajectory spline
+ * and braided Khala psionic energy currents surging continuously through glowing
+ * Khaydarin crystal nodes. Safely no-ops in headless/JSDOM test runs.
  */
 export function WinampHoloSpectrum({
   rps = 940,
   p99Ms = 28,
   alertMode = false,
-  label = 'PSIONIC SPECTRUM // LIVE TELEMETRY',
+  label = 'KHALA FORCE CONDUIT // DUAL-PLANE TELEMETRY',
 }: WinampHoloSpectrumProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -41,15 +42,23 @@ export function WinampHoloSpectrum({
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    const bands = 32;
-    const rows = 10;
-    const peaks = new Float32Array(bands).fill(2);
-    const levels = new Float32Array(bands).fill(1);
-    const energyScale = Math.min(1.0, Math.max(0.35, Math.log10(Math.max(10, rps)) / 4.2));
-    const jitterFreq = Math.min(2.6, Math.max(0.7, p99Ms / 30));
+    const ampScale = Math.min(1.0, Math.max(0.38, Math.log10(Math.max(12, rps)) / 4.0));
+    const tempo = Math.min(2.2, Math.max(0.75, 26 / Math.max(8, p99Ms)));
+    const primaryColor = alertMode ? '#ff3b5c' : '#00e5ff';
+    const brightColor = alertMode ? '#ffd1dc' : '#a5f9ff';
+    const goldColor = '#f5c518';
 
     let rafId = 0;
     const start = performance.now();
+
+    const sampleY = (normX: number, t: number, offsetPhase: number, scale: number, h: number) => {
+      const mid = h * 0.52;
+      const env = Math.sin(normX * Math.PI) * 0.72 + 0.28;
+      const w1 = Math.sin(normX * 8.5 - t * 2.4 * tempo + offsetPhase);
+      const w2 = Math.cos(normX * 15.0 - t * 3.6 * tempo - offsetPhase * 0.7) * 0.45;
+      const w3 = Math.sin(normX * 4.2 + t * 1.1) * 0.3;
+      return mid - (w1 + w2 + w3) * 0.52 * env * scale * (h * 0.36);
+    };
 
     const draw = (now: number) => {
       if (!ctx) return;
@@ -58,59 +67,155 @@ export function WinampHoloSpectrum({
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
 
-      const gapX = 3;
-      const gapY = 2;
-      const cellW = Math.floor((w - gapX * (bands - 1)) / bands);
-      const cellH = Math.floor((h - gapY * (rows - 1)) / rows);
+      // 1. Subtle horizontal dotted Protoss calibration rails
+      ctx.save();
+      ctx.strokeStyle = 'rgba(245, 197, 24, 0.14)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 7]);
+      for (const frac of [0.22, 0.52, 0.82]) {
+        const gy = Math.round(h * frac) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(8, gy);
+        ctx.lineTo(w - 8, gy);
+        ctx.stroke();
+      }
+      ctx.restore();
 
-      for (let b = 0; b < bands; b++) {
-        const normPos = b / (bands - 1);
-        const envelope = Math.sin(normPos * Math.PI) * 0.65 + 0.35;
-        const wave1 = Math.sin(t * 3.8 * jitterFreq + b * 0.42) * 0.5 + 0.5;
-        const wave2 = Math.cos(t * 2.1 - b * 0.27) * 0.5 + 0.5;
-        const wave3 = Math.sin(t * 6.2 + b * 0.91) * 0.5 + 0.5;
-        const target =
-          (wave1 * 0.45 + wave2 * 0.35 + wave3 * 0.2) * envelope * energyScale * (rows - 0.5) +
-          1.1;
+      const steps = 64;
+      const padX = 10;
+      const usableW = w - padX * 2;
 
-        levels[b] = levels[b] * 0.72 + target * 0.28;
-        if (levels[b] > peaks[b]) {
-          peaks[b] = levels[b];
-        } else {
-          peaks[b] = Math.max(levels[b], peaks[b] - 0.065);
-        }
+      // 2. Secondary Khalai Gold Dotted Baseline Reference Trajectory
+      ctx.save();
+      ctx.strokeStyle = 'rgba(245, 197, 24, 0.58)';
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([2.5, 6]);
+      ctx.lineDashOffset = -t * 22;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const x = padX + u * usableW;
+        const y = sampleY(u, t * 0.65, 1.9, ampScale * 0.72, h);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
 
-        const activeRows = Math.min(rows, Math.max(1, Math.round(levels[b])));
-        const peakRow = Math.min(rows - 1, Math.max(0, Math.floor(peaks[b])));
-        const x = b * (cellW + gapX);
+      // Precompute primary Khala curve coordinates
+      const ptsX = new Float32Array(steps + 1);
+      const ptsY = new Float32Array(steps + 1);
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        ptsX[i] = padX + u * usableW;
+        ptsY[i] = sampleY(u, t, 0, ampScale, h);
+      }
 
-        for (let r = 0; r < rows; r++) {
-          const y = h - (r + 1) * cellH - r * gapY;
-          const ratio = r / (rows - 1);
+      // 3. Volumetric Outer Khala Psionic Force Glow Sheath
+      ctx.save();
+      ctx.strokeStyle = alertMode ? 'rgba(255, 59, 92, 0.28)' : 'rgba(0, 229, 255, 0.28)';
+      ctx.shadowColor = primaryColor;
+      ctx.shadowBlur = 14;
+      ctx.lineWidth = 6.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        if (i === 0) ctx.moveTo(ptsX[i], ptsY[i]);
+        else ctx.lineTo(ptsX[i], ptsY[i]);
+      }
+      ctx.stroke();
+      ctx.restore();
 
-          if (r < activeRows) {
-            if (alertMode) {
-              ctx.fillStyle = ratio > 0.65 ? '#ff3b5c' : ratio > 0.35 ? '#f5c518' : '#a855f7';
-            } else if (ratio > 0.78) {
-              ctx.fillStyle = '#fde047';
-            } else if (ratio > 0.48) {
-              ctx.fillStyle = '#f5c518';
-            } else if (ratio > 0.18) {
-              ctx.fillStyle = '#00e5ff';
-            } else {
-              ctx.fillStyle = '#34d399';
-            }
-            ctx.fillRect(x, y, cellW, cellH);
-          } else {
-            ctx.fillStyle = 'rgba(0, 229, 255, 0.065)';
-            ctx.fillRect(x, y, cellW, cellH);
+      // 4. Braided Golden Khala Harmonic Tendril weaving around the primary stream
+      ctx.save();
+      ctx.strokeStyle = 'rgba(253, 224, 71, 0.52)';
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const braidOffset = Math.sin(u * 22 - t * 6.2) * 3.6;
+        const x = ptsX[i];
+        const y = ptsY[i] + braidOffset;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 5. Crisp Dotted Telemetry Spine
+      ctx.save();
+      ctx.strokeStyle = primaryColor;
+      ctx.lineWidth = 2.1;
+      ctx.setLineDash([2.5, 5.5]);
+      ctx.lineDashOffset = -t * 38;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        if (i === 0) ctx.moveTo(ptsX[i], ptsY[i]);
+        else ctx.lineTo(ptsX[i], ptsY[i]);
+      }
+      ctx.stroke();
+      ctx.restore();
+
+      // 6. Living Khala Force Surge Pulses traveling through the dotted curve
+      const pulse1 = (t * 0.52) % 1;
+      const pulse2 = (t * 0.52 + 0.5) % 1;
+      for (const pCenter of [pulse1, pulse2]) {
+        const startIdx = Math.max(0, Math.floor((pCenter - 0.14) * steps));
+        const endIdx = Math.min(steps, Math.ceil((pCenter + 0.04) * steps));
+        if (endIdx > startIdx) {
+          const grad = ctx.createLinearGradient(
+            ptsX[startIdx],
+            ptsY[startIdx],
+            ptsX[endIdx],
+            ptsY[endIdx]
+          );
+          grad.addColorStop(0, 'rgba(0, 229, 255, 0)');
+          grad.addColorStop(0.65, primaryColor);
+          grad.addColorStop(1, brightColor);
+          ctx.save();
+          ctx.strokeStyle = grad;
+          ctx.shadowColor = brightColor;
+          ctx.shadowBlur = 12;
+          ctx.lineWidth = 3.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          for (let i = startIdx; i <= endIdx; i++) {
+            if (i === startIdx) ctx.moveTo(ptsX[i], ptsY[i]);
+            else ctx.lineTo(ptsX[i], ptsY[i]);
           }
+          ctx.stroke();
+          ctx.restore();
         }
+      }
 
-        // Floating Winamp Peak-Hold Pixel Cap
-        const peakY = h - (peakRow + 1) * cellH - peakRow * gapY;
-        ctx.fillStyle = alertMode ? '#ff3b5c' : '#7df9ff';
-        ctx.fillRect(x, peakY, cellW, Math.max(2, cellH - 1));
+      // 7. Faceted Khaydarin Diamond Nodes along the dotted graph
+      for (let i = 4; i <= steps - 4; i += 6) {
+        const u = i / steps;
+        const distToPulse = Math.min(
+          Math.abs(u - pulse1),
+          Math.abs(u - pulse2),
+          Math.abs(u + 1 - pulse1),
+          Math.abs(u + 1 - pulse2)
+        );
+        const energized = distToPulse < 0.09;
+        const r = energized ? 3.8 : 2.3;
+        const cx = ptsX[i];
+        const cy = ptsY[i];
+
+        ctx.save();
+        ctx.fillStyle = energized ? '#ffffff' : i % 12 === 4 ? goldColor : brightColor;
+        if (energized) {
+          ctx.shadowColor = primaryColor;
+          ctx.shadowBlur = 10;
+        }
+        ctx.beginPath();
+        ctx.moveTo(cx, cy - r);
+        ctx.lineTo(cx + r, cy);
+        ctx.lineTo(cx, cy + r);
+        ctx.lineTo(cx - r, cy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
       }
 
       if (!reducedMotion) {
@@ -123,97 +228,18 @@ export function WinampHoloSpectrum({
   }, [rps, p99Ms, alertMode]);
 
   return (
-    <div className="winamp-spectrum-shell" data-testid="winamp-holo-spectrum">
+    <div className="khala-force-shell" data-testid="winamp-holo-spectrum">
       <div className="holo-wave-header mono">
-        <span>{label}</span>
-        <span className="holo-wave-freq">{`${Math.round(rps)} RPS • p99 ${p99Ms.toFixed(1)}ms`}</span>
+        <span className="truncate-text">{label}</span>
+        <span className="holo-wave-freq tabular">{`${Math.round(rps)} RPS • p99 ${p99Ms.toFixed(1)}ms`}</span>
       </div>
       <canvas
         ref={canvasRef}
-        width={384}
+        width={440}
         height={64}
-        className="winamp-spectrum-canvas"
+        className="khala-force-canvas"
         aria-hidden="true"
       />
     </div>
-  );
-}
-
-/**
- * Helper for SVG charts: renders a crisp Winamp-style stack of glowing pixelized
- * LED segments + floating peak-hold cap instead of a generic flat rectangle bar.
- */
-export function WinampPixelBar({
-  x,
-  y,
-  width,
-  height,
-  palette,
-  title,
-}: {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  palette: 'baseline' | 'candidate' | 'warn' | 'regressed';
-  title: string;
-}) {
-  const segH = 4.5;
-  const segGap = 2.2;
-  const step = segH + segGap;
-  const bottomY = y + height;
-  const count = Math.max(1, Math.floor((height + segGap) / step));
-
-  const segmentColor = (ratio: number): string => {
-    if (palette === 'regressed') {
-      return ratio > 0.6 ? '#ff3b5c' : ratio > 0.3 ? '#fb7185' : '#f5c518';
-    }
-    if (palette === 'warn') {
-      return ratio > 0.65 ? '#fde047' : '#f5c518';
-    }
-    if (palette === 'baseline') {
-      return ratio > 0.72 ? '#fde047' : ratio > 0.35 ? '#f5c518' : '#b4830b';
-    }
-    // candidate (psionic cyan -> emerald -> gold tip)
-    return ratio > 0.82 ? '#fde047' : ratio > 0.45 ? '#00e5ff' : '#34d399';
-  };
-
-  const capColor =
-    palette === 'regressed'
-      ? '#ff3b5c'
-      : palette === 'baseline' || palette === 'warn'
-        ? '#fde047'
-        : '#7df9ff';
-
-  return (
-    <g className="winamp-svg-bar-group">
-      <title>{title}</title>
-      {Array.from({ length: count }).map((_, idx) => {
-        const segY = bottomY - (idx + 1) * segH - idx * segGap;
-        const ratio = count <= 1 ? 1 : idx / (count - 1);
-        return (
-          <rect
-            key={idx}
-            x={x}
-            y={segY}
-            width={width}
-            height={segH}
-            rx={1}
-            fill={segmentColor(ratio)}
-            opacity={0.74 + ratio * 0.26}
-          />
-        );
-      })}
-      {/* Floating Winamp Peak-Hold LED Cap */}
-      <rect
-        x={x}
-        y={Math.max(4, y - 4)}
-        width={width}
-        height={2.6}
-        rx={0.8}
-        fill={capColor}
-        className="winamp-peak-cap"
-      />
-    </g>
   );
 }

@@ -5673,275 +5673,789 @@ tr:last-child td {
   z-index: 2;
 }
 
-/* 1. Floating Curved Starship Helm Topbar (No rigid wall-to-wall bar) */
+/* ==========================================================================
+   STARCRAFT PROTOSS (KHALAI GOLDEN ARMADA) SACRED-GEOMETRY COMPONENT SYSTEM
+   & MULTI-RESOLUTION RESPONSIVE LAYOUT ENGINE (360px -> 1920px+)
+   Zero rectangles, zero bubbly SaaS pills: every surface, button, socket, and
+   chart uses beveled Khalai octagonal/hexagonal armor geometry with centered,
+   collision-free typography across every viewport width.
+   ========================================================================== */
+
+:root {
+  --clip-protoss-octagon: polygon(
+    16px 0,
+    calc(100% - 16px) 0,
+    100% 16px,
+    100% calc(100% - 16px),
+    calc(100% - 16px) 100%,
+    16px 100%,
+    0 calc(100% - 16px),
+    0 16px
+  );
+  --clip-protoss-crystal: polygon(
+    12px 0,
+    calc(100% - 12px) 0,
+    100% 12px,
+    100% calc(100% - 12px),
+    calc(100% - 12px) 100%,
+    12px 100%,
+    0 calc(100% - 12px),
+    0 12px
+  );
+  --clip-protoss-hex-pill: polygon(
+    8px 0,
+    calc(100% - 8px) 0,
+    100% 50%,
+    calc(100% - 8px) 100%,
+    8px 100%,
+    0 50%
+  );
+  --clip-protoss-medallion: polygon(
+    25% 0%,
+    75% 0%,
+    100% 50%,
+    75% 100%,
+    25% 100%,
+    0% 50%
+  );
+}
+
+.truncate-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Global Grid/Flex Overflow Protection */
+.main-stage > section,
+.portfolio-aggregate-view,
+.feature-lab,
+.aws-cloud-view,
+.card,
+.panel-card,
+.holo-hud-strip,
+.verdict-hero,
+.protoss-relic-deck,
+.kpi-grid > *,
+.headline-delta-grid > *,
+.charts-two-col > *,
+.holo-3d-deck > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+select,
+.profile-select {
+  appearance: none;
+  -webkit-appearance: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 0;
+  clip-path: var(--clip-protoss-crystal);
+  padding: 0.46rem 2.25rem 0.46rem 0.95rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--accent) 50%),
+    linear-gradient(135deg, var(--accent) 50%, transparent 50%);
+  background-position:
+    calc(100% - 17px) 52%,
+    calc(100% - 12px) 52%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.profile-select {
+  width: min(520px, 100%);
+}
+
+.profile-selector-bar {
+  padding: 0.54rem 1.05rem;
+  clip-path: var(--clip-protoss-crystal);
+  background: rgba(8, 10, 16, 0.82);
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
+}
+
+[data-theme='light'] .profile-selector-bar {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+/* 1. Sculpted Khalai Command Crown Topbar */
 .topbar {
-  top: 0.65rem;
-  margin: 0 1.15rem;
-  border-radius: 34px;
-  padding: 0.55rem 1.15rem;
-  border: 1px solid rgba(var(--psionic-rgb), 0.24);
+  top: 0.5rem;
+  margin: 0 1rem;
+  border-radius: 0;
+  clip-path: var(--clip-protoss-octagon);
+  padding: 0.56rem 1.25rem;
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
   background:
-    linear-gradient(100deg, rgba(var(--accent-rgb), 0.08), rgba(var(--psionic-rgb), 0.06) 55%, rgba(var(--void-violet-rgb), 0.07)),
-    rgba(8, 10, 17, 0.72);
+    linear-gradient(90deg, rgba(var(--accent-rgb), 0.1), rgba(var(--psionic-rgb), 0.06) 50%, rgba(var(--accent-rgb), 0.1)),
+    rgba(8, 9, 14, 0.86);
   box-shadow:
-    0 18px 44px -20px rgba(0, 0, 0, 0.9),
-    0 0 28px -12px rgba(var(--psionic-rgb), 0.3);
+    0 18px 44px -20px rgba(0, 0, 0, 0.92),
+    inset 0 1px 0 rgba(var(--accent-rgb), 0.42),
+    inset 0 -1px 0 rgba(var(--psionic-rgb), 0.28);
 }
 
 [data-theme='light'] .topbar {
-  background: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .topbar-deck-open .topbar-deck-inner {
-  clip-path: none;
-  border-radius: 22px;
-  border: 1px solid rgba(var(--psionic-rgb), 0.2);
+  border-radius: 0;
+  clip-path: var(--clip-protoss-crystal);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
 }
 
-/* 2. Floating Orbital Pill Dock Sidebar */
+/* 2. Tactical Pylon Conduit Sidebar Rail */
 .workspace-frame {
-  padding-top: 0.65rem;
+  padding-top: 0.55rem;
+  grid-template-columns: 274px minmax(0, 1fr);
+}
+
+.workspace-collapsed {
+  grid-template-columns: 72px minmax(0, 1fr);
 }
 
 .sidebar-rail {
-  margin: 0.25rem 0 1rem 1.05rem;
-  border-radius: 32px;
-  border: 1px solid rgba(var(--accent-rgb), 0.2);
-  padding: 0.85rem 0.65rem;
-  box-shadow: 0 20px 46px -24px rgba(0, 0, 0, 0.88);
+  margin: 0.25rem 0 1rem 1rem;
+  border-radius: 0;
+  clip-path: var(--clip-protoss-octagon);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  padding: 0.95rem 0.62rem;
+  background:
+    linear-gradient(180deg, rgba(8, 9, 14, 0.9), rgba(6, 7, 11, 0.94)),
+    url('/holo/protoss-armor-filigree.jpg') center / 260px repeat;
+  background-blend-mode: normal, overlay;
+  box-shadow:
+    0 20px 46px -24px rgba(0, 0, 0, 0.9),
+    inset 0 1px 0 rgba(var(--accent-rgb), 0.35);
+}
+
+[data-theme='light'] .sidebar-rail {
+  background: rgba(255, 255, 255, 0.92);
 }
 
 .rail-tab-btn {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.52rem 0.85rem;
+  border-radius: 0;
+  clip-path: var(--clip-protoss-hex-pill);
+  padding: 0.5rem 0.78rem;
+  font-size: 0.8rem;
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+}
+
+.workspace-collapsed .rail-tab-btn {
+  justify-content: center;
+  padding: 0.58rem 0;
+  clip-path: var(--clip-protoss-crystal);
+}
+
+.workspace-collapsed .rail-tab-label,
+.workspace-collapsed .rail-count,
+.workspace-collapsed .sidebar-footer {
+  display: none;
 }
 
 .rail-tab-active {
-  box-shadow: 0 0 20px -8px rgba(var(--psionic-rgb), 0.6), inset 0 0 0 1px rgba(var(--psionic-rgb), 0.5);
+  background: linear-gradient(
+    90deg,
+    rgba(var(--accent-rgb), 0.2),
+    rgba(var(--psionic-rgb), 0.16)
+  );
+  border-color: rgba(var(--accent-rgb), 0.55);
+  box-shadow:
+    inset 3px 0 0 var(--accent),
+    0 0 18px -6px rgba(var(--psionic-rgb), 0.55);
 }
 
-/* 3. Sculptural Sweeping Crescent Wing HUD Strip */
-.holo-hud-strip {
-  clip-path: none;
-  border-radius: 56px 18px 56px 18px;
-  padding: 0.85rem 1.4rem;
-  background:
-    radial-gradient(circle at 8% 50%, rgba(var(--psionic-rgb), 0.14), transparent 36%),
-    radial-gradient(circle at 92% 50%, rgba(var(--accent-rgb), 0.12), transparent 34%),
-    rgba(7, 9, 16, 0.68);
-}
-
-.holo-nexus-stage {
-  width: 112px;
-  height: 112px;
-  border-radius: 50%;
-}
-
+/* 3. Non-Rectangular Hexagonal Crystal Blades (Buttons, Chips, Badges) */
+.btn-accent,
+.btn-ghost-sm,
+.btn-danger,
+.btn-ok,
+.cmd-trigger,
+.theme-toggle,
+.badge,
+.sse-pill,
+.dsse-pill,
+.verdict-pill,
 .holo-era-chip,
-.holo-state-chip {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.14rem 0.6rem;
-}
-
-.holo-wave-block {
-  clip-path: none;
-  border-radius: 24px;
-  background: rgba(5, 7, 13, 0.44);
-  border: 1px solid rgba(var(--psionic-rgb), 0.16);
-}
-
-.holo-depth-dial {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.24rem 0.35rem;
-}
-
-.holo-depth-dial-btn {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.24rem 0.72rem;
-}
-
-/* Circular / Pill Orbital Medallion Gauges */
-.holo-gauge-card {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.28rem 0.95rem 0.28rem 0.32rem;
-  background:
-    radial-gradient(circle at 26px 50%, rgba(var(--psionic-rgb), 0.12), transparent 60%),
-    rgba(7, 9, 16, 0.66);
-}
-
-/* 4. Varied Organic Shapes Across Content Surfaces (Zero Uniform Box Grid!) */
-.card,
-.panel-card {
-  clip-path: none;
-  border-radius: 26px;
-  border: 1px solid rgba(var(--accent-rgb), 0.16);
-  background:
-    linear-gradient(160deg, rgba(var(--psionic-rgb), 0.03), transparent 45%, rgba(var(--accent-rgb), 0.025)),
-    rgba(9, 11, 18, 0.64);
-  backdrop-filter: blur(20px) saturate(145%);
-}
-
-.card::before,
-.panel-card::before {
-  left: 28px;
-  right: 28px;
-}
-
-/* Verdict Hero: Asymmetric Alien Blade Wing */
-.verdict-hero {
-  border-radius: 44px 14px 44px 14px !important;
-  background:
-    radial-gradient(circle at 12% 20%, rgba(var(--psionic-rgb), 0.16), transparent 45%),
-    radial-gradient(circle at 88% 80%, rgba(var(--accent-rgb), 0.16), transparent 45%),
-    rgba(8, 11, 18, 0.72) !important;
-  border: 1px solid rgba(var(--psionic-rgb), 0.32) !important;
-}
-
-/* KPI Metrics: Sculpted Organic Capsules with Radial Glow */
-.kpi-card,
-.metric-card {
-  border-radius: 28px !important;
-  clip-path: none !important;
-  background:
-    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(var(--accent-rgb), 0.11), transparent 72%),
-    rgba(9, 12, 20, 0.66) !important;
-}
-
-/* Progressive Depth Pods: Sweeping Full-Pill Wing Ribbons */
-.holo-depth-trigger {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.72rem 1.25rem;
-}
-
-.holo-depth-pod-open > .holo-depth-trigger {
-  border-radius: 26px 26px 12px 12px;
-}
-
+.holo-state-chip,
+.holo-depth-dial-btn,
 .holo-layer-chip,
-.holo-depth-badge {
-  clip-path: none;
-  border-radius: 999px;
-  padding: 0.18rem 0.62rem;
-}
-
-/* Panoramic Curved Starship Observatory Lens for Tri-Fork Stage */
-.holo-graph-stage {
-  clip-path: none;
-  border-radius: 38px 16px 38px 16px;
-}
-
-.kinetic-step {
-  clip-path: none;
-  border-radius: 22px;
-}
-
-/* Sculpted Curved Vault Modals & Pill Thruster Buttons */
-.receipt-modal,
-.cmd-modal {
-  clip-path: none;
-  border-radius: 32px;
-}
-
-.status-banner {
-  clip-path: none;
-  border-radius: 999px;
-  padding-left: 1.15rem;
-  padding-right: 1.15rem;
+.holo-depth-badge,
+.holo-3d-pill,
+.delta-chip,
+.vercel-savings-badge,
+.rail-count {
+  border-radius: 0 !important;
+  clip-path: var(--clip-protoss-hex-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  line-height: 1.2;
 }
 
 .btn-accent,
 .cmd-trigger,
 .theme-toggle,
+.btn-danger,
+.btn-ok {
+  padding: 0.44rem 1.02rem;
+}
+
 .btn-ghost-sm {
-  clip-path: none;
-  border-radius: 999px;
+  padding: 0.32rem 0.84rem;
 }
 
-
-/* ==========================================================================
-   WINAMP PIXELIZED HOLOGRAPHIC SPECTRUM + 3D THREE.JS SANKEY & FLOW MAP
-   ========================================================================== */
-
-@keyframes winampPeakPulse {
-  0%,
-  100% {
-    opacity: 0.96;
-  }
-  50% {
-    opacity: 0.55;
-  }
+.badge,
+.sse-pill,
+.dsse-pill,
+.holo-era-chip,
+.holo-state-chip,
+.holo-layer-chip,
+.holo-depth-badge,
+.delta-chip {
+  padding: 0.2rem 0.72rem;
 }
 
-.winamp-spectrum-shell {
+.verdict-pill {
+  padding: 0.46rem 1.15rem;
+}
+
+.accent-switcher,
+.holo-depth-dial {
+  border-radius: 0;
+  clip-path: var(--clip-protoss-crystal);
+  padding: 0.26rem 0.48rem;
+}
+
+.accent-btn {
+  border-radius: 0;
+  clip-path: var(--clip-protoss-hex-pill);
+  padding: 0.26rem 0.66rem;
+  justify-content: center;
+}
+
+/* 4. Chamfered Khalai Temple Plates (Cards, HUD Bridge, Modals, 3D Decks) */
+.card,
+.panel-card,
+.holo-hud-strip,
+.verdict-hero,
+.holo-3d-card,
+.spotlight-banner,
+.receipt-modal,
+.cmd-modal,
+.table-wrap {
+  border-radius: 0 !important;
+  clip-path: var(--clip-protoss-octagon);
+}
+
+.card,
+.panel-card {
+  padding: 1.18rem 1.35rem;
+  border: 1px solid rgba(var(--accent-rgb), 0.24);
+  background:
+    linear-gradient(165deg, rgba(var(--accent-rgb), 0.045), transparent 38%, rgba(var(--psionic-rgb), 0.035)),
+    rgba(9, 10, 16, 0.82);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+[data-theme='light'] .card,
+[data-theme='light'] .panel-card {
+  background: rgba(255, 255, 255, 0.92);
+}
+
+.card::before,
+.panel-card::before {
+  left: 18px;
+  right: 18px;
+  height: 1.5px;
+}
+
+.verdict-hero {
+  padding: 1.25rem 1.45rem;
+  background:
+    radial-gradient(circle at 10% 20%, rgba(var(--psionic-rgb), 0.13), transparent 45%),
+    radial-gradient(circle at 90% 80%, rgba(var(--accent-rgb), 0.13), transparent 45%),
+    linear-gradient(180deg, rgba(9, 11, 17, 0.88), rgba(7, 8, 13, 0.92)) !important;
+  border: 1px solid rgba(var(--accent-rgb), 0.38) !important;
+}
+
+.verdict-hero-top > div:first-child {
+  flex: 1 1 420px;
+  min-width: 0;
+}
+
+.verdict-badge-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-shrink: 0;
+}
+
+.verdict-pylon-crest {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  clip-path: var(--clip-protoss-medallion);
+  mix-blend-mode: screen;
+  filter: drop-shadow(0 0 12px rgba(var(--psionic-rgb), 0.6));
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+/* 5. Sculpted Centered Octagonal Khaydarin Metric Sockets (KPI & Delta Cards) */
+.headline-delta-grid,
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.kpi-card,
+.metric-card,
+.delta-card {
+  position: relative;
+  border-radius: 0 !important;
+  clip-path: var(--clip-protoss-crystal) !important;
+  padding: 1rem 1.05rem !important;
+  border: 1px solid rgba(var(--accent-rgb), 0.28) !important;
+  background:
+    radial-gradient(ellipse 85% 55% at 50% 0%, rgba(var(--accent-rgb), 0.12), transparent 70%),
+    radial-gradient(ellipse 80% 50% at 50% 100%, rgba(var(--psionic-rgb), 0.08), transparent 72%),
+    rgba(8, 10, 16, 0.84) !important;
   display: flex;
   flex-direction: column;
-  gap: 0.28rem;
-  padding: 0.45rem 0.78rem;
-  border-radius: 22px;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-width: 0;
+}
+
+[data-theme='light'] .kpi-card,
+[data-theme='light'] .metric-card,
+[data-theme='light'] .delta-card {
+  background: rgba(255, 255, 255, 0.94) !important;
+}
+
+.delta-card-head {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
+}
+
+.delta-card-label,
+.kpi-label {
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.delta-card-primary,
+.kpi-value {
+  font-size: clamp(1.25rem, 1.85vw, 1.65rem);
+  text-align: center;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.delta-card-sub {
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spark-pair {
+  width: 100%;
+}
+
+/* 6. Protoss Screen Relic Sanctuary Deck (All 8 Secondary Screens) */
+.protoss-relic-deck {
+  position: relative;
+  display: grid;
+  grid-template-columns: 136px minmax(240px, 1fr) auto;
+  align-items: center;
+  gap: 1.2rem;
+  padding: 1.1rem 1.4rem;
+  margin-bottom: 1.15rem;
+  clip-path: var(--clip-protoss-octagon);
+  border: 1px solid rgba(var(--accent-rgb), 0.36);
   background:
-    radial-gradient(ellipse 90% 80% at 50% 100%, rgba(var(--psionic-rgb), 0.14), transparent 72%),
-    rgba(4, 6, 11, 0.78);
-  border: 1px solid rgba(var(--psionic-rgb), 0.24);
-  box-shadow: inset 0 0 18px rgba(var(--psionic-rgb), 0.12);
+    radial-gradient(circle at 8% 50%, rgba(var(--psionic-rgb), 0.15), transparent 36%),
+    radial-gradient(circle at 92% 50%, rgba(var(--accent-rgb), 0.12), transparent 38%),
+    linear-gradient(180deg, rgba(9, 10, 16, 0.9), rgba(6, 7, 12, 0.94)),
+    url('/holo/protoss-armor-filigree.jpg') center / 320px repeat;
+  background-blend-mode: normal, normal, normal, overlay;
+  box-shadow:
+    0 22px 48px -22px rgba(0, 0, 0, 0.92),
+    0 0 28px -12px rgba(var(--psionic-rgb), 0.32);
+  color: var(--text-primary);
 }
 
-[data-theme='light'] .winamp-spectrum-shell {
-  background: rgba(12, 14, 22, 0.92);
+.protoss-relic-deck-alert {
+  border-color: rgba(255, 59, 92, 0.6);
+  box-shadow:
+    0 22px 48px -22px rgba(0, 0, 0, 0.92),
+    0 0 32px -10px rgba(255, 59, 92, 0.45);
 }
 
-.winamp-spectrum-canvas {
+[data-theme='light'] .protoss-relic-deck {
+  background:
+    radial-gradient(circle at 8% 50%, rgba(var(--psionic-rgb), 0.1), transparent 40%),
+    rgba(12, 14, 22, 0.94);
+  color: #fafafa;
+}
+
+.protoss-filigree-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: rgba(var(--accent-rgb), 0.58);
+  pointer-events: none;
+}
+
+.protoss-relic-socket {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.protoss-relic-hex-frame {
+  position: relative;
+  width: 132px;
+  height: 132px;
+  clip-path: var(--clip-protoss-medallion);
+  background: radial-gradient(circle, rgba(0, 229, 255, 0.16) 0%, #050506 76%);
+  border: 1px solid rgba(var(--accent-rgb), 0.48);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  box-shadow: inset 0 0 22px rgba(var(--psionic-rgb), 0.32);
+}
+
+.protoss-relic-model-img {
+  position: absolute;
+  inset: 4px;
+  width: calc(100% - 8px);
+  height: calc(100% - 8px);
+  object-fit: contain;
+  mix-blend-mode: screen;
+  opacity: 0.9;
+  filter: saturate(1.15) contrast(1.08);
+  pointer-events: none;
+}
+
+.three-relic-host {
+  position: relative;
+  z-index: 2;
+  width: 132px;
+  height: 132px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+
+.three-relic-webgl {
+  width: 132px !important;
+  height: 132px !important;
+  display: block;
+  opacity: 0.78;
+}
+
+.protoss-relic-copy {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.protoss-relic-eyebrow {
+  font-size: 0.67rem;
+  font-weight: 700;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--accent-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.protoss-relic-title {
+  margin: 0;
+  font-size: clamp(1.02rem, 1.45vw, 1.28rem);
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  color: inherit;
+  line-height: 1.25;
+}
+
+.protoss-relic-subtitle {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+[data-theme='light'] .protoss-relic-subtitle {
+  color: #c5c8d4;
+}
+
+.protoss-khala-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+  max-width: 380px;
+}
+
+.protoss-khala-diamond {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  transform: rotate(45deg);
+  flex-shrink: 0;
+  box-shadow: 0 0 6px rgba(var(--accent-rgb), 0.8);
+}
+
+.protoss-khala-dotted-track {
+  flex: 1;
+  height: 2px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--psionic) 0px,
+    var(--psionic) 3px,
+    transparent 3px,
+    transparent 8px
+  );
+  box-shadow: 0 0 8px rgba(var(--psionic-rgb), 0.65);
+}
+
+.protoss-relic-stats {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(112px, 1fr);
+  gap: 0.6rem;
+  align-items: stretch;
+}
+
+.protoss-crystal-cell {
+  clip-path: var(--clip-protoss-crystal);
+  padding: 0.62rem 0.78rem;
+  background: rgba(5, 6, 10, 0.78);
+  border: 1px solid rgba(var(--psionic-rgb), 0.32);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  min-width: 0;
+}
+
+.protoss-crystal-cell-gold {
+  border-color: rgba(var(--accent-rgb), 0.44);
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(var(--accent-rgb), 0.15), transparent 72%),
+    rgba(6, 7, 11, 0.82);
+}
+
+.protoss-crystal-cell-cyan {
+  border-color: rgba(var(--psionic-rgb), 0.42);
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(var(--psionic-rgb), 0.15), transparent 72%),
+    rgba(6, 7, 11, 0.82);
+}
+
+.protoss-crystal-cell-crimson {
+  border-color: rgba(255, 59, 92, 0.58);
+  background:
+    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(255, 59, 92, 0.2), transparent 72%),
+    rgba(12, 6, 9, 0.86);
+}
+
+.protoss-crystal-label {
+  font-size: 0.63rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.protoss-crystal-value {
+  font-size: 1.08rem;
+  font-weight: 750;
+  color: #fafafa;
+  margin-top: 0.14rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.protoss-crystal-sub {
+  font-size: 0.63rem;
+  color: var(--psionic-bright);
+  margin-top: 0.1rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.protoss-crystal-cell-gold .protoss-crystal-sub {
+  color: var(--accent-bright);
+}
+
+.protoss-crystal-cell-crimson .protoss-crystal-sub {
+  color: var(--accent-rose);
+}
+
+/* 7. Holo Command Bridge HUD & Khala Force Dotted-Line Conduit */
+.holo-hud-strip {
+  padding: 0.95rem 1.3rem;
+  grid-template-columns: minmax(275px, 1.05fr) minmax(295px, 1.25fr) auto;
+  gap: 1rem;
+  border: 1px solid rgba(var(--accent-rgb), 0.34);
+  background:
+    radial-gradient(circle at 8% 50%, rgba(var(--psionic-rgb), 0.14), transparent 36%),
+    radial-gradient(circle at 92% 50%, rgba(var(--accent-rgb), 0.12), transparent 36%),
+    rgba(7, 9, 15, 0.84);
+}
+
+.holo-nexus-stage {
+  width: 104px;
+  height: 104px;
+  flex-shrink: 0;
+}
+
+.three-nexus-host,
+.three-nexus-webgl {
+  width: 104px !important;
+  height: 104px !important;
+}
+
+.holo-gauge-card {
+  border-radius: 0;
+  clip-path: var(--clip-protoss-crystal);
+  padding: 0.34rem 0.78rem 0.34rem 0.42rem;
+  background:
+    radial-gradient(circle at 26px 50%, rgba(var(--psionic-rgb), 0.12), transparent 62%),
+    rgba(6, 8, 14, 0.78);
+  min-width: 0;
+}
+
+.holo-gauge-label,
+.holo-gauge-sub {
+  white-space: nowrap;
+}
+
+@keyframes khalaSurgeFlow {
+  from {
+    stroke-dashoffset: 320;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.khala-dotted-march {
+  animation: kineticMarch 1.4s linear infinite;
+}
+
+.khala-force-surge-beam {
+  stroke-dasharray: 42 278;
+  animation: khalaSurgeFlow 2.6s linear infinite;
+  filter: drop-shadow(0 0 6px rgba(var(--psionic-rgb), 0.9));
+}
+
+.khala-force-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.26rem;
+  padding: 0.46rem 0.82rem;
+  clip-path: var(--clip-protoss-crystal);
+  background:
+    radial-gradient(ellipse 90% 80% at 50% 50%, rgba(var(--psionic-rgb), 0.11), transparent 74%),
+    rgba(4, 6, 11, 0.84);
+  border: 1px solid rgba(var(--psionic-rgb), 0.28);
+  box-shadow: inset 0 0 18px rgba(var(--psionic-rgb), 0.1);
+  min-width: 0;
+}
+
+[data-theme='light'] .khala-force-shell {
+  background: rgba(10, 12, 20, 0.94);
+}
+
+.khala-force-canvas {
   width: 100%;
   height: 54px;
   display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
-  filter: drop-shadow(0 0 8px rgba(var(--psionic-rgb), 0.52));
 }
 
-.winamp-svg-bar-group {
-  filter: drop-shadow(0 0 5px rgba(var(--psionic-rgb), 0.35));
+/* Progressive Depth Pods & Tri-Fork Stage */
+.holo-depth-trigger {
+  border-radius: 0;
+  clip-path: var(--clip-protoss-crystal);
+  padding: 0.75rem 1.15rem;
 }
 
-.winamp-peak-cap {
-  animation: winampPeakPulse 1.6s ease-in-out infinite;
-  filter: drop-shadow(0 0 6px rgba(var(--psionic-rgb), 0.85));
+.holo-graph-stage,
+.kinetic-step,
+.status-banner {
+  border-radius: 0;
+  clip-path: var(--clip-protoss-crystal);
 }
 
-/* 3D Three.js Sankey & Tactical Flow Map Dual Deck */
+/* 3D Three.js Sankey & Spear-of-Adun Tactical Flow Map Dual Deck */
 .holo-3d-deck {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(440px, 100%), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1.05rem;
-  margin-bottom: 1.1rem;
+  margin-bottom: 1.15rem;
 }
 
 .holo-3d-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
-  padding: 1rem 1.2rem 1.05rem;
-  border-radius: 36px 14px 36px 14px;
-  border: 1px solid rgba(var(--psionic-rgb), 0.26);
+  gap: 0.68rem;
+  padding: 1.08rem 1.25rem;
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
   background:
-    radial-gradient(circle at 18% 12%, rgba(var(--psionic-rgb), 0.1), transparent 46%),
-    radial-gradient(circle at 84% 88%, rgba(var(--accent-rgb), 0.1), transparent 48%),
-    rgba(6, 9, 16, 0.72);
-  backdrop-filter: blur(20px) saturate(145%);
+    radial-gradient(circle at 16% 12%, rgba(var(--psionic-rgb), 0.1), transparent 46%),
+    radial-gradient(circle at 86% 88%, rgba(var(--accent-rgb), 0.1), transparent 48%),
+    rgba(6, 8, 14, 0.84);
+  backdrop-filter: blur(18px) saturate(140%);
   box-shadow:
     0 20px 46px -22px rgba(0, 0, 0, 0.92),
-    0 0 28px -12px rgba(var(--psionic-rgb), 0.28);
+    0 0 26px -12px rgba(var(--psionic-rgb), 0.26);
   overflow: hidden;
 }
 
 [data-theme='light'] .holo-3d-card {
-  background: rgba(11, 14, 24, 0.92);
+  background: rgba(11, 14, 24, 0.94);
   color: #fafafa;
 }
 
@@ -5951,7 +6465,7 @@ tr:last-child td {
 
 .holo-3d-card-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 0.6rem;
@@ -5961,25 +6475,14 @@ tr:last-child td {
 .three-flowmap-stage {
   position: relative;
   width: 100%;
-  height: 290px;
-  border-radius: 26px;
-  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  height: 286px;
+  clip-path: var(--clip-protoss-crystal);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
   background:
     radial-gradient(ellipse 75% 65% at 50% 60%, rgba(0, 229, 255, 0.09), transparent 65%),
     radial-gradient(ellipse 85% 75% at 50% 100%, rgba(245, 197, 24, 0.09), rgba(4, 5, 8, 0.96));
   cursor: grab;
   overflow: hidden;
-}
-
-.verdict-pylon-crest {
-  width: 48px;
-  height: 48px;
-  object-fit: contain;
-  border-radius: 50%;
-  mix-blend-mode: screen;
-  filter: drop-shadow(0 0 12px rgba(var(--psionic-rgb), 0.55));
-  pointer-events: none;
-  flex-shrink: 0;
 }
 
 .three-sankey-stage:active,
@@ -5997,19 +6500,18 @@ tr:last-child td {
 .holo-3d-legend {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.42rem;
 }
 
 .holo-3d-pill {
-  display: inline-flex;
-  align-items: center;
   gap: 0.38rem;
-  padding: 0.22rem 0.66rem;
-  border-radius: 999px;
-  font-size: 0.68rem;
+  padding: 0.24rem 0.78rem;
+  font-size: 0.69rem;
   color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(var(--accent-rgb), 0.2);
 }
 
 .holo-3d-pill strong {
@@ -6024,14 +6526,219 @@ tr:last-child td {
 .holo-3d-pill-btn:hover,
 .holo-3d-pill-active {
   border-color: rgba(var(--psionic-rgb), 0.6);
-  background: rgba(var(--psionic-rgb), 0.16);
+  background: rgba(var(--psionic-rgb), 0.18);
   transform: translateY(-1px);
 }
 
 .holo-3d-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
+  transform: rotate(45deg);
   flex-shrink: 0;
   box-shadow: 0 0 6px currentColor;
+}
+
+/* Tables: Prevent Column Crushing Across Narrow Viewports */
+th {
+  white-space: nowrap;
+}
+
+/* ==========================================================================
+   AUTHORITATIVE MULTI-RESOLUTION BREAKPOINTS (1540px / 1320px / 1180px / 860px / 560px)
+   Placed last so responsive collapsing and centering ALWAYS win the cascade.
+   ========================================================================== */
+
+@media (max-width: 1540px) {
+  .holo-hud-strip {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  }
+
+  .holo-center-column {
+    align-items: stretch;
+  }
+
+  .holo-depth-dial {
+    align-self: flex-end;
+  }
+
+  .holo-gauges-block {
+    grid-column: 1 / -1;
+    justify-content: center;
+    padding-top: 0.55rem;
+    border-top: 1px solid rgba(var(--accent-rgb), 0.16);
+  }
+}
+
+@media (max-width: 1320px) {
+  .protoss-relic-deck {
+    grid-template-columns: 124px minmax(0, 1fr);
+  }
+
+  .protoss-relic-stats {
+    grid-column: 1 / -1;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    padding-top: 0.45rem;
+    border-top: 1px solid rgba(var(--accent-rgb), 0.16);
+  }
+
+  .headline-delta-grid,
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .holo-3d-deck {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1040px) {
+  .holo-hud-strip {
+    grid-template-columns: minmax(0, 1fr);
+    text-align: center;
+  }
+
+  .holo-core-block {
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .holo-core-copy {
+    align-items: center;
+    max-width: 100%;
+  }
+
+  .holo-core-title {
+    white-space: normal;
+    text-align: center;
+  }
+
+  .holo-eyebrow-row,
+  .holo-core-meta {
+    justify-content: center;
+  }
+
+  .holo-depth-dial {
+    align-self: center;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 860px) {
+  .topbar {
+    position: static;
+    margin: 0.45rem 0.65rem 0;
+    padding: 0.55rem 0.85rem;
+    justify-content: center;
+  }
+
+  .brand,
+  .controls {
+    justify-content: center;
+  }
+
+  .sidebar-toggle {
+    display: none;
+  }
+
+  .workspace-frame,
+  .workspace-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 0.45rem;
+  }
+
+  .sidebar-rail {
+    margin: 0 0.65rem 0.5rem;
+    padding: 0.5rem 0.65rem;
+  }
+
+  .nav-rail-list {
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 0.38rem;
+    padding-bottom: 0.15rem;
+  }
+
+  .rail-tab-btn,
+  .workspace-collapsed .rail-tab-btn {
+    width: auto;
+    flex-shrink: 0;
+    padding: 0.46rem 0.88rem;
+    clip-path: var(--clip-protoss-hex-pill);
+  }
+
+  .workspace-collapsed .rail-tab-label {
+    display: inline;
+  }
+
+  .sidebar-footer {
+    display: none;
+  }
+
+  .main-stage {
+    padding: 0.65rem 0.75rem 2.2rem;
+  }
+
+  .protoss-relic-deck {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    text-align: center;
+    padding: 1rem;
+  }
+
+  .protoss-relic-copy {
+    align-items: center;
+  }
+
+  .protoss-khala-divider {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .protoss-relic-stats {
+    width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .verdict-hero-top,
+  .panel-card-header,
+  .section-header,
+  .spotlight-banner {
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+
+  .verdict-breadcrumb,
+  .verdict-meta-row,
+  .meta-pills,
+  .journey-action-buttons {
+    justify-content: center;
+  }
+}
+
+@media (max-width: 560px) {
+  .headline-delta-grid,
+  .kpi-grid,
+  .protoss-relic-stats,
+  .kinetic-stage-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .holo-gauges-block {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .holo-gauge-card {
+    justify-content: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .khala-dotted-march,
+  .khala-force-surge-beam {
+    animation: none !important;
+  }
 }

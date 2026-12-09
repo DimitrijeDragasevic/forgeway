@@ -7,6 +7,7 @@ import {
   type SequencedJourneyIntent,
 } from '../navigation';
 import type { ForkHandle, IncidentReport } from '../types';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 import { LiveForkTopologyGraph } from './TriForkGraph';
 
 interface ForksViewProps {
@@ -104,8 +105,38 @@ export function ForksView({
     scrollToElementId(`fork-row-${forkId}`);
   };
 
+  const sealedForkCount = forks.filter((f) => f.network_sealed).length;
+
   return (
     <section aria-label="System Forks">
+      <ProtossRelicDeck
+        archetype="forks"
+        imageSrc="/holo/protoss-cow-stasis-cell.jpg"
+        eyebrow="CHRONO-STASIS BIFURCATION // COPY-ON-WRITE TWINS"
+        title={`${forks.length} Active CoW Stasis Chambers`}
+        subtitle="Sub-second APFS/Btrfs/ZFS & PostgreSQL twin bifurcation with ShadowMasker PII scrubbing and HTTP 599 egress seal"
+        metrics={[
+          {
+            label: 'Active Twins',
+            value: String(forks.length),
+            sub: `${sealedForkCount} sealed`,
+            tone: 'cyan',
+          },
+          {
+            label: 'CoW Savings',
+            value: `${aggregateSavingsPct.toFixed(1)}%`,
+            sub: formatBytes(totalPhysical),
+            tone: 'gold',
+          },
+          {
+            label: 'Fastest Warp',
+            value: forks.length > 0 ? `${Math.min(...forks.map((f) => f.duration_ms))}ms` : '—',
+            sub: 'clone latency',
+            tone: 'cyan',
+          },
+        ]}
+      />
+
       {missingForkNotice && (
         <div
           className="inline-callout inline-callout-flex"

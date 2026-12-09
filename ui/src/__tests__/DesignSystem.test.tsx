@@ -310,7 +310,7 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     expect(screen.getByTestId('live-fork-inspector')).toHaveTextContent('fork-apfs-beta');
   });
 
-  it('ships all 6 Nano Banana Protoss assets, the saved Design System Studio, and valid Three.js Protoss 3D primitives', async () => {
+  it('ships all 14 Nano Banana Protoss assets, the saved Design System Studio, and valid Three.js Protoss 3D primitives', async () => {
     const fsSpecifier = 'node:fs';
     const pathSpecifier = 'node:path';
     const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
@@ -329,6 +329,14 @@ describe('Makefast Kinetic Design System Enforcement', () => {
       'public/holo/protoss-warp-matrix.jpg',
       'public/holo/protoss-sovereign-seal.jpg',
       'public/holo/protoss-pylon-monolith.jpg',
+      'public/holo/protoss-solar-constellation.jpg',
+      'public/holo/protoss-aws-warp-relay.jpg',
+      'public/holo/protoss-fleet-holosphere.jpg',
+      'public/holo/protoss-cow-stasis-cell.jpg',
+      'public/holo/protoss-replay-conduit.jpg',
+      'public/holo/protoss-psionic-shield.jpg',
+      'public/holo/protoss-council-tribunal.jpg',
+      'public/holo/protoss-argus-astrolabe.jpg',
     ];
     for (const rel of requiredAssets) {
       const full = pathMod.resolve(cwd, rel);
@@ -337,6 +345,15 @@ describe('Makefast Kinetic Design System Enforcement', () => {
       expect(bytes[0]).toBe(0xff);
       expect(bytes[1]).toBe(0xd8);
       expect(bytes[2]).toBe(0xff);
+    }
+
+    const css = await readUiTextFile('src/styles.css');
+    expect(css).toContain('--clip-protoss-octagon');
+    expect(css).toContain('--clip-protoss-crystal');
+    expect(css).toContain('--clip-protoss-hex-pill');
+    expect(css).toContain('.khala-force-surge-beam');
+    for (const bad of LEGACY_BLUE_TOKENS) {
+      expect(css.toLowerCase()).not.toContain(bad.toLowerCase());
     }
 
     const studioPath = pathMod.resolve(cwd, '../docs/design/warpgrid-design-system-studio.html');

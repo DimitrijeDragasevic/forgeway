@@ -14,6 +14,7 @@ import {
   type SequencedJourneyIntent,
 } from '../navigation';
 import type { ConsoleExtendedSnapshot, SignedAuditReceipt } from '../types';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface OverviewViewProps {
   data: ConsoleExtendedSnapshot;
@@ -99,6 +100,41 @@ export function OverviewView({
 
   return (
     <section aria-label="Fleet Overview">
+      <ProtossRelicDeck
+        archetype="overview"
+        imageSrc="/holo/protoss-fleet-holosphere.jpg"
+        eyebrow="SPEAR OF ADUN // STRATEGIC COMMAND HOLOSPHERE"
+        title={`${snapshot.project_name} — Fleet Command Matrix`}
+        subtitle="Real-time Copy-on-Write twin forks, sealed deterministic proof runs, SLO shield integrity, and VPC worker queue"
+        alertMode={firingCount > 0}
+        metrics={[
+          {
+            label: 'CoW Forks',
+            value: String(snapshot.active_forks.length),
+            sub: 'PHASE-SEALED',
+            tone: 'cyan',
+          },
+          {
+            label: 'Proof Runs',
+            value: `${passedRuns}/${snapshot.recent_runs.length}`,
+            sub: blockedRuns > 0 ? `${blockedRuns} blocked` : 'ALL VERIFIED',
+            tone: blockedRuns > 0 ? 'crimson' : 'gold',
+          },
+          {
+            label: 'SLO Shield',
+            value: firingCount > 0 ? `${firingCount} BREACH` : 'NOMINAL',
+            sub: `${active_alarms.length} tracked`,
+            tone: firingCount > 0 ? 'crimson' : 'cyan',
+          },
+          {
+            label: 'VPC Queue',
+            value: String(snapshot.queued_jobs.length),
+            sub: `${runningJobs} active`,
+            tone: 'gold',
+          },
+        ]}
+      />
+
       {latestProfile && (
         <div className="spotlight-banner">
           <div className="spotlight-left">

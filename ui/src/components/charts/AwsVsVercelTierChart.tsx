@@ -1,7 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { formatNumber, formatUsd } from '../../formatters';
 import type { TrafficTierRecommendation } from '../../types';
-import { WinampPixelBar } from './WinampHoloSpectrum';
 
 interface AwsVsVercelTierChartProps {
   recommendations: TrafficTierRecommendation[];
@@ -10,7 +9,7 @@ interface AwsVsVercelTierChartProps {
 }
 
 function niceUsdUpperBound(rawMax: number): number {
-  const safe = Math.max(10, rawMax * 1.22);
+  const safe = Math.max(10, rawMax * 1.24);
   const exp = Math.floor(Math.log10(safe));
   const mag = Math.pow(10, exp);
   const norm = safe / mag;
@@ -29,12 +28,26 @@ function formatShortUsd(val: number): string {
   return `$${val.toFixed(0)}`;
 }
 
+function buildSmoothPath(pts: Array<{ x: number; y: number }>): string {
+  if (pts.length === 0) return '';
+  if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+  let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const midX = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${midX} ${p0.y.toFixed(1)}, ${midX} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
 export function AwsVsVercelTierChart({
   recommendations,
   selectedTierName,
   onSelectTier,
 }: AwsVsVercelTierChartProps) {
   const [hoveredTierName, setHoveredTierName] = useState<string | null>(null);
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
   if (recommendations.length === 0) {
     return null;
@@ -67,18 +80,31 @@ export function AwsVsVercelTierChart({
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => scaleMax * t);
 
   const svgWidth = 760;
-  const svgHeight = 258;
-  const padLeft = 58;
-  const padRight = 22;
-  const padTop = 36;
-  const padBottom = 52;
+  const svgHeight = 274;
+  const padLeft = 60;
+  const padRight = 24;
+  // Dedicated top callout lane (y = 6..26) so savings badges NEVER collide with bar dollar labels!
+  const padTop = 50;
+  const padBottom = 54;
   const plotW = svgWidth - padLeft - padRight;
   const plotH = svgHeight - padTop - padBottom;
   const groupW = plotW / rows.length;
-  const barW = Math.min(42, Math.floor((groupW - 34) / 2));
-  const barGap = 10;
+  const spireHalfW = Math.min(14, Math.floor((groupW - 44) / 4));
+  const pairOffset = Math.max(18, spireHalfW + 8);
 
   const yPos = (v: number) => padTop + plotH - (Math.max(0, v) / scaleMax) * plotH;
+
+  const awsPts = rows.map((r, idx) => ({
+    x: padLeft + idx * groupW + groupW / 2 - pairOffset,
+    y: yPos(r.awsUsd),
+  }));
+  const vercelPts = rows.map((r, idx) => ({
+    x: padLeft + idx * groupW + groupW / 2 + pairOffset,
+    y: yPos(r.vercelUsd),
+  }));
+
+  const awsCurveD = buildSmoothPath(awsPts);
+  const vercelCurveD = buildSmoothPath(vercelPts);
 
   const inspected =
     rows.find((r) => r.tier.tier_name === hoveredTierName) ??
@@ -89,10 +115,10 @@ export function AwsVsVercelTierChart({
     <div className="aws-tier-chart-card" data-testid="aws-vs-vercel-tier-chart">
       <div className="panel-card-header">
         <div>
-          <span className="eyebrow-tag">4-TIER CLOUD ECONOMICS</span>
+          <span className="eyebrow-tag">4-TIER CLOUD ECONOMICS // KHALA COST CONDUIT</span>
           <h4 className="panel-card-title">AWS Direct vs. Vercel Pro + Neon (Monthly USD)</h4>
           <p className="panel-card-subtitle">
-            Click any traffic tier bar group to inspect its AWS compute, RDS, and CI sizing below
+            Click any traffic tier spire to inspect its AWS compute, RDS, and CI sizing below
           </p>
         </div>
         <div className="chart-legend" aria-label="Cost comparison legend">
@@ -115,6 +141,17 @@ export function AwsVsVercelTierChart({
           aria-label="Four-tier monthly cost comparison between AWS Direct and Vercel Pro plus Neon"
           onMouseLeave={() => setHoveredTierName(null)}
         >
+          <defs>
+            <linearGradient id={`aws-spire-cyan-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#7df9ff" stopOpacity="0.92" />
+              <stop offset="100%" stopColor="#00e5ff" stopOpacity="0.22" />
+            </linearGradient>
+            <linearGradient id={`vercel-spire-gold-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#fde047" stopOpacity="0.88" />
+              <stop offset="100%" stopColor="#f5c518" stopOpacity="0.2" />
+            </linearGradient>
+          </defs>
+
           {ticks.map((tick, idx) => {
             const y = yPos(tick);
             return (
@@ -125,6 +162,7 @@ export function AwsVsVercelTierChart({
                   x2={svgWidth - padRight}
                   y2={y}
                   className={idx === 0 ? 'svg-axis-line' : 'svg-grid-line'}
+                  strokeDasharray={idx === 0 ? undefined : '2 6'}
                 />
                 <text
                   x={padLeft - 8}
@@ -138,18 +176,58 @@ export function AwsVsVercelTierChart({
             );
           })}
 
+          {/* Vercel Pro + Neon Dotted Golden Reference Trajectory */}
+          <path
+            d={vercelCurveD}
+            fill="none"
+            stroke="#f5c518"
+            strokeWidth={1.9}
+            strokeDasharray="3 6"
+            opacity={0.76}
+          />
+
+          {/* AWS Direct Khala Force Dotted Trajectory + Surging Plasma Filament */}
+          <path
+            d={awsCurveD}
+            fill="none"
+            stroke="#00e5ff"
+            strokeWidth={6}
+            strokeLinecap="round"
+            opacity={0.18}
+          />
+          <path
+            d={awsCurveD}
+            fill="none"
+            stroke="#00e5ff"
+            strokeWidth={2.2}
+            strokeDasharray="2.5 5.5"
+            className="khala-dotted-march"
+          />
+          <path
+            d={awsCurveD}
+            fill="none"
+            stroke="#a5f9ff"
+            strokeWidth={2.6}
+            strokeLinecap="round"
+            className="khala-force-surge-beam"
+          />
+
           {rows.map((row, idx) => {
             const groupLeft = padLeft + idx * groupW;
             const center = groupLeft + groupW / 2;
-            const xAws = center - barGap / 2 - barW;
-            const xVercel = center + barGap / 2;
-            const yAws = yPos(row.awsUsd);
-            const yVercel = yPos(row.vercelUsd);
-            const hAws = Math.max(3, padTop + plotH - yAws);
-            const hVercel = Math.max(3, padTop + plotH - yVercel);
+            const cxAws = awsPts[idx].x;
+            const cxVercel = vercelPts[idx].x;
+            const yAws = awsPts[idx].y;
+            const yVercel = vercelPts[idx].y;
+            const baseY = padTop + plotH;
             const isSelected = row.tier.tier_name === selectedTierName;
             const isHovered = row.tier.tier_name === hoveredTierName;
-            const topY = Math.min(yAws, yVercel);
+
+            // Tapered Protoss crystal obelisk spire polygons (non-rectangular!)
+            const awsTipY = Math.min(baseY - 4, yAws);
+            const vercelTipY = Math.min(baseY - 4, yVercel);
+            const awsSpirePts = `${cxAws},${awsTipY} ${cxAws + spireHalfW},${Math.min(baseY, awsTipY + 10)} ${cxAws + spireHalfW * 0.82},${baseY} ${cxAws - spireHalfW * 0.82},${baseY} ${cxAws - spireHalfW},${Math.min(baseY, awsTipY + 10)}`;
+            const vercelSpirePts = `${cxVercel},${vercelTipY} ${cxVercel + spireHalfW},${Math.min(baseY, vercelTipY + 10)} ${cxVercel + spireHalfW * 0.82},${baseY} ${cxVercel - spireHalfW * 0.82},${baseY} ${cxVercel - spireHalfW},${Math.min(baseY, vercelTipY + 10)}`;
 
             return (
               <g
@@ -172,12 +250,8 @@ export function AwsVsVercelTierChart({
                   }
                 }}
               >
-                <rect
-                  x={groupLeft + 8}
-                  y={padTop - 22}
-                  width={groupW - 16}
-                  height={plotH + 66}
-                  rx={10}
+                <polygon
+                  points={`${groupLeft + 14},${padTop - 42} ${groupLeft + groupW - 14},${padTop - 42} ${groupLeft + groupW - 8},${padTop - 36} ${groupLeft + groupW - 8},${baseY + 42} ${groupLeft + 8},${baseY + 42} ${groupLeft + 8},${padTop - 36}`}
                   className={
                     isSelected
                       ? 'svg-hover-band svg-hover-band-selected'
@@ -187,19 +261,16 @@ export function AwsVsVercelTierChart({
                   }
                 />
 
+                {/* Dedicated Top Hexagonal Crystal Savings Badge (never overlaps bar values!) */}
                 {row.hasVercel && row.savingsPct > 0 && (
                   <g>
-                    <rect
-                      x={center - 36}
-                      y={Math.max(4, topY - 29)}
-                      width={72}
-                      height={17}
-                      rx={8.5}
+                    <polygon
+                      points={`${center - 34},7 ${center + 34},7 ${center + 40},15.5 ${center + 34},24 ${center - 34},24 ${center - 40},15.5`}
                       className="svg-savings-pill-bg"
                     />
                     <text
                       x={center}
-                      y={Math.max(15.5, topY - 17.5)}
+                      y={19}
                       textAnchor="middle"
                       className="svg-savings-pill-text tabular"
                     >
@@ -208,34 +279,40 @@ export function AwsVsVercelTierChart({
                   </g>
                 )}
 
-                <WinampPixelBar
-                  x={xAws}
-                  y={yAws}
-                  width={barW}
-                  height={hAws}
-                  palette="candidate"
-                  title={`${row.tier.tier_name} AWS Direct: ${formatUsd(row.awsUsd)}/mo`}
+                {/* Tapered Protoss Khaydarin Crystal Spire (AWS Direct) */}
+                <polygon
+                  points={awsSpirePts}
+                  fill={`url(#aws-spire-cyan-${uid})`}
+                  stroke="#00e5ff"
+                  strokeWidth={1.2}
+                />
+                <polygon
+                  points={`${cxAws},${awsTipY - 4} ${cxAws + 4},${awsTipY} ${cxAws},${awsTipY + 4} ${cxAws - 4},${awsTipY}`}
+                  fill="#a5f9ff"
                 />
                 <text
-                  x={xAws + barW / 2}
-                  y={Math.max(25, yAws - 7)}
+                  x={cxAws}
+                  y={Math.max(36, awsTipY - 8)}
                   textAnchor="middle"
                   className="svg-bar-value-strong tabular"
                 >
                   {formatShortUsd(row.awsUsd)}
                 </text>
 
-                <WinampPixelBar
-                  x={xVercel}
-                  y={yVercel}
-                  width={barW}
-                  height={hVercel}
-                  palette="baseline"
-                  title={`${row.tier.tier_name} Vercel Pro + Neon: ${formatUsd(row.vercelUsd)}/mo`}
+                {/* Tapered Khalai Gold Spire (Vercel Pro + Neon) */}
+                <polygon
+                  points={vercelSpirePts}
+                  fill={`url(#vercel-spire-gold-${uid})`}
+                  stroke="#f5c518"
+                  strokeWidth={1.2}
+                />
+                <polygon
+                  points={`${cxVercel},${vercelTipY - 4} ${cxVercel + 4},${vercelTipY} ${cxVercel},${vercelTipY + 4} ${cxVercel - 4},${vercelTipY}`}
+                  fill="#fde047"
                 />
                 <text
-                  x={xVercel + barW / 2}
-                  y={Math.max(25, yVercel - 7)}
+                  x={cxVercel}
+                  y={Math.max(36, vercelTipY - 8)}
                   textAnchor="middle"
                   className="svg-bar-value tabular"
                 >
@@ -244,7 +321,7 @@ export function AwsVsVercelTierChart({
 
                 <text
                   x={center}
-                  y={padTop + plotH + 18}
+                  y={baseY + 19}
                   textAnchor="middle"
                   className={isSelected ? 'svg-group-label svg-group-label-active' : 'svg-group-label'}
                 >
@@ -252,7 +329,7 @@ export function AwsVsVercelTierChart({
                 </text>
                 <text
                   x={center}
-                  y={padTop + plotH + 34}
+                  y={baseY + 35}
                   textAnchor="middle"
                   className="svg-axis-label tabular"
                 >

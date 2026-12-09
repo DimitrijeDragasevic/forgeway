@@ -19,6 +19,7 @@ import type {
   TelemetryConsoleSummary,
 } from '../types';
 import { PromqlTimeSeriesChart } from './charts/PromqlTimeSeriesChart';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface ObservabilityViewProps {
   dashboards: PersesDashboardSpec[];
@@ -276,6 +277,34 @@ export function ObservabilityView({
 
   return (
     <section aria-label="Observability and Dashboards">
+      <ProtossRelicDeck
+        archetype="observability"
+        imageSrc="/holo/protoss-argus-astrolabe.jpg"
+        eyebrow="ARGUS TELEMETRY LENS // KHALA WAVE PROMQL"
+        title={`${defaultService || 'Fleet'} — OTLP & PromQL Astrolabe`}
+        subtitle="Real-time OpenTelemetry spans, RED quantile presets, and Khala force dotted-line time-series matrix"
+        metrics={[
+          {
+            label: 'OTLP Spans',
+            value: formatNumber(telemetrySummary?.total_spans ?? 0),
+            sub: `${formatNumber(telemetrySummary?.total_metrics ?? 0)} metrics`,
+            tone: 'cyan',
+          },
+          {
+            label: 'Services',
+            value: String(services.length),
+            sub: 'SLO TRACKED',
+            tone: 'gold',
+          },
+          {
+            label: 'Dashboards',
+            value: String(dashboards.length),
+            sub: 'PERSES SPECS',
+            tone: 'cyan',
+          },
+        ]}
+      />
+
       {/* Live Service SLO Telemetry Strip & Cards */}
       {telemetrySummary && (
         <div className="panel-card" data-testid="telemetry-slo-panel">

@@ -12,6 +12,7 @@ import type {
   ForkHandle,
   ProofRunSummary,
 } from '../types';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface ProofRunsViewProps {
   runs: ProofRunSummary[];
@@ -119,6 +120,35 @@ export function ProofRunsView({
 
   return (
     <section aria-label="Proof Runs and Replays">
+      <ProtossRelicDeck
+        archetype="runs"
+        imageSrc="/holo/protoss-replay-conduit.jpg"
+        eyebrow="CHRONO-REPLAY CONDUIT // SEALED DETERMINISTIC GATE"
+        title={`${runs.length} Sealed Tri-Fork Proof Runs`}
+        subtitle="L7 HTTP 599 deterministic traffic replay, noise-subtracted p99 differential proof, and Ed25519 DSSE seals"
+        alertMode={regCount > 0}
+        metrics={[
+          {
+            label: 'Verified Pass',
+            value: String(passCount),
+            sub: `of ${runs.length} runs`,
+            tone: 'cyan',
+          },
+          {
+            label: 'Regressions',
+            value: String(regCount),
+            sub: regCount > 0 ? 'GATE BLOCKED' : 'ZERO DRIFT',
+            tone: regCount > 0 ? 'crimson' : 'gold',
+          },
+          {
+            label: 'Live Twins',
+            value: String(activeForks.length),
+            sub: `${profiles.length} profiles`,
+            tone: 'gold',
+          },
+        ]}
+      />
+
       {missingRunNotice && (
         <div
           className="inline-callout inline-callout-flex"

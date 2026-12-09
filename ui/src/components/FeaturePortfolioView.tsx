@@ -13,6 +13,7 @@ import type {
 import { FeatureLatencyWaterfallChart } from './charts/FeatureLatencyWaterfallChart';
 import { FeatureTradeoffScatterChart } from './charts/FeatureTradeoffScatterChart';
 import { PortfolioCostChart } from './charts/PortfolioCostChart';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface FeaturePortfolioViewProps {
   aggregate: FeaturePortfolioAggregate;
@@ -269,6 +270,40 @@ export function FeaturePortfolioView({
 
   return (
     <div className="portfolio-aggregate-view" data-testid="feature-portfolio-view">
+      <ProtossRelicDeck
+        archetype="portfolio"
+        imageSrc="/holo/protoss-solar-constellation.jpg"
+        eyebrow="SOLAR CORE CONSTELLATION // PORTFOLIO ORACLE"
+        title={`${aggregate.app_name} — ${aggregate.total_features} Crystal Feature Shards`}
+        subtitle="Server-verified rollup across Tri-Fork profiles, Ed25519 DSSE seals, and 4-tier AWS sizing"
+        metrics={[
+          {
+            label: 'Ship-Ready',
+            value: `${shipPct.toFixed(0)}%`,
+            sub: `${aggregate.ship_ready_count}/${aggregate.total_features} shards`,
+            tone: 'cyan',
+          },
+          {
+            label: 'Mean Δp99',
+            value: signedFixed(aggregate.p99_delta_pct.mean, 1, '%'),
+            sub: `${signedFixed(aggregate.p99_delta_ms.mean, 1, 'ms')}`,
+            tone: aggregate.p99_delta_pct.mean <= 0 ? 'cyan' : 'crimson',
+          },
+          {
+            label: 'Prod AWS Mean',
+            value: formatUsd(aggregate.prod_aws_monthly_usd.mean),
+            sub: 'per month',
+            tone: 'gold',
+          },
+          {
+            label: 'AWS Savings',
+            value: formatUsd(aggregate.prod_savings_usd.mean),
+            sub: 'vs Vercel + Neon',
+            tone: 'gold',
+          },
+        ]}
+      />
+
       {/* Executive KPI Header Band */}
       <div className="panel-card portfolio-hero-card" data-testid="portfolio-kpi-header">
         <div className="panel-card-header">

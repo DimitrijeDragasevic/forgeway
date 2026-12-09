@@ -173,13 +173,13 @@ export function HoloHudStrip({
         </div>
       </div>
 
-      {/* Center: Live 32-Band Pixelized Winamp Holographic Spectrum + Progressive Depth Dial */}
+      {/* Center: Live Protoss Khala Force Dotted-Line Conduit + Progressive Depth Dial */}
       <div className="holo-center-column">
         <WinampHoloSpectrum
           rps={latestProfile?.candidate_workload.throughput_rps ?? 940}
           p99Ms={latestProfile?.candidate_workload.p99_ms ?? 28}
           alertMode={firingAlarms > 0}
-          label="WINAMP PSIONIC SPECTRUM // DUAL-PLANE ORACLE"
+          label="KHALA FORCE CONDUIT // DUAL-PLANE ORACLE"
         />
 
         {/* Programmatic Progressive Disclosure Depth Dial */}

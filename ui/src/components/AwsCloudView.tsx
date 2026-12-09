@@ -15,6 +15,7 @@ import type {
   FeatureComparisonProfile,
 } from '../types';
 import { AwsEdgeTelemetryCard } from './FeatureProfileView';
+import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface AwsCloudViewProps {
   awsLive?: AwsLiveDeploymentOverview | null;
@@ -187,8 +188,43 @@ export function AwsCloudView({
       : `${localScheme}${awsEmulator.endpoint}`
     : `${localScheme}127.0.0.1:4566`;
 
+  const activePodCount = mergedServices.filter((s) => s.active).length;
+  const totalEmulatorReqs = mergedServices.reduce((acc, s) => acc + s.requests, 0);
+
   return (
     <section aria-label="AWS Cloud and Edge" className="aws-cloud-view">
+      <ProtossRelicDeck
+        archetype="aws"
+        imageSrc="/holo/protoss-aws-warp-relay.jpg"
+        eyebrow="ORBITAL WARP-RELAY // 9-CRYSTAL EMULATOR NEXUS"
+        title={
+          awsLive
+            ? `${awsLive.architecture} — ${awsLive.region}`
+            : 'AWS CloudFront Edge & 9-Service Warp Relay'
+        }
+        subtitle="Live CloudFront POP edge telemetry, ARM64 Lambda compute, and 9 local AWS emulator crystal sockets"
+        metrics={[
+          {
+            label: 'Relay Region',
+            value: awsLive?.region ?? 'eu-central-1',
+            sub: awsLive ? 'LIVE STACK' : 'LOCAL RELAY',
+            tone: 'gold',
+          },
+          {
+            label: 'Emulator Pods',
+            value: `${activePodCount}/9`,
+            sub: `${formatNumber(totalEmulatorReqs)} calls`,
+            tone: 'cyan',
+          },
+          {
+            label: 'Local Endpoint',
+            value: awsEmulator?.endpoint ?? '127.0.0.1:4566',
+            sub: awsEmulator?.running ? 'SEALED READY' : 'STANDBY',
+            tone: 'cyan',
+          },
+        ]}
+      />
+
       {/* 1. Live AWS Production Stack Card */}
       <div className="panel-card aws-live-card" data-testid="aws-live-stack-card">
         <div className="panel-card-header">
