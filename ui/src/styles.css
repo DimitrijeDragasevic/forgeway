@@ -5802,29 +5802,11 @@ select,
   flex: 1 1 100% !important;
   width: 100% !important;
   max-width: none !important;
-  appearance: none !important;
-  -webkit-appearance: none !important;
   background: transparent !important;
   background-image: none !important;
   border: none !important;
   clip-path: none !important;
-}
-
-.profile-select-wrap::after {
-  content: '▾';
-  position: absolute;
-  z-index: 2;
-  right: 0;
-  top: 0;
-  bottom: 0;
-  width: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--accent);
-  background: linear-gradient(90deg, transparent, var(--surface-2) 18%, var(--surface-2) 100%);
-  pointer-events: none;
-  font-size: 0.82rem;
+  padding-right: 0.95rem !important;
 }
 
 .profile-selector-right {
