@@ -434,10 +434,9 @@ describe('Multi-Feature Portfolio Aggregate Dashboard (20 Features)', () => {
       <FeatureProfileView profiles={profiles} featureAggregate={aggregate} />
     );
 
-    // Defaults to Portfolio Aggregate view when total_features >= 2
-    expect(screen.getByTestId('portfolio-mode-toggle')).toHaveTextContent(
-      'Portfolio Aggregate (20 Features)'
-    );
+    // Defaults to focused Single Feature Compare view, with 1-click switch to Portfolio Aggregate
+    expect(screen.getByTestId('portfolio-mode-toggle')).toHaveTextContent('All 20 Features');
+    fireEvent.click(screen.getByTestId('back-to-portfolio-btn'));
     expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
 
     // Executive KPI header band & exact precision badge
@@ -540,6 +539,7 @@ describe('Multi-Feature Portfolio Aggregate Dashboard (20 Features)', () => {
   it('supports verdict filtering, search, column sorting, and 1-click drill-down into Single Feature Inspector and back', () => {
     const { profiles, aggregate } = build20FeatureFixture();
     render(<FeatureProfileView profiles={profiles} featureAggregate={aggregate} />);
+    fireEvent.click(screen.getByTestId('back-to-portfolio-btn'));
 
     const ledger = screen.getByTestId('feature-benchmark-ledger');
     expect(ledger.querySelectorAll('[data-testid^="ledger-row-"]').length).toBe(20);
@@ -624,8 +624,10 @@ describe('Multi-Feature Portfolio Aggregate Dashboard (20 Features)', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
+      expect(screen.getByTestId('back-to-portfolio-btn')).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByTestId('back-to-portfolio-btn'));
+    expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
 
     expect(screen.getByTestId('precision-invariants-badge')).toHaveTextContent(
       '✓ 12/12 Math Invariants Verified'

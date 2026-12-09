@@ -13,6 +13,7 @@ import type {
 import { FeatureLatencyWaterfallChart } from './charts/FeatureLatencyWaterfallChart';
 import { FeatureTradeoffScatterChart } from './charts/FeatureTradeoffScatterChart';
 import { PortfolioCostChart } from './charts/PortfolioCostChart';
+import { HoloDepthPod } from './HoloDepthPod';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface FeaturePortfolioViewProps {
@@ -304,6 +305,16 @@ export function FeaturePortfolioView({
         ]}
       />
 
+      {/* Deep Portfolio Analytics Tucked Into On-Click Expansion Pod */}
+      <HoloDepthPod
+        layer="L2"
+        title="Portfolio Charts, Statistical Precision & Endpoint Matrix"
+        summary={`${aggregate.total_features} features • ${aggregate.invariants_checked}/${aggregate.invariants_checked} invariants verified • 3 charts & matrices`}
+        metricBadge={`${shipPct.toFixed(0)}% SHIP READY`}
+        metricTone="cyan"
+        depthLevel={1}
+        testId="depth-pod-portfolio-analytics"
+      >
       {/* Executive KPI Header Band */}
       <div className="panel-card portfolio-hero-card" data-testid="portfolio-kpi-header">
         <div className="panel-card-header">
@@ -691,6 +702,7 @@ export function FeaturePortfolioView({
           </div>
         </div>
       )}
+      </HoloDepthPod>
 
       {/* Sortable & Filterable Full Feature Benchmark Ledger Table */}
       <div className="panel-card" data-testid="feature-benchmark-ledger">

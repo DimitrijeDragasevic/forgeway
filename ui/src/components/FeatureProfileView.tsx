@@ -14,7 +14,6 @@ import {
 import {
   buildEdgeCachePromql,
   buildRouteP99Promql,
-  buildServiceP99Promql,
   findMatchingRunForProfile,
   scrollToElementId,
   type ConsoleNavigator,
@@ -42,6 +41,7 @@ import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
 import { FeaturePortfolioView } from './FeaturePortfolioView';
 import { HoloDepthPod, type ConsoleDepthLevel } from './HoloDepthPod';
 import { ThreeFlowMap } from './three/ThreeFlowMap';
+import { ThreeNexusCore } from './three/ThreeNexusCore';
 import { ThreeSankeyFlow } from './three/ThreeSankeyFlow';
 import { TriForkProofGraph } from './TriForkGraph';
 
@@ -411,9 +411,7 @@ export function FeatureProfileView({
   }, [profiles]);
 
   const hasPortfolio = Boolean(featureAggregate && featureAggregate.total_features >= 2);
-  const [viewMode, setViewMode] = useState<'portfolio' | 'single'>(() =>
-    hasPortfolio && !selectedProfileId ? 'portfolio' : 'single'
-  );
+  const [viewMode, setViewMode] = useState<'portfolio' | 'single'>('single');
   const userToggledModeRef = useRef(false);
 
   const [internalProfileId, setInternalProfileId] = useState<string>(
@@ -471,12 +469,10 @@ export function FeatureProfileView({
   };
 
   useEffect(() => {
-    if (hasPortfolio && !userToggledModeRef.current && !selectedProfileId) {
-      setViewMode('portfolio');
-    } else if (!hasPortfolio && viewMode === 'portfolio') {
+    if (!hasPortfolio && viewMode === 'portfolio') {
       setViewMode('single');
     }
-  }, [hasPortfolio, selectedProfileId, viewMode]);
+  }, [hasPortfolio, viewMode]);
 
   useEffect(() => {
     if (!intent) return;
@@ -786,130 +782,71 @@ export function FeatureProfileView({
 
   return (
     <section aria-label="Feature Lab" className="feature-lab">
-      {portfolioModeToggleBar}
-      {/* Profile Selector Strip */}
-      <div className="profile-selector-bar">
-        <div className="profile-selector-left">
-          <span className="eyebrow-tag">FEATURE LAB</span>
-          {sortedProfiles.length > 1 ? (
-            <label className="profile-select-wrap">
-              <span className="sr-only">Select feature profile</span>
-              <select
-                aria-label="Select feature profile"
-                className="profile-select"
-                value={activeProfile.profile_id}
-                onChange={(e) => handleProfileChange(e.target.value)}
-              >
-                {sortedProfiles.map((p) => (
-                  <option key={p.profile_id} value={p.profile_id}>
-                    {`${p.app_name} :: ${p.feature_name}`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <span className="profile-single-label mono">
-              {activeProfile.profile_id}
-            </span>
-          )}
-        </div>
-        <div className="profile-selector-right">
-          <span className="timestamp-chip mono tabular">{activeProfile.created_at_utc}</span>
-        </div>
-      </div>
-
-      {/* Executive Verdict Hero Banner */}
+      {/* 1. Unified Sculpted Protoss Comparison Header (Selector + Verdict + 1 Focal Relic) */}
       <div className={`verdict-hero verdict-hero-${verdict.tone}`} data-testid="verdict-hero">
-        <div className="verdict-hero-top">
-          <div className="verdict-identity">
-            <div className="verdict-breadcrumb">
-              <span className="app-chip">{activeProfile.app_name}</span>
-              <span className="breadcrumb-sep" aria-hidden="true">/</span>
-              <h2 className="feature-heading">{activeProfile.feature_name}</h2>
+        <div className="compare-hero-bar">
+          <div className="compare-hero-left">
+            <div className="compare-focal-relic" aria-hidden="true">
+              <ThreeNexusCore alertMode={verdict.tone === 'err'} />
             </div>
-            <div className="verdict-meta-row">
-              <span className="git-diff-pill mono">
-                <span>{activeProfile.baseline_ref}</span>
-                <span className="git-arrow" aria-hidden="true">→</span>
-                <span>{activeProfile.candidate_ref}</span>
-              </span>
-              {activeProfile.fork_latency_ms != null &&
-                (navigator ? (
-                  <button
-                    type="button"
-                    className="pill-btn-reset"
-                    title="Inspect active Copy-on-Write system forks"
-                    onClick={() =>
-                      navigator.navigate({
-                        tab: 'forks',
-                        reason: `Feature Lab (${activeProfile.app_name}) → Active CoW Forks`,
-                      })
-                    }
-                  >
-                    <Badge
-                      label={`CoW Fork ${activeProfile.fork_latency_ms}ms`}
-                      tone="info"
-                    />
-                  </button>
-                ) : (
-                  <Badge
-                    label={`CoW Fork ${activeProfile.fork_latency_ms}ms`}
-                    tone="info"
-                  />
-                ))}
-              {activeProfile.receipt_id &&
-                (navigator ? (
-                  <button
-                    type="button"
-                    className={`dsse-pill dsse-pill-btn ${activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'}`}
-                    onClick={() =>
-                      navigator.openReceipt(activeProfile.receipt_id!, 'Feature Lab')
-                    }
-                  >
-                    <span className="dsse-dot" aria-hidden="true" />
-                    <span className="mono">
-                      {activeProfile.receipt_verified
-                        ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
-                        : `DSSE Receipt (${activeProfile.receipt_id})`}
-                    </span>
-                  </button>
-                ) : (
-                  <span
-                    className={`dsse-pill ${activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'}`}
-                  >
-                    <span className="dsse-dot" aria-hidden="true" />
-                    <span className="mono">
-                      {activeProfile.receipt_verified
-                        ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
-                        : `DSSE Receipt (${activeProfile.receipt_id})`}
-                    </span>
-                  </span>
-                ))}
+
+            <div className="compare-identity">
+              <div className="compare-selector-row">
+                {sortedProfiles.length > 1 && (
+                  <label className="profile-select-wrap">
+                    <span className="sr-only">Select feature profile</span>
+                    <select
+                      aria-label="Select feature profile"
+                      className="profile-select"
+                      value={activeProfile.profile_id}
+                      onChange={(e) => handleProfileChange(e.target.value)}
+                    >
+                      {sortedProfiles.map((p, idx) => (
+                        <option key={p.profile_id} value={p.profile_id}>
+                          {`[${idx + 1}/${sortedProfiles.length}] ${p.feature_name}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {hasPortfolio && featureAggregate && (
+                  <div className="compare-mode-inline" data-testid="portfolio-mode-toggle">
+                    <button
+                      type="button"
+                      className="btn-ghost-sm"
+                      data-testid="back-to-portfolio-btn"
+                      onClick={() => handleSwitchMode('portfolio')}
+                    >
+                      {`All ${featureAggregate.total_features} Features`}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <h2 className="feature-heading">{activeProfile.feature_name}</h2>
+
+              <div className="compare-submeta mono">
+                <span>{activeProfile.app_name}</span>
+                <span aria-hidden="true">•</span>
+                <span>{`${activeProfile.baseline_ref} → ${activeProfile.candidate_ref}`}</span>
+                {activeProfile.fork_latency_ms != null && (
+                  <>
+                    <span aria-hidden="true">•</span>
+                    <span>{`Fork ${activeProfile.fork_latency_ms}ms`}</span>
+                  </>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="verdict-badge-cluster">
-            <img
-              src="/holo/protoss-pylon-monolith.jpg"
-              alt=""
-              aria-hidden="true"
-              className="verdict-pylon-crest"
-              decoding="async"
-            />
+          <div className="compare-hero-actions" data-testid="verdict-next-steps">
             <span className={`verdict-pill verdict-pill-${verdict.tone}`} data-testid="ship-verdict">
               {verdict.label}
             </span>
-          </div>
-        </div>
 
-        <p className="verdict-summary">{delta.summary}</p>
-
-        {/* Verdict Next-Step Action Strip */}
-        {navigator && (
-          <div className="journey-action-bar" data-testid="verdict-next-steps">
-            <span className="journey-action-label">Recommended Next Step</span>
-            <div className="journey-action-buttons">
-              {verdict.tone === 'ok' ? (
+            {navigator &&
+              (verdict.tone === 'ok' ? (
                 <button
                   type="button"
                   className="btn-accent"
@@ -918,71 +855,59 @@ export function FeatureProfileView({
                   Approve &amp; Ship PR →
                 </button>
               ) : (
-                <>
-                  {filterCounts.regressed > 0 && (
-                    <button
-                      type="button"
-                      className="btn-danger"
-                      onClick={() => jumpToSection('endpoints', 'regressed')}
-                    >
-                      {`Inspect ${filterCounts.regressed} Regressed Route${filterCounts.regressed === 1 ? '' : 's'} ↓`}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn-accent"
-                    onClick={handleOpenApprovalForProfile}
-                  >
-                    Record Gate Decision →
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="btn-ghost-sm"
-                onClick={() =>
-                  navigator.navigate({
-                    tab: 'aws',
-                    focusTierName: selectedTier?.tier_name ?? prodTier?.tier_name,
-                    reason: `Feature Lab (${activeProfile.app_name}) → AWS Cloud & Edge`,
-                  })
-                }
-              >
-                AWS Cloud &amp; Edge →
-              </button>
-              <button
-                type="button"
-                className="btn-ghost-sm"
-                onClick={() =>
-                  navigator.navigate({
-                    tab: 'observability',
-                    service: activeProfile.app_name,
-                    promqlQuery: buildServiceP99Promql(activeProfile.app_name, '5m'),
-                    unitHint: 'ms',
-                    autoRun: true,
-                    reason: `Feature Lab (${activeProfile.app_name}) → Live p99 PromQL`,
-                  })
-                }
-              >
-                Query p99 in PromQL →
-              </button>
-              {activeProfile.receipt_id && (
                 <button
                   type="button"
-                  className="btn-ghost-sm"
+                  className="btn-accent"
+                  onClick={handleOpenApprovalForProfile}
+                >
+                  Record Gate Decision →
+                </button>
+              ))}
+
+            {activeProfile.receipt_id &&
+              (navigator ? (
+                <button
+                  type="button"
+                  className={`dsse-pill dsse-pill-btn ${
+                    activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'
+                  }`}
                   onClick={() =>
                     navigator.openReceipt(activeProfile.receipt_id!, 'Feature Lab')
                   }
                 >
-                  Inspect DSSE Receipt
+                  <span className="dsse-dot" aria-hidden="true" />
+                  <span className="mono" aria-hidden="true">
+                    {activeProfile.receipt_verified ? 'DSSE Seal ✓' : 'DSSE Seal'}
+                  </span>
+                  <span className="sr-only">
+                    {activeProfile.receipt_verified
+                      ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
+                      : `DSSE Receipt (${activeProfile.receipt_id})`}
+                  </span>
                 </button>
-              )}
-            </div>
+              ) : (
+                <span
+                  className={`dsse-pill ${
+                    activeProfile.receipt_verified ? 'dsse-verified' : 'dsse-pending'
+                  }`}
+                >
+                  <span className="dsse-dot" aria-hidden="true" />
+                  <span className="mono" aria-hidden="true">
+                    {activeProfile.receipt_verified ? 'DSSE Seal ✓' : 'DSSE Seal'}
+                  </span>
+                  <span className="sr-only">
+                    {activeProfile.receipt_verified
+                      ? `Ed25519 DSSE Verified (${activeProfile.receipt_id})`
+                      : `DSSE Receipt (${activeProfile.receipt_id})`}
+                  </span>
+                </span>
+              ))}
           </div>
-        )}
+        </div>
+      </div>
 
-        {/* 4 Headline Delta Metric Cards (Interactive jump-to-section) */}
-        <div className="headline-delta-grid">
+      {/* 2. 4 Big Centered Before-vs-After Protoss Metric Sockets */}
+      <div className="headline-delta-grid compare-metrics-band">
           <button
             type="button"
             className="delta-card delta-card-interactive"
@@ -1152,8 +1077,72 @@ export function FeatureProfileView({
               />
             </div>
           </button>
-        </div>
       </div>
+
+      {/* 3. ONE Focal Khala Force Dotted-Line Comparison Graph (Visible Immediately Above the Fold) */}
+      <div id="feature-lab-latency" className="compare-primary-graph">
+        <LatencyComparisonChart
+          baseline={baseW}
+          candidate={candW}
+          baselineLabel={activeProfile.baseline_ref}
+          candidateLabel={activeProfile.candidate_ref}
+        />
+      </div>
+
+      {/* ====================================================================
+         Everything Else On Click (Collapsed Protoss Expansion Pods Below)
+         ==================================================================== */}
+
+      {/* On-Click Pod: Tri-Fork Proof & 3D Warp Topology */}
+      <HoloDepthPod
+        layer="L2"
+        title="Tri-Fork Replay & 3D Warp Topology"
+        summary={`Golden Snapshot → Base-A / Base-B / Candidate • ${formatNumber(candW.total_requests)} sealed replay reqs`}
+        metricBadge={activeProfile.fork_latency_ms != null ? `${activeProfile.fork_latency_ms}ms CoW` : 'SEALED'}
+        metricTone="cyan"
+        depthLevel={depthLevel}
+        testId="depth-pod-topology"
+      >
+        <TriForkProofGraph
+          profile={activeProfile}
+          navigator={navigator}
+          onJumpSection={jumpToSection}
+        />
+        <div className="holo-3d-deck" data-testid="holo-3d-viz-deck">
+          <ThreeSankeyFlow profile={activeProfile} selectedTier={selectedTier} />
+          <ThreeFlowMap profile={activeProfile} />
+        </div>
+      </HoloDepthPod>
+
+      {/* On-Click Pod: Build Speed & CI Waterfall */}
+      <HoloDepthPod
+        layer="L2"
+        title="Build Speed, Memory RSS & CI Pipeline"
+        summary={`Peak RSS ${candW.peak_rss_mb.toFixed(0)} MB (${delta.peak_rss_delta_mb >= 0 ? '+' : ''}${delta.peak_rss_delta_mb.toFixed(1)} MB) • ${(activeProfile.ci_steps ?? []).length} CI stages`}
+        metricBadge={
+          activeProfile.candidate_build
+            ? formatDeltaPct(delta.build_duration_delta_pct)
+            : 'RSS'
+        }
+        metricTone={buildFaster ? 'emerald' : 'gold'}
+        depthLevel={depthLevel}
+        forceOpen={
+          forcedPod === 'build' ||
+          intent?.focusSection === 'build'
+        }
+        testId="depth-pod-latency"
+      >
+        <div id="feature-lab-build">
+          <BuildProfileChart
+            baselineBuild={activeProfile.baseline_build}
+            candidateBuild={activeProfile.candidate_build}
+            baselinePeakRssMb={baseW.peak_rss_mb}
+            candidatePeakRssMb={candW.peak_rss_mb}
+            navigator={navigator}
+          />
+        </div>
+        <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
+      </HoloDepthPod>
 
       {/* Live AWS Edge Telemetry Strip/Card when populated */}
       {activeEdgeTelemetry && (
@@ -1199,19 +1188,6 @@ export function FeatureProfileView({
         />
         </HoloDepthPod>
       )}
-
-      {/* Kinetic CoW Tri-Fork Execution Graph (Always Visible — L1 Holographic Stage) */}
-      <TriForkProofGraph
-        profile={activeProfile}
-        navigator={navigator}
-        onJumpSection={jumpToSection}
-      />
-
-      {/* Interactive 3D Three.js Sankey & 3D Tactical Flow Map Deck (L1 Holographic Visualizers) */}
-      <div className="holo-3d-deck" data-testid="holo-3d-viz-deck">
-        <ThreeSankeyFlow profile={activeProfile} selectedTier={selectedTier} />
-        <ThreeFlowMap profile={activeProfile} />
-      </div>
 
       {/* L3 Forensics Pod: Host Machine Power & Hardware Calibration */}
       <HoloDepthPod
@@ -1377,45 +1353,6 @@ export function FeatureProfileView({
           </div>
         )}
       </div>
-      </HoloDepthPod>
-
-      {/* L2 Analysis Pod: Latency, Build Speed & CI Waterfall */}
-      <HoloDepthPod
-        layer="L2"
-        title="Latency Distribution, Build Speed & CI Waterfall"
-        summary={`p99 ${formatDurationMs(candW.p99_ms)} (${formatDeltaPct(delta.p99_delta_pct)}) • ${formatRps(candW.throughput_rps)} • ${(activeProfile.ci_steps ?? []).length} CI stages`}
-        metricBadge={formatDeltaPct(delta.p99_delta_pct)}
-        metricTone={delta.p99_delta_pct <= 0 ? 'emerald' : 'crimson'}
-        depthLevel={depthLevel}
-        forceOpen={
-          forcedPod === 'latency' ||
-          forcedPod === 'build' ||
-          intent?.focusSection === 'latency' ||
-          intent?.focusSection === 'build'
-        }
-        testId="depth-pod-latency"
-      >
-      {/* 2-Column Visual Telemetry Grid */}
-      <div id="feature-lab-latency" className="charts-two-col">
-        <LatencyComparisonChart
-          baseline={baseW}
-          candidate={candW}
-          baselineLabel={activeProfile.baseline_ref}
-          candidateLabel={activeProfile.candidate_ref}
-        />
-        <div id="feature-lab-build">
-          <BuildProfileChart
-            baselineBuild={activeProfile.baseline_build}
-            candidateBuild={activeProfile.candidate_build}
-            baselinePeakRssMb={baseW.peak_rss_mb}
-            candidatePeakRssMb={candW.peak_rss_mb}
-            navigator={navigator}
-          />
-        </div>
-      </div>
-
-      {/* CI Pipeline Waterfall Timeline */}
-      <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
       </HoloDepthPod>
 
       {/* L2 Analysis Pod: Interactive Endpoint Behavioral & Performance Diff Explorer */}

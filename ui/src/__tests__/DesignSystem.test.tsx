@@ -228,13 +228,13 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     expect(screen.getByTestId('three-galaxy-canvas')).toBeInTheDocument();
     expect(screen.getByTestId('three-nexus-core')).toBeInTheDocument();
     expect(screen.getByTestId('three-warp-prism')).toBeInTheDocument();
-    expect(screen.getByTestId('winamp-holo-spectrum')).toBeInTheDocument();
     expect(screen.getByTestId('three-sankey-flow')).toBeInTheDocument();
     expect(screen.getByTestId('three-flow-map')).toBeInTheDocument();
-    expect(screen.getByTestId('holo-hud-strip')).toBeInTheDocument();
-    expect(screen.getByTestId('holo-hud-strip')).toHaveTextContent('WARPGRID // 4033');
+    expect(screen.getByTestId('latency-comparison-chart')).toBeInTheDocument();
+    expect(screen.getByTestId('advanced-nav-toggle')).toBeInTheDocument();
 
-    // Progressive disclosure: starts condensed in L1 Bridge, expands programmatically via Depth Dial
+    // Progressive disclosure: Tri-Fork/3D topology, cost, and hardware start collapsed in L1
+    expect(screen.getByTestId('depth-pod-topology')).toHaveAttribute('data-expanded', 'false');
     expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'false');
     expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'false');
     fireEvent.click(screen.getByRole('button', { name: 'L2 · Analysis' }));

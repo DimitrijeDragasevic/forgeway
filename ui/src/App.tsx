@@ -19,7 +19,6 @@ import { FeatureProfileView } from './components/FeatureProfileView';
 import { FiringAlarmBanner } from './components/FiringAlarmBanner';
 import { ForksView } from './components/ForksView';
 import type { ConsoleDepthLevel } from './components/HoloDepthPod';
-import { HoloHudStrip } from './components/HoloHudStrip';
 import { HolographicBackdrop } from './components/HolographicBackdrop';
 import { JourneyContextBar } from './components/JourneyContextBar';
 import { ObservabilityView } from './components/ObservabilityView';
@@ -271,7 +270,7 @@ export function App() {
   const [audibleEnabled, setAudibleEnabled] = useState(false);
   const [theme, setTheme] = useState<ConsoleTheme>('dark');
   const [accent, setAccent] = useState<ConsoleAccent>('gold');
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [depthLevel, setDepthLevel] = useState<ConsoleDepthLevel>(1);
   const [deckOpen, setDeckOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -699,6 +698,20 @@ export function App() {
           ? 'SSE Reconnecting'
           : 'Polling';
 
+  const isInfraPillar = activeTab === 'forks' || activeTab === 'aws';
+  const isShipPillar = activeTab === 'runs' || activeTab === 'approvals';
+  const isAdvancedPillar =
+    activeTab === 'overview' || activeTab === 'alarms' || activeTab === 'observability';
+
+  const advancedTabs: Array<{ id: ConsoleTabId; label: string }> = [
+    { id: 'overview', label: 'Fleet Overview' },
+    { id: 'alarms', label: 'Alarms & On-Call' },
+    { id: 'observability', label: 'Observability & Dashboards' },
+  ];
+
+  const activeAdvancedLabel =
+    advancedTabs.find((t) => t.id === activeTab)?.label ?? null;
+
   return (
     <div className="console-shell" data-theme={theme} data-accent={accent}>
       <HolographicBackdrop />
@@ -706,110 +719,201 @@ export function App() {
         <div className="brand">
           <button
             type="button"
-            className="sidebar-toggle"
-            aria-label={sidebarCollapsed ? 'Expand navigation rail' : 'Collapse navigation rail'}
-            onClick={() => setSidebarCollapsed((prev) => !prev)}
-          >
-            <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
-              <path
-                d="M3.5 5.5h13M3.5 10h13M3.5 14.5h13"
-                stroke="currentColor"
-                strokeWidth="1.7"
-                strokeLinecap="round"
-              />
-            </svg>
-          </button>
-          <button
-            type="button"
             className="brand-home-btn"
             aria-label="Go to Fleet Overview"
-            onClick={() => selectTab('overview')}
+            onClick={() => {
+              setAdvancedOpen(false);
+              selectTab('overview');
+            }}
           >
-            <svg viewBox="0 0 64 64" width="30" height="30" className="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 64 64" width="28" height="28" className="brand-logo" aria-hidden="true">
               <polygon
                 points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"
                 fill="var(--surface-0)"
                 stroke="var(--accent)"
                 strokeWidth="3.2"
               />
-              <polygon
-                points="32,10 50,20.5 50,43.5 32,54 14,43.5 14,20.5"
-                fill="none"
-                stroke="var(--accent)"
-                strokeOpacity="0.35"
-                strokeWidth="1.2"
-              />
               <polygon points="32,14 42,32 32,50 22,32" fill="var(--psionic)" />
-              <polygon points="32,14 42,32 32,32" fill="var(--psionic-bright)" opacity="0.65" />
-              <path
-                d="M16 24l7 16 4-9M48 24l-7 16-4-9"
-                fill="none"
-                stroke="var(--accent)"
-                strokeWidth="2.6"
-                strokeLinecap="square"
-              />
             </svg>
             <span className="brand-title">{snapshot.project_name}</span>
           </button>
-          <div className="meta-pills">
-            <button
-              type="button"
-              className="pill-btn-reset"
-              title="Click to sync live snapshot now"
-              onClick={handleManualRefresh}
-            >
-              <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
-                <span className="sse-dot" aria-hidden="true" />
-                <span>{sseLabel}</span>
-              </span>
-            </button>
-            <button
-              type="button"
-              className="pill-btn-reset"
-              title="Open Approvals & Governance"
-              onClick={() =>
-                navigateWithIntent({
-                  tab: 'approvals',
-                  reason: `Approval gate mode: ${modeUpper}`,
-                })
-              }
-            >
-              <Badge
-                label={`MODE: ${modeUpper}`}
-                tone={modeUpper === 'AUTO' ? 'ok' : 'warn'}
-              />
-            </button>
-            <button
-              type="button"
-              className="pill-btn-reset"
-              title="Open AWS Cloud & Edge topology"
-              onClick={() =>
-                navigateWithIntent({
-                  tab: 'aws',
-                  reason: `Cloud target: ${cloudUpper}`,
-                })
-              }
-            >
-              <Badge label={`CLOUD: ${cloudUpper}`} />
-            </button>
-            <button
-              type="button"
-              className="pill-btn-reset"
-              title="Open Alarms & On-Call notification routing"
-              onClick={() =>
-                navigateWithIntent({
-                  tab: 'alarms',
-                  reason: `Push alert subscriptions: ${data.push_subscriptions_count}`,
-                })
-              }
-            >
-              <Badge
-                label={`PUSH SUBS: ${data.push_subscriptions_count}`}
-                tone={data.push_subscriptions_count > 0 ? 'ok' : 'info'}
-              />
-            </button>
-          </div>
+          <button
+            type="button"
+            className="pill-btn-reset"
+            title="Click to sync live snapshot now"
+            onClick={handleManualRefresh}
+          >
+            <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
+              <span className="sse-dot" aria-hidden="true" />
+              <span>{sseLabel}</span>
+            </span>
+          </button>
         </div>
+
+        {/* Simplified 3-Stage Core Workflow Navigation + Optional Advanced Menu */}
+        <nav
+          className="protoss-workflow-nav"
+          role="tablist"
+          aria-label="Makefast Console Views"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-label="Feature Lab"
+            aria-selected={activeTab === 'profiles'}
+            className={`workflow-pillar-btn ${activeTab === 'profiles' ? 'workflow-pillar-active' : ''}`}
+            onClick={() => {
+              setAdvancedOpen(false);
+              selectTab('profiles');
+            }}
+          >
+            <NavIcon id="profiles" />
+            <span>Compare</span>
+          </button>
+
+          <div className="advanced-menu-wrap">
+            <button
+              type="button"
+              aria-label="Infra & Forks"
+              aria-pressed={isInfraPillar}
+              className={`workflow-pillar-btn ${isInfraPillar ? 'workflow-pillar-active' : ''}`}
+              onClick={() => {
+                setAdvancedOpen(false);
+                selectTab(activeTab === 'aws' ? 'aws' : 'forks');
+              }}
+            >
+              <NavIcon id="forks" />
+              <span>Infra &amp; Forks</span>
+              {snapshot.active_forks.length > 0 && (
+                <span className="rail-count tabular">{snapshot.active_forks.length}</span>
+              )}
+            </button>
+            <div
+              className={`pillar-inline-tabs ${
+                isInfraPillar ? 'pillar-inline-tabs-open' : 'pillar-inline-tabs-collapsed'
+              }`}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-label="System Forks"
+                aria-selected={activeTab === 'forks'}
+                className={`pillar-subnav-btn ${activeTab === 'forks' ? 'pillar-subnav-active' : ''}`}
+                onClick={() => selectTab('forks')}
+              >
+                {`CoW Forks (${snapshot.active_forks.length})`}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-label="AWS Cloud & Edge"
+                aria-selected={activeTab === 'aws'}
+                className={`pillar-subnav-btn ${activeTab === 'aws' ? 'pillar-subnav-active' : ''}`}
+                onClick={() => selectTab('aws')}
+              >
+                AWS Cloud
+              </button>
+            </div>
+          </div>
+
+          <div className="advanced-menu-wrap">
+            <button
+              type="button"
+              aria-label="Ship & Runs"
+              aria-pressed={isShipPillar}
+              className={`workflow-pillar-btn ${isShipPillar ? 'workflow-pillar-active' : ''}`}
+              onClick={() => {
+                setAdvancedOpen(false);
+                selectTab(activeTab === 'approvals' ? 'approvals' : 'runs');
+              }}
+            >
+              <NavIcon id="runs" />
+              <span>Ship &amp; Runs</span>
+            </button>
+            <div
+              className={`pillar-inline-tabs ${
+                isShipPillar ? 'pillar-inline-tabs-open' : 'pillar-inline-tabs-collapsed'
+              }`}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-label="Proof Runs & Replays"
+                aria-selected={activeTab === 'runs'}
+                className={`pillar-subnav-btn ${activeTab === 'runs' ? 'pillar-subnav-active' : ''}`}
+                onClick={() => selectTab('runs')}
+              >
+                {`Proof Runs (${snapshot.recent_runs.length})`}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-label="Approvals & Change Log"
+                aria-selected={activeTab === 'approvals'}
+                className={`pillar-subnav-btn ${activeTab === 'approvals' ? 'pillar-subnav-active' : ''}`}
+                onClick={() => selectTab('approvals')}
+              >
+                {`Approvals (${data.changelog.length})`}
+              </button>
+            </div>
+          </div>
+
+          <div className="advanced-menu-wrap">
+            <button
+              type="button"
+              aria-expanded={advancedOpen}
+              aria-haspopup="menu"
+              aria-label="Advanced Views"
+              data-testid="advanced-nav-toggle"
+              className={`workflow-pillar-btn workflow-advanced-trigger ${
+                isAdvancedPillar || advancedOpen ? 'workflow-pillar-active' : ''
+              }`}
+              onClick={() => setAdvancedOpen((prev) => !prev)}
+            >
+              <span>{activeAdvancedLabel ? `Advanced · ${activeAdvancedLabel}` : 'Advanced'}</span>
+              {firingCount > 0 && (
+                <span className="rail-count rail-count-err tabular">{firingCount}</span>
+              )}
+              <span aria-hidden="true" className="advanced-caret">▾</span>
+            </button>
+
+            <div
+              className={`advanced-dropdown-menu ${
+                advancedOpen ? 'advanced-dropdown-open' : 'advanced-dropdown-collapsed'
+              }`}
+              aria-label="Advanced Console Views"
+            >
+              {advancedTabs.map((tab) => {
+                const count = tabCount(tab.id);
+                const isSel = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-label={tab.label}
+                    aria-selected={isSel}
+                    className={`advanced-menu-item ${isSel ? 'advanced-menu-item-active' : ''}`}
+                    onClick={() => {
+                      setAdvancedOpen(false);
+                      selectTab(tab.id);
+                    }}
+                  >
+                    <NavIcon id={tab.id} />
+                    <span>{tab.label}</span>
+                    {count !== null && (
+                      <span
+                        className={`rail-count tabular ${tab.id === 'alarms' ? 'rail-count-err' : ''}`}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </nav>
 
         <div className="controls">
           <button
@@ -821,7 +925,7 @@ export function App() {
               setCommandOpen(true);
             }}
           >
-            <span>Quick Jump</span>
+            <span>Jump</span>
             <kbd className="kbd-chip">⌘K</kbd>
           </button>
           <button
@@ -831,18 +935,11 @@ export function App() {
             aria-label="Toggle System Control Deck"
             onClick={() => setDeckOpen((prev) => !prev)}
           >
-            <span>{deckOpen ? 'Hide Deck ▴' : 'Controls ⚙'}</span>
-          </button>
-          <button
-            type="button"
-            className="theme-toggle"
-            aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-          >
-            {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+            <span>{deckOpen ? 'Close ▴' : '⚙'}</span>
           </button>
         </div>
 
+        {/* Collapsible System Settings Drawer (Hidden by default — zero top clutter) */}
         <div
           className={`topbar-deck ${deckOpen ? 'topbar-deck-open' : 'topbar-deck-collapsed'}`}
           data-testid="topbar-system-deck"
@@ -869,13 +966,6 @@ export function App() {
               onChange={(e) => setActor(e.target.value)}
               className="topbar-input-actor"
             />
-            <button
-              type="button"
-              className="btn-accent"
-              onClick={() => void handleSubscribePush()}
-            >
-              Enable Push Alerts
-            </button>
             <select
               aria-label="Auto refresh interval"
               value={String(pollIntervalMs)}
@@ -886,8 +976,23 @@ export function App() {
               <option value="15000">15s</option>
               <option value="0">Paused</option>
             </select>
-            <button type="button" onClick={handleManualRefresh}>
+            <button type="button" className="btn-ghost-sm" onClick={handleManualRefresh}>
               Refresh Now
+            </button>
+            <button
+              type="button"
+              className="btn-accent"
+              onClick={() => void handleSubscribePush()}
+            >
+              Enable Push Alerts
+            </button>
+            <button
+              type="button"
+              className="theme-toggle"
+              aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            >
+              {theme === 'dark' ? '☀ Light' : '☾ Dark'}
             </button>
             <div className="accent-switcher" role="group" aria-label="Accent Palette">
               {ACCENT_OPTIONS.map((opt) => (
@@ -903,116 +1008,119 @@ export function App() {
                 </button>
               ))}
             </div>
+            <div
+              className="holo-depth-dial"
+              role="group"
+              aria-label="Telemetry Depth Level"
+              data-testid="holo-depth-dial"
+            >
+              {([
+                { level: 1 as ConsoleDepthLevel, label: 'L1 · Bridge' },
+                { level: 2 as ConsoleDepthLevel, label: 'L2 · Analysis' },
+                { level: 3 as ConsoleDepthLevel, label: 'L3 · Forensics' },
+              ]).map((m) => (
+                <button
+                  key={m.level}
+                  type="button"
+                  aria-pressed={depthLevel === m.level}
+                  className={`holo-depth-dial-btn mono ${
+                    depthLevel === m.level ? 'holo-depth-dial-btn-active' : ''
+                  }`}
+                  onClick={() => setDepthLevel(m.level)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <div className="meta-pills">
+              <button
+                type="button"
+                className="pill-btn-reset"
+                title="Open Approvals & Governance"
+                onClick={() =>
+                  navigateWithIntent({
+                    tab: 'approvals',
+                    reason: `Approval gate mode: ${modeUpper}`,
+                  })
+                }
+              >
+                <Badge
+                  label={`MODE: ${modeUpper}`}
+                  tone={modeUpper === 'AUTO' ? 'ok' : 'warn'}
+                />
+              </button>
+              <button
+                type="button"
+                className="pill-btn-reset"
+                title="Open AWS Cloud & Edge topology"
+                onClick={() =>
+                  navigateWithIntent({
+                    tab: 'aws',
+                    reason: `Cloud target: ${cloudUpper}`,
+                  })
+                }
+              >
+                <Badge label={`CLOUD: ${cloudUpper}`} />
+              </button>
+              <button
+                type="button"
+                className="pill-btn-reset"
+                title="Open Alarms & On-Call notification routing"
+                onClick={() =>
+                  navigateWithIntent({
+                    tab: 'alarms',
+                    reason: `Push alert subscriptions: ${data.push_subscriptions_count}`,
+                  })
+                }
+              >
+                <Badge
+                  label={`PUSH SUBS: ${data.push_subscriptions_count}`}
+                  tone={data.push_subscriptions_count > 0 ? 'ok' : 'info'}
+                />
+              </button>
+              <span className="muted-text mono" data-testid="console-status">
+                {statusMessage}
+              </span>
+              <button
+                type="button"
+                className="btn-ghost-sm mono"
+                disabled={!snapshot.public_key_hex}
+                onClick={() => {
+                  if (snapshot.public_key_hex) {
+                    copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key');
+                  }
+                }}
+              >
+                {snapshot.public_key_hex
+                  ? `Ed25519 Key: ${snapshot.public_key_hex.slice(0, 12)}...`
+                  : 'Ed25519 Key: pending'}
+              </button>
+            </div>
           </div>
         </div>
       </header>
 
-      <div className={`workspace-frame ${sidebarCollapsed ? 'workspace-collapsed' : ''}`}>
-        <aside className="sidebar-rail" aria-label="Primary Navigation">
-          <nav className="nav-rail-list" role="tablist" aria-label="Makefast Console Views">
-            {TABS.map((tab) => {
-              const count = tabCount(tab.id);
-              const isSelected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-label={tab.label}
-                  aria-selected={isSelected}
-                  className={`rail-tab-btn ${isSelected ? 'rail-tab-active' : ''}`}
-                  onClick={() => selectTab(tab.id)}
-                  title={tab.label}
-                >
-                  <NavIcon id={tab.id} />
-                  {!sidebarCollapsed && <span className="rail-tab-label">{tab.label}</span>}
-                  {!sidebarCollapsed && count !== null && (
-                    <span
-                      aria-hidden="true"
-                      className={`rail-count tabular ${tab.id === 'alarms' ? 'rail-count-err' : ''}`}
-                    >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+      <main
+        className={`main-stage main-stage-centered ${
+          isInfraPillar || isShipPillar ? 'main-stage-with-subnav' : ''
+        }`}
+      >
+        <FiringAlarmBanner
+          alarms={data.active_alarms}
+          audibleEnabled={audibleEnabled}
+          onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
+          onAcknowledge={handleAckAlarm}
+          navigator={consoleNavigator}
+        />
 
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              className="sidebar-footer sidebar-footer-btn"
-              disabled={!snapshot.public_key_hex}
-              title={
-                snapshot.public_key_hex
-                  ? 'Click to copy full Ed25519 verifying key'
-                  : 'Verifying key pending'
-              }
-              onClick={() => {
-                if (snapshot.public_key_hex) {
-                  copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key');
-                }
-              }}
-            >
-              <div className="sidebar-key-label">Ed25519 Verifying Key</div>
-              <div className="sidebar-key-val mono">
-                {snapshot.public_key_hex
-                  ? `${snapshot.public_key_hex.slice(0, 16)}...`
-                  : 'pending'}
-              </div>
-            </button>
-          )}
-        </aside>
+        <JourneyContextBar
+          previousEntry={previousHistoryEntry}
+          activeReason={journeyReason}
+          onGoBack={goBack}
+          onDismiss={() => dispatchNav({ type: 'dismiss_context' })}
+        />
 
-        <main className="main-stage">
-          <HoloHudStrip
-            data={data}
-            sseState={sseState}
-            navigator={consoleNavigator}
-            depthLevel={depthLevel}
-            onChangeDepth={setDepthLevel}
-          />
-
-          <FiringAlarmBanner
-            alarms={data.active_alarms}
-            audibleEnabled={audibleEnabled}
-            onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
-            onAcknowledge={handleAckAlarm}
-            navigator={consoleNavigator}
-          />
-
-          <div className="status-banner">
-            <span data-testid="console-status">{statusMessage}</span>
-            <button
-              type="button"
-              className="status-key-btn mono"
-              disabled={!snapshot.public_key_hex}
-              title={
-                snapshot.public_key_hex
-                  ? 'Click to copy full Ed25519 verifying key'
-                  : 'Verifying key pending'
-              }
-              onClick={() => {
-                if (snapshot.public_key_hex) {
-                  copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key');
-                }
-              }}
-            >
-              {snapshot.public_key_hex
-                ? `Ed25519 Key: ${snapshot.public_key_hex.slice(0, 16)}...`
-                : 'Ed25519 Key: pending'}
-            </button>
-          </div>
-
-          <JourneyContextBar
-            previousEntry={previousHistoryEntry}
-            activeReason={journeyReason}
-            onGoBack={goBack}
-            onDismiss={() => dispatchNav({ type: 'dismiss_context' })}
-          />
-
-          <div role="tabpanel">
+        <div role="tabpanel">
             {activeTab === 'profiles' && (
               <FeatureProfileView
                 profiles={sortedProfiles}
@@ -1111,9 +1219,8 @@ export function App() {
                 intent={activeIntent?.tab === 'observability' ? activeIntent : null}
               />
             )}
-          </div>
-        </main>
-      </div>
+        </div>
+      </main>
 
       <ReceiptInspectorModal
         receiptId={inspectedReceipt?.receiptId ?? null}

@@ -1001,9 +1001,11 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      // Multi-feature defaults to Portfolio view!
-      expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
+      // Defaults to focused Single Feature Compare; switch to Portfolio view to test Command Palette exit!
+      expect(screen.getByTestId('back-to-portfolio-btn')).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByTestId('back-to-portfolio-btn'));
+    expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
 
     // Open Command Palette and jump to Zero-Copy Ledger Cache -> MUST exit Portfolio mode into Single Feature Inspector!
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));

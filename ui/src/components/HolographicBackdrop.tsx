@@ -1,10 +1,10 @@
 import { ThreeGalaxyCanvas } from './three/ThreeGalaxyCanvas';
 
 /**
- * StarCraft Protoss (Khalai Golden Armada) Bridge Vista + Real-Time 60fps Three.js 3D Backdrop.
- * Combines Nano Banana Spear-of-Adun bridge architecture art (`/holo/protoss-bridge-bg.jpg`)
- * with live interactive 3D Three.js spiral starfield, gilded warp astrolabe rings, and
- * levitating sculpted Protoss Pylon Monoliths with pointer parallax.
+ * Calm Deep-Obsidian StarCraft Protoss Backdrop.
+ * Subtle Spear-of-Adun gilded bridge perimeter framing pure dark space (#050506)
+ * so foreground Protoss crystal components and Khala graphs stand out cleanly
+ * without competing background clutter.
  */
 export function HolographicBackdrop() {
   return (
@@ -17,9 +17,6 @@ export function HolographicBackdrop() {
       />
       <div className="holo-galaxy-vignette" />
       <ThreeGalaxyCanvas />
-      <div className="holo-nebula holo-nebula-gold" />
-      <div className="holo-nebula holo-nebula-cyan" />
-      <div className="holo-nebula holo-nebula-void" />
     </div>
   );
 }
