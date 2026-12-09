@@ -5793,26 +5793,32 @@ select,
   flex: 1 1 auto;
   min-width: 0;
   max-width: 460px;
+  clip-path: var(--clip-protoss-crystal);
+  background: var(--surface-2);
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
 }
 
 .profile-select-wrap .profile-select {
   appearance: none !important;
   -webkit-appearance: none !important;
+  background: transparent !important;
   background-image: none !important;
+  border: none !important;
+  clip-path: none !important;
 }
 
 .profile-select-wrap::after {
   content: '▾';
   position: absolute;
   right: 0;
-  top: 1px;
-  bottom: 1px;
+  top: 0;
+  bottom: 0;
   width: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--accent);
-  background: linear-gradient(90deg, transparent, var(--surface-2) 28%);
+  background: linear-gradient(90deg, transparent, var(--surface-2) 20%);
   pointer-events: none;
   font-size: 0.82rem;
 }
