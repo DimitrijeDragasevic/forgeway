@@ -1,8 +1,18 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ForksView } from '../components/ForksView';
 import { TriForkProofGraph } from '../components/TriForkGraph';
+import {
+  createKhalaConduit,
+  createPhasePrismVessel,
+  createProtossHolotable,
+  createProtossMaterialSet,
+  createProtossPylon,
+  PROTOSS_PALETTE,
+  type Disposable,
+} from '../components/three/protossPrimitives';
 import type { ConsoleExtendedSnapshot, FeatureComparisonProfile, ForkHandle } from '../types';
 
 async function readUiTextFile(relFromUiRoot: string): Promise<string> {
@@ -298,5 +308,64 @@ describe('Makefast Kinetic Design System Enforcement', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Inspect fork fork-apfs-beta' }));
     expect(screen.getByTestId('live-fork-inspector')).toHaveTextContent('fork-apfs-beta');
+  });
+
+  it('ships all 6 Nano Banana Protoss assets, the saved Design System Studio, and valid Three.js Protoss 3D primitives', async () => {
+    const fsSpecifier = 'node:fs';
+    const pathSpecifier = 'node:path';
+    const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
+      readFileSync: (path: string) => Uint8Array;
+      existsSync: (path: string) => boolean;
+    };
+    const pathMod = (await import(/* @vite-ignore */ pathSpecifier)) as {
+      resolve: (...segments: string[]) => string;
+    };
+    const cwd = (globalThis as { process?: { cwd: () => string } }).process?.cwd() ?? '.';
+
+    const requiredAssets = [
+      'public/holo/protoss-bridge-bg.jpg',
+      'public/holo/protoss-star-map-plate.jpg',
+      'public/holo/protoss-armor-filigree.jpg',
+      'public/holo/protoss-warp-matrix.jpg',
+      'public/holo/protoss-sovereign-seal.jpg',
+      'public/holo/protoss-pylon-monolith.jpg',
+    ];
+    for (const rel of requiredAssets) {
+      const full = pathMod.resolve(cwd, rel);
+      expect(fsMod.existsSync(full), `Missing Protoss asset ${rel}`).toBe(true);
+      const bytes = fsMod.readFileSync(full);
+      expect(bytes[0]).toBe(0xff);
+      expect(bytes[1]).toBe(0xd8);
+      expect(bytes[2]).toBe(0xff);
+    }
+
+    const studioPath = pathMod.resolve(cwd, '../docs/design/warpgrid-design-system-studio.html');
+    expect(fsMod.existsSync(studioPath)).toBe(true);
+
+    // Exercise real Three.js Protoss geometry & material builders and verify clean disposal
+    const disposables: Disposable[] = [];
+    const materials = createProtossMaterialSet(disposables);
+    const pylon = createProtossPylon(
+      { height: 2.2, crystalColor: PROTOSS_PALETTE.cyan, materials },
+      disposables
+    );
+    expect(pylon.group.children.length).toBeGreaterThanOrEqual(7);
+
+    const holotable = createProtossHolotable(6.0, materials, disposables);
+    expect(holotable.group.children.length).toBeGreaterThanOrEqual(4);
+
+    const curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-2, 0, 0),
+      new THREE.Vector3(0, 2, 0),
+      new THREE.Vector3(2, 0, 0)
+    );
+    const conduit = createKhalaConduit(curve, 0.1, PROTOSS_PALETTE.gold, materials, disposables);
+    expect(conduit.children.length).toBe(4);
+
+    const prism = createPhasePrismVessel(materials, disposables);
+    expect(prism.group.children.length).toBeGreaterThanOrEqual(5);
+
+    expect(disposables.length).toBeGreaterThan(15);
+    disposables.forEach((d) => d.dispose());
   });
 });

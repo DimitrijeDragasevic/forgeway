@@ -1,14 +1,22 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import {
+  addProtossLighting,
+  createProtossMaterialSet,
+  isWebGLAvailable,
+  prefersReducedMotion,
+  PROTOSS_PALETTE,
+  type Disposable,
+} from './protossPrimitives';
 
 interface ThreeNexusCoreProps {
   alertMode?: boolean;
 }
 
 /**
- * Interactive real-time 60fps Three.js 3D Protoss Khaydarin Crystal Nexus Core
- * with sculpted orbiting golden gyroscope rings, faceted plasma octahedron,
- * and floating quantum motes. Hovering boosts energy spin & tilts in 3D.
+ * Interactive real-time 60fps Three.js 3D StarCraft Protoss Khaydarin Nexus Core
+ * with textured brushed-gold armor gyroscope rings, faceted plasma crystal,
+ * and Nano Banana Sovereign Seal aura. Hovering tilts and energizes the core.
  */
 export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -17,14 +25,11 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || typeof window === 'undefined' || typeof WebGLRenderingContext === 'undefined') {
+    if (!host || !isWebGLAvailable()) {
       return;
     }
 
-    const reducedMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
+    const reducedMotion = prefersReducedMotion();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
@@ -42,59 +47,50 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
     const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 40);
     camera.position.set(0, 0, 5.4);
 
-    // Lighting for sculpted golden armor rings
-    const ambient = new THREE.AmbientLight(0xffffff, 0.85);
-    const goldLight = new THREE.PointLight(0xf5c518, 4.2, 20);
-    goldLight.position.set(4, 3, 4);
-    const cyanLight = new THREE.PointLight(0x00e5ff, 4.8, 20);
-    cyanLight.position.set(-4, -2, 4);
-    scene.add(ambient, goldLight, cyanLight);
+    addProtossLighting(scene);
+
+    const disposables: Disposable[] = [];
+    const materials = createProtossMaterialSet(disposables);
 
     const root = new THREE.Group();
     scene.add(root);
 
-    // Core Crystal (faceted diamond octahedron)
-    const coreGeom = new THREE.OctahedronGeometry(0.95, 0);
+    // Core Khaydarin Crystal (faceted diamond octahedron)
+    const coreGeom = new THREE.OctahedronGeometry(0.92, 0);
     const coreMat = new THREE.MeshStandardMaterial({
-      color: 0x00e5ff,
+      color: PROTOSS_PALETTE.cyan,
       emissive: 0x00b8d4,
-      emissiveIntensity: 0.9,
-      metalness: 0.25,
-      roughness: 0.12,
+      emissiveIntensity: 0.95,
+      metalness: 0.22,
+      roughness: 0.1,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
     });
     const coreMesh = new THREE.Mesh(coreGeom, coreMat);
-    coreMesh.scale.set(0.84, 1.25, 0.84);
+    coreMesh.scale.set(0.82, 1.32, 0.82);
     root.add(coreMesh);
 
     // Faceted outer holographic plasma cage
-    const cageGeom = new THREE.IcosahedronGeometry(1.22, 0);
+    const cageGeom = new THREE.OctahedronGeometry(1.18, 0);
     const cageMat = new THREE.MeshBasicMaterial({
-      color: 0x7df9ff,
+      color: PROTOSS_PALETTE.psionicIce,
       wireframe: true,
       transparent: true,
-      opacity: 0.36,
+      opacity: 0.4,
       blending: THREE.AdditiveBlending,
     });
     const cageMesh = new THREE.Mesh(cageGeom, cageMat);
+    cageMesh.scale.set(0.88, 1.38, 0.88);
     root.add(cageMesh);
 
-    // 3 Sculpted Metallic Gold + Cyan Gyroscope Rings
-    const ring1Geom = new THREE.TorusGeometry(1.52, 0.065, 16, 84);
-    const ring1Mat = new THREE.MeshStandardMaterial({
-      color: 0xf5c518,
-      emissive: 0x7c5c00,
-      emissiveIntensity: 0.45,
-      metalness: 0.88,
-      roughness: 0.18,
-    });
-    const ring1 = new THREE.Mesh(ring1Geom, ring1Mat);
+    // Sculpted Brushed-Gold Armor Gyroscope Rings (textured with Protoss filigree)
+    const ring1Geom = new THREE.TorusGeometry(1.52, 0.085, 12, 64);
+    const ring1 = new THREE.Mesh(ring1Geom, materials.goldArmor);
     root.add(ring1);
 
-    const ring2Geom = new THREE.TorusGeometry(1.82, 0.04, 14, 90);
+    const ring2Geom = new THREE.TorusGeometry(1.82, 0.042, 10, 72);
     const ring2Mat = new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
+      color: PROTOSS_PALETTE.cyan,
       transparent: true,
       opacity: 0.72,
       blending: THREE.AdditiveBlending,
@@ -102,14 +98,8 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
     const ring2 = new THREE.Mesh(ring2Geom, ring2Mat);
     root.add(ring2);
 
-    const ring3Geom = new THREE.TorusGeometry(2.04, 0.032, 12, 72);
-    const ring3Mat = new THREE.MeshBasicMaterial({
-      color: 0xfde047,
-      transparent: true,
-      opacity: 0.46,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring3 = new THREE.Mesh(ring3Geom, ring3Mat);
+    const ring3Geom = new THREE.TorusGeometry(2.04, 0.048, 8, 6);
+    const ring3 = new THREE.Mesh(ring3Geom, materials.goldArmor);
     root.add(ring3);
 
     // Orbiting Quantum Spark Motes
@@ -126,7 +116,7 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
     const moteGeom = new THREE.BufferGeometry();
     moteGeom.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
     const moteMat = new THREE.PointsMaterial({
-      color: 0x7df9ff,
+      color: PROTOSS_PALETTE.psionicIce,
       size: 0.075,
       transparent: true,
       opacity: 0.85,
@@ -135,6 +125,19 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
     });
     const motes = new THREE.Points(moteGeom, moteMat);
     root.add(motes);
+
+    disposables.push(
+      coreGeom,
+      coreMat,
+      cageGeom,
+      cageMat,
+      ring1Geom,
+      ring2Geom,
+      ring2Mat,
+      ring3Geom,
+      moteGeom,
+      moteMat
+    );
 
     let hoverBoost = 0;
     let tiltX = 0;
@@ -160,22 +163,21 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
       const isAlert = alertRef.current;
       const speed = (isAlert ? 2.1 : 1.0) + hoverBoost * 0.85;
 
-      const targetHex = isAlert ? 0xff3b5c : 0x00e5ff;
+      const targetHex = isAlert ? PROTOSS_PALETTE.crimson : PROTOSS_PALETTE.cyan;
       coreMat.color.setHex(targetHex);
       coreMat.emissive.setHex(isAlert ? 0xc8102e : 0x00b8d4);
       ring2Mat.color.setHex(targetHex);
-      moteMat.color.setHex(isAlert ? 0xff7b94 : 0x7df9ff);
+      moteMat.color.setHex(isAlert ? 0xff7b94 : PROTOSS_PALETTE.psionicIce);
 
       coreMesh.rotation.y = t * 0.85 * speed;
       coreMesh.rotation.x = Math.sin(t * 0.9) * 0.18;
       cageMesh.rotation.y = -t * 0.55 * speed;
-      cageMesh.rotation.z = t * 0.32 * speed;
 
       ring1.rotation.x = 0.72 + t * 0.52 * speed;
       ring1.rotation.y = t * 0.35 * speed;
       ring2.rotation.x = -0.65 - t * 0.68 * speed;
       ring2.rotation.z = t * 0.45 * speed;
-      ring3.rotation.y = -t * 0.8 * speed;
+      ring3.rotation.y = -t * 0.65 * speed;
       ring3.rotation.x = 1.1 + Math.cos(t * 0.7) * 0.25;
 
       motes.rotation.y = t * 0.42 * speed;
@@ -195,18 +197,7 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
       window.cancelAnimationFrame(rafId);
       host.removeEventListener('pointermove', onMove);
       host.removeEventListener('pointerleave', onLeave);
-      coreGeom.dispose();
-      coreMat.dispose();
-      cageGeom.dispose();
-      cageMat.dispose();
-      ring1Geom.dispose();
-      ring1Mat.dispose();
-      ring2Geom.dispose();
-      ring2Mat.dispose();
-      ring3Geom.dispose();
-      ring3Mat.dispose();
-      moteGeom.dispose();
-      moteMat.dispose();
+      disposables.forEach((d) => d.dispose());
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
@@ -217,7 +208,7 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
   return (
     <div ref={hostRef} className="three-nexus-host" data-testid="three-nexus-core">
       <img
-        src="/holo/alien-orb.jpg"
+        src="/holo/protoss-sovereign-seal.jpg"
         alt=""
         className="three-nexus-aura"
         aria-hidden="true"

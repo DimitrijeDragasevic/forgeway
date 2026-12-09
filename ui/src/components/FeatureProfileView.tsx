@@ -889,6 +889,13 @@ export function FeatureProfileView({
           </div>
 
           <div className="verdict-badge-cluster">
+            <img
+              src="/holo/protoss-pylon-monolith.jpg"
+              alt=""
+              aria-hidden="true"
+              className="verdict-pylon-crest"
+              decoding="async"
+            />
             <span className={`verdict-pill verdict-pill-${verdict.tone}`} data-testid="ship-verdict">
               {verdict.label}
             </span>

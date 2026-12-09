@@ -1,16 +1,16 @@
 import { ThreeGalaxyCanvas } from './three/ThreeGalaxyCanvas';
 
 /**
- * Year-4033 Organic Cosmic Vortex + Real-Time 60fps Three.js 3D Galaxy Backdrop.
- * Combines bespoke flowing golden-cyan spiral aurora art (`/holo/cosmic-vortex.jpg`)
- * with live interactive 3D Three.js spiral starfield, orbiting warp rings, and
- * floating alien Protoss crystal monoliths with pointer parallax.
+ * StarCraft Protoss (Khalai Golden Armada) Bridge Vista + Real-Time 60fps Three.js 3D Backdrop.
+ * Combines Nano Banana Spear-of-Adun bridge architecture art (`/holo/protoss-bridge-bg.jpg`)
+ * with live interactive 3D Three.js spiral starfield, gilded warp astrolabe rings, and
+ * levitating sculpted Protoss Pylon Monoliths with pointer parallax.
  */
 export function HolographicBackdrop() {
   return (
     <div className="holo-galaxy-backdrop" aria-hidden="true" data-testid="holo-galaxy-backdrop">
       <img
-        src="/holo/cosmic-vortex.jpg"
+        src="/holo/protoss-bridge-bg.jpg"
         alt=""
         className="holo-galaxy-art"
         decoding="async"

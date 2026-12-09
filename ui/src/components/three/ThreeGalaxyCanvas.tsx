@@ -1,24 +1,32 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import {
+  addProtossLighting,
+  createProtossMaterialSet,
+  createProtossPylon,
+  isWebGLAvailable,
+  prefersReducedMotion,
+  PROTOSS_PALETTE,
+  type Disposable,
+  type ProtossPylonHandle,
+} from './protossPrimitives';
 
 /**
- * Real-time 60fps Three.js WebGL 3D Deep-Space Galaxy Spiral, Floating Alien
- * Protoss Crystal Pylons, and Orbital Warp Rings with subtle pointer parallax.
- * Safely no-ops in headless / JSDOM environments without WebGL.
+ * Real-time 60fps Three.js WebGL 3D Deep-Space Protoss Fleet Vista:
+ * Logarithmic Khalai gold & Khaydarin cyan spiral starfield, gilded orbital
+ * astrolabe warp rings, and levitating sculpted Protoss Pylon Monoliths along
+ * the viewport periphery with subtle pointer parallax.
  */
 export function ThreeGalaxyCanvas() {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || typeof window === 'undefined' || typeof WebGLRenderingContext === 'undefined') {
+    if (!host || !isWebGLAvailable()) {
       return;
     }
 
-    const reducedMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
+    const reducedMotion = prefersReducedMotion();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
@@ -41,26 +49,31 @@ export function ThreeGalaxyCanvas() {
     const camera = new THREE.PerspectiveCamera(58, width / height, 0.1, 240);
     camera.position.set(0, 6.5, 34);
 
-    // 1. 1,600-star logarithmic spiral galaxy in Khalai Gold, Psionic Cyan & Void Violet
-    const starCount = 1600;
+    addProtossLighting(scene);
+
+    const disposables: Disposable[] = [];
+    const materials = createProtossMaterialSet(disposables);
+
+    // 1. 1,400-star logarithmic spiral galaxy in Khalai Gold & Khaydarin Cyan
+    const starCount = 1400;
     const positions = new Float32Array(starCount * 3);
     const colors = new Float32Array(starCount * 3);
-    const gold = new THREE.Color(0xf5c518);
-    const cyan = new THREE.Color(0x00e5ff);
-    const violet = new THREE.Color(0xa855f7);
+    const gold = new THREE.Color(PROTOSS_PALETTE.gold);
+    const cyan = new THREE.Color(PROTOSS_PALETTE.cyan);
+    const ice = new THREE.Color(PROTOSS_PALETTE.psionicIce);
 
     for (let i = 0; i < starCount; i++) {
       const arm = i % 3;
       const t = Math.pow(Math.random(), 0.72);
       const radius = 6 + t * 44;
       const angle = (arm * Math.PI * 2) / 3 + radius * 0.19 + (Math.random() - 0.5) * 0.9;
-      const spreadY = (Math.random() - 0.5) * (2.6 + radius * 0.08);
+      const spreadY = (Math.random() - 0.5) * (2.4 + radius * 0.08);
       positions[i * 3] = Math.cos(angle) * radius;
       positions[i * 3 + 1] = spreadY;
-      positions[i * 3 + 2] = Math.sin(angle) * radius - 14;
+      positions[i * 3 + 2] = Math.sin(angle) * radius - 16;
 
-      const c = arm === 0 ? cyan : arm === 1 ? gold : violet;
-      const mixed = c.clone().lerp(new THREE.Color(0xffffff), Math.random() * 0.35);
+      const c = arm === 0 ? cyan : arm === 1 ? gold : ice;
+      const mixed = c.clone().lerp(new THREE.Color(0xffffff), Math.random() * 0.3);
       colors[i * 3] = mixed.r;
       colors[i * 3 + 1] = mixed.g;
       colors[i * 3 + 2] = mixed.b;
@@ -70,81 +83,63 @@ export function ThreeGalaxyCanvas() {
     starGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     starGeom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     const starMat = new THREE.PointsMaterial({
-      size: 0.32,
+      size: 0.3,
       vertexColors: true,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.72,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     const galaxyPoints = new THREE.Points(starGeom, starMat);
     galaxyPoints.rotation.x = 0.28;
     scene.add(galaxyPoints);
+    disposables.push(starGeom, starMat);
 
-    // 2. Sculptural Giant Curved Warp Rings in Deep Space
+    // 2. Sculptural Giant Gilded Warp Astrolabe Rings in Deep Space
     const ringGroup = new THREE.Group();
-    const outerRingGeom = new THREE.TorusGeometry(21, 0.09, 12, 120);
-    const outerRingMat = new THREE.MeshBasicMaterial({
-      color: 0xf5c518,
-      transparent: true,
-      opacity: 0.28,
-      blending: THREE.AdditiveBlending,
-    });
-    const outerRing = new THREE.Mesh(outerRingGeom, outerRingMat);
+    const outerRingGeom = new THREE.TorusGeometry(21, 0.11, 10, 120);
+    const outerRing = new THREE.Mesh(outerRingGeom, materials.goldFiligree);
     outerRing.rotation.set(1.15, 0.25, 0);
     ringGroup.add(outerRing);
 
-    const innerRingGeom = new THREE.TorusGeometry(15.5, 0.07, 12, 100);
+    const innerRingGeom = new THREE.TorusGeometry(15.5, 0.075, 10, 100);
     const innerRingMat = new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
+      color: PROTOSS_PALETTE.cyan,
       transparent: true,
-      opacity: 0.32,
+      opacity: 0.28,
       blending: THREE.AdditiveBlending,
     });
     const innerRing = new THREE.Mesh(innerRingGeom, innerRingMat);
     innerRing.rotation.set(0.85, -0.45, 0.3);
     ringGroup.add(innerRing);
-    ringGroup.position.set(11, 4, -18);
+    ringGroup.position.set(11, 4, -20);
     scene.add(ringGroup);
+    disposables.push(outerRingGeom, innerRingGeom, innerRingMat);
 
-    // 3. Levitating 3D Alien Protoss Crystal Monolith Shards along the periphery
-    const pylonGroup = new THREE.Group();
+    // 3. Levitating Sculpted Protoss Pylon Monoliths along the far viewport edges
     const pylonCoords: Array<[number, number, number, number]> = [
-      [-22, 8, -12, 1.35],
-      [-18, -9, -16, 1.05],
-      [23, 7, -14, 1.45],
-      [19, -8, -10, 1.1],
-      [-11, 13, -24, 0.9],
-      [12, -12, -22, 0.95],
+      [-24, 6, -12, 1.55],
+      [-21, -10, -16, 1.2],
+      [25, 6, -14, 1.6],
+      [21, -9, -11, 1.25],
     ];
-    const pylonGeom = new THREE.OctahedronGeometry(1.1, 0);
-    const pylonCoreMat = new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
-      transparent: true,
-      opacity: 0.24,
-      blending: THREE.AdditiveBlending,
-    });
-    const pylonWireMat = new THREE.MeshBasicMaterial({
-      color: 0xf5c518,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.48,
-    });
-
-    const pylons: Array<{ mesh: THREE.Group; baseY: number; phase: number }> = [];
+    const pylons: Array<{ handle: ProtossPylonHandle; baseY: number; phase: number }> = [];
     pylonCoords.forEach(([x, y, z, scale], idx) => {
-      const g = new THREE.Group();
-      const core = new THREE.Mesh(pylonGeom, pylonCoreMat);
-      core.scale.set(0.7, 1.9, 0.7);
-      const wire = new THREE.Mesh(pylonGeom, pylonWireMat);
-      wire.scale.set(0.82, 2.08, 0.82);
-      g.add(core, wire);
-      g.position.set(x, y, z);
-      g.scale.setScalar(scale);
-      pylonGroup.add(g);
-      pylons.push({ mesh: g, baseY: y, phase: idx * 1.15 });
+      const handle = createProtossPylon(
+        {
+          height: 2.2,
+          crystalColor: idx % 2 === 0 ? PROTOSS_PALETTE.cyan : PROTOSS_PALETTE.gold,
+          baseRadius: 0.55,
+          finCount: 3,
+          materials,
+        },
+        disposables
+      );
+      handle.group.position.set(x, y, z);
+      handle.group.scale.setScalar(scale);
+      scene.add(handle.group);
+      pylons.push({ handle, baseY: y, phase: idx * 1.35 });
     });
-    scene.add(pylonGroup);
 
     let pointerX = 0;
     let pointerY = 0;
@@ -167,18 +162,19 @@ export function ThreeGalaxyCanvas() {
     const start = performance.now();
     const renderFrame = (now: number) => {
       const t = (now - start) * 0.001;
-      galaxyPoints.rotation.y = t * 0.045;
-      outerRing.rotation.z = t * 0.09;
-      innerRing.rotation.z = -t * 0.14;
-      innerRing.rotation.x = 0.85 + Math.sin(t * 0.35) * 0.12;
+      galaxyPoints.rotation.y = t * 0.04;
+      outerRing.rotation.z = t * 0.08;
+      innerRing.rotation.z = -t * 0.13;
+      innerRing.rotation.x = 0.85 + Math.sin(t * 0.35) * 0.11;
 
       for (const p of pylons) {
-        p.mesh.rotation.y = t * 0.45 + p.phase;
-        p.mesh.position.y = p.baseY + Math.sin(t * 0.9 + p.phase) * 0.85;
+        p.handle.group.rotation.y = t * 0.3 + p.phase;
+        p.handle.crystal.rotation.y = -t * 0.85 + p.phase;
+        p.handle.group.position.y = p.baseY + Math.sin(t * 0.85 + p.phase) * 0.75;
       }
 
-      camera.position.x += (pointerX * 2.8 - camera.position.x) * 0.03;
-      camera.position.y += (6.5 - pointerY * 1.8 - camera.position.y) * 0.03;
+      camera.position.x += (pointerX * 2.4 - camera.position.x) * 0.03;
+      camera.position.y += (6.5 - pointerY * 1.5 - camera.position.y) * 0.03;
       camera.lookAt(0, 0, -10);
 
       renderer.render(scene, camera);
@@ -192,15 +188,7 @@ export function ThreeGalaxyCanvas() {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('resize', onResize);
-      starGeom.dispose();
-      starMat.dispose();
-      outerRingGeom.dispose();
-      outerRingMat.dispose();
-      innerRingGeom.dispose();
-      innerRingMat.dispose();
-      pylonGeom.dispose();
-      pylonCoreMat.dispose();
-      pylonWireMat.dispose();
+      disposables.forEach((d) => d.dispose());
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);

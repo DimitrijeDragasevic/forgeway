@@ -2,6 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { formatDurationMs, formatRps } from '../../formatters';
 import type { FeatureComparisonProfile } from '../../types';
+import {
+  addProtossLighting,
+  createKhalaConduit,
+  createProtossHolotable,
+  createProtossMaterialSet,
+  createProtossPylon,
+  isWebGLAvailable,
+  prefersReducedMotion,
+  PROTOSS_PALETTE,
+  type Disposable,
+  type ProtossPylonHandle,
+} from './protossPrimitives';
 
 interface ThreeFlowMapProps {
   profile: FeatureComparisonProfile;
@@ -18,10 +30,11 @@ interface FlowNode {
 }
 
 /**
- * Interactive 60fps Three.js 3D Tactical Flow Map.
- * Projects an undulating holographic star-grid terrain with glowing 3D towers
- * for Edge POP, CoW Forks, top API routes, Database, and DSSE Gate linked by
- * elevated 3D parabolic plasma arcs and pixelized data packets. Drag to orbit.
+ * Interactive 60fps Three.js Spear-of-Adun 3D Tactical Star-Map.
+ * Projects a gilded circular Protoss holotable textured with Nano Banana star-chart
+ * projection art, topped with sculpted golden-armored Khaydarin Pylon Nodes for Edge
+ * Ingress, CoW Twins, API Route Relays, Postgres, and DSSE Seal linked by faceted
+ * Khala parabolic warp arcs and blazing psionic packets. Drag to orbit 360°.
  */
 export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -38,61 +51,61 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
     const nodes: FlowNode[] = [
       {
         id: 'edge',
-        label: 'Edge Ingress',
+        label: 'Edge Warp Gate',
         metric: formatRps(profile.candidate_workload.throughput_rps),
-        x: -4.8,
+        x: -4.2,
         z: 0,
-        height: 1.9,
-        color: 0xf5c518,
+        height: 2.15,
+        color: PROTOSS_PALETTE.gold,
       },
       {
         id: 'fork-base',
         label: 'Base Twin',
         metric: `p99 ${formatDurationMs(profile.baseline_workload.p99_ms)}`,
-        x: -1.6,
-        z: -2.2,
-        height: 1.45,
-        color: 0xf5c518,
+        x: -1.45,
+        z: -2.15,
+        height: 1.65,
+        color: PROTOSS_PALETTE.solarAmber,
       },
       {
         id: 'fork-cand',
         label: 'Feature Fork',
         metric: `p99 ${formatDurationMs(profile.candidate_workload.p99_ms)}`,
-        x: -1.4,
-        z: 2.1,
-        height: 2.15,
-        color: 0x00e5ff,
+        x: -1.35,
+        z: 2.05,
+        height: 2.35,
+        color: PROTOSS_PALETTE.cyan,
       },
       {
         id: 'db-cow',
         label: 'CoW Postgres',
         metric: `${profile.candidate_workload.sql_queries_total} SQL`,
-        x: 4.7,
-        z: -1.5,
-        height: 1.85,
-        color: 0xa855f7,
+        x: 4.15,
+        z: -1.55,
+        height: 2.0,
+        color: PROTOSS_PALETTE.voidViolet,
       },
       {
         id: 'dsse',
-        label: 'DSSE Gate',
+        label: 'DSSE Khala Seal',
         metric: profile.receipt_verified ? 'VERIFIED' : 'PROVEN',
-        x: 4.8,
-        z: 1.8,
-        height: 2.0,
-        color: 0x34d399,
+        x: 4.2,
+        z: 1.65,
+        height: 2.2,
+        color: PROTOSS_PALETTE.goldBright,
       },
     ];
 
     endpoints.forEach((ep, idx) => {
-      const zSpread = (idx - (endpoints.length - 1) / 2) * 1.55;
+      const zSpread = (idx - (endpoints.length - 1) / 2) * 1.48;
       nodes.push({
         id: `ep-${idx}`,
         label: `${ep.method} ${ep.path.slice(0, 16)}`,
         metric: `${formatDurationMs(ep.p99_ms)}`,
-        x: 1.7,
+        x: 1.5,
         z: zSpread,
-        height: Math.max(0.7, Math.min(2.4, 0.7 + (ep.rps / maxRps) * 1.9)),
-        color: ep.errors > 0 ? 0xff3b5c : 0x00e5ff,
+        height: Math.max(1.0, Math.min(2.4, 0.95 + (ep.rps / maxRps) * 1.6)),
+        color: ep.errors > 0 ? PROTOSS_PALETTE.crimson : PROTOSS_PALETTE.cyan,
       });
     });
 
@@ -101,14 +114,11 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || typeof window === 'undefined' || typeof WebGLRenderingContext === 'undefined') {
+    if (!host || !isWebGLAvailable()) {
       return;
     }
 
-    const reducedMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
+    const reducedMotion = prefersReducedMotion();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
@@ -124,119 +134,97 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 100);
-    camera.position.set(0, 7.6, 11.2);
-    camera.lookAt(0, 0.3, 0);
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
+    camera.position.set(0, 7.2, 10.8);
+    camera.lookAt(0, 0.45, 0);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.75);
-    const cyanSpot = new THREE.PointLight(0x00e5ff, 3.8, 30);
-    cyanSpot.position.set(4, 7, 5);
-    const goldSpot = new THREE.PointLight(0xf5c518, 3.2, 30);
-    goldSpot.position.set(-5, 6, -4);
-    scene.add(ambient, cyanSpot, goldSpot);
+    addProtossLighting(scene);
 
     const mapGroup = new THREE.Group();
     scene.add(mapGroup);
 
-    const disposables: Array<{ dispose: () => void }> = [];
+    const disposables: Disposable[] = [];
+    const materials = createProtossMaterialSet(disposables);
 
-    // Undulating 3D Holographic Terrain Wireframe Plane
-    const planeGeom = new THREE.PlaneGeometry(14, 9.5, 28, 18);
-    const pos = planeGeom.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < pos.count; i++) {
-      const px = pos.getX(i);
-      const py = pos.getY(i);
-      const elev = Math.sin(px * 0.55) * Math.cos(py * 0.65) * 0.24;
-      pos.setZ(i, elev);
-    }
-    planeGeom.computeVertexNormals();
-    const planeMat = new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.14,
-    });
-    const terrain = new THREE.Mesh(planeGeom, planeMat);
-    terrain.rotation.x = -Math.PI / 2;
-    terrain.position.y = -0.35;
-    mapGroup.add(terrain);
-    disposables.push(planeGeom, planeMat);
+    // Circular Spear-of-Adun Tactical Star-Map Holotable
+    const holotable = createProtossHolotable(6.1, materials, disposables);
+    holotable.group.position.y = -0.35;
+    mapGroup.add(holotable.group);
 
-    // 3D Crystal Node Towers + Glowing Base Rings
-    const nodeMap = new Map<string, THREE.Vector3>();
+    // Sculpted 3D Protoss Pylon Towers + Focus Reticles
+    const nodeAnchorMap = new Map<string, THREE.Vector3>();
+    const pylonHandles: ProtossPylonHandle[] = [];
+
     flowNodes.forEach((node) => {
-      const basePos = new THREE.Vector3(node.x, -0.25, node.z);
-      const topPos = new THREE.Vector3(node.x, node.height, node.z);
-      nodeMap.set(node.id, topPos);
+      const isFocused = focusedId === node.id;
+      const pylon = createProtossPylon(
+        {
+          height: node.height,
+          crystalColor: node.color,
+          baseRadius: isFocused ? 0.46 : 0.38,
+          focused: isFocused,
+          finCount: node.id === 'edge' || node.id === 'dsse' ? 4 : 3,
+          materials,
+        },
+        disposables
+      );
+      pylon.group.position.set(node.x, -0.35, node.z);
+      mapGroup.add(pylon.group);
+      pylonHandles.push(pylon);
 
-      const towerGeom = new THREE.CylinderGeometry(0.18, 0.32, node.height, 6);
-      const towerMat = new THREE.MeshStandardMaterial({
-        color: node.color,
-        emissive: node.color,
-        emissiveIntensity: focusedId === node.id ? 0.9 : 0.42,
-        metalness: 0.6,
-        roughness: 0.18,
-        transparent: true,
-        opacity: 0.9,
-      });
-      const tower = new THREE.Mesh(towerGeom, towerMat);
-      tower.position.set(node.x, node.height / 2 - 0.25, node.z);
+      nodeAnchorMap.set(
+        node.id,
+        new THREE.Vector3(node.x, -0.35 + pylon.baseCrystalY + 0.2, node.z)
+      );
 
-      const ringGeom = new THREE.RingGeometry(0.38, 0.5, 24);
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: node.color,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: focusedId === node.id ? 0.95 : 0.45,
-        blending: THREE.AdditiveBlending,
-      });
-      const ring = new THREE.Mesh(ringGeom, ringMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.copy(basePos);
-
-      mapGroup.add(tower, ring);
-      disposables.push(towerGeom, towerMat, ringGeom, ringMat);
+      // Vertical golden targeting spire beam when user clicks a node pill
+      if (isFocused) {
+        const beamGeom = new THREE.CylinderGeometry(0.03, 0.08, 3.6, 6);
+        const beamMat = new THREE.MeshBasicMaterial({
+          color: PROTOSS_PALETTE.goldBright,
+          transparent: true,
+          opacity: 0.48,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        });
+        const beam = new THREE.Mesh(beamGeom, beamMat);
+        beam.position.set(node.x, 1.5, node.z);
+        mapGroup.add(beam);
+        disposables.push(beamGeom, beamMat);
+      }
     });
 
-    // Elevated 3D Parabolic Plasma Flow Arcs between nodes
+    // Elevated Faceted Parabolic Khala Warp Arcs between Pylon Nodes
     const edges: Array<[string, string, number]> = [
-      ['edge', 'fork-base', 0xf5c518],
-      ['edge', 'fork-cand', 0x00e5ff],
-      ['fork-base', 'db-cow', 0xf5c518],
-      ['fork-cand', 'dsse', 0x34d399],
+      ['edge', 'fork-base', PROTOSS_PALETTE.solarAmber],
+      ['edge', 'fork-cand', PROTOSS_PALETTE.cyan],
+      ['fork-base', 'db-cow', PROTOSS_PALETTE.solarAmber],
+      ['fork-cand', 'dsse', PROTOSS_PALETTE.gold],
     ];
     flowNodes
       .filter((n) => n.id.startsWith('ep-'))
       .forEach((ep) => {
         edges.push(['fork-cand', ep.id, ep.color]);
-        edges.push([ep.id, 'db-cow', 0xa855f7]);
-        edges.push([ep.id, 'dsse', 0x00e5ff]);
+        edges.push([ep.id, 'db-cow', PROTOSS_PALETTE.voidViolet]);
+        edges.push([ep.id, 'dsse', PROTOSS_PALETTE.cyan]);
       });
 
     const arcCurves: Array<{ curve: THREE.QuadraticBezierCurve3; color: THREE.Color }> = [];
     edges.forEach(([fromId, toId, colorHex], idx) => {
-      const a = nodeMap.get(fromId);
-      const b = nodeMap.get(toId);
+      const a = nodeAnchorMap.get(fromId);
+      const b = nodeAnchorMap.get(toId);
       if (!a || !b) return;
 
       const mid = a.clone().add(b).multiplyScalar(0.5);
-      mid.y = Math.max(a.y, b.y) + 1.35 + (idx % 3) * 0.45;
+      mid.y = Math.max(a.y, b.y) + 1.25 + (idx % 3) * 0.4;
       const curve = new THREE.QuadraticBezierCurve3(a.clone(), mid, b.clone());
       arcCurves.push({ curve, color: new THREE.Color(colorHex) });
 
-      const tubeGeom = new THREE.TubeGeometry(curve, 28, 0.036, 8, false);
-      const tubeMat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.48,
-        blending: THREE.AdditiveBlending,
-      });
-      const mesh = new THREE.Mesh(tubeGeom, tubeMat);
-      mapGroup.add(mesh);
-      disposables.push(tubeGeom, tubeMat);
+      const conduit = createKhalaConduit(curve, 0.055, colorHex, materials, disposables);
+      mapGroup.add(conduit);
     });
 
-    // Blazing Pixel Packets leaping along every 3D Flow Arc
+    // Blazing Psionic Energy Packets leaping along every 3D Warp Arc
     const perArc = 16;
     const total = Math.max(1, arcCurves.length * perArc);
     const pPos = new Float32Array(total * 3);
@@ -256,7 +244,7 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
     pGeom.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
     pGeom.setAttribute('color', new THREE.BufferAttribute(pCol, 3));
     const pMat = new THREE.PointsMaterial({
-      size: 0.2,
+      size: 0.21,
       vertexColors: true,
       transparent: true,
       opacity: 0.96,
@@ -302,9 +290,17 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
     const tick = (now: number) => {
       const t = (now - start) * 0.001;
       if (!dragging) {
-        rotY += 0.0022;
+        rotY += 0.002;
       }
       mapGroup.rotation.y += (rotY - mapGroup.rotation.y) * 0.08;
+
+      holotable.outerArcGroup.rotation.y = -t * 0.14;
+      holotable.innerArcGroup.rotation.y = t * 0.26;
+
+      pylonHandles.forEach((p, idx) => {
+        p.crystal.rotation.y = t * 1.0 + idx * 0.9;
+        p.crystal.position.y = p.baseCrystalY + Math.sin(t * 2.2 + idx) * 0.065;
+      });
 
       const attr = pGeom.getAttribute('position') as THREE.BufferAttribute;
       arcCurves.forEach((arc, aIdx) => {
@@ -342,13 +338,13 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
     <div className="holo-3d-card" data-testid="three-flow-map">
       <div className="holo-3d-card-header">
         <div>
-          <span className="eyebrow-tag">3D TACTICAL FLOW MAP // DRAG TO ORBIT 360°</span>
+          <span className="eyebrow-tag">SPEAR OF ADUN 3D HOLOTABLE // DRAG TO ORBIT 360°</span>
           <h4 className="panel-card-title">
-            {`${profile.app_name} — Live Edge → Fork → Route → Postgres Arc Topology`}
+            {`${profile.app_name} — Live Edge → Fork → Route → Postgres Warp Topology`}
           </h4>
         </div>
         <span className="holo-depth-badge holo-depth-badge-cyan mono">
-          {`${flowNodes.length} 3D NODES`}
+          {`${flowNodes.length} PYLON NODES`}
         </span>
       </div>
 

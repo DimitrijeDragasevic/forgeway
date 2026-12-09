@@ -85,7 +85,7 @@ export function ReceiptInspectorModal({
               aria-hidden="true"
             >
               <img
-                src="/holo/crystal-seal-emblem.jpg"
+                src="/holo/protoss-sovereign-seal.jpg"
                 alt=""
                 className="crystal-seal-img"
                 decoding="async"

@@ -288,7 +288,7 @@ export function TriForkProofGraph({
 
       <div className="kinetic-svg-stage holo-graph-stage">
         <img
-          src="/holo/warp-prism-core.jpg"
+          src="/holo/protoss-warp-matrix.jpg"
           alt=""
           aria-hidden="true"
           className="holo-warp-prism-underlay"

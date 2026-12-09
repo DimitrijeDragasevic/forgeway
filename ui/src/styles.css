@@ -5961,12 +5961,25 @@ tr:last-child td {
 .three-flowmap-stage {
   position: relative;
   width: 100%;
-  height: 270px;
+  height: 290px;
   border-radius: 26px;
-  border: 1px solid rgba(var(--psionic-rgb), 0.16);
-  background: radial-gradient(ellipse 80% 70% at 50% 55%, rgba(0, 229, 255, 0.08), rgba(4, 5, 10, 0.92));
+  border: 1px solid rgba(var(--accent-rgb), 0.28);
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 60%, rgba(0, 229, 255, 0.09), transparent 65%),
+    radial-gradient(ellipse 85% 75% at 50% 100%, rgba(245, 197, 24, 0.09), rgba(4, 5, 8, 0.96));
   cursor: grab;
   overflow: hidden;
+}
+
+.verdict-pylon-crest {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+  filter: drop-shadow(0 0 12px rgba(var(--psionic-rgb), 0.55));
+  pointer-events: none;
+  flex-shrink: 0;
 }
 
 .three-sankey-stage:active,
