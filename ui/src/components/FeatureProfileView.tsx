@@ -1049,9 +1049,14 @@ export function FeatureProfileView({
               {prodTier && <span className="delta-card-unit">/mo</span>}
             </div>
             <div className="delta-card-sub mono tabular">
-              {prodTier
-                ? `${prodTier.compute_instance} ×${prodTier.replicas} + ${prodTier.database_instance}`
-                : 'No sizing tier'}
+              {prodTier ? (
+                <>
+                  <span className="sku-token">{`${prodTier.compute_instance} ×${prodTier.replicas}`}</span>{' '}
+                  <span className="sku-token">{`+ ${prodTier.database_instance}`}</span>
+                </>
+              ) : (
+                'No sizing tier'
+              )}
             </div>
             {prodVercel && prodVercel.savingsUsd > 0 && (
               <div className="vercel-savings-badge mono tabular" data-testid="vercel-savings-badge">
