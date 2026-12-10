@@ -1218,7 +1218,7 @@ button:disabled {
 /* Fork View: Interactive Service & Infrastructure Object Visualizer */
 .visualizer-split-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.85fr) minmax(320px, 1fr);
+  grid-template-columns: minmax(0, 1.85fr) minmax(276px, 0.95fr);
   gap: 12px;
   align-items: stretch;
 }
@@ -2976,7 +2976,7 @@ tr:last-child td {
   position: relative;
   z-index: 2;
   width: 100%;
-  min-width: 660px;
+  min-width: 480px;
   height: auto;
   display: block;
 }
@@ -5237,14 +5237,16 @@ tr:last-child td {
    ========================================================================== */
 
 @media (max-width: 1120px) {
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 860px) {
   .headline-delta-grid,
   .compare-metrics-band,
   .measure-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .kpi-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .visualizer-split-grid,
@@ -5256,19 +5258,18 @@ tr:last-child td {
   }
 
   .object-inspector-card {
-    position: static;
-    min-height: 0;
-    height: auto;
-    overflow: visible;
+    position: relative;
+    min-height: 356px;
+    height: 356px;
+    overflow: hidden;
   }
 
   .object-inspector-scroll {
-    position: static;
-    overflow: visible;
+    position: absolute;
+    inset: 0;
+    overflow-y: auto;
   }
-}
 
-@media (max-width: 860px) {
   .topbar {
     position: static;
     margin: 6px 8px 0;
