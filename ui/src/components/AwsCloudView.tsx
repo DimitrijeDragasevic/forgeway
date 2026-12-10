@@ -705,18 +705,24 @@ export function AwsCloudView({
             })}
           </svg>
 
-          {hoveredSvc && (
-            <div className="chart-tooltip-bar mono tabular" data-testid="aws-emulator-tooltip">
-              <span className="chart-tooltip-title">{hoveredSvc.label}</span>
-              <span>
-                Requests: <strong>{formatNumber(hoveredSvc.requests)}</strong>
-              </span>
-              <span>
-                Resources: <strong>{formatNumber(hoveredSvc.resources)}</strong>
-              </span>
-              <span className="muted-text">{hoveredSvc.detail}</span>
-            </div>
-          )}
+          <div className="chart-tooltip-slot">
+            {hoveredSvc ? (
+              <div className="chart-tooltip-bar mono tabular" data-testid="aws-emulator-tooltip">
+                <span className="chart-tooltip-title">{hoveredSvc.label}</span>
+                <span>
+                  Requests: <strong>{formatNumber(hoveredSvc.requests)}</strong>
+                </span>
+                <span>
+                  Resources: <strong>{formatNumber(hoveredSvc.resources)}</strong>
+                </span>
+                <span className="muted-text">{hoveredSvc.detail}</span>
+              </div>
+            ) : (
+              <div className="chart-tooltip-idle mono">
+                Hover or click any emulated service bar to inspect requests and resources
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Inline Selected Emulator Service Inspector */}

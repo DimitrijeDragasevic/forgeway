@@ -914,22 +914,16 @@ export function ProofRunsView({
                 )}
               </div>
 
-              {(activeHop.request_preview || activeHop.response_preview) && (
-                <div className="replay-payload-grid">
-                  {activeHop.request_preview && (
-                    <div className="replay-payload-box">
-                      <span className="replay-payload-label mono">REQUEST</span>
-                      <code className="mono">{activeHop.request_preview}</code>
-                    </div>
-                  )}
-                  {activeHop.response_preview && (
-                    <div className="replay-payload-box">
-                      <span className="replay-payload-label mono">RESPONSE</span>
-                      <code className="mono">{activeHop.response_preview}</code>
-                    </div>
-                  )}
+              <div className="replay-payload-grid">
+                <div className="replay-payload-box">
+                  <span className="replay-payload-label mono">REQUEST</span>
+                  <code className="mono">{activeHop.request_preview ?? '—'}</code>
                 </div>
-              )}
+                <div className="replay-payload-box">
+                  <span className="replay-payload-label mono">RESPONSE</span>
+                  <code className="mono">{activeHop.response_preview ?? '—'}</code>
+                </div>
+              </div>
             </div>
           )}
         </div>

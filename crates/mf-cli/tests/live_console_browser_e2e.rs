@@ -346,7 +346,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         spawn_makefast_daemon_and_wait_addr(repo.path(), &["serve", "--bind", "127.0.0.1:0"]);
     let origin = format!("http://{addr}/");
 
-    let mut browser = BrowserSupervisor::spawn(Some(&chrome_bin), (1280, 800))
+    let mut browser = BrowserSupervisor::spawn(Some(&chrome_bin), (1728, 1117))
         .await
         .expect("spawn headless Chrome via BrowserSupervisor");
 
@@ -356,12 +356,13 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
 
     cdp.send_command("Page.enable", json!({})).await.unwrap();
     cdp.send_command("Runtime.enable", json!({})).await.unwrap();
+    // Emulate 16-inch MacBook Pro M4 Max full-screen logical resolution (1728x1117 @ 2x Retina)
     cdp.send_command(
         "Emulation.setDeviceMetricsOverride",
         json!({
-            "width": 1280,
-            "height": 800,
-            "deviceScaleFactor": 1.0,
+            "width": 1728,
+            "height": 1117,
+            "deviceScaleFactor": 2.0,
             "mobile": false,
         }),
     )
@@ -433,6 +434,58 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
     assert!(
         !fork_str.contains("FinOps") && !fork_str.contains("Vercel Pro"),
         "Console must not contain removed FinOps/Vercel cost clutter: {fork_str}"
+    );
+
+    // 2b. Verify equal side-by-side card heights (zero black height gap) and 0px hover reflow across all Fork object nodes at 1728x1117 @ 2x Retina.
+    let layout_stability = eval_js_value(
+        &cdp,
+        r#"(() => {
+            const canvas = document.querySelector('[data-testid="fork-object-visualizer"]');
+            const inspector = document.querySelector('[data-testid="fork-object-inspector"]');
+            if (!canvas || !inspector) return { ok: false, reason: 'missing canvas or inspector' };
+            const baseCanvasH = Math.round(canvas.getBoundingClientRect().height);
+            const baseInspectorH = Math.round(inspector.getBoundingClientRect().height);
+            const heightMismatch = Math.abs(baseCanvasH - baseInspectorH);
+            const baseScrollH = document.documentElement.scrollHeight;
+
+            const nodes = Array.from(document.querySelectorAll('[data-testid^="fork-object-node-"]'));
+            if (nodes.length < 4) return { ok: false, reason: 'expected >=4 fork object nodes' };
+
+            let maxGridDrift = 0;
+            let maxScrollDrift = 0;
+            for (const node of nodes) {
+                const hitRect = node.querySelector('rect') || node;
+                hitRect.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+                const curCanvasH = Math.round(canvas.getBoundingClientRect().height);
+                const curInspectorH = Math.round(inspector.getBoundingClientRect().height);
+                maxGridDrift = Math.max(
+                    maxGridDrift,
+                    Math.abs(curCanvasH - baseCanvasH),
+                    Math.abs(curInspectorH - baseInspectorH),
+                    Math.abs(curCanvasH - curInspectorH)
+                );
+                maxScrollDrift = Math.max(
+                    maxScrollDrift,
+                    Math.abs(document.documentElement.scrollHeight - baseScrollH)
+                );
+                hitRect.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+            }
+            return {
+                ok: heightMismatch <= 1 && maxGridDrift <= 1 && maxScrollDrift <= 1,
+                baseCanvasH,
+                baseInspectorH,
+                heightMismatch,
+                maxGridDrift,
+                maxScrollDrift,
+                nodeCount: nodes.length,
+            };
+        })()"#,
+    )
+    .await;
+    assert_eq!(
+        layout_stability.get("ok").and_then(Value::as_bool),
+        Some(true),
+        "Fork object visualizer must maintain equal card heights and zero hover layout shift at 1728x1117 @ 2x Retina: {layout_stability}"
     );
 
     // 3. Click across primary flat tabs (Fork, Replay, Measure) and Ops views, asserting real DOM updates.

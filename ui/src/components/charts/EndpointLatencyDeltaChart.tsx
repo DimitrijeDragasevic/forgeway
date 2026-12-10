@@ -74,7 +74,7 @@ export function EndpointLatencyDeltaChart({
   const hovered = visible.find((e) => e.key === (hoveredKey ?? pinnedKey)) ?? null;
 
   return (
-    <div className="endpoint-delta-chart" data-testid="endpoint-latency-delta-chart">
+    <div className="panel-card endpoint-delta-chart" data-testid="endpoint-latency-delta-chart">
       <div className="endpoint-delta-chart-head">
         <div className="chart-legend">
           <span className="eyebrow-tag">PER-ROUTE LATENCY DELTA</span>
@@ -278,41 +278,47 @@ export function EndpointLatencyDeltaChart({
           })}
         </svg>
 
-        {hovered && (
-          <div className="chart-tooltip-bar mono tabular" data-testid="endpoint-chart-tooltip">
-            <span className="chart-tooltip-title">{`${hovered.method.toUpperCase()} ${hovered.path}`}</span>
-            <span>
-              Base p50/p99:{' '}
-              <strong>
-                {hovered.baseline
-                  ? `${formatDurationMs(hovered.baseline.p50_ms)} / ${formatDurationMs(hovered.baseline.p99_ms)}`
-                  : '—'}
-              </strong>
-            </span>
-            <span>
-              Cand p50/p99:{' '}
-              <strong>
-                {hovered.candidate
-                  ? `${formatDurationMs(hovered.candidate.p50_ms)} / ${formatDurationMs(hovered.candidate.p99_ms)}`
-                  : 'Removed'}
-              </strong>
-            </span>
-            {hovered.baseline && hovered.candidate && hovered.baseline.p99_ms > 0 && (
-              <span
-                className={
-                  hovered.candidate.p99_ms > hovered.baseline.p99_ms * 1.15
-                    ? 'delta-err'
-                    : hovered.candidate.p99_ms <= hovered.baseline.p99_ms
-                      ? 'delta-ok'
-                      : 'delta-warn'
-                }
-              >
-                {`p99 ${formatDeltaPct(((hovered.candidate.p99_ms - hovered.baseline.p99_ms) / hovered.baseline.p99_ms) * 100)}`}
+        <div className="chart-tooltip-slot">
+          {hovered ? (
+            <div className="chart-tooltip-bar mono tabular" data-testid="endpoint-chart-tooltip">
+              <span className="chart-tooltip-title">{`${hovered.method.toUpperCase()} ${hovered.path}`}</span>
+              <span>
+                Base p50/p99:{' '}
+                <strong>
+                  {hovered.baseline
+                    ? `${formatDurationMs(hovered.baseline.p50_ms)} / ${formatDurationMs(hovered.baseline.p99_ms)}`
+                    : '—'}
+                </strong>
               </span>
-            )}
-            {onSelectEndpoint && <span className="muted-text">Click to inspect row ↓</span>}
-          </div>
-        )}
+              <span>
+                Cand p50/p99:{' '}
+                <strong>
+                  {hovered.candidate
+                    ? `${formatDurationMs(hovered.candidate.p50_ms)} / ${formatDurationMs(hovered.candidate.p99_ms)}`
+                    : 'Removed'}
+                </strong>
+              </span>
+              {hovered.baseline && hovered.candidate && hovered.baseline.p99_ms > 0 && (
+                <span
+                  className={
+                    hovered.candidate.p99_ms > hovered.baseline.p99_ms * 1.15
+                      ? 'delta-err'
+                      : hovered.candidate.p99_ms <= hovered.baseline.p99_ms
+                        ? 'delta-ok'
+                        : 'delta-warn'
+                  }
+                >
+                  {`p99 ${formatDeltaPct(((hovered.candidate.p99_ms - hovered.baseline.p99_ms) / hovered.baseline.p99_ms) * 100)}`}
+                </span>
+              )}
+              {onSelectEndpoint && <span className="muted-text">Click to inspect row ↓</span>}
+            </div>
+          ) : (
+            <div className="chart-tooltip-idle mono">
+              Hover or click any route bar to inspect p50 / p99 deltas
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

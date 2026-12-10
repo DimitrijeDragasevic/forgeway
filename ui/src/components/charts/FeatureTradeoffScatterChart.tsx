@@ -383,38 +383,44 @@ export function FeatureTradeoffScatterChart({
           })}
         </svg>
 
-        {hovered && (
-          <div className="chart-tooltip-bar mono tabular" data-testid="scatter-chart-tooltip">
-            <span className="chart-tooltip-title">
-              {`${featureTag(hovered.index)} ${hovered.feature_name}`}
-            </span>
-            <span>
-              Branch: <strong>{`${hovered.candidate_ref} ← ${hovered.baseline_ref}`}</strong>
-            </span>
-            <span>
-              ΔRPS:{' '}
-              <strong>
-                {`${safeNum(hovered.rps_delta_pct) > 0 ? '+' : ''}${safeNum(hovered.rps_delta_pct).toFixed(1)}%`}
-              </strong>
-            </span>
-            <span>
-              ΔRSS:{' '}
-              <strong>
-                {`${safeNum(hovered.peak_rss_delta_mb) > 0 ? '+' : ''}${safeNum(hovered.peak_rss_delta_mb).toFixed(1)} MiB`}
-              </strong>
-            </span>
-            <span>
-              p99:{' '}
-              <strong>
-                {`${safeNum(hovered.baseline_p99_ms).toFixed(2)}ms → ${safeNum(hovered.candidate_p99_ms).toFixed(2)}ms`}
-              </strong>
-            </span>
-            <Badge
-              label={verdictDisplay(hovered.verdict).label}
-              tone={verdictDisplay(hovered.verdict).tone}
-            />
-          </div>
-        )}
+        <div className="chart-tooltip-slot">
+          {hovered ? (
+            <div className="chart-tooltip-bar mono tabular" data-testid="scatter-chart-tooltip">
+              <span className="chart-tooltip-title">
+                {`${featureTag(hovered.index)} ${hovered.feature_name}`}
+              </span>
+              <span>
+                Branch: <strong>{`${hovered.candidate_ref} ← ${hovered.baseline_ref}`}</strong>
+              </span>
+              <span>
+                ΔRPS:{' '}
+                <strong>
+                  {`${safeNum(hovered.rps_delta_pct) > 0 ? '+' : ''}${safeNum(hovered.rps_delta_pct).toFixed(1)}%`}
+                </strong>
+              </span>
+              <span>
+                ΔRSS:{' '}
+                <strong>
+                  {`${safeNum(hovered.peak_rss_delta_mb) > 0 ? '+' : ''}${safeNum(hovered.peak_rss_delta_mb).toFixed(1)} MiB`}
+                </strong>
+              </span>
+              <span>
+                p99:{' '}
+                <strong>
+                  {`${safeNum(hovered.baseline_p99_ms).toFixed(2)}ms → ${safeNum(hovered.candidate_p99_ms).toFixed(2)}ms`}
+                </strong>
+              </span>
+              <Badge
+                label={verdictDisplay(hovered.verdict).label}
+                tone={verdictDisplay(hovered.verdict).tone}
+              />
+            </div>
+          ) : (
+            <div className="chart-tooltip-idle mono">
+              Hover or click any feature dot to inspect throughput vs. memory trade-offs
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

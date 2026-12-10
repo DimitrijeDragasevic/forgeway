@@ -658,14 +658,11 @@ export function ForksView({
                       edge.to_id === activeObject.object_id);
 
                   return (
-                    <g key={`${edge.from_id}->${edge.to_id}`}>
+                    <g key={`${edge.from_id}->${edge.to_id}`} pointerEvents="none">
                       <path
                         d={d}
                         className={isHighlighted ? 'kinetic-edge-accent' : 'kinetic-edge-base'}
                       />
-                      {isHighlighted && (
-                        <path d={d} className="kinetic-edge-beam kinetic-edge-beam-firing" />
-                      )}
                       {!sameCol && (
                         <text
                           x={midX}
@@ -680,13 +677,14 @@ export function ForksView({
                   );
                 })}
 
-                {/* Interactive Forked Object Cards */}
+                {/* Interactive Forked Object Cards (Zero SVG group-opacity buffers for flicker-free Retina hover) */}
                 {filteredGraph.nodes.map((node) => {
                   const pos = layout.posMap.get(node.object_id);
                   if (!pos) return null;
                   const meta = KIND_META[node.kind] ?? KIND_META.service;
                   const isActive = activeObject?.object_id === node.object_id;
                   const isConnected = connectedObjectIds.has(node.object_id);
+                  const isDimmed = Boolean(activeObject && !isConnected);
 
                   return (
                     <g
@@ -697,10 +695,15 @@ export function ForksView({
                       aria-label={`${meta.label} ${node.name}`}
                       aria-pressed={isActive}
                       className={`svg-interactive-group ${isActive ? 'kinetic-node-selected' : ''}`}
-                      style={{ opacity: activeObject && !isConnected ? 0.55 : 1 }}
                       onClick={() => setSelectedObjectId(node.object_id)}
                       onMouseEnter={() => setHoveredObjectId(node.object_id)}
+                      onMouseLeave={() =>
+                        setHoveredObjectId((prev) => (prev === node.object_id ? null : prev))
+                      }
                       onFocus={() => setHoveredObjectId(node.object_id)}
+                      onBlur={() =>
+                        setHoveredObjectId((prev) => (prev === node.object_id ? null : prev))
+                      }
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
@@ -714,8 +717,15 @@ export function ForksView({
                         width={pos.w}
                         height={pos.h}
                         rx="10"
-                        fill="rgba(20, 22, 28, 0.95)"
-                        stroke={isActive ? meta.color : 'rgba(255, 255, 255, 0.14)'}
+                        pointerEvents="all"
+                        fill={isDimmed ? 'rgba(17, 18, 23, 0.72)' : 'rgba(22, 24, 31, 0.96)'}
+                        stroke={
+                          isActive
+                            ? meta.color
+                            : isDimmed
+                              ? 'rgba(255, 255, 255, 0.08)'
+                              : 'rgba(255, 255, 255, 0.16)'
+                        }
                         strokeWidth={isActive ? '1.8' : '1'}
                       />
                       <rect
@@ -725,13 +735,16 @@ export function ForksView({
                         height="16"
                         rx="4"
                         fill={meta.fill}
+                        pointerEvents="none"
                       />
                       <text
                         x={pos.x + 17}
                         y={pos.y + 21}
                         fill={meta.color}
+                        fillOpacity={isDimmed ? 0.65 : 1}
                         style={{ fontSize: '9.5px', fontWeight: 700, letterSpacing: '0.05em' }}
                         className="mono"
+                        pointerEvents="none"
                       >
                         {meta.label}
                       </text>
@@ -740,11 +753,15 @@ export function ForksView({
                         cy={pos.y + 18}
                         r="3.5"
                         fill={node.status.includes('open') ? '#ffd60a' : '#30d158'}
+                        fillOpacity={isDimmed ? 0.55 : 1}
+                        pointerEvents="none"
                       />
                       <text
                         x={pos.x + 12}
                         y={pos.y + 42}
                         className="kinetic-node-title"
+                        fillOpacity={isDimmed ? 0.62 : 1}
+                        pointerEvents="none"
                       >
                         {node.name.length > 23 ? `${node.name.slice(0, 22)}…` : node.name}
                       </text>
@@ -752,6 +769,8 @@ export function ForksView({
                         x={pos.x + 12}
                         y={pos.y + 58}
                         className="kinetic-node-sub mono tabular"
+                        fillOpacity={isDimmed ? 0.55 : 1}
+                        pointerEvents="none"
                       >
                         {node.status.length > 29 ? `${node.status.slice(0, 28)}…` : node.status}
                       </text>
@@ -762,99 +781,105 @@ export function ForksView({
             </div>
           </div>
 
-          {/* Attached Object Data Inspector */}
+          {/* Attached Object Data Inspector (Height-locked to canvas row for zero hover reflow) */}
           <aside className="panel-card object-inspector-card" data-testid="fork-object-inspector">
-            {activeObject ? (
-              <>
-                <div className="inspector-head">
-                  <div>
-                    <span className="eyebrow-tag">
-                      {KIND_META[activeObject.kind]?.label ?? activeObject.kind.toUpperCase()}
-                    </span>
-                    <h3 className="panel-card-title mono">{activeObject.name}</h3>
-                  </div>
-                  <Badge label={activeObject.status} tone="ok" />
-                </div>
-
-                <div className="inspector-lineage-row mono">
-                  <span className="muted-text">Parent:</span>
-                  <span>{activeObject.source_label}</span>
-                </div>
-
-                <dl className="inspector-kv-list">
-                  {Object.entries(activeObject.metadata).map(([k, v]) => (
-                    <div key={k} className="inspector-kv-row">
-                      <dt>{k.replace(/_/g, ' ')}</dt>
-                      <dd className="mono tabular">{v}</dd>
+            <div className="object-inspector-scroll">
+              {activeObject ? (
+                <>
+                  <div className="inspector-head">
+                    <div>
+                      <span className="eyebrow-tag">
+                        {KIND_META[activeObject.kind]?.label ?? activeObject.kind.toUpperCase()}
+                      </span>
+                      <h3 className="panel-card-title mono">{activeObject.name}</h3>
                     </div>
-                  ))}
-                </dl>
+                    <Badge label={activeObject.status} tone="ok" />
+                  </div>
 
-                <div className="inspector-actions">
-                  {navigator && activeObject.endpoint_or_path && (
-                    <button
-                      type="button"
-                      className="btn-ghost-sm"
-                      onClick={() =>
-                        navigator.copyText(
-                          activeObject.endpoint_or_path!,
-                          `${activeObject.name} endpoint`
-                        )
-                      }
-                    >
-                      Copy Endpoint / Path
-                    </button>
-                  )}
-                  {navigator && activeForkHandle?.db_port != null && (
-                    <button
-                      type="button"
-                      className="btn-ghost-sm"
-                      onClick={() =>
-                        navigator.copyText(
-                          `psql -h 127.0.0.1 -p ${activeForkHandle.db_port}`,
-                          `psql (${activeForkHandle.fork_id})`
-                        )
-                      }
-                    >
-                      {`Copy psql :${activeForkHandle.db_port}`}
-                    </button>
-                  )}
-                  {navigator && (
-                    <button
-                      type="button"
-                      className="btn-ghost-sm"
-                      onClick={() =>
-                        navigator.navigate({
-                          tab: 'runs',
-                          prNumber: activeForkHandle
-                            ? (extractPrNumberFromForkId(activeForkHandle.fork_id) ?? undefined)
-                            : undefined,
-                          reason: `Fork ${activeObject.name} → Replay`,
-                        })
-                      }
-                    >
-                      Open Replay →
-                    </button>
-                  )}
-                  {navigator && (
-                    <button
-                      type="button"
-                      className="btn-ghost-sm"
-                      onClick={() =>
-                        navigator.navigate({
-                          tab: 'profiles',
-                          reason: `Fork ${activeObject.name} → Measure`,
-                        })
-                      }
-                    >
-                      Open Measure →
-                    </button>
-                  )}
-                </div>
-              </>
-            ) : (
-              <div className="empty">Select any object node to inspect attached data.</div>
-            )}
+                  <div className="inspector-lineage-row mono">
+                    <span className="muted-text">Parent:</span>
+                    <span className="truncate-text" title={activeObject.source_label}>
+                      {activeObject.source_label}
+                    </span>
+                  </div>
+
+                  <dl className="inspector-kv-list">
+                    {Object.entries(activeObject.metadata).map(([k, v]) => (
+                      <div key={k} className="inspector-kv-row">
+                        <dt>{k.replace(/_/g, ' ')}</dt>
+                        <dd className="mono tabular" title={v}>
+                          {v}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+
+                  <div className="inspector-actions">
+                    {navigator && activeObject.endpoint_or_path && (
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() =>
+                          navigator.copyText(
+                            activeObject.endpoint_or_path!,
+                            `${activeObject.name} endpoint`
+                          )
+                        }
+                      >
+                        Copy Endpoint / Path
+                      </button>
+                    )}
+                    {navigator && activeForkHandle?.db_port != null && (
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() =>
+                          navigator.copyText(
+                            `psql -h 127.0.0.1 -p ${activeForkHandle.db_port}`,
+                            `psql (${activeForkHandle.fork_id})`
+                          )
+                        }
+                      >
+                        {`Copy psql :${activeForkHandle.db_port}`}
+                      </button>
+                    )}
+                    {navigator && (
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() =>
+                          navigator.navigate({
+                            tab: 'runs',
+                            prNumber: activeForkHandle
+                              ? (extractPrNumberFromForkId(activeForkHandle.fork_id) ?? undefined)
+                              : undefined,
+                            reason: `Fork ${activeObject.name} → Replay`,
+                          })
+                        }
+                      >
+                        Open Replay →
+                      </button>
+                    )}
+                    {navigator && (
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() =>
+                          navigator.navigate({
+                            tab: 'profiles',
+                            reason: `Fork ${activeObject.name} → Measure`,
+                          })
+                        }
+                      >
+                        Open Measure →
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="empty">Select any object node to inspect attached data.</div>
+              )}
+            </div>
           </aside>
         </div>
       )}

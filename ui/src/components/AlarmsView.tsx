@@ -596,16 +596,22 @@ export function AlarmsView({
               })}
             </svg>
 
-            {hoveredIncident && (
-              <div className="chart-tooltip-bar mono tabular">
-                <span className="chart-tooltip-title">{hoveredIncident.incident_id}</span>
-                <span>{hoveredIncident.alert.title}</span>
-                <span className="delta-ok">
-                  {`5xx: ${hoveredIncident.before_5xx_count} → ${hoveredIncident.after_5xx_count ?? '?'}`}
-                </span>
-                <span className="muted-text">Click to expand repro ↓</span>
-              </div>
-            )}
+            <div className="chart-tooltip-slot">
+              {hoveredIncident ? (
+                <div className="chart-tooltip-bar mono tabular">
+                  <span className="chart-tooltip-title">{hoveredIncident.incident_id}</span>
+                  <span>{hoveredIncident.alert.title}</span>
+                  <span className="delta-ok">
+                    {`5xx: ${hoveredIncident.before_5xx_count} → ${hoveredIncident.after_5xx_count ?? '?'}`}
+                  </span>
+                  <span className="muted-text">Click to expand repro ↓</span>
+                </div>
+              ) : (
+                <div className="chart-tooltip-idle mono">
+                  Hover or click any incident bar to inspect 5xx reduction details
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

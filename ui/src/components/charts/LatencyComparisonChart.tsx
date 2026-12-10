@@ -387,30 +387,36 @@ export function LatencyComparisonChart({
           })}
         </svg>
 
-        {hoveredPair && (
-          <div className="chart-tooltip-bar mono tabular" data-testid="latency-chart-tooltip">
-            <span className="chart-tooltip-title">{hoveredPair.label.toUpperCase()}</span>
-            <span>
-              {`${baselineLabel}: `}
-              <strong>{formatDurationMs(hoveredPair.baseVal)}</strong>
-            </span>
-            <span>
-              {`${candidateLabel}: `}
-              <strong>{formatDurationMs(hoveredPair.candVal)}</strong>
-            </span>
-            <span
-              className={
-                hoveredDeltaPct > 15
-                  ? 'delta-err'
-                  : hoveredDeltaPct > 5
-                    ? 'delta-warn'
-                    : 'delta-ok'
-              }
-            >
-              {`${formatDeltaMs(hoveredDeltaMs)} (${formatDeltaPct(hoveredDeltaPct)})`}
-            </span>
-          </div>
-        )}
+        <div className="chart-tooltip-slot">
+          {hoveredPair ? (
+            <div className="chart-tooltip-bar mono tabular" data-testid="latency-chart-tooltip">
+              <span className="chart-tooltip-title">{hoveredPair.label.toUpperCase()}</span>
+              <span>
+                {`${baselineLabel}: `}
+                <strong>{formatDurationMs(hoveredPair.baseVal)}</strong>
+              </span>
+              <span>
+                {`${candidateLabel}: `}
+                <strong>{formatDurationMs(hoveredPair.candVal)}</strong>
+              </span>
+              <span
+                className={
+                  hoveredDeltaPct > 15
+                    ? 'delta-err'
+                    : hoveredDeltaPct > 5
+                      ? 'delta-warn'
+                      : 'delta-ok'
+                }
+              >
+                {`${formatDeltaMs(hoveredDeltaMs)} (${formatDeltaPct(hoveredDeltaPct)})`}
+              </span>
+            </div>
+          ) : (
+            <div className="chart-tooltip-idle mono">
+              Hover or click any percentile marker to inspect baseline vs. candidate values
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

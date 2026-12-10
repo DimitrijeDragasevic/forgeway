@@ -201,6 +201,10 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     expect(stylesCssRaw).toContain('--accent: #f5c518;');
     expect(stylesCssRaw).toContain('.flat-primary-nav');
     expect(stylesCssRaw).toContain('.visualizer-split-grid');
+    expect(stylesCssRaw).toContain('.object-inspector-scroll');
+    expect(stylesCssRaw).toContain('.chart-tooltip-slot');
+    expect(stylesCssRaw).toContain('.charts-two-col > :only-child');
+    expect(stylesCssRaw).toContain('scrollbar-gutter: stable');
     expect(stylesCssRaw).toContain('.replay-editor-shell');
     expect(stylesCssRaw).toContain('.measure-tests-grid');
     expect(stylesCssRaw).not.toContain('[data-skin=\'protoss\']');
@@ -300,7 +304,9 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-apfs-alpha');
 
     // Click Postgres database object node -> inspector displays live DB metadata
-    fireEvent.click(screen.getByTestId('fork-object-node-db:fork-apfs-beta'));
+    const dbNode = screen.getByTestId('fork-object-node-db:fork-apfs-beta');
+    expect(dbNode.getAttribute('style') ?? '').not.toContain('opacity');
+    fireEvent.click(dbNode);
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('postgres:15432');
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('PostgreSQL (CoW Twin)');
 

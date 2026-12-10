@@ -71,11 +71,11 @@ export function PromqlTimeSeriesChart({
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const gradBaseId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
 
-  // Reset hidden series & crosshair whenever a new query or series batch loads
+  // Reset hidden series & crosshair only when the active query or series count changes
   useEffect(() => {
     setHiddenSeries({});
     setHoverIdx(null);
-  }, [series, query]);
+  }, [query, series.length]);
 
   const parsedSeries = useMemo(() => {
     return series.map((s, idx) => {
@@ -420,18 +420,24 @@ export function PromqlTimeSeriesChart({
           )}
         </svg>
 
-        {activeTs !== null && hoveredReadings.length > 0 && (
-          <div className="chart-tooltip-bar mono tabular" data-testid="promql-chart-tooltip">
-            <span className="chart-tooltip-title">{`${formatTs(activeTs)} UTC`}</span>
-            {hoveredReadings.map(({ series: s, point }) => (
-              <span key={s.idx} className="prom-tooltip-entry">
-                <span className={`prom-swatch ${s.strokeCls}`} aria-hidden="true" />
-                <span>{`${s.label}: `}</span>
-                <strong>{formatMetricVal(point.val, unitHint)}</strong>
-              </span>
-            ))}
-          </div>
-        )}
+        <div className="chart-tooltip-slot">
+          {activeTs !== null && hoveredReadings.length > 0 ? (
+            <div className="chart-tooltip-bar mono tabular" data-testid="promql-chart-tooltip">
+              <span className="chart-tooltip-title">{`${formatTs(activeTs)} UTC`}</span>
+              {hoveredReadings.map(({ series: s, point }) => (
+                <span key={s.idx} className="prom-tooltip-entry">
+                  <span className={`prom-swatch ${s.strokeCls}`} aria-hidden="true" />
+                  <span>{`${s.label}: `}</span>
+                  <strong>{formatMetricVal(point.val, unitHint)}</strong>
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="chart-tooltip-idle mono">
+              Move cursor across series to inspect exact timestamped readings
+            </div>
+          )}
+        </div>
       </div>
 
       {renderLegend()}
