@@ -9,6 +9,8 @@ __pycache__/
 *.db
 *.db-shm
 *.db-wal
+/node_modules
+/.vite
 /ui/node_modules
 /ui/.vite
 *.tsbuildinfo
