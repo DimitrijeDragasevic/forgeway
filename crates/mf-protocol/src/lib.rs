@@ -1160,7 +1160,6 @@ pub struct IacBlastRadiusReport {
     pub actions: ResourceActionCounts,
     pub destructive_resources: Vec<String>,
     pub iam_or_network_changes: Vec<String>,
-    pub estimated_monthly_delta_usd: f64,
     pub risk_floor: RiskLevel,
     pub passed_policy: bool,
 }
@@ -1445,13 +1444,12 @@ pub struct CloudGenerationPlan {
     pub region: String,
     pub include_managed_k8s: bool,
     pub include_flux_gitops: bool,
-    pub estimated_base_monthly_usd: f64,
     pub files: Vec<GeneratedFile>,
 }
 
 // ---------------------------------------------------------------------------
 // 8. Phase 3 Contracts: Workflow Runner, Agent Harness, VPC Worker,
-//    Brownfield Drift/Policy & Progressive Rollouts/FinOps
+//    Brownfield Drift/Policy & Progressive Rollouts
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1498,7 +1496,6 @@ pub struct OtelGenAiSpan {
     pub request_model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
-    pub estimated_cost_usd: f64,
     pub quarantine_nonce: String,
     pub injection_attempts_stripped: usize,
     pub pii_redacted_count: usize,
@@ -1594,15 +1591,6 @@ pub struct MergeQueueItem {
     pub eviction_reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct FocusCostSummary {
-    pub total_billed_usd: f64,
-    pub total_effective_usd: f64,
-    pub by_provider_usd: BTreeMap<String, f64>,
-    pub by_service_usd: BTreeMap<String, f64>,
-    pub records_ingested: usize,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerExecutionOutcome {
     pub job_id: String,
@@ -1617,7 +1605,7 @@ pub struct WorkerExecutionOutcome {
 }
 
 // ---------------------------------------------------------------------------
-// 8b. Hardware-Aware Performance Profiler, Machine Sizing & Cloud Cost Engine
+// 8b. Hardware-Aware Performance Profiler & Machine Sizing
 // ---------------------------------------------------------------------------
 
 /// Hardware profile of the host machine where local/CI benchmarks executed.
@@ -1828,7 +1816,7 @@ pub struct EmulatedTargetSpec {
     pub notes: String,
 }
 
-/// Hardware-normalized cloud compute, RDS database, CI runner, and monthly cost sizing
+/// Hardware-normalized cloud compute, database, and CI runner sizing
 /// recommendation for a specific traffic tier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrafficTierRecommendation {
@@ -1843,24 +1831,11 @@ pub struct TrafficTierRecommendation {
     pub ci_runner_class: String,
     pub projected_ci_build_secs: f64,
     pub projected_p99_ms: f64,
-    pub monthly_compute_usd: f64,
-    pub monthly_database_usd: f64,
-    pub monthly_ci_usd: f64,
-    pub monthly_storage_egress_usd: f64,
-    pub monthly_total_usd: f64,
-    pub baseline_monthly_total_usd: f64,
-    pub monthly_delta_usd: f64,
-    #[serde(default)]
-    pub vercel_equivalent_monthly_usd: f64,
-    #[serde(default)]
-    pub aws_savings_vs_vercel_usd: f64,
-    #[serde(default)]
-    pub aws_savings_vs_vercel_pct: f64,
     pub headroom_pct: f64,
     pub rationale: String,
 }
 
-/// Baseline-vs-candidate performance, build, memory, SQL, endpoint, and monthly cost delta.
+/// Baseline-vs-candidate performance, build, memory, SQL, and endpoint delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FeatureComparisonDelta {
     pub p50_delta_ms: f64,
@@ -1876,7 +1851,6 @@ pub struct FeatureComparisonDelta {
     pub endpoints_added: u32,
     pub endpoints_changed: u32,
     pub endpoints_regressed: u32,
-    pub prod_monthly_cost_delta_usd: f64,
     /// `"ship_ready" | "review_perf" | "blocked_regression"`
     pub verdict: String,
     pub summary: String,
@@ -1927,20 +1901,14 @@ pub struct MetricDistributionStats {
     pub sum: f64,
 }
 
-/// Aggregated AWS Direct vs. Vercel Pro + Neon sizing statistics for a single traffic tier
-/// across all evaluated features in a portfolio.
+/// Aggregated capacity sizing statistics for a single traffic tier across all evaluated
+/// features in a portfolio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TierAggregateSummary {
     pub tier_name: String,
     pub target_rpm: u64,
     pub feature_count: usize,
-    pub mean_aws_monthly_usd: f64,
-    pub min_aws_monthly_usd: f64,
-    pub max_aws_monthly_usd: f64,
-    pub mean_vercel_monthly_usd: f64,
-    pub mean_savings_usd: f64,
-    pub mean_savings_pct: f64,
-    pub annual_savings_usd: f64,
+    pub mean_total_vcpus: f64,
     pub mean_projected_p99_ms: f64,
     pub mean_headroom_pct: f64,
 }
@@ -1995,11 +1963,6 @@ pub struct FeatureAggregateRow {
     pub build_duration_delta_ms: i64,
     pub fork_latency_ms: Option<u64>,
     pub candidate_error_rate_pct: f64,
-    pub prod_aws_monthly_usd: f64,
-    pub prod_vercel_monthly_usd: f64,
-    pub prod_savings_usd: f64,
-    pub prod_savings_pct: f64,
-    pub prod_cost_delta_usd: f64,
     pub endpoints_added: u32,
     pub endpoints_changed: u32,
     pub endpoints_regressed: u32,
@@ -2039,10 +2002,6 @@ pub struct FeaturePortfolioAggregate {
     pub build_duration_ms: MetricDistributionStats,
     pub build_duration_delta_ms: MetricDistributionStats,
     pub fork_latency_ms: MetricDistributionStats,
-    pub prod_aws_monthly_usd: MetricDistributionStats,
-    pub prod_vercel_monthly_usd: MetricDistributionStats,
-    pub prod_savings_usd: MetricDistributionStats,
-    pub prod_cost_delta_usd: MetricDistributionStats,
     #[serde(default)]
     pub tiers: Vec<TierAggregateSummary>,
     #[serde(default)]
@@ -2053,10 +2012,116 @@ pub struct FeaturePortfolioAggregate {
     pub fastest_feature_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heaviest_regression_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lowest_cost_feature_id: Option<String>,
     pub precision_verified: bool,
     pub invariants_checked: usize,
+}
+
+// ---------------------------------------------------------------------------
+// 8c. Console Visualizers: Fork Object Topology & Replay Data-Flow Timeline
+// ---------------------------------------------------------------------------
+
+/// Kind of infrastructure or application object represented in the Fork topology visualizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkObjectKind {
+    SourceSnapshot,
+    Service,
+    CowVolume,
+    Database,
+    EgressSeal,
+    CloudDependency,
+}
+
+/// Concrete forked object node with attached live metadata for the Fork visualizer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkObjectNode {
+    pub object_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_id: Option<String>,
+    pub name: String,
+    pub kind: ForkObjectKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    pub source_label: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_or_path: Option<String>,
+    #[serde(default)]
+    pub metadata: BTreeMap<String, String>,
+}
+
+/// Directed dependency or clone lineage edge between two [`ForkObjectNode`] items.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkObjectEdge {
+    pub from_id: String,
+    pub to_id: String,
+    pub relation: String,
+}
+
+/// Complete interactive object graph of everything forked in the workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForkTopologyGraph {
+    #[serde(default)]
+    pub nodes: Vec<ForkObjectNode>,
+    #[serde(default)]
+    pub edges: Vec<ForkObjectEdge>,
+}
+
+/// Node in the Replay service diagram (`client`, `service`, `database`, `egress`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayDiagramNode {
+    pub node_id: String,
+    pub label: String,
+    /// `"client" | "service" | "database" | "egress"`
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Single timestamped data-flow hop across the service diagram for timeline scrubbing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayFlowHop {
+    pub hop_id: String,
+    pub seq: usize,
+    /// Millisecond offset from session start (`0.0 ..= total_duration_ms`).
+    pub offset_ms: f64,
+    pub duration_ms: f64,
+    pub recorded_at_utc: String,
+    pub from_node: String,
+    pub to_node: String,
+    /// `"HTTP" | "SQL" | "EGRESS" | "TRACE"`
+    pub protocol: String,
+    pub method: String,
+    pub route: String,
+    pub status: u16,
+    #[serde(default)]
+    pub sql_queries: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_note: Option<String>,
+}
+
+/// Scrubbable recorded traffic or distributed trace session surfaced in the Replay view.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplayTimelineSession {
+    pub session_id: String,
+    pub title: String,
+    /// `"replay_corpus" | "otel_trace" | "workload_probe"`
+    pub source: String,
+    pub created_at_utc: String,
+    pub pii_scrubbed: bool,
+    pub total_duration_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_fork_id: Option<String>,
+    #[serde(default)]
+    pub nodes: Vec<ReplayDiagramNode>,
+    #[serde(default)]
+    pub hops: Vec<ReplayFlowHop>,
 }
 
 // ---------------------------------------------------------------------------

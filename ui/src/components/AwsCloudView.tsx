@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Badge, formatNumber, formatUsd } from '../formatters';
+import { Badge, formatNumber } from '../formatters';
 import {
   buildEdgeCachePromql,
   buildServiceRpsPromql,
@@ -19,7 +19,7 @@ import type {
 } from '../types';
 import { AwsEdgeTelemetryCard } from './FeatureProfileView';
 import { GraphContextStrip } from './GraphContextStrip';
-import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { StageHeader } from './StageHeader';
 
 interface AwsCloudViewProps {
   awsLive?: AwsLiveDeploymentOverview | null;
@@ -162,16 +162,6 @@ export function AwsCloudView({
     latestProfile?.recommendations[0] ??
     null;
 
-  const prodVercelUsd = focusedTier?.vercel_equivalent_monthly_usd ?? null;
-  const prodSavingsUsd =
-    focusedTier && prodVercelUsd && prodVercelUsd > 0
-      ? focusedTier.aws_savings_vs_vercel_usd ?? Math.max(0, prodVercelUsd - focusedTier.monthly_total_usd)
-      : null;
-  const prodSavingsPct =
-    focusedTier && prodVercelUsd && prodVercelUsd > 0
-      ? focusedTier.aws_savings_vs_vercel_pct ?? ((prodSavingsUsd ?? 0) / prodVercelUsd) * 100
-      : null;
-
   const mergedServices = mergeEmulatorServices(awsEmulator?.services);
   const maxRequests = Math.max(1, ...mergedServices.map((s) => s.requests));
   const maxResources = Math.max(1, ...mergedServices.map((s) => s.resources));
@@ -205,16 +195,13 @@ export function AwsCloudView({
 
   return (
     <section aria-label="AWS Cloud and Edge" className="aws-cloud-view">
-      <ProtossRelicDeck
-        archetype="aws"
-        imageSrc="/holo/protoss-aws-warp-relay.jpg"
-        eyebrow="1 · FORK · CLOUD & LOCAL AWS EMULATOR"
+      <StageHeader
+        tag="OPS · CLOUD & EMULATOR"
         title={
           awsLive
             ? `${awsLive.architecture} — ${awsLive.region}`
-            : 'AWS CloudFront Edge & 9-Service Local Emulator'
+            : 'AWS Edge & Local 9-Service Emulator'
         }
-        subtitle="Live CloudFront POP edge telemetry, ARM64 Graviton Lambda compute, and 9 local Copy-on-Write AWS service emulators"
         metrics={[
           {
             label: 'AWS Region',
@@ -457,43 +444,23 @@ export function AwsCloudView({
         )}
 
         {focusedTier && (
-          <div className="aws-prod-savings-banner" data-testid="aws-prod-savings-card">
+          <div className="aws-prod-savings-banner" data-testid="aws-tier-sizing-card">
             <div className="aws-prod-savings-left">
               <span className="eyebrow-tag">
-                {comparedTierName
-                  ? `COMPARING FEATURE LAB TIER • ${focusedTier.tier_name.toUpperCase()}`
-                  : 'PRODUCTION AWS VS. VERCEL SAVINGS'}
+                {`RECOMMENDED SIZING • ${focusedTier.tier_name.toUpperCase()}`}
               </span>
-              <div className="aws-vs-vercel-figures mono tabular">
-                <span className="aws-direct-price">
-                  {`AWS Direct ${formatUsd(focusedTier.monthly_total_usd)}/mo`}
-                </span>
-                {prodVercelUsd != null && prodVercelUsd > 0 && (
-                  <>
-                    <span className="aws-vs-sep" aria-hidden="true">vs.</span>
-                    <span className="vercel-equiv-price">
-                      {`Vercel + Neon ${formatUsd(prodVercelUsd)}/mo`}
-                    </span>
-                  </>
-                )}
-              </div>
               <div className="hw-secondary mono">
-                {`${focusedTier.tier_name}: ${focusedTier.compute_instance} ×${focusedTier.replicas} + ${focusedTier.database_instance}`}
+                {`${focusedTier.compute_instance} ×${focusedTier.replicas} (${focusedTier.compute_vcpus} vCPU / ${focusedTier.compute_ram_gib} GiB) + ${focusedTier.database_instance} • ${focusedTier.headroom_pct.toFixed(0)}% headroom`}
               </div>
             </div>
             <div className="meta-pills">
-              {prodSavingsUsd != null && prodSavingsPct != null && prodSavingsUsd > 0 && (
-                <span className="vercel-savings-pill mono tabular">
-                  {`Save ${formatUsd(prodSavingsUsd)}/mo (${prodSavingsPct.toFixed(0)}%)`}
-                </span>
-              )}
               {latestProfile && onOpenFeatureLab && (
                 <button
                   type="button"
                   className="btn-ghost-sm"
                   onClick={() => onOpenFeatureLab(latestProfile.profile_id, focusedTier.tier_name)}
                 >
-                  Open Cost Studio
+                  Open Measure →
                 </button>
               )}
             </div>

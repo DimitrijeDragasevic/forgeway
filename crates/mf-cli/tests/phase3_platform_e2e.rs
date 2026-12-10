@@ -315,27 +315,6 @@ jobs:
         .unwrap();
     assert!(pol_out.status.success());
 
-    let focus_path = temp.path().join("focus.csv");
-    fs::write(
-        &focus_path,
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\nAWS,AmazonEC2,120.50,100.00,i-1,us-east-1\nGCP,Compute Engine,79.50,70.00,vm-1,us-central1\n",
-    )
-    .unwrap();
-    let focus_out = Command::new(bin)
-        .args([
-            "--root",
-            repo_root.to_str().unwrap(),
-            "--json",
-            "rollout",
-            "focus-cost",
-            focus_path.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(focus_out.status.success());
-    let focus_json: serde_json::Value = serde_json::from_slice(&focus_out.stdout).unwrap();
-    assert_eq!(focus_json["records_ingested"], 2);
-
     cp_handle.shutdown().await;
     let _ = stop_a.send(());
     let _ = stop_b.send(());

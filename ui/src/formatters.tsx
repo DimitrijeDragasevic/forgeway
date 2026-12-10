@@ -37,24 +37,6 @@ export function formatDeltaPct(pct: number): string {
   return `${sign}${pct.toFixed(1)}%`;
 }
 
-export function formatUsd(usd: number): string {
-  return `$${usd.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-export function formatDeltaUsd(usd: number): string {
-  const abs = Math.abs(usd);
-  const formatted = `$${abs.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-  if (usd > 0.005) return `+${formatted}/mo`;
-  if (usd < -0.005) return `-${formatted}/mo`;
-  return '$0.00/mo';
-}
-
 export function formatRps(rps: number): string {
   if (rps >= 1000) {
     return `${rps.toLocaleString('en-US', { maximumFractionDigits: 0 })} req/s`;

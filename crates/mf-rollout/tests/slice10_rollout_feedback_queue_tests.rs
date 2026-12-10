@@ -9,8 +9,6 @@
 //! 4. `execute_impacted_tests_and_record_flakes` executing real shell test commands,
 //!    detecting and automatically quarantining a same-SHA flaky test while gating
 //!    deterministic regressions.
-//! 5. Tri-cloud FinOps FOCUS 1.2 CSV ingestion & attribution across Azure (`Microsoft` +
-//!    `Azure`), AWS, and GCP.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -22,10 +20,9 @@ use http::StatusCode;
 use http_body_util::{BodyExt, Empty};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use mf_protocol::{CanaryDecisionKind, CloudProvider, MergeQueueEntryStatus, RiskLevel};
+use mf_protocol::{CanaryDecisionKind, MergeQueueEntryStatus, RiskLevel};
 use mf_rollout::{
-    canonical_cloud_provider_from_focus, execute_impacted_tests_and_record_flakes,
-    ingest_focus_1_2_csv, provider_spend_usd, start_slo_webhook_server,
+    execute_impacted_tests_and_record_flakes, start_slo_webhook_server,
     start_slo_webhook_server_with_telemetry, CallbackSloTelemetryProvider, CanaryTelemetryWindow,
     FlakyTestStore, LayeredSloTelemetryProvider, ReleaseFeedbackStore, RolloutError,
     SloQueryResponse, SloWebhookServer, SpeculativeMergeQueue, TestQuarantineStatus,
@@ -526,57 +523,4 @@ fn execute_impacted_tests_and_record_flakes_quarantines_same_sha_flaky_test() {
         report_3.quarantined_tests,
         vec!["tests/flaky_clock.test.ts".to_string()]
     );
-}
-
-// ---------------------------------------------------------------------------
-// 5. Tri-Cloud FinOps FOCUS 1.2 CSV Ingestion & Cost Attribution
-// ---------------------------------------------------------------------------
-
-#[test]
-fn tri_cloud_focus_1_2_csv_ingestion_attributes_azure_aws_and_gcp_costs() {
-    let focus_csv = "\u{feff}\
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\r\n\
-Microsoft,\"Azure Virtual Machines, Standard_D8s_v5\",320.00,275.50,\"/subscriptions/sub-01/resourceGroups/prod-rg/providers/Microsoft.Compute/virtualMachines/worker-1\",eastus2\r\n\
-Azure,Azure Database for PostgreSQL,145.00,124.50,\"/subscriptions/sub-01/resourceGroups/prod-rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/ledger\",eastus2\r\n\
-AWS,\"Amazon Elastic Compute Cloud, \"\"Graviton3\"\"\",210.25,180.00,\"arn:aws:ec2:us-east-1:111122223333:instance/i-0abc123\",us-east-1\r\n\
-Amazon Web Services,Amazon Aurora PostgreSQL,95.75,85.00,\"arn:aws:rds:us-east-1:111122223333:cluster:orders\",us-east-1\r\n\
-GCP,Cloud Run,62.50,55.25,\"projects/acme-prod/locations/us-central1/services/checkout\",us-central1\r\n\
-Google Cloud,Cloud SQL,116.50,99.75,\"projects/acme-prod/instances/primary-pg\",us-central1\r\n";
-
-    let summary = ingest_focus_1_2_csv(focus_csv).expect("ingest tri-cloud FOCUS 1.2 CSV");
-    assert_eq!(summary.records_ingested, 6);
-    assert!((summary.total_billed_usd - 950.00).abs() < 1e-9);
-    assert!((summary.total_effective_usd - 820.00).abs() < 1e-9);
-
-    // Canonical cloud provider attribution merges aliases (`Microsoft` + `Azure`, `AWS` + `Amazon Web Services`, `GCP` + `Google Cloud`).
-    assert_eq!(
-        canonical_cloud_provider_from_focus("Microsoft"),
-        Some(CloudProvider::Azure)
-    );
-    assert_eq!(
-        canonical_cloud_provider_from_focus("Azure"),
-        Some(CloudProvider::Azure)
-    );
-    assert_eq!(
-        canonical_cloud_provider_from_focus("Amazon Web Services"),
-        Some(CloudProvider::Aws)
-    );
-    assert_eq!(
-        canonical_cloud_provider_from_focus("Google Cloud"),
-        Some(CloudProvider::Gcp)
-    );
-
-    assert!((provider_spend_usd(&summary, CloudProvider::Azure) - 400.00).abs() < 1e-9);
-    assert!((provider_spend_usd(&summary, CloudProvider::Aws) - 265.00).abs() < 1e-9);
-    assert!((provider_spend_usd(&summary, CloudProvider::Gcp) - 155.00).abs() < 1e-9);
-
-    // Verify per-service effective cost attribution including RFC 4180 escaped quotes & commas.
-    assert!(
-        (summary.by_service_usd["Azure Virtual Machines, Standard_D8s_v5"] - 275.50).abs() < 1e-9
-    );
-    assert!(
-        (summary.by_service_usd["Amazon Elastic Compute Cloud, \"Graviton3\""] - 180.00).abs()
-            < 1e-9
-    );
-    assert!((summary.by_service_usd["Cloud SQL"] - 99.75).abs() < 1e-9);
 }

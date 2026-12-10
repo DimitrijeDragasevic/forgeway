@@ -19,7 +19,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
     now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, DashboardSnapshot,
-    FeatureComparisonProfile, FeaturePortfolioAggregate, ProtocolError, TelemetryConsoleSummary,
+    FeatureComparisonProfile, FeaturePortfolioAggregate, ForkTopologyGraph, ProtocolError,
+    ReplayTimelineSession, TelemetryConsoleSummary,
 };
 use mf_telemetry::{parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec};
 use serde::{Deserialize, Serialize};
@@ -74,6 +75,10 @@ pub struct ConsoleExtendedSnapshot {
     pub aws_live: Option<AwsLiveDeploymentOverview>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub feature_aggregate: Option<FeaturePortfolioAggregate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_topology: Option<ForkTopologyGraph>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replay_sessions: Vec<ReplayTimelineSession>,
 }
 
 /// Alias for [`ConsoleExtendedSnapshot`].
@@ -1820,6 +1825,30 @@ async fn handle_interactive_ui_request(
                 ),
             })
         }
+        (Method::GET, "/api/v1/replays") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let res = tokio::task::spawn_blocking(move || handler.extended_snapshot()).await;
+            full_to_ui_body(match res {
+                Ok(Ok(ext)) => serialize_json_response(&json!({
+                    "sessions": ext.replay_sessions,
+                })),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("replays task panicked: {join_err}"),
+                ),
+            })
+        }
         (Method::GET, "/api/v1/events") => {
             if !verify_bearer_header(
                 expected_token.as_deref(),
@@ -2505,7 +2534,7 @@ fn content_type_for_asset_path(rel_path: &str) -> String {
 fn cache_control_for_asset_path(rel_path: &str) -> &'static str {
     if rel_path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
-    } else if rel_path == "icon.svg" || rel_path.starts_with("holo/") {
+    } else if rel_path == "icon.svg" {
         "public, max-age=86400"
     } else {
         "no-cache"
@@ -2767,8 +2796,9 @@ mod design_system_tests {
                         );
                         assert!(
                             text.contains("apple-stage-header")
-                                && text.contains("pipeline-overview-strip"),
-                            "embedded CSS {file_path} must include Apple Precision Design System & 3-step pipeline tokens"
+                                && text.contains("flat-primary-nav")
+                                && !text.contains("pipeline-overview-strip"),
+                            "embedded CSS {file_path} must enforce flat primary navigation tokens without nested pipeline strip"
                         );
                         assert!(
                             lower.contains("#f5c518"),

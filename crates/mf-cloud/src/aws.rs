@@ -1,4 +1,4 @@
-//! AWS BYOC Serverless Web (`~$2–$4/mo`) and NVMe Fork-Pool (+ optional EKS / Karpenter /
+//! AWS BYOC Serverless Web and NVMe Fork-Pool (+ optional EKS / Karpenter /
 //! Bottlerocket / SOCI) OpenTofu (`MPL-2.0`) & CloudFormation module renderer.
 
 use mf_protocol::IacEngineKind;
@@ -13,7 +13,7 @@ pub const DEFAULT_AWS_SERVERLESS_SKU: &str = "lambda-arm64-512m";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AwsArchitecture {
-    /// Production-hardened serverless web stack (~$2–$4/mo): ARM64 Lambda container image +
+    /// Production-hardened serverless web stack: ARM64 Lambda container image +
     /// `RESPONSE_STREAM` Function URL, CloudFront `PriceClass_100` + S3 OAC, immutable ECR,
     /// `us-east-1` ACM, GitHub OIDC with both thumbprints, and CloudFormation bootstrap template.
     ServerlessWeb,
@@ -1007,7 +1007,7 @@ spec:
 }
 
 // ===========================================================================
-// AWS Serverless Web Stack (`~$2–$4/mo`, ARM64 Lambda + CloudFront + S3 OAC)
+// AWS Serverless Web Stack (ARM64 Lambda + CloudFront + S3 OAC)
 // ===========================================================================
 
 fn render_serverless_versions_tf(engine: IacEngineKind) -> String {
@@ -1172,7 +1172,7 @@ variable "container_image_uri" {{
 }}
 
 variable "lambda_memory_size" {{
-  description = "ARM64 Lambda memory allocation in MB (512 MB default balances SSR latency and ~$2-4/mo cost)"
+  description = "ARM64 Lambda memory allocation in MB (512 MB default for SSR workloads)"
   type        = number
   default     = 512
 
@@ -1210,13 +1210,13 @@ variable "github_branch" {{
 }}
 {encryption_var}
 variable "enable_fork_pool" {{
-  description = "Opt-in toggle to attach a dedicated BYOC NVMe EC2 Fork-Pool module (disabled by default to keep baseline at ~$2-4/mo)"
+  description = "Opt-in toggle to attach a dedicated BYOC NVMe EC2 Fork-Pool module (disabled by default)"
   type        = bool
   default     = false
 }}
 
 variable "enable_eks" {{
-  description = "Opt-in toggle to attach a managed EKS + Karpenter cluster (disabled by default; adds ~$143/mo)"
+  description = "Opt-in toggle to attach a managed EKS + Karpenter cluster (disabled by default)"
   type        = bool
   default     = false
 }}
@@ -1718,7 +1718,7 @@ output "github_oidc_role_arn" {
 }
 
 output "optional_modules_enabled" {
-  description = "Opt-in heavy module toggles (all disabled by default for ~$2-4/mo serverless baseline)"
+  description = "Opt-in heavy module toggles (all disabled by default for serverless baseline)"
   value = {
     fork_pool = var.enable_fork_pool
     eks       = var.enable_eks
@@ -1733,7 +1733,7 @@ fn render_serverless_cloudformation_yaml(opts: &CloudUpOptions) -> String {
     format!(
         r#"AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Makefast AWS Serverless Web bootstrap stack for {project_name} (~$2-4/mo):
+  Makefast AWS Serverless Web bootstrap stack for {project_name}:
   ARM64 Lambda container + RESPONSE_STREAM Function URL, CloudFront PriceClass_100 + S3 OAC,
   immutable ECR repository, and GitHub Actions OIDC least-privilege deploy role.
 

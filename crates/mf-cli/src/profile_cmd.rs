@@ -1,6 +1,6 @@
 //! `makefast profile` CLI subcommands (`hardware`, `compare`, `list`, `sandbox-run`) for
 //! hardware-aware build/workload profiling, target-machine sandbox emulation,
-//! AWS vs. Vercel traffic-tier sizing & cost recommendations, and Ed25519 DSSE-signed
+//! traffic-tier machine-capacity sizing recommendations, and Ed25519 DSSE-signed
 //! A/B feature comparison receipts.
 
 use std::collections::BTreeMap;
@@ -31,7 +31,7 @@ pub enum ProfileCommands {
     /// Detect and display live host CPU, RAM, disk, load average, and normalized compute power index.
     Hardware,
 
-    /// Run a real baseline-vs-candidate A/B hardware-calibrated performance, build, and cloud cost profile.
+    /// Run a real baseline-vs-candidate A/B hardware-calibrated performance, build, and capacity sizing profile.
     Compare(Box<ProfileCompareArgs>),
 
     /// List persisted A/B feature comparison profiles from `.makefast/telemetry.db`.
@@ -62,13 +62,13 @@ pub enum ProfileCommands {
         concurrency: usize,
     },
 
-    /// Execute or benchmark a command inside a resource-constrained cheap-AWS / Vercel target sandbox.
+    /// Execute or benchmark a command inside a resource-constrained target sandbox.
     SandboxRun(SandboxRunArgs),
 }
 
 #[derive(Debug, Args)]
 pub struct SandboxRunArgs {
-    /// Target resource preset (`aws-fargate-nano`, `vercel-fn-512`, `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
+    /// Target resource preset (`aws-fargate-nano`, `serverless-fn-512`, `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
     #[arg(long, default_value = "aws-fargate-nano")]
     pub target: String,
 
@@ -171,7 +171,7 @@ pub struct ProfileCompareArgs {
     #[arg(long = "ci-step")]
     pub ci_steps: Vec<String>,
 
-    /// Target AWS/Vercel resource envelope emulated during benchmarking (`aws-fargate-nano`, `vercel-fn-512`, `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
+    /// Target resource envelope emulated during benchmarking (`aws-fargate-nano`, `serverless-fn-512`, `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
     #[arg(long)]
     pub emulate_target: Option<String>,
 
@@ -208,17 +208,17 @@ pub async fn run_profile_command(
             } else {
                 println!(
                     "{:<20} {:<18} {:<18} {:<18} {:>9} {:>11} {:<18}",
-                    "PROFILE ID", "APP", "FEATURE", "VERDICT", "P99 d%", "PROD $/MO", "RECEIPT"
+                    "PROFILE ID", "APP", "FEATURE", "VERDICT", "P99 d%", "RSS dMB", "RECEIPT"
                 );
                 for p in &profiles {
                     println!(
-                        "{:<20} {:<18} {:<18} {:<18} {:>+8.1}% {:>+10.2} {:<18}",
+                        "{:<20} {:<18} {:<18} {:<18} {:>+8.1}% {:>+10.1} {:<18}",
                         p.profile_id,
                         truncate(&p.app_name, 17),
                         truncate(&p.feature_name, 17),
                         p.delta.verdict,
                         p.delta.p99_delta_pct,
-                        p.delta.prod_monthly_cost_delta_usd,
+                        p.delta.peak_rss_delta_mb,
                         p.receipt_id.as_deref().unwrap_or("-"),
                     );
                 }
@@ -283,12 +283,6 @@ pub async fn run_profile_command(
                     agg.p99_delta_ms.min,
                     agg.p99_delta_ms.max,
                     agg.p99_delta_ms.std_dev,
-                );
-                println!(
-                    "  Prod Cost : mean AWS ${:.2}/mo vs Vercel ${:.2}/mo (Save ${:.2}/mo)",
-                    agg.prod_aws_monthly_usd.mean,
-                    agg.prod_vercel_monthly_usd.mean,
-                    agg.prod_savings_usd.mean,
                 );
             }
             Ok(ExitCode::SUCCESS)
@@ -857,20 +851,24 @@ fn print_comparison_summary(
     );
     println!();
     println!(
-        "  {:<15} {:>8} {:<17} {:<14} {:>9} {:>10} {:>18}",
-        "TIER", "RPM", "COMPUTE", "DATABASE", "AWS/MO", "VERCEL/MO", "SAVE VS VERCEL"
+        "  {:<15} {:>8} {:<17} {:>14} {:<14} {:<14} {:>10} {:>10}",
+        "TIER", "RPM", "COMPUTE", "CAPACITY", "DATABASE", "CI RUNNER", "PROJ P99", "HEADROOM"
     );
     for rec in &profile.recommendations {
         println!(
-            "  {:<15} {:>8} {:<17} {:<14} {:>8.2}$ {:>9.2}$ {:>9.2}$ ({:.0}%)",
+            "  {:<15} {:>8} {:<17} {:>14} {:<14} {:<14} {:>8.1}ms {:>9.0}%",
             rec.tier_name,
             rec.target_rpm,
             format!("{}x {}", rec.replicas, rec.compute_instance),
+            format!(
+                "{}vCPU/{:.1}GiB",
+                rec.compute_vcpus * rec.replicas,
+                rec.compute_ram_gib * (rec.replicas as f64)
+            ),
             rec.database_instance,
-            rec.monthly_total_usd,
-            rec.vercel_equivalent_monthly_usd,
-            rec.aws_savings_vs_vercel_usd,
-            rec.aws_savings_vs_vercel_pct,
+            rec.ci_runner_class,
+            rec.projected_p99_ms,
+            rec.headroom_pct,
         );
     }
 }

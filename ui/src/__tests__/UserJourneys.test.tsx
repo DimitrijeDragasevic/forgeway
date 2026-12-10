@@ -319,7 +319,6 @@ function createRichJourneySnapshot(): ConsoleExtendedSnapshot {
           endpoints_added: 0,
           endpoints_changed: 1,
           endpoints_regressed: 0,
-          prod_monthly_cost_delta_usd: -18.0,
           verdict: 'ship_ready',
           summary: 'P99 dropped 25% with zero regressions.',
         },
@@ -335,16 +334,6 @@ function createRichJourneySnapshot(): ConsoleExtendedSnapshot {
             ci_runner_class: 'arm64-4vcpu',
             projected_ci_build_secs: 21.0,
             projected_p99_ms: 25.0,
-            monthly_compute_usd: 27.0,
-            monthly_database_usd: 24.0,
-            monthly_ci_usd: 2.0,
-            monthly_storage_egress_usd: 10.0,
-            monthly_total_usd: 63.0,
-            baseline_monthly_total_usd: 81.0,
-            monthly_delta_usd: -18.0,
-            vercel_equivalent_monthly_usd: 192.0,
-            aws_savings_vs_vercel_usd: 129.0,
-            aws_savings_vs_vercel_pct: 67.2,
             headroom_pct: 74,
             rationale: 'Right-sized Graviton fleet.',
           },
@@ -359,16 +348,6 @@ function createRichJourneySnapshot(): ConsoleExtendedSnapshot {
             ci_runner_class: 'arm64-8vcpu',
             projected_ci_build_secs: 14.0,
             projected_p99_ms: 34.0,
-            monthly_compute_usd: 118.0,
-            monthly_database_usd: 49.0,
-            monthly_ci_usd: 3.0,
-            monthly_storage_egress_usd: 36.0,
-            monthly_total_usd: 206.0,
-            baseline_monthly_total_usd: 230.0,
-            monthly_delta_usd: -24.0,
-            vercel_equivalent_monthly_usd: 620.0,
-            aws_savings_vs_vercel_usd: 414.0,
-            aws_savings_vs_vercel_pct: 66.8,
             headroom_pct: 58,
             rationale: 'Peak burst capacity.',
           },
@@ -500,7 +479,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
     // 1. From global Firing Alarm Banner, jump directly into Live PromQL (auto-executes query!)
@@ -511,7 +490,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
     });
     expect(calls.some((c) => c.url.startsWith('/api/v1/query_range'))).toBe(true);
-    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Feature Lab');
+    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Fork');
     expect(screen.getByTestId('journey-reason')).toHaveTextContent('alm-burn-01');
 
     // 2. Open metric labels tray and insert a label, then change window to 24h (auto-reruns query!)
@@ -536,7 +515,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     fireEvent.click(within(sloCards).getByRole('button', { name: /Alarms \(1\) →/i }));
     expect(screen.getByText('Active SLO Alarms & On-Call Escalation')).toBeInTheDocument();
 
-    // 4. Jump from Alarm row -> Incident Repro drawer -> Repro Fork in System Forks
+    // 4. Jump from Alarm row -> Incident Repro drawer -> Repro Fork in Fork Topology
     fireEvent.click(screen.getByRole('button', { name: 'Repro ↓' }));
     const incidentDrawer = screen.getByTestId('incident-drawer-inc-500');
     expect(incidentDrawer).toBeInTheDocument();
@@ -545,32 +524,38 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       within(incidentDrawer).getByRole('button', { name: /Inspect Repro Fork \(fork-inc-500\) →/i })
     );
 
-    // Lands in System Forks with fork-inc-500 drawer auto-expanded!
+    // Lands in Fork view with fork-inc-500 drawer auto-expanded & selected in object inspector!
     expect(screen.getByTestId('fork-drawer-fork-inc-500')).toBeInTheDocument();
-    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Alarms & On-Call');
+    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-inc-500');
+    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Alarms');
   });
 
-  it('connects Feature Lab DSSE Receipt -> Proof Run -> Pre-Filled PR Approval -> Signed Change Log -> Receipt Modal', async () => {
+  it('connects Measure DSSE Receipt -> Replay Run -> Pre-Filled PR Approval -> Signed Change Log -> Receipt Modal', async () => {
     const snap = createRichJourneySnapshot();
     const { calls } = stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    // 1. Click DSSE Verified pill directly in Feature Lab hero -> opens global Receipt Inspector Modal
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    await waitFor(() => {
+      expect(screen.getByText(/Zero-Copy Ledger Cache/)).toBeInTheDocument();
+    });
+
+    // 1. Click DSSE Verified pill directly in Measure header -> opens global Receipt Inspector Modal
     fireEvent.click(screen.getByRole('button', { name: /Ed25519 DSSE Verified \(rcpt-501\)/i }));
     const receiptModal = screen.getByTestId('dsse-receipt-modal');
     expect(receiptModal).toHaveTextContent('deadbeefcafebabe');
 
-    // 2. From inside the DSSE Receipt modal, continue directly to the linked Proof Run!
+    // 2. From inside the DSSE Receipt modal, continue directly to the linked Replay Run!
     fireEvent.click(within(receiptModal).getByRole('button', { name: /Open Proof Run run-501 →/i }));
     expect(screen.queryByTestId('dsse-receipt-modal')).not.toBeInTheDocument();
     expect(screen.getByTestId('proof-run-drawer-run-501')).toBeInTheDocument();
 
-    // 3. From Proof Run row, click Review PR -> lands in Approvals with PR #108 pre-filled!
-    fireEvent.click(screen.getByRole('button', { name: 'Review PR →' }));
+    // 3. From Replay Run row, click Review PR -> lands in Approvals with PR #108 pre-filled!
+    fireEvent.click(screen.getAllByRole('button', { name: 'Review PR →' })[0]);
     expect(screen.getByTestId('approval-prefill-context')).toHaveTextContent('acme/payments#108');
     expect((screen.getByLabelText('Repository') as HTMLInputElement).value).toBe('acme/payments');
     expect((screen.getByLabelText('PR Number') as HTMLInputElement).value).toBe('108');
@@ -600,23 +585,17 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.getByTestId('dsse-receipt-modal')).toHaveTextContent('rcpt-501');
   });
 
-  it('connects Feature Lab Cost Studio -> AWS Cloud & Edge -> 9-Service Emulator Inspector -> CoW Forks', async () => {
+  it('connects Cloud & Emulator -> 9-Service Emulator Inspector -> Fork Object Topology -> Replay', async () => {
     const snap = createRichJourneySnapshot();
     stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    // Select Peak 5x tier in Feature Lab Cost Studio and continue to AWS Cloud & Edge
-    const studio = screen.getByTestId('aws-cost-studio');
-    fireEvent.click(within(studio).getByRole('tab', { name: /Peak 5x/i }));
-    fireEvent.click(within(studio).getByRole('button', { name: 'Compare Live AWS Stack →' }));
-
-    expect(screen.getByTestId('aws-prod-savings-card')).toHaveTextContent(
-      'COMPARING FEATURE LAB TIER • PEAK 5X'
-    );
+    fireEvent.click(screen.getByTitle('Open Cloud & Emulator topology'));
+    expect(screen.getByTestId('aws-live-stack-card')).toBeInTheDocument();
 
     // Click S3 card in 9-service emulator grid -> opens inline Emulator Service Inspector
     const grid = screen.getByTestId('aws-emulator-service-grid');
@@ -627,30 +606,28 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     // Continue from Emulator Inspector -> Active CoW Forks
     fireEvent.click(within(inspector).getByRole('button', { name: 'Inspect CoW Forks →' }));
-    expect(screen.getByTestId('live-fork-topology-graph')).toBeInTheDocument();
+    expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+
+    // Continue from Fork Inspector -> Open Replay
+    fireEvent.click(screen.getByRole('button', { name: 'Open Replay →' }));
+    expect(screen.getByTestId('replay-timeline-editor')).toBeInTheDocument();
   });
 
-  it('makes Fleet Overview KPI cards, topbar meta pills, and Command Palette live entities interactive with zero dead-end empty filters', async () => {
+  it('makes Overview KPI cards, Command Palette live entities, and filter recovery interactive with zero dead ends', async () => {
     const snap = createRichJourneySnapshot();
     stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    // Click Brand Home button -> Fleet Overview
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Fleet Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
     expect(screen.getByTestId('fleet-health-distribution')).toBeInTheDocument();
 
-    // Click Active Forks KPI card -> System Forks
+    // Click Active Forks KPI card -> Fork view
     fireEvent.click(screen.getByRole('button', { name: /Active Forks/i }));
-    expect(screen.getByTestId('live-fork-topology-graph')).toBeInTheDocument();
-
-    // Click Back -> Fleet Overview, then click Topbar CLOUD: AWS pill -> AWS Cloud & Edge
-    fireEvent.click(screen.getByRole('button', { name: '← Back to Fleet Overview' }));
-    fireEvent.click(screen.getByTitle('Open AWS Cloud & Edge topology'));
-    expect(screen.getByTestId('aws-live-stack-card')).toBeInTheDocument();
+    expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
 
     // Command Palette jumps directly to DSSE Receipt entity!
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
@@ -661,12 +638,12 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.getByTestId('dsse-receipt-modal')).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('dsse-receipt-modal')).getByRole('button', { name: 'Close' }));
 
-    // Filter empty-state recovery in Proof Runs (never stuck!)
-    fireEvent.click(screen.getByRole('tab', { name: 'Proof Runs & Replays' }));
+    // Filter empty-state recovery in Replay Runs (never stuck!)
+    fireEvent.click(screen.getByRole('tab', { name: 'Replay' }));
     fireEvent.change(screen.getByLabelText('Search proof runs'), {
       target: { value: 'nonexistent-xyz' },
     });
-    expect(screen.getByText('No proof runs match the current filter.')).toBeInTheDocument();
+    expect(screen.getByText('No runs match the current filter.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Reset Filters' }));
     expect(screen.getByText('run-501')).toBeInTheDocument();
   });
@@ -707,10 +684,10 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /Approvals/i }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
     fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'acme/payments' } });
     fireEvent.change(screen.getByLabelText('PR Number'), { target: { value: '108' } });
     fireEvent.change(screen.getByLabelText('Commit SHA'), { target: { value: '998877665544' } });
@@ -721,7 +698,6 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     });
     expect(screen.queryByTestId('approval-next-steps')).not.toBeInTheDocument();
 
-    // Retry succeeds -> clears error and shows genuine confirmation
     failApprove = false;
     fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
     await waitFor(() => {
@@ -730,16 +706,15 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.queryByTestId('approval-submit-error')).not.toBeInTheDocument();
   });
 
-  it('adversarial: stale navigation intent does not replay after switching tabs via sidebar', async () => {
+  it('adversarial: stale navigation intent does not replay after switching tabs', async () => {
     const snap = createRichJourneySnapshot();
     const { calls } = stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    // Jump from alarm banner into Live PromQL (executes query once)
     const banner = screen.getByRole('alert');
     fireEvent.click(within(banner).getByRole('button', { name: 'Query in PromQL →' }));
     await waitFor(() => {
@@ -748,44 +723,41 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     const rangeCallsAfterJump = calls.filter((c) => c.url.startsWith('/api/v1/query_range')).length;
     expect(rangeCallsAfterJump).toBe(1);
 
-    // Switch away via sidebar and return via sidebar — should NOT replay stale alarm intent
-    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
     expect(screen.queryByTestId('journey-context-bar')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: /Observability/i }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
     await waitFor(() => {
       expect(screen.getByLabelText('PromQL Expression')).toBeInTheDocument();
     });
-    // Zero extra query_range calls on plain tab switch AND old alarm journey banner does not reappear
     expect(calls.filter((c) => c.url.startsWith('/api/v1/query_range')).length).toBe(
       rangeCallsAfterJump
     );
     expect(screen.queryByTestId('journey-reason')).not.toBeInTheDocument();
   });
 
-  it('adversarial: background snapshot refresh does not collapse expanded endpoint JSON diff in Feature Lab', async () => {
+  it('adversarial: background snapshot refresh does not collapse expanded endpoint JSON diff in Measure', async () => {
     const snap = createRichJourneySnapshot();
     stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    const explorer = screen.getByTestId('endpoint-diff-explorer');
-    fireEvent.click(within(explorer).getByRole('button', { name: 'Inspect Diff' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    const explorer = await screen.findByTestId('endpoint-diff-explorer');
+    fireEvent.click(within(explorer).getByRole('button', { name: 'Diff' }));
     expect(screen.getByText('+$.cache_hit: true')).toBeInTheDocument();
 
-    // Trigger manual snapshot sync (simulates 5s background poll returning fresh object references)
-    fireEvent.click(screen.getByTitle('Click to sync live snapshot now'));
+    fireEvent.click(screen.getByTitle('Sync live snapshot'));
     await waitFor(() => {
       expect(screen.getByText('+$.cache_hit: true')).toBeInTheDocument();
     });
   });
 
-  it('adversarial: Feature Lab Approve & Ship PR does not prefill an unrelated PR when receipt does not match', async () => {
+  it('adversarial: Measure Approve & Ship PR does not prefill an unrelated PR when receipt does not match', async () => {
     const snap = createRichJourneySnapshot();
-    // Break receipt link and commit SHA match so profile has no matching Proof Run
     const profiles = snap.feature_profiles ?? [];
     profiles[0].receipt_id = 'rcpt-unmatched-999';
     profiles[0].candidate_ref = 'feat/isolated@abcdef999999';
@@ -793,14 +765,14 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Approve & Ship PR →' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve & Ship PR →' }));
     await waitFor(() => {
       expect(screen.getByLabelText('Repository')).toBeInTheDocument();
     });
-    // Must NOT have fabricated PR #108 or #109 from unrelated runs
     expect(screen.queryByTestId('approval-prefill-context')).not.toBeInTheDocument();
     expect((screen.getByLabelText('PR Number') as HTMLInputElement).value).toBe('');
   });
@@ -811,39 +783,36 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: /Observability/i }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
     fireEvent.click(screen.getByRole('button', { name: 'Run Query' }));
     await waitFor(() => {
       expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
     });
 
-    // Click the only series pill to hide it
     const chart = screen.getByTestId('promql-timeseries-chart');
     const seriesPill = within(chart).getByRole('button', { name: /payments-api/i });
     fireEvent.click(seriesPill);
 
-    // Chart shows recovery prompt AND keeps legend mounted so user is never trapped
     expect(screen.getByTestId('promql-all-hidden')).toBeInTheDocument();
     fireEvent.click(within(chart).getByRole('button', { name: 'Show All Series' }));
     expect(screen.queryByTestId('promql-all-hidden')).not.toBeInTheDocument();
     expect(chart.querySelector('path.prom-line')).not.toBeNull();
   });
 
-  it('adversarial: destroyed repro fork shows Reclaimed badge in Alarms and missing-fork notice if navigated', async () => {
+  it('adversarial: destroyed repro fork shows Reclaimed badge in Alarms', async () => {
     const snap = createRichJourneySnapshot();
-    // Reclaim fork-inc-500 while incident still references it
     snap.snapshot.active_forks = snap.snapshot.active_forks.filter((f) => f.fork_id !== 'fork-inc-500');
     stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms & On-Call' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
     fireEvent.click(screen.getByRole('button', { name: 'Repro ↓' }));
     const incidentDrawer = screen.getByTestId('incident-drawer-inc-500');
     expect(incidentDrawer).toHaveTextContent('Repro Fork Reclaimed (fork-inc-500)');
@@ -854,7 +823,6 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
   it('adversarial: Command Palette profile jump exits Portfolio mode and Receipt Modal shows visible inline copy feedback + toast', async () => {
     const snap = createRichJourneySnapshot();
-    // Add a second profile + portfolio aggregate so Portfolio mode toggle is active
     const profiles = snap.feature_profiles ?? [];
     const secondProfile = structuredClone(profiles[0]);
     secondProfile.profile_id = 'prof-pay-02';
@@ -901,10 +869,6 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       build_duration_ms: dist(0),
       build_duration_delta_ms: dist(0),
       fork_latency_ms: dist(11),
-      prod_aws_monthly_usd: dist(63),
-      prod_vercel_monthly_usd: dist(192),
-      prod_savings_usd: dist(129),
-      prod_cost_delta_usd: dist(-18),
       tiers: [],
       endpoints: [],
       features: [
@@ -938,11 +902,6 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
           build_duration_delta_ms: 0,
           fork_latency_ms: 11,
           candidate_error_rate_pct: 0,
-          prod_aws_monthly_usd: 63,
-          prod_vercel_monthly_usd: 192,
-          prod_savings_usd: 129,
-          prod_savings_pct: 67.2,
-          prod_cost_delta_usd: -18,
           endpoints_added: 0,
           endpoints_changed: 1,
           endpoints_regressed: 0,
@@ -977,11 +936,6 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
           build_duration_delta_ms: 0,
           fork_latency_ms: 11,
           candidate_error_rate_pct: 0,
-          prod_aws_monthly_usd: 63,
-          prod_vercel_monthly_usd: 192,
-          prod_savings_usd: 129,
-          prod_savings_pct: 67.2,
-          prod_cost_delta_usd: -18,
           endpoints_added: 0,
           endpoints_changed: 1,
           endpoints_regressed: 0,
@@ -989,9 +943,8 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       ],
       fastest_feature_id: 'prof-pay-01',
       heaviest_regression_id: null,
-      lowest_cost_feature_id: 'prof-pay-01',
       precision_verified: true,
-      invariants_checked: 12,
+      invariants_checked: 10,
     };
     stubConsoleFetch(snap);
     Object.defineProperty(navigator, 'clipboard', {
@@ -1001,13 +954,12 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      // Defaults to focused Single Feature Compare; switch to Portfolio view to test Command Palette exit!
-      expect(screen.getByTestId('back-to-portfolio-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByTestId('back-to-portfolio-btn'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    fireEvent.click(await screen.findByTestId('back-to-portfolio-btn'));
     expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
 
-    // Open Command Palette and jump to Zero-Copy Ledger Cache -> MUST exit Portfolio mode into Single Feature Inspector!
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
     fireEvent.change(screen.getByLabelText('Jump to view or action'), {
       target: { value: 'Zero-Copy Ledger Cache' },
@@ -1019,7 +971,6 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('endpoint-diff-explorer')).toBeInTheDocument();
     });
 
-    // Open DSSE Receipt Modal and click Copy SHA-256 -> inline button confirmation + floating toast!
     fireEvent.click(screen.getByRole('button', { name: /Ed25519 DSSE Verified \(rcpt-501\)/i }));
     const receiptModal = screen.getByTestId('dsse-receipt-modal');
     fireEvent.click(within(receiptModal).getByRole('button', { name: 'Copy SHA-256' }));
@@ -1029,46 +980,36 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     });
   });
 
-  it('adversarial: LatencyComparisonChart click pins tooltip and LiveForkTopologyGraph GOLDEN SNAPSHOT node is inspectable', async () => {
+  it('adversarial: LatencyComparisonChart click pins tooltip and Fork object visualizer root source node is inspectable', async () => {
     const snap = createRichJourneySnapshot();
     stubConsoleFetch(snap);
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText('Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    // Click P99 bar group in LatencyComparisonChart -> pins tooltip & marks aria-pressed="true"
-    const latencyChart = screen.getByTestId('latency-comparison-chart');
+    // Click SOURCE node in Fork object visualizer -> updates inspector with source path
+    const srcNode = screen.getByTestId('fork-object-node-src:/golden/main');
+    fireEvent.click(srcNode);
+    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('/golden/main');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    const latencyChart = await screen.findByTestId('latency-comparison-chart');
     const p99Group = within(latencyChart).getByRole('button', { name: /P99:/i });
     fireEvent.click(p99Group);
     expect(p99Group).toHaveAttribute('aria-pressed', 'true');
-    expect(within(latencyChart).getByTestId('latency-chart-tooltip')).toHaveTextContent('P99');
     expect(within(latencyChart).getByTestId('latency-chart-tooltip')).toHaveTextContent('32.0ms');
-
-    // Go to System Forks and click GOLDEN SNAPSHOT root node -> updates inspector with SOURCE path
-    fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
-    const topology = screen.getByTestId('live-fork-topology-graph');
-    const goldenNode = within(topology).getByRole('button', { name: /Golden Snapshot/i });
-    fireEvent.click(goldenNode);
-    expect(goldenNode).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByTestId('live-fork-inspector')).toHaveTextContent(/SOURCE:\s*\/golden\/main/);
   });
 
   it('adversarial: PromQL helpers safely escape label values and insert valid label matchers', () => {
     expect(escapePromqlLabelValue('api"injected\\n\nline')).toBe('api\\"injected\\\\n\\nline');
-
-    // Existing selector with matcher -> inserts inside braces
     expect(
       insertPromqlLabelMatcher('sum(rate(http_requests_total{service="pay"}[5m]))', 'route')
     ).toBe('sum(rate(http_requests_total{service="pay",route=~".+"}[5m]))');
-
-    // Idempotent if label already present
     expect(
       insertPromqlLabelMatcher('http_requests_total{service="pay",route=~".+"}', 'route')
     ).toBe('http_requests_total{service="pay",route=~".+"}');
-
-    // Bare metric without braces -> wraps cleanly
     expect(insertPromqlLabelMatcher('http_requests_total', 'status')).toBe(
       'http_requests_total{status=~".+"}'
     );

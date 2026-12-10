@@ -233,6 +233,8 @@ function makeBaselineSnapshot(): ConsoleExtendedSnapshot {
 class MockEventSource {
   static instances: MockEventSource[] = [];
   url: string;
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
   private listeners = new Map<string, Array<(ev: MessageEvent) => void>>();
 
@@ -278,14 +280,32 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
   let state: ConsoleExtendedSnapshot;
   let calls: RecordedCall[];
   let endpointOverrides: Record<string, { status: number; body: unknown } | undefined>;
+  let sseControllers: Array<ReadableStreamDefaultController<Uint8Array>>;
+
+  const emitSseEvent = (eventType: string) => {
+    const jsonStr = `{"event_type":"${eventType}"}`;
+    for (const es of MockEventSource.instances) {
+      es.emit('makefast', jsonStr);
+    }
+    const payload = new TextEncoder().encode(`event: makefast\ndata: ${jsonStr}\n\n`);
+    for (const ctrl of sseControllers) {
+      try {
+        ctrl.enqueue(payload);
+      } catch {
+        // Ignore closed stream controllers
+      }
+    }
+  };
 
   beforeEach(() => {
     state = makeBaselineSnapshot();
     calls = [];
     endpointOverrides = {};
+    sseControllers = [];
     MockEventSource.instances = [];
 
     vi.stubGlobal('EventSource', MockEventSource as unknown as typeof EventSource);
+
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -295,6 +315,24 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
         const auth = headersObj['Authorization'] ?? null;
         const parsedBody =
           typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+
+        if (url === '/api/v1/events' && method === 'GET') {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              sseControllers.push(controller);
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'event: makefast\ndata: {"event_type":"connected"}\n\n'
+                )
+              );
+            },
+          });
+          return new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          });
+        }
+
         calls.push({ url, method, body: parsedBody, auth });
 
         const override = endpointOverrides[`${method} ${url}`];
@@ -397,27 +435,25 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     vi.unstubAllGlobals();
   });
 
-  it('navigates all 6 tabs and updates PromQL query builder differentially across templates and windows', async () => {
+  it('navigates primary and Ops tabs and updates PromQL query builder differentially across templates and windows', async () => {
     render(<App />);
 
     await waitFor(() => {
       expect(screen.getByText('checkout-platform')).toBeInTheDocument();
     });
-    expect(screen.getByTestId('console-status')).toHaveTextContent(
-      'Live snapshot synced (checkout-platform)'
-    );
+    expect(screen.getByTestId('console-status')).toHaveTextContent('Synced checkout-platform');
     expect(screen.getByText('MODE: ASK')).toBeInTheDocument();
     expect(screen.getByText('CLOUD: AWS')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
     expect(screen.getByText('job-201')).toBeInTheDocument();
 
-    // Alarms & On-Call tab shows firing alarm AND reproduced incident
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms & On-Call' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
     expect(screen.getByText('alm-slo-201')).toBeInTheDocument();
     expect(screen.getByText('inc-303')).toBeInTheDocument();
     expect(screen.getByText('FixProven')).toBeInTheDocument();
 
-    // Proof Runs & Replays tab differentially displays green pass vs blocked regression
-    fireEvent.click(screen.getByRole('tab', { name: 'Proof Runs & Replays' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Replay' }));
     expect(screen.getByText('run-901')).toBeInTheDocument();
     expect(screen.getByText('run-902')).toBeInTheDocument();
     expect(screen.getByText('PASS')).toBeInTheDocument();
@@ -425,13 +461,11 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(screen.getByText('0 px')).toBeInTheDocument();
     expect(screen.getByText('412 px')).toBeInTheDocument();
 
-    // Approvals & Change Log tab displays both COUNCIL PASS and COUNCIL BLOCK badges
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals & Change Log' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
     expect(screen.getByText('COUNCIL PASS')).toBeInTheDocument();
     expect(screen.getByText('COUNCIL BLOCK')).toBeInTheDocument();
 
-    // Observability & Dashboards tab updates PromQL preview dynamically
-    fireEvent.click(screen.getByRole('tab', { name: 'Observability & Dashboards' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
     expect(screen.getByText('checkout-api Golden Signals')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('PromQL Service'), {
       target: { value: 'billing-worker' },
@@ -450,22 +484,19 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
   it('drives complete alarm lifecycle: firing -> audible toggle -> acknowledged -> banner cleared -> resolved empty state', async () => {
     render(<App />);
 
-    // Initial state: firing banner visible
     const banner = await screen.findByRole('alert');
     expect(banner).toHaveTextContent('[ALARM FIRING] checkout-api (alm-slo-201)');
 
-    // Toggle audible alert from banner and verify Alarms tab reflects pressed state
     fireEvent.click(within(banner).getByRole('button', { name: 'Audible Alert: OFF' }));
     expect(
       within(banner).getByRole('button', { name: 'Audible Alert: ON' })
     ).toHaveAttribute('aria-pressed', 'true');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms & On-Call' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
     expect(
       screen.getByRole('button', { name: 'WebAudio Alert Enabled' })
     ).toHaveAttribute('aria-pressed', 'true');
 
-    // Configure operator + bearer token and acknowledge from banner
     fireEvent.change(screen.getByLabelText('Bearer token'), {
       target: { value: 'sre-jwt-999' },
     });
@@ -474,7 +505,6 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     });
     fireEvent.click(within(banner).getByRole('button', { name: 'Acknowledge' }));
 
-    // Banner disappears and Alarms table transitions to ACKNOWLEDGED with actor handle
     await waitFor(() => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
@@ -488,12 +518,9 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       actor: '@oncall-lead',
     });
 
-    // Simulate backend resolution delivered via SSE live event -> Alarms table shows empty state
     state.active_alarms = [];
     await act(async () => {
-      MockEventSource.instances
-        .at(-1)
-        ?.emit('makefast', '{"type":"alarm.resolved"}');
+      emitSseEvent('alarm.resolved');
     });
     await waitFor(() => {
       expect(screen.getByText('No active SLO alarms.')).toBeInTheDocument();
@@ -506,40 +533,33 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       expect(screen.getByText('checkout-platform')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
-    expect(screen.getByText('fork-pr-201')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Fork' }));
+    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-201');
     expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(1);
 
-    // Backend creates a second fork; live SSE notification triggers UI reconciliation
     state.snapshot.active_forks = [
       ...state.snapshot.active_forks,
       makeFork('fork-pr-209', 15433, false),
     ];
     await act(async () => {
-      MockEventSource.instances
-        .at(-1)
-        ?.emit('makefast', '{"type":"fork.created"}');
+      emitSseEvent('fork.created');
     });
 
     await waitFor(() => {
-      expect(screen.getByText('fork-pr-209')).toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(2);
     });
-    expect(screen.getByText('Network Sealed')).toBeInTheDocument();
+    expect(screen.getByText('Sealed 599')).toBeInTheDocument();
     expect(screen.getByText('Unsealed')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(2);
 
-    // Destroy the first fork (2-click confirmation) -> only the second remains
     const rows = screen.getAllByRole('row');
     const firstForkRow = rows.find((r) => r.textContent?.includes('fork-pr-201'))!;
     fireEvent.click(within(firstForkRow).getByRole('button', { name: 'Destroy Fork' }));
     fireEvent.click(within(firstForkRow).getByRole('button', { name: 'Confirm Destroy' }));
 
     await waitFor(() => {
-      expect(screen.queryByText('fork-pr-201')).not.toBeInTheDocument();
+      expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(1);
     });
-    expect(screen.getByText('fork-pr-209')).toBeInTheDocument();
 
-    // Destroy the remaining fork (2-click confirmation) -> empty state rendered
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
     await waitFor(() => {
@@ -563,7 +583,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       target: { value: '@principal-reviewer' },
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals & Change Log' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
     fireEvent.change(screen.getByLabelText('Repository'), {
       target: { value: 'acme/payments' },
     });
@@ -574,13 +594,11 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       target: { value: 'facefeed305' },
     });
 
-    // Approve PR #305
     fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
     await waitFor(() => {
       expect(screen.getByText('Approved PR #305')).toBeInTheDocument();
     });
 
-    // Reject PR #306
     fireEvent.change(screen.getByLabelText('PR Number'), {
       target: { value: '306' },
     });
@@ -617,7 +635,6 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
   });
 
   it('remains resilient on HTTP 401 and 500 backend errors without crashing and recovers on retry', async () => {
-    // 1. Initial sync returns 401 Unauthorized -> UI stays mounted and surfaces error in status banner
     endpointOverrides['GET /api/extended-snapshot'] = {
       status: 401,
       body: { error: 'missing or invalid bearer token' },
@@ -626,20 +643,17 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('console-status')).toHaveTextContent(
-        'Snapshot sync error: missing or invalid bearer token'
+        'Sync error: missing or invalid bearer token'
       );
     });
-    // Fallback brand remains rendered and tabs remain interactive
     expect(screen.getByText('Makefast Console')).toBeInTheDocument();
 
-    // 2. Restore snapshot endpoint to 200 and click Refresh Now -> recovers cleanly
     delete endpointOverrides['GET /api/extended-snapshot'];
     fireEvent.click(screen.getByRole('button', { name: 'Refresh Now' }));
     await waitFor(() => {
       expect(screen.getByText('checkout-platform')).toBeInTheDocument();
     });
 
-    // 3. Ack alarm returns 401 -> firing banner remains visible and error is surfaced
     endpointOverrides['POST /api/actions/ack-alarm'] = {
       status: 401,
       body: { error: 'unauthorized operator token' },
@@ -653,12 +667,11 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     });
     expect(screen.getByRole('alert')).toBeInTheDocument();
 
-    // 4. Destroy fork returns 500 -> fork stays in table and error is surfaced
     endpointOverrides['POST /api/actions/destroy-fork'] = {
       status: 500,
       body: { error: 'apfs volume busy' },
     };
-    fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fork' }));
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
     await waitFor(() => {
@@ -666,14 +679,12 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
         'Destroy fork error: apfs volume busy'
       );
     });
-    expect(screen.getByText('fork-pr-201')).toBeInTheDocument();
 
-    // 5. Approve PR returns 500 -> status banner reports error cleanly
     endpointOverrides['POST /api/actions/approve-pr'] = {
       status: 500,
       body: { error: 'database write locked' },
     };
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals & Change Log' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
     fireEvent.change(screen.getByLabelText('Repository'), {
       target: { value: 'acme/checkout' },
     });
@@ -690,7 +701,6 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       );
     });
 
-    // 6. Push VAPID endpoint returns 500 -> status banner reports error cleanly
     endpointOverrides['GET /api/push/vapid-public-key'] = {
       status: 500,
       body: { error: 'vapid key store unavailable' },

@@ -19,8 +19,7 @@ pub use aws::{
     DEFAULT_AWS_FORK_INSTANCE_TYPE, DEFAULT_AWS_SERVERLESS_SKU,
 };
 pub use generator::{
-    estimate_aws_spot_monthly_usd, estimate_base_monthly_usd, generate_aws_serverless_stack,
-    generate_aws_serverless_stack_for_engine, generate_cloud_plan,
+    generate_aws_serverless_stack, generate_aws_serverless_stack_for_engine, generate_cloud_plan,
     generate_cloud_plan_for_architecture, generate_cloud_plan_for_engine, write_cloud_plan,
     CloudUpOptions,
 };

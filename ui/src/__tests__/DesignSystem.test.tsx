@@ -1,27 +1,15 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import * as THREE from 'three';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { ForksView } from '../components/ForksView';
+import { ProofRunsView } from '../components/ProofRunsView';
 import { TriForkProofGraph } from '../components/TriForkGraph';
-import {
-  APPLE_OPTICAL_PALETTE,
-  createAppleMaterialSet,
-  createApplePedestalNode,
-  createMulberry32,
-  createOpticalWaveguide,
-  createStudioCalibrationPlaten,
-} from '../components/three/appleOpticalPrimitives';
-import {
-  createKhalaConduit,
-  createPhasePrismVessel,
-  createProtossHolotable,
-  createProtossMaterialSet,
-  createProtossPylon,
-  PROTOSS_PALETTE,
-  type Disposable,
-} from '../components/three/protossPrimitives';
-import type { ConsoleExtendedSnapshot, FeatureComparisonProfile, ForkHandle } from '../types';
+import type {
+  ConsoleExtendedSnapshot,
+  FeatureComparisonProfile,
+  ForkHandle,
+  ReplayTimelineSession,
+} from '../types';
 
 async function readUiTextFile(relFromUiRoot: string): Promise<string> {
   const fsSpecifier = 'node:fs';
@@ -76,8 +64,26 @@ function makeProfile(): FeatureComparisonProfile {
       compute_power_index: 3.25,
       machine_tier: 'workstation',
     },
-    baseline_build: null,
-    candidate_build: null,
+    baseline_build: {
+      label: 'baseline',
+      command: 'cargo build --release',
+      duration_ms: 18400,
+      peak_rss_mb: 1410,
+      cpu_user_ms: 40000,
+      cpu_sys_ms: 3000,
+      exit_code: 0,
+      succeeded: true,
+    },
+    candidate_build: {
+      label: 'candidate',
+      command: 'cargo build --release',
+      duration_ms: 16900,
+      peak_rss_mb: 1380,
+      cpu_user_ms: 38000,
+      cpu_sys_ms: 2800,
+      exit_code: 0,
+      succeeded: true,
+    },
     baseline_workload: {
       label: 'baseline',
       origin: 'http://127.0.0.1:18080',
@@ -124,12 +130,18 @@ function makeProfile(): FeatureComparisonProfile {
       endpoints_added: 1,
       endpoints_changed: 1,
       endpoints_regressed: 0,
-      prod_monthly_cost_delta_usd: -96.4,
       verdict: 'ship_ready',
       summary: 'P99 dropped 24.2% with zero regressions.',
     },
     recommendations: [],
-    ci_steps: [],
+    ci_steps: [
+      {
+        name: 'Tri-Fork Replay',
+        status: 'passed',
+        duration_ms: 4800,
+        detail: '5,600 requests replayed cleanly',
+      },
+    ],
     receipt_id: 'rcpt-kinetic-001',
     receipt_verified: true,
   };
@@ -153,19 +165,20 @@ function makeFork(id: string): ForkHandle {
   };
 }
 
-describe('Makefast Kinetic Design System Enforcement', () => {
+describe('Makefast Precision Lightweight Design System Enforcement', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
-  it('enforces zero legacy blue tokens across styles, manifest, icon, index.html, and App.tsx', async () => {
+  it('enforces zero legacy blue tokens, zero Protoss/Three.js clutter, and flat navigation tokens', async () => {
     const relPaths = [
       'src/styles.css',
       'src/App.tsx',
       'index.html',
       'public/icon.svg',
       'public/manifest.webmanifest',
+      'package.json',
     ];
 
     const contentsByPath = new Map<string, string>();
@@ -180,23 +193,23 @@ describe('Makefast Kinetic Design System Enforcement', () => {
       }
     }
 
+    const pkgJson = contentsByPath.get('package.json') ?? '';
+    expect(pkgJson).not.toContain('"three"');
+
     const stylesCssRaw = contentsByPath.get('src/styles.css') ?? '';
     expect(stylesCssRaw).toContain('--surface-0: #050506;');
     expect(stylesCssRaw).toContain('--accent: #f5c518;');
-    expect(stylesCssRaw).toContain('--psionic: #00e5ff;');
-    expect(stylesCssRaw).toContain('--clip-chamfer-md:');
-    expect(stylesCssRaw).toContain("[data-accent='gold']");
-    expect(stylesCssRaw).toContain("[data-accent='psionic']");
-    expect(stylesCssRaw).toContain("[data-accent='void']");
-    expect(stylesCssRaw).toContain("[data-accent='mono']");
-    expect(stylesCssRaw).toContain("[data-accent='ember']");
-    expect(stylesCssRaw).toContain("[data-accent='crimson']");
+    expect(stylesCssRaw).toContain('.flat-primary-nav');
+    expect(stylesCssRaw).toContain('.visualizer-split-grid');
+    expect(stylesCssRaw).toContain('.replay-editor-shell');
+    expect(stylesCssRaw).toContain('.measure-tests-grid');
+    expect(stylesCssRaw).not.toContain('[data-skin=\'protoss\']');
+    expect(stylesCssRaw).not.toContain('.pillar-inline-tabs');
+    expect(stylesCssRaw).not.toContain('.pipeline-overview-strip');
     expect(stylesCssRaw).toContain('@keyframes kineticMarch');
-    expect(stylesCssRaw).toContain('@keyframes kineticShoot');
-    expect(stylesCssRaw).toContain('@keyframes kineticSonar');
   });
 
-  it('defaults to Noir & Gold accent and switches cleanly across Gold, Noir, Ember, and Crimson', async () => {
+  it('renders a single flat primary navigation bar (Fork, Replay, Measure) without nested sliders', async () => {
     const mockSnapshot: ConsoleExtendedSnapshot = {
       snapshot: {
         project_name: 'checkout-service',
@@ -229,51 +242,33 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     const { container } = render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('trifork-kinetic-graph')).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('holo-galaxy-backdrop')).toBeInTheDocument();
-    expect(screen.getByTestId('three-galaxy-canvas')).toBeInTheDocument();
-    expect(screen.getByTestId('three-nexus-core')).toBeInTheDocument();
-    expect(screen.getByTestId('three-warp-prism')).toBeInTheDocument();
-    expect(screen.getByTestId('three-sankey-flow')).toBeInTheDocument();
-    expect(screen.getByTestId('three-flow-map')).toBeInTheDocument();
-    expect(screen.getByTestId('latency-comparison-chart')).toBeInTheDocument();
-    expect(screen.getByTestId('advanced-nav-toggle')).toBeInTheDocument();
+    // Zero nested sliders or heavy 3D canvases
+    expect(container.querySelector('.pillar-inline-tabs')).toBeNull();
+    expect(container.querySelector('.pipeline-overview-strip')).toBeNull();
+    expect(container.querySelector('canvas')).toBeNull();
 
-    // Progressive disclosure: Tri-Fork/3D topology, cost, and hardware start collapsed in L1
-    expect(screen.getByTestId('depth-pod-topology')).toHaveAttribute('data-expanded', 'false');
-    expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'false');
-    expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'false');
-    fireEvent.click(screen.getByRole('button', { name: 'L2 · Analysis' }));
-    expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'true');
-    expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'false');
-    fireEvent.click(screen.getByRole('button', { name: 'L3 · Forensics' }));
-    expect(screen.getByTestId('depth-pod-hardware')).toHaveAttribute('data-expanded', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'L1 · Bridge' }));
-    expect(screen.getByTestId('depth-pod-cost')).toHaveAttribute('data-expanded', 'false');
+    const primaryNav = container.querySelector('.flat-primary-nav')!;
+    const primaryTabs = within(primaryNav as HTMLElement).getAllByRole('tab');
+    expect(primaryTabs.map((t) => t.getAttribute('aria-label'))).toEqual([
+      'Fork',
+      'Replay',
+      'Measure',
+    ]);
 
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
     expect(shell).toHaveAttribute('data-accent', 'gold');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Psionic' }));
+    // Switch accent via Command Palette
+    fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
+    fireEvent.change(screen.getByLabelText('Jump to view or action'), {
+      target: { value: 'Psionic' },
+    });
+    fireEvent.click(screen.getByRole('option', { name: /Psionic/i }));
     expect(shell).toHaveAttribute('data-accent', 'psionic');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Void' }));
-    expect(shell).toHaveAttribute('data-accent', 'void');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Noir' }));
-    expect(shell).toHaveAttribute('data-accent', 'mono');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Ember' }));
-    expect(shell).toHaveAttribute('data-accent', 'ember');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Crimson' }));
-    expect(shell).toHaveAttribute('data-accent', 'crimson');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Gold' }));
-    expect(shell).toHaveAttribute('data-accent', 'gold');
   });
 
   it('animates the Tri-Fork execution graph start-to-end and supports node inspection', () => {
@@ -286,262 +281,92 @@ describe('Makefast Kinetic Design System Enforcement', () => {
       'FORK 03 // CANDIDATE'
     );
 
-    // Click Golden Snapshot node -> updates inspector
     fireEvent.click(screen.getByRole('button', { name: 'Inspect Golden Snapshot node' }));
     expect(screen.getByTestId('trifork-node-inspector')).toHaveTextContent(
       'GOLDEN SNAPSHOT // checkout-service'
     );
 
-    // Advance choreography to completion
-    act(() => {
-      vi.advanceTimersByTime(2500);
-    });
-    expect(screen.getByText('VERIFIED')).toBeInTheDocument();
-
-    // Replay resets choreography and completes again
-    fireEvent.click(screen.getByRole('button', { name: 'Replay Start → End' }));
-    expect(screen.getByText('REPLAYING PROOF...')).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(2500);
     });
     expect(screen.getByText('VERIFIED')).toBeInTheDocument();
   });
 
-  it('renders the animated dotted-line Live Fork Topology graph when active forks exist', () => {
+  it('renders interactive Fork object visualizer and Replay timeline scrubber with frame inspection', () => {
     const forks = [makeFork('fork-apfs-alpha'), makeFork('fork-apfs-beta')];
     render(<ForksView forks={forks} onDestroyFork={() => {}} />);
 
-    expect(screen.getByTestId('live-fork-topology-graph')).toBeInTheDocument();
-    expect(screen.getByTestId('live-fork-inspector')).toHaveTextContent('fork-apfs-alpha');
+    expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-apfs-alpha');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Inspect fork fork-apfs-beta' }));
-    expect(screen.getByTestId('live-fork-inspector')).toHaveTextContent('fork-apfs-beta');
-  });
+    // Click Postgres database object node -> inspector displays live DB metadata
+    fireEvent.click(screen.getByTestId('fork-object-node-db:fork-apfs-beta'));
+    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('postgres:15432');
+    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('PostgreSQL (CoW Twin)');
 
-  it('ships all 14 Nano Banana Protoss assets, the saved Design System Studio, and valid Three.js Protoss 3D primitives', async () => {
-    const fsSpecifier = 'node:fs';
-    const pathSpecifier = 'node:path';
-    const fsMod = (await import(/* @vite-ignore */ fsSpecifier)) as {
-      readFileSync: (path: string) => Uint8Array;
-      existsSync: (path: string) => boolean;
-    };
-    const pathMod = (await import(/* @vite-ignore */ pathSpecifier)) as {
-      resolve: (...segments: string[]) => string;
-    };
-    const cwd = (globalThis as { process?: { cwd: () => string } }).process?.cwd() ?? '.';
-
-    const requiredAssets = [
-      'public/holo/protoss-bridge-bg.jpg',
-      'public/holo/protoss-star-map-plate.jpg',
-      'public/holo/protoss-armor-filigree.jpg',
-      'public/holo/protoss-warp-matrix.jpg',
-      'public/holo/protoss-sovereign-seal.jpg',
-      'public/holo/protoss-pylon-monolith.jpg',
-      'public/holo/protoss-solar-constellation.jpg',
-      'public/holo/protoss-aws-warp-relay.jpg',
-      'public/holo/protoss-fleet-holosphere.jpg',
-      'public/holo/protoss-cow-stasis-cell.jpg',
-      'public/holo/protoss-replay-conduit.jpg',
-      'public/holo/protoss-psionic-shield.jpg',
-      'public/holo/protoss-council-tribunal.jpg',
-      'public/holo/protoss-argus-astrolabe.jpg',
-    ];
-    for (const rel of requiredAssets) {
-      const full = pathMod.resolve(cwd, rel);
-      expect(fsMod.existsSync(full), `Missing Protoss asset ${rel}`).toBe(true);
-      const bytes = fsMod.readFileSync(full);
-      expect(bytes[0]).toBe(0xff);
-      expect(bytes[1]).toBe(0xd8);
-      expect(bytes[2]).toBe(0xff);
-    }
-
-    const css = await readUiTextFile('src/styles.css');
-    expect(css).toContain('--clip-protoss-octagon');
-    expect(css).toContain('--clip-protoss-crystal');
-    expect(css).toContain('--clip-protoss-hex-pill');
-    expect(css).toContain('.khala-force-surge-beam');
-    for (const bad of LEGACY_BLUE_TOKENS) {
-      expect(css.toLowerCase()).not.toContain(bad.toLowerCase());
-    }
-
-    const studioPath = pathMod.resolve(cwd, '../docs/design/warpgrid-design-system-studio.html');
-    expect(fsMod.existsSync(studioPath)).toBe(true);
-
-    const appleStudioPath = pathMod.resolve(
-      cwd,
-      '../docs/design/apple-precision-design-system.html'
-    );
-    expect(fsMod.existsSync(appleStudioPath)).toBe(true);
-    const appleStudioText = await readUiTextFile('../docs/design/apple-precision-design-system.html');
-    expect(appleStudioText).not.toContain('https://');
-    expect(appleStudioText).not.toContain('http://');
-    for (const bad of LEGACY_BLUE_TOKENS) {
-      expect(appleStudioText.toLowerCase()).not.toContain(bad.toLowerCase());
-    }
-
-    // Exercise real Three.js Protoss geometry & material builders and verify clean disposal
-    const disposables: Disposable[] = [];
-    const materials = createProtossMaterialSet(disposables);
-    const pylon = createProtossPylon(
-      { height: 2.2, crystalColor: PROTOSS_PALETTE.cyan, materials },
-      disposables
-    );
-    expect(pylon.group.children.length).toBeGreaterThanOrEqual(7);
-
-    const holotable = createProtossHolotable(6.0, materials, disposables);
-    expect(holotable.group.children.length).toBeGreaterThanOrEqual(4);
-
-    const curve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(-2, 0, 0),
-      new THREE.Vector3(0, 2, 0),
-      new THREE.Vector3(2, 0, 0)
-    );
-    const conduit = createKhalaConduit(curve, 0.1, PROTOSS_PALETTE.gold, materials, disposables);
-    expect(conduit.children.length).toBe(4);
-
-    const prism = createPhasePrismVessel(materials, disposables);
-    expect(prism.group.children.length).toBeGreaterThanOrEqual(5);
-
-    expect(disposables.length).toBeGreaterThan(15);
-    disposables.forEach((d) => d.dispose());
-  });
-
-  it('defaults to Apple Precision Design System with concise 1 · Fork → 2 · Replay → 3 · Measure pipeline, deterministic Apple Optical Three.js primitives, and switchable saved Protoss skin', async () => {
-    const mockSnapshot: ConsoleExtendedSnapshot = {
-      snapshot: {
-        project_name: 'apple-optical-service',
-        approval_mode: 'auto',
-        cloud: 'aws',
-        public_key_hex: '11223344'.repeat(8),
-        active_forks: [makeFork('fork-apfs-01')],
-        recent_runs: [
-          {
-            run_id: 'run-apple-01',
-            created_at_utc: '2026-12-10T10:00:00Z',
-            repo: 'acme/apple-optical',
-            pr_number: 42,
-            candidate_commit: 'e4f5a6b112233',
-            decision: {
-              effective_mode: 'auto',
-              computed_risk: 'low',
-              checks_passed: true,
-              distinct_approver_satisfied: true,
-              action: 'auto_merge_allowed',
-              reasons: ['Zero regressions'],
-            },
-            receipt_id: 'rcpt-kinetic-001',
-            tri_fork_p99_delta_ms: -9.3,
-            browser_diff_pixels: 0,
-          },
-        ],
-        recent_receipts: [],
-        recent_incidents: [],
-        queued_jobs: [],
-      },
-      active_alarms: [],
-      dashboards: [],
-      changelog: [],
-      push_subscriptions_count: 0,
-      feature_profiles: [makeProfile()],
-    };
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        new Response(JSON.stringify(mockSnapshot), {
+    // Replay timeline editor scrubs hops across the service diagram
+    const session: ReplayTimelineSession = {
+      session_id: 'sess-checkout-01',
+      title: 'checkout-service · PR #108',
+      source: 'replay_corpus',
+      created_at_utc: '2026-12-10T12:00:00Z',
+      pii_scrubbed: true,
+      total_duration_ms: 30,
+      linked_run_id: 'run-108',
+      linked_fork_id: 'fork-apfs-alpha',
+      nodes: [
+        { node_id: 'client', label: 'Ingress Proxy', role: 'client' },
+        { node_id: 'checkout-api', label: 'checkout-api', role: 'service' },
+        { node_id: 'postgres', label: 'Postgres :15432', role: 'database' },
+      ],
+      hops: [
+        {
+          hop_id: 'hop-1',
+          seq: 1,
+          offset_ms: 0,
+          duration_ms: 10,
+          recorded_at_utc: '2026-12-10T12:00:00Z',
+          from_node: 'client',
+          to_node: 'checkout-api',
+          protocol: 'HTTP',
+          method: 'POST',
+          route: '/v1/charges',
           status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      )
-    );
+          sql_queries: 0,
+          request_preview: '{"amount":4200,"currency":"EUR"}',
+          response_preview: null,
+        },
+        {
+          hop_id: 'hop-2',
+          seq: 2,
+          offset_ms: 10,
+          duration_ms: 12,
+          recorded_at_utc: '2026-12-10T12:00:00Z',
+          from_node: 'checkout-api',
+          to_node: 'postgres',
+          protocol: 'SQL',
+          method: 'INSERT',
+          route: 'INSERT INTO charges',
+          status: 200,
+          sql_queries: 1,
+          request_preview: 'INSERT INTO charges VALUES ($1, $2)',
+          response_preview: '1 row inserted',
+        },
+      ],
+    };
 
-    const { container } = render(<App />);
+    render(<ProofRunsView runs={[]} replaySessions={[session]} />);
+    expect(screen.getByTestId('replay-service-diagram')).toBeInTheDocument();
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('POST /v1/charges');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('{"amount":4200');
 
-    await waitFor(() => {
-      expect(screen.getByTestId('pipeline-overview-strip')).toBeInTheDocument();
-    });
-
-    const shell = container.querySelector('.console-shell');
-    expect(shell).toHaveAttribute('data-skin', 'apple');
-    expect(screen.getByTestId('empirical-pipeline-card')).toHaveTextContent(
-      '1 · FORK → 2 · REPLAY → 3 · MEASURE'
-    );
-
-    // Default Apple skin loads zero decorative Protoss JPEGs
-    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBe(0);
-
-    // 1-click navigation across the 3-step pipeline ribbon: 1 · Fork -> 2 · Replay -> 3 · Measure
-    const strip = screen.getByTestId('pipeline-overview-strip');
-    const stripButtons = strip.querySelectorAll('button');
-    expect(stripButtons.length).toBe(3);
-
-    fireEvent.click(stripButtons[0]);
-    expect(screen.getByText('Active Copy-on-Write System Forks')).toBeInTheDocument();
-    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBe(0);
-
-    // Toggling Saved Protoss skin restores the archived Protoss Relic Deck
-    fireEvent.click(screen.getByRole('button', { name: 'Protoss (Saved)' }));
-    expect(shell).toHaveAttribute('data-skin', 'protoss');
-    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBeGreaterThan(0);
-
-    // Switching back to Apple Precision removes Protoss JPEGs immediately
-    fireEvent.click(screen.getByRole('button', { name: 'Apple Precision' }));
-    expect(shell).toHaveAttribute('data-skin', 'apple');
-    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBe(0);
-
-    fireEvent.click(stripButtons[1]);
-    expect(
-      screen.getByText('Tri-Fork Replay & Deterministic Browser Proof Runs')
-    ).toBeInTheDocument();
-
-    fireEvent.click(stripButtons[2]);
-    expect(screen.getByTestId('empirical-pipeline-card')).toBeInTheDocument();
-
-    // Verify deterministic Apple Optical Three.js primitives & clean GPU resource disposal
-    const prngA = createMulberry32(42);
-    const prngB = createMulberry32(42);
-    for (let i = 0; i < 16; i++) {
-      expect(prngA()).toBe(prngB());
-    }
-
-    const appleDisposables: Disposable[] = [];
-    const appleMats = createAppleMaterialSet(appleDisposables);
-    expect(appleMats.opticalGlass.clearcoat).toBe(1.0);
-
-    const pedestal = createApplePedestalNode(
-      {
-        height: 2.1,
-        accentColor: APPLE_OPTICAL_PALETTE.empiricalEmerald,
-        baseRadius: 0.42,
-        focused: true,
-        materials: appleMats,
-      },
-      appleDisposables
-    );
-    expect(pedestal.group.children.length).toBeGreaterThanOrEqual(4);
-
-    const platen = createStudioCalibrationPlaten(5.8, appleDisposables, appleMats);
-    expect(platen.group.children.length).toBeGreaterThanOrEqual(3);
-
-    const waveguideCurve = new THREE.CubicBezierCurve3(
-      new THREE.Vector3(-3, 0, 0),
-      new THREE.Vector3(-1, 1.5, 0),
-      new THREE.Vector3(1, 1.5, 0),
-      new THREE.Vector3(3, 0, 0)
-    );
-    const waveguide = createOpticalWaveguide(
-      waveguideCurve,
-      0.08,
-      APPLE_OPTICAL_PALETTE.opticalCyan,
-      appleDisposables,
-      appleMats
-    );
-    expect(waveguide.children.length).toBeGreaterThanOrEqual(2);
-    expect(appleDisposables.length).toBeGreaterThan(10);
-    appleDisposables.forEach((d) => d.dispose());
+    // Step forward to hop 2 via transport button
+    fireEvent.click(screen.getByRole('button', { name: 'Next hop' }));
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('INSERT INTO charges');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('1 row inserted');
   });
 
-  it('embeds PR × Environment × System Fork × Database lineage in every graph and renders the Developer PR Test Matrix', async () => {
+  it('embeds PR × Environment × System Fork × Database lineage in Measure graphs and Overview PR Test Matrix', async () => {
     const profile = makeProfile();
     profile.recommendations = [
       {
@@ -555,16 +380,6 @@ describe('Makefast Kinetic Design System Enforcement', () => {
         ci_runner_class: 'arm64-4vcpu',
         projected_ci_build_secs: 18,
         projected_p99_ms: 29.1,
-        monthly_compute_usd: 27,
-        monthly_database_usd: 24,
-        monthly_ci_usd: 2,
-        monthly_storage_egress_usd: 10,
-        monthly_total_usd: 63,
-        baseline_monthly_total_usd: 81,
-        monthly_delta_usd: -18,
-        vercel_equivalent_monthly_usd: 192,
-        aws_savings_vs_vercel_usd: 129,
-        aws_savings_vs_vercel_pct: 67.2,
         headroom_pct: 74,
         rationale: 'Right-sized Graviton + RDS Postgres',
       },
@@ -643,17 +458,17 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     render(<App />);
 
     await waitFor(() => {
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    await waitFor(() => {
       expect(screen.getByTestId('latency-comparison-chart')).toBeInTheDocument();
     });
 
-    // Every single mounted graph in 3 · Measure embeds PR · ENV · FORK · DB context
     const graphIdsOnMeasure = [
       'latency-comparison-chart',
       'endpoint-latency-delta-chart',
-      'aws-vs-vercel-tier-chart',
-      'trifork-kinetic-graph',
-      'three-sankey-flow',
-      'three-flow-map',
       'build-profile-chart',
       'ci-waterfall-chart',
     ];
@@ -667,27 +482,11 @@ describe('Makefast Kinetic Design System Enforcement', () => {
       expect(strip?.textContent).toContain('PostgreSQL :15432');
     }
 
-    // Navigate to Fleet Overview -> Developer PR Test Matrix joins PR #108, Env, Fork, and Postgres :15432
-    fireEvent.click(screen.getByRole('button', { name: 'Go to Fleet Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
     const matrix = screen.getByTestId('pr-test-matrix');
     expect(matrix).toHaveTextContent('PR #108');
     expect(matrix).toHaveTextContent('AWS eu-central-1');
     expect(matrix).toHaveTextContent('fork-pr-108');
     expect(matrix).toHaveTextContent('PostgreSQL :15432');
-
-    // Proof Runs trend chart & Forks CoW savings chart also embed PR · ENV · FORK · DB
-    fireEvent.click(screen.getByRole('tab', { name: 'Proof Runs & Replays' }));
-    expect(
-      screen
-        .getByTestId('proof-runs-trend-chart')
-        .querySelector('[data-testid="graph-context-strip"]')?.textContent
-    ).toContain('PR #108');
-
-    fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
-    expect(
-      screen
-        .getByTestId('cow-savings-chart')
-        .querySelector('[data-testid="graph-context-strip"]')?.textContent
-    ).toContain('PostgreSQL :15432');
   });
 });

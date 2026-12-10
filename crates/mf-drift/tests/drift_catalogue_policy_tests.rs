@@ -624,7 +624,6 @@ fn sample_proof_bundle(delete_count: usize, breaking_deltas: usize) -> serde_jso
                 vec![]
             },
             iam_or_network_changes: vec![],
-            estimated_monthly_delta_usd: 48.5,
             risk_floor: if delete_count > 0 {
                 RiskLevel::Critical
             } else {
@@ -675,8 +674,8 @@ fn evaluates_cel_policies_across_proof_bundle_json() {
         },
         PolicyRule {
             id: "approved-repo-and-engine".to_string(),
-            description: "Repo org, IaC engine, and budget must conform".to_string(),
-            expression: "repo.startsWith(\"makefast-org/\") && repo.contains(\"checkout\") && iac.engine in [\"opentofu\", \"terraform\"] && iac.estimated_monthly_delta_usd <= 200".to_string(),
+            description: "Repo org and IaC engine must conform".to_string(),
+            expression: "repo.startsWith(\"makefast-org/\") && repo.contains(\"checkout\") && iac.engine in [\"opentofu\", \"terraform\"]".to_string(),
             severity: RiskLevel::Medium,
         },
         PolicyRule {

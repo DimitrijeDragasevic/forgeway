@@ -7,9 +7,6 @@
 //!   preserving FIFO & `ReadyToMerge` and tail-requeuing evicted PRs.
 //! - `canary`: `NaN`/non-finite threshold rejection, `baseline_p99_ms <= 0.0` fail-closed,
 //!   SLO server header read timeout & connection draining.
-//! - `finops_feedback`: non-USD currency separation & warnings, `ChargeCategory`/`ResourceId`/
-//!   `RegionId` preservation, empty `ServiceName` on credit/adjustment/tax rows, RFC 4180
-//!   malformed trailing characters after closing quote rejection.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -21,12 +18,11 @@ use http::{header, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Empty, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use mf_protocol::{CanaryDecisionKind, CloudProvider, MergeQueueEntryStatus};
+use mf_protocol::{CanaryDecisionKind, MergeQueueEntryStatus};
 use mf_rollout::{
-    evaluate_canary_slo, ingest_focus_1_2_csv, ingest_focus_1_2_csv_detailed, murmurhash3_x86_32,
-    provider_spend_usd, start_flagd_ofrep_server_with_auth, start_flagd_ofrep_server_with_config,
-    CanaryTelemetryWindow, FlagEvalReason, FlagEvaluator, FlagdConfig, FlagdOfrepServerConfig,
-    RolloutError, SloWebhookServer, SpeculativeMergeQueue,
+    evaluate_canary_slo, murmurhash3_x86_32, start_flagd_ofrep_server_with_auth,
+    start_flagd_ofrep_server_with_config, CanaryTelemetryWindow, FlagEvalReason, FlagEvaluator,
+    FlagdConfig, FlagdOfrepServerConfig, RolloutError, SloWebhookServer, SpeculativeMergeQueue,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
@@ -864,100 +860,7 @@ async fn canary_slo_webhook_server_enforces_header_read_timeout_and_serves_reque
 }
 
 // ===========================================================================
-// 4. `finops_feedback` FOCUS 1.2 & RFC 4180 CSV Regression Tests
-// ===========================================================================
-
-#[test]
-fn finops_focus_separates_non_usd_currencies_and_preserves_metadata() {
-    let csv = "\
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId,BillingCurrency,ChargeCategory\n\
-AWS,Amazon EC2,100.00,85.00,arn:aws:ec2:us-east-1:1:instance/i-1,us-east-1,USD,Usage\n\
-GCP,Cloud SQL,50.00,45.00,projects/p1/instances/db-1,us-central1,usd,Usage\n\
-Azure,Virtual Machines,200.00,180.00,/subscriptions/s1/vm/eu-1,westeurope,EUR,Usage\n\
-AWS,Amazon S3,75.00,70.00,arn:aws:s3:::eu-bucket,eu-west-2,GBP,Usage\n";
-
-    let report = ingest_focus_1_2_csv_detailed(csv).expect("detailed focus ingest");
-
-    // USD summary ONLY includes the 2 USD rows (EUR & GBP are NOT mixed into USD totals!)
-    assert_eq!(report.usd_summary.records_ingested, 2);
-    assert!((report.usd_summary.total_billed_usd - 150.00).abs() < 1e-9);
-    assert!((report.usd_summary.total_effective_usd - 130.00).abs() < 1e-9);
-    assert!((provider_spend_usd(&report.usd_summary, CloudProvider::Aws) - 85.00).abs() < 1e-9);
-    assert!((provider_spend_usd(&report.usd_summary, CloudProvider::Gcp) - 45.00).abs() < 1e-9);
-    assert!((provider_spend_usd(&report.usd_summary, CloudProvider::Azure) - 0.0).abs() < 1e-9);
-
-    // Backward-compatible `ingest_focus_1_2_csv` matches `report.usd_summary`
-    let compat = ingest_focus_1_2_csv(csv).expect("compat ingest");
-    assert_eq!(compat.records_ingested, 2);
-    assert!((compat.total_effective_usd - 130.00).abs() < 1e-9);
-
-    // Non-USD currencies are preserved separately with explicit warnings
-    assert_eq!(report.warnings.len(), 2);
-    assert!(report.warnings[0].contains("EUR"));
-    assert!(report.warnings[1].contains("GBP"));
-    assert_eq!(report.by_currency["EUR"].record_count, 1);
-    assert!((report.by_currency["EUR"].total_effective - 180.00).abs() < 1e-9);
-    assert_eq!(report.by_currency["GBP"].record_count, 1);
-    assert!((report.by_currency["GBP"].total_effective - 70.00).abs() < 1e-9);
-
-    // ResourceId, RegionId, ChargeCategory preserved on records and USD breakdowns
-    assert_eq!(report.records.len(), 4);
-    assert_eq!(report.records[2].billing_currency, "EUR");
-    assert_eq!(report.records[2].region_id, "westeurope");
-    assert_eq!(report.records[2].resource_id, "/subscriptions/s1/vm/eu-1");
-    assert_eq!(report.records[2].charge_category.as_deref(), Some("Usage"));
-    assert!((report.by_region_usd["us-east-1"] - 85.00).abs() < 1e-9);
-    assert!((report.by_resource_usd["projects/p1/instances/db-1"] - 45.00).abs() < 1e-9);
-    assert!((report.by_charge_category_usd["Usage"] - 130.00).abs() < 1e-9);
-}
-
-#[test]
-fn finops_focus_allows_empty_service_name_on_credit_adjustment_tax_rows_only() {
-    let valid_credit_csv = "\
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId,ChargeCategory\n\
-AWS,Amazon EC2,100.00,100.00,i-1,us-east-1,Usage\n\
-AWS,,-20.00,-20.00,,us-east-1,Credit\n\
-GCP,,-5.00,-5.00,,global,Adjustment\n\
-Azure,,3.50,3.50,,eastus2,Tax\n";
-
-    let report = ingest_focus_1_2_csv_detailed(valid_credit_csv).expect("credit/adj/tax rows ok");
-    assert_eq!(report.usd_summary.records_ingested, 4);
-    assert!((report.usd_summary.total_effective_usd - 78.50).abs() < 1e-9);
-    assert!((report.usd_summary.by_service_usd["<Credit>"] - (-20.00)).abs() < 1e-9);
-    assert!((report.usd_summary.by_service_usd["<Adjustment>"] - (-5.00)).abs() < 1e-9);
-    assert!((report.usd_summary.by_service_usd["<Tax>"] - 3.50).abs() < 1e-9);
-    assert_eq!(report.records[1].service_name, "");
-    assert_eq!(report.records[1].charge_category.as_deref(), Some("Credit"));
-
-    // Usage row with empty ServiceName MUST still be rejected!
-    let invalid_usage_csv = "\
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId,ChargeCategory\n\
-AWS,,10.00,10.00,i-1,us-east-1,Usage\n";
-    let err = ingest_focus_1_2_csv(invalid_usage_csv)
-        .expect_err("empty ServiceName on Usage row must fail");
-    assert!(matches!(err, RolloutError::CsvParse(ref m) if m.contains("empty ServiceName")));
-}
-
-#[test]
-fn finops_focus_rejects_malformed_trailing_chars_after_closing_quotes() {
-    let cases = [
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\n\"AWS\"trailing,EC2,10,10,r1,us-east-1\n",
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\nAWS,\"EC2\"garbage,10,10,r1,us-east-1\n",
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\nAWS,\"EC2\" ,10,10,r1,us-east-1\n",
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\nAWS,\"EC2\"\"broken\"x,10,10,r1,us-east-1\n",
-    ];
-    for csv in cases {
-        let err = ingest_focus_1_2_csv(csv)
-            .expect_err(&format!("malformed trailing quote CSV must fail: {csv:?}"));
-        assert!(
-            matches!(err, RolloutError::CsvParse(ref m) if m.contains("trailing character")),
-            "expected trailing character CsvParse error, got {err:?}"
-        );
-    }
-}
-
-// ===========================================================================
-// 5. Property Tests for Hardened Invariants
+// 4. Property Tests for Hardened Invariants
 // ===========================================================================
 
 proptest! {

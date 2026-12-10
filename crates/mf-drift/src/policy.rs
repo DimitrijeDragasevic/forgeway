@@ -1620,8 +1620,8 @@ mod tests {
         // Wasm Component Model uses `\0asm` + `[0x0d, 0x00, 0x01, 0x00]`
         let component_bytes = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00];
         let manifest = WasmExtensionManifest {
-            name: "cloud-cost-adapter".to_string(),
-            oci_ref: "ghcr.io/makefast/extensions/cost:1.0.0".to_string(),
+            name: "cloud-inventory-adapter".to_string(),
+            oci_ref: "ghcr.io/makefast/extensions/inventory:1.0.0".to_string(),
             wasm_sha256: sha256_hex(&component_bytes),
             capabilities: vec!["cloud_read".to_string()],
         };

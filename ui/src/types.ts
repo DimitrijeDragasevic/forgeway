@@ -30,8 +30,7 @@ export type AlarmState = 'firing' | 'acknowledged' | 'resolved';
 
 export type SseConnectionState = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
 export type ConsoleTheme = 'dark' | 'light';
-export type ConsoleAccent = 'ember' | 'gold' | 'psionic' | 'void' | 'mono' | 'crimson';
-export type ConsoleDesignSkin = 'apple' | 'protoss';
+export type ConsoleAccent = 'gold' | 'mono' | 'ember' | 'crimson';
 
 export interface MaskingReport {
   files_scanned: number;
@@ -228,7 +227,7 @@ export interface SignedChangeLogEntry {
 }
 
 // ---------------------------------------------------------------------------
-// Hardware-Aware Performance Profiler, Machine Sizing & Cloud Cost Engine
+// Hardware-Aware Performance Profiler & Machine Sizing
 // ---------------------------------------------------------------------------
 
 export interface HostHardwareProfile {
@@ -427,16 +426,6 @@ export interface TrafficTierRecommendation {
   ci_runner_class: string;
   projected_ci_build_secs: number;
   projected_p99_ms: number;
-  monthly_compute_usd: number;
-  monthly_database_usd: number;
-  monthly_ci_usd: number;
-  monthly_storage_egress_usd: number;
-  monthly_total_usd: number;
-  baseline_monthly_total_usd: number;
-  monthly_delta_usd: number;
-  vercel_equivalent_monthly_usd?: number;
-  aws_savings_vs_vercel_usd?: number;
-  aws_savings_vs_vercel_pct?: number;
   headroom_pct: number;
   rationale: string;
 }
@@ -455,7 +444,6 @@ export interface FeatureComparisonDelta {
   endpoints_added: number;
   endpoints_changed: number;
   endpoints_regressed: number;
-  prod_monthly_cost_delta_usd: number;
   verdict: string;
   summary: string;
 }
@@ -496,13 +484,7 @@ export interface TierAggregateSummary {
   tier_name: string;
   target_rpm: number;
   feature_count: number;
-  mean_aws_monthly_usd: number;
-  min_aws_monthly_usd: number;
-  max_aws_monthly_usd: number;
-  mean_vercel_monthly_usd: number;
-  mean_savings_usd: number;
-  mean_savings_pct: number;
-  annual_savings_usd: number;
+  mean_total_vcpus: number;
   mean_projected_p99_ms: number;
   mean_headroom_pct: number;
 }
@@ -553,11 +535,6 @@ export interface FeatureAggregateRow {
   build_duration_delta_ms: number;
   fork_latency_ms?: number | null;
   candidate_error_rate_pct: number;
-  prod_aws_monthly_usd: number;
-  prod_vercel_monthly_usd: number;
-  prod_savings_usd: number;
-  prod_savings_pct: number;
-  prod_cost_delta_usd: number;
   endpoints_added: number;
   endpoints_changed: number;
   endpoints_regressed: number;
@@ -593,18 +570,82 @@ export interface FeaturePortfolioAggregate {
   build_duration_ms: MetricDistributionStats;
   build_duration_delta_ms: MetricDistributionStats;
   fork_latency_ms: MetricDistributionStats;
-  prod_aws_monthly_usd: MetricDistributionStats;
-  prod_vercel_monthly_usd: MetricDistributionStats;
-  prod_savings_usd: MetricDistributionStats;
-  prod_cost_delta_usd: MetricDistributionStats;
   tiers: TierAggregateSummary[];
   endpoints: EndpointAggregateImpact[];
   features: FeatureAggregateRow[];
   fastest_feature_id?: string | null;
   heaviest_regression_id?: string | null;
-  lowest_cost_feature_id?: string | null;
   precision_verified: boolean;
   invariants_checked: number;
+}
+
+export type ForkObjectKind =
+  | 'source_snapshot'
+  | 'service'
+  | 'cow_volume'
+  | 'database'
+  | 'egress_seal'
+  | 'cloud_dependency';
+
+export interface ForkObjectNode {
+  object_id: string;
+  fork_id?: string | null;
+  name: string;
+  kind: ForkObjectKind;
+  parent_id?: string | null;
+  source_label: string;
+  status: string;
+  endpoint_or_path?: string | null;
+  metadata: Record<string, string>;
+}
+
+export interface ForkObjectEdge {
+  from_id: string;
+  to_id: string;
+  relation: string;
+}
+
+export interface ForkTopologyGraph {
+  nodes: ForkObjectNode[];
+  edges: ForkObjectEdge[];
+}
+
+export interface ReplayDiagramNode {
+  node_id: string;
+  label: string;
+  role: 'client' | 'service' | 'database' | 'egress' | string;
+  detail?: string | null;
+}
+
+export interface ReplayFlowHop {
+  hop_id: string;
+  seq: number;
+  offset_ms: number;
+  duration_ms: number;
+  recorded_at_utc: string;
+  from_node: string;
+  to_node: string;
+  protocol: 'HTTP' | 'SQL' | 'EGRESS' | 'TRACE' | string;
+  method: string;
+  route: string;
+  status: number;
+  sql_queries: number;
+  request_preview?: string | null;
+  response_preview?: string | null;
+  diff_note?: string | null;
+}
+
+export interface ReplayTimelineSession {
+  session_id: string;
+  title: string;
+  source: 'replay_corpus' | 'otel_trace' | 'workload_probe' | string;
+  created_at_utc: string;
+  pii_scrubbed: boolean;
+  total_duration_ms: number;
+  linked_run_id?: string | null;
+  linked_fork_id?: string | null;
+  nodes: ReplayDiagramNode[];
+  hops: ReplayFlowHop[];
 }
 
 export interface ConsoleExtendedSnapshot {
@@ -618,6 +659,8 @@ export interface ConsoleExtendedSnapshot {
   telemetry_summary?: TelemetryConsoleSummary;
   aws_emulator?: AwsEmulatorStatus | null;
   aws_live?: AwsLiveDeploymentOverview | null;
+  fork_topology?: ForkTopologyGraph | null;
+  replay_sessions?: ReplayTimelineSession[];
 }
 
 export interface AckAlarmRequest {

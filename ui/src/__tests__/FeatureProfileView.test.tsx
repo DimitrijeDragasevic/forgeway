@@ -242,10 +242,9 @@ function makeSampleProfile(
       endpoints_added: 1,
       endpoints_changed: 1,
       endpoints_regressed: 1,
-      prod_monthly_cost_delta_usd: -96.4,
       verdict: 'ship_ready',
       summary:
-        'P99 dropped 24.2% (-9.3ms) and RPS rose 26.1% while halving SQL read volume; saves $96.40/mo in Production 1x.',
+        'P99 dropped 24.2% (-9.3ms) and RPS rose 26.1% while halving SQL read volume.',
     },
     recommendations: [
       {
@@ -259,18 +258,8 @@ function makeSampleProfile(
         ci_runner_class: 'arm64-2vcpu',
         projected_ci_build_secs: 54.9,
         projected_p99_ms: 31.2,
-        monthly_compute_usd: 3.4,
-        monthly_database_usd: 4.5,
-        monthly_ci_usd: 0.32,
-        monthly_storage_egress_usd: 0.85,
-        monthly_total_usd: 9.07,
-        baseline_monthly_total_usd: 9.07,
-        monthly_delta_usd: 0.0,
-        vercel_equivalent_monthly_usd: 22.14,
-        aws_savings_vs_vercel_usd: 13.07,
-        aws_savings_vs_vercel_pct: 59.03,
         headroom_pct: 95,
-        rationale: 'Single Graviton t4g.nano + pg-micro-ebs saves 59% vs Vercel Pro.',
+        rationale: 'Single Graviton t4g.nano + pg-micro-ebs.',
       },
       {
         tier_name: 'Staging',
@@ -283,18 +272,8 @@ function makeSampleProfile(
         ci_runner_class: 'arm64-4vcpu',
         projected_ci_build_secs: 32.1,
         projected_p99_ms: 29.8,
-        monthly_compute_usd: 6.8,
-        monthly_database_usd: 12.4,
-        monthly_ci_usd: 0.95,
-        monthly_storage_egress_usd: 2.55,
-        monthly_total_usd: 22.7,
-        baseline_monthly_total_usd: 26.2,
-        monthly_delta_usd: -3.5,
-        vercel_equivalent_monthly_usd: 58.27,
-        aws_savings_vs_vercel_usd: 35.57,
-        aws_savings_vs_vercel_pct: 61.04,
         headroom_pct: 88,
-        rationale: 'Right-sized t4g.micro + db.t4g.micro handles pre-release soak tests at 61% lower cost than Vercel + Neon Launch.',
+        rationale: 'Right-sized t4g.micro + db.t4g.micro.',
       },
       {
         tier_name: 'Production 1x',
@@ -307,19 +286,8 @@ function makeSampleProfile(
         ci_runner_class: 'arm64-4vcpu',
         projected_ci_build_secs: 21.4,
         projected_p99_ms: 28.9,
-        monthly_compute_usd: 27.2,
-        monthly_database_usd: 24.8,
-        monthly_ci_usd: 2.1,
-        monthly_storage_egress_usd: 10.25,
-        monthly_total_usd: 64.35,
-        baseline_monthly_total_usd: 77.95,
-        monthly_delta_usd: -13.6,
-        vercel_equivalent_monthly_usd: 192.56,
-        aws_savings_vs_vercel_usd: 128.21,
-        aws_savings_vs_vercel_pct: 66.58,
         headroom_pct: 74,
-        rationale:
-          '2x t4g.small + db.t4g.small sized from 232 MB runtime RSS — saves $128.21/mo (67%) vs Vercel Pro + Neon Scale.',
+        rationale: '2x t4g.small + db.t4g.small sized from 232 MB runtime RSS.',
       },
       {
         tier_name: 'Peak 5x',
@@ -332,18 +300,8 @@ function makeSampleProfile(
         ci_runner_class: 'arm64-8vcpu',
         projected_ci_build_secs: 14.2,
         projected_p99_ms: 36.4,
-        monthly_compute_usd: 118.0,
-        monthly_database_usd: 49.6,
-        monthly_ci_usd: 3.4,
-        monthly_storage_egress_usd: 36.5,
-        monthly_total_usd: 207.5,
-        baseline_monthly_total_usd: 237.0,
-        monthly_delta_usd: -29.5,
-        vercel_equivalent_monthly_usd: 626.69,
-        aws_savings_vs_vercel_usd: 419.19,
-        aws_savings_vs_vercel_pct: 66.89,
         headroom_pct: 58,
-        rationale: 'Dedicated Graviton c7g.medium fleet sustains 30k RPM bursts at 67% lower cost than Vercel Team + Neon Business.',
+        rationale: 'Dedicated Graviton c7g.medium fleet sustains 30k RPM bursts.',
       },
     ],
     ci_steps: [
@@ -388,13 +346,13 @@ function makeSampleProfile(
   };
 }
 
-describe('FeatureProfileView & Frontend Audit Fixes', () => {
+describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it('renders full FeatureComparisonProfile with hardware specs, SVG charts, CI waterfall, endpoint diff filtering, and interactive 4-tier AWS studio', () => {
+  it('renders Measure test-breakdown cards (Tested, Why, Benefit), SVG diff charts, endpoint filters, and cost-free capacity sizing table', () => {
     const profileA = makeSampleProfile();
     const profileB = makeSampleProfile({
       profile_id: 'prof-search-002',
@@ -408,48 +366,52 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
       },
     });
 
-    render(<FeatureProfileView profiles={[profileB, profileA]} />);
+    const { container } = render(<FeatureProfileView profiles={[profileB, profileA]} />);
 
-    // Defaults to newest profile (profileA)
-    expect(screen.getByText('Feature X: Zero-Copy Ledger Cache')).toBeInTheDocument();
+    // Defaults to profileB (first in array passed directly to FeatureProfileView); switch or check
+    fireEvent.change(screen.getByLabelText('Select feature profile'), {
+      target: { value: 'prof-checkout-v2-001' },
+    });
+
     expect(screen.getByTestId('ship-verdict')).toHaveTextContent('Ship Ready');
     expect(screen.getByText(/Ed25519 DSSE Verified \(rcpt-prof-001\)/)).toBeInTheDocument();
 
-    // 4 Headline Delta Metric Cards
-    expect(screen.getByTestId('metric-p99')).toHaveTextContent('29.1ms');
-    expect(screen.getByTestId('metric-rps')).toHaveTextContent('1,185 req/s');
-    expect(screen.getByTestId('metric-build')).toHaveTextContent('16.90s');
-    const metricCost = screen.getByTestId('metric-cost');
-    expect(metricCost).toHaveTextContent('$64.35');
-    expect(metricCost).toHaveTextContent('t4g.small ×2 + db.t4g.small');
-    expect(screen.getByTestId('vercel-savings-badge')).toHaveTextContent(
-      'Save 66.6% vs Vercel ($192.56/mo)'
+    // Concise Test & Proof Matrix: Tested / Why / Benefit
+    const matrix = screen.getByTestId('measure-tests-matrix');
+    expect(within(matrix).getByTestId('measure-test-http-latency')).toHaveTextContent(
+      'Prevents tail-latency & 5xx regressions'
+    );
+    expect(within(matrix).getByTestId('measure-test-sql-guard')).toHaveTextContent(
+      'Detects N+1 query growth early'
+    );
+    expect(within(matrix).getByTestId('measure-test-sandbox-oom')).toHaveTextContent(
+      'Proves container fits memory without OOM'
     );
 
-    // Host Hardware Telemetry Card + Target Sandbox Emulation Banner
-    const hwCard = screen.getByTestId('hardware-telemetry-card');
-    expect(hwCard).toHaveTextContent('Apple M3 Max');
-    expect(hwCard).toHaveTextContent('16P / 16L cores');
-    expect(hwCard).toHaveTextContent('3.25x vs AWS m7g.xlarge');
-    expect(hwCard).toHaveTextContent('21.5 / 64.0 GiB');
-    expect(hwCard).toHaveTextContent('620.0 / 1000.0 GiB');
+    // Headline Delta Strip
+    const deltaStrip = screen.getByTestId('measure-delta-strip');
+    expect(deltaStrip).toHaveTextContent('29.1ms');
+    expect(deltaStrip).toHaveTextContent('1,185 req/s');
+    expect(deltaStrip).toHaveTextContent('232.0 MB');
+    expect(deltaStrip).toHaveTextContent('16.90s');
 
+    // Hardware & Emulated Target Context
+    expect(screen.getByTestId('hardware-telemetry-card')).toHaveTextContent('Apple M3 Max');
     const sandboxBanner = screen.getByTestId('emulated-target-banner');
     expect(sandboxBanner).toHaveTextContent('aws-fargate-nano');
     expect(sandboxBanner).toHaveTextContent('0.5 vCPU / 512 MiB');
     expect(sandboxBanner).toHaveTextContent('process-heap-and-thread-cap');
-    expect(sandboxBanner).toHaveTextContent('45.3% of 512 MiB');
+    expect(sandboxBanner).toHaveTextContent('45.3%');
     expect(sandboxBanner).toHaveTextContent('OOM Safe');
 
     // Precision SVG Charts & CI Waterfall
-    const latencyChart = screen.getByTestId('latency-comparison-chart');
-    expect(latencyChart.querySelector('svg')).toBeInTheDocument();
+    expect(screen.getByTestId('latency-comparison-chart').querySelector('svg')).toBeInTheDocument();
     expect(screen.getByTestId('build-profile-chart')).toHaveTextContent('16.90s');
     const waterfall = screen.getByTestId('ci-waterfall-chart');
     expect(waterfall).toHaveTextContent('4/4 passed');
     expect(waterfall).toHaveTextContent('Tri-Fork HTTP Replay');
 
-    // Endpoint Diff Explorer: filter Added, Changed, Regressed, Identical + inspect JSON diff
+    // Endpoint Diff Explorer: filter Added, Changed, Regressed + search
     const explorer = screen.getByTestId('endpoint-diff-explorer');
     expect(explorer).toHaveTextContent('/api/v1/ledger/cache-stats');
     expect(explorer).toHaveTextContent('404 → 200');
@@ -460,7 +422,7 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
 
     fireEvent.click(within(explorer).getByRole('button', { name: /Changed/i }));
     expect(explorer).toHaveTextContent('/api/v1/checkout');
-    fireEvent.click(within(explorer).getByRole('button', { name: 'Inspect Diff' }));
+    fireEvent.click(within(explorer).getByRole('button', { name: 'Diff' }));
     expect(explorer).toHaveTextContent('+$.cache_hit: true; ~$.ledger_version: 1 -> 2');
 
     fireEvent.click(within(explorer).getByRole('button', { name: /Regressed/i }));
@@ -474,40 +436,27 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     expect(explorer).toHaveTextContent('/api/v1/health');
     expect(explorer).not.toHaveTextContent('/api/v1/checkout');
 
-    // Interactive 4-Tier AWS Machine & Cost Studio + AWS vs. Vercel comparison
-    const studio = screen.getByTestId('aws-cost-studio');
-    const deepdive = screen.getByTestId('selected-tier-deepdive');
-    expect(deepdive).toHaveTextContent('t4g.small');
-    expect(deepdive).toHaveTextContent('db.t4g.small');
-    expect(deepdive).toHaveTextContent('21.4s');
-    expect(screen.getByTestId('cost-breakdown-bar')).toHaveTextContent('$64.35 / mo');
-    const vercelStrip = screen.getByTestId('aws-vs-vercel-strip');
-    expect(vercelStrip).toHaveTextContent('AWS $64.35/mo');
-    expect(vercelStrip).toHaveTextContent('Vercel $192.56/mo');
-    expect(vercelStrip).toHaveTextContent('Save $128.21/mo (66.6% cheaper)');
-    expect(studio).toHaveTextContent('vs. Vercel');
-    expect(studio).toHaveTextContent('Save $13.07 (59.0%)');
+    // Machine & Database Capacity Sizing Table (zero dollar/Vercel pricing columns)
+    const sizingTable = screen.getByTestId('machine-sizing-table');
+    expect(sizingTable).toHaveTextContent('t4g.small ×2');
+    expect(sizingTable).toHaveTextContent('4 vCPU · 4 GiB');
+    expect(sizingTable).toHaveTextContent('db.t4g.small');
+    expect(sizingTable).toHaveTextContent('c7g.medium ×4');
+    expect(sizingTable).toHaveTextContent('30,000 rpm');
+    expect(container.textContent).not.toContain('Vercel');
+    expect(sizingTable.textContent).not.toContain('$');
 
-    // Switch to Peak 5x tier
-    fireEvent.click(within(studio).getByRole('tab', { name: /Peak 5x/i }));
-    expect(deepdive).toHaveTextContent('c7g.medium');
-    expect(deepdive).toHaveTextContent('db.t4g.medium');
-    expect(deepdive).toHaveTextContent('$207.50');
-    expect(deepdive).toHaveTextContent('30,000 RPM');
-    expect(screen.getByTestId('aws-vs-vercel-strip')).toHaveTextContent('Save $419.19/mo (66.9% cheaper)');
-
-    // Switch between multiple feature profiles
+    // Switch to second profile
     fireEvent.change(screen.getByLabelText('Select feature profile'), {
       target: { value: 'prof-search-002' },
     });
-    expect(screen.getByText('Feature Y: BM25 SIMD')).toBeInTheDocument();
     expect(screen.getByTestId('ship-verdict')).toHaveTextContent('Review Perf');
   });
 
   it('renders Near OOM badge when emulated target memory utilization exceeds safety threshold', () => {
     const tightProfile = makeSampleProfile({
       emulated_target: {
-        preset_name: 'vercel-fn-512',
+        preset_name: 'edge-fn-512',
         target_vcpus: 0.5,
         target_ram_mb: 512,
         enforcement_mode: 'lima-vm-cgroup-v2',
@@ -520,13 +469,14 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     render(<FeatureProfileView profiles={[tightProfile]} />);
 
     const banner = screen.getByTestId('emulated-target-banner');
-    expect(banner).toHaveTextContent('vercel-fn-512');
+    expect(banner).toHaveTextContent('edge-fn-512');
     expect(banner).toHaveTextContent('lima-vm-cgroup-v2');
-    expect(banner).toHaveTextContent('91.8% of 512 MiB');
+    expect(banner).toHaveTextContent('91.8%');
     expect(banner).toHaveTextContent('Near OOM');
+    expect(screen.getByTestId('measure-test-sandbox-oom')).toHaveTextContent('FAIL');
   });
 
-  it('renders honest em-dash and Not run in ProofRunsView when telemetry metrics are omitted', () => {
+  it('renders honest em-dash in ProofRunsView when telemetry metrics are omitted', () => {
     const runs: ProofRunSummary[] = [
       {
         run_id: 'run-minimal-01',
@@ -551,10 +501,7 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
     render(<ProofRunsView runs={runs} />);
 
     expect(screen.getByText('run-minimal-01')).toBeInTheDocument();
-    expect(screen.getByText('Not run')).toBeInTheDocument();
     expect(screen.queryByText('0.0ms')).not.toBeInTheDocument();
-    expect(screen.queryByText('0 px (deterministic)')).not.toBeInTheDocument();
-    // Both p99 delta and empty reasons render honest em-dash
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2);
   });
 
@@ -661,21 +608,19 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
 
     const { container } = render(<App />);
 
-    // Auto-focuses Feature Lab when feature_profiles exist!
+    // Auto-focuses Measure when feature_profiles exist and active_forks is empty
     await waitFor(() => {
-      expect(screen.getByText('Feature X: Zero-Copy Ledger Cache')).toBeInTheDocument();
+      expect(screen.getByText(/Feature X: Zero-Copy Ledger Cache/)).toBeInTheDocument();
     });
 
     const initialCount = snapshotFetchCount;
     const tokenInput = screen.getByLabelText('Bearer token');
-    // Rapid typing should NOT immediately trigger a fetch per keystroke
     fireEvent.change(tokenInput, { target: { value: 't' } });
     fireEvent.change(tokenInput, { target: { value: 'to' } });
     fireEvent.change(tokenInput, { target: { value: 'tok' } });
     fireEvent.change(tokenInput, { target: { value: 'token-final' } });
     expect(snapshotFetchCount).toBe(initialCount);
 
-    // Wait for debounce to settle -> only 1 additional fetch
     await waitFor(
       () => {
         expect(snapshotFetchCount).toBe(initialCount + 1);
@@ -683,19 +628,17 @@ describe('FeatureProfileView & Frontend Audit Fixes', () => {
       { timeout: 1500 }
     );
 
-    // Theme toggle switches Obsidian Dark -> Alabaster Light
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
     fireEvent.click(screen.getByRole('button', { name: 'Switch to Light Theme' }));
     expect(shell).toHaveAttribute('data-theme', 'light');
 
-    // Command Palette opens via button and jumps to System Forks
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
     expect(screen.getByRole('dialog', { name: 'Command Palette' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Jump to view or action'), {
-      target: { value: 'System Forks' },
+      target: { value: 'Fork' },
     });
-    fireEvent.click(screen.getByRole('option', { name: /System Forks/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Navigation.*Fork/i }));
     expect(screen.getByText('No active CoW system forks.')).toBeInTheDocument();
   });
 

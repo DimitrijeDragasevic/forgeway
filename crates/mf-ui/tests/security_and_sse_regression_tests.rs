@@ -131,6 +131,8 @@ impl InteractiveConsoleHandler for SecurityTestHandler {
             aws_emulator: None,
             aws_live: None,
             feature_aggregate: None,
+            fork_topology: None,
+            replay_sessions: Vec::new(),
         })
     }
 

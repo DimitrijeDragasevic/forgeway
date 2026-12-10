@@ -650,11 +650,13 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
             w[0].target_rpm,
             w[1].target_rpm
         );
+        let cap0 = w[0].compute_vcpus * w[0].replicas;
+        let cap1 = w[1].compute_vcpus * w[1].replicas;
         assert!(
-            w[0].monthly_total_usd < w[1].monthly_total_usd,
-            "monthly_total_usd must be strictly monotonic: {} vs {}",
-            w[0].monthly_total_usd,
-            w[1].monthly_total_usd
+            cap0 <= cap1,
+            "total vCPU capacity must be monotonically non-decreasing: {} vs {}",
+            cap0,
+            cap1
         );
     }
 

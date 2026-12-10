@@ -4,11 +4,13 @@ use mf_protocol::{
     AlertSource, AppConfig, AppDatabase, AppService, ApprovalConfig, ApprovalMode,
     BehavioralDiffKind, BrowserPolicyConfig, BrowserProofReport, BrowserRouteProof, CloudProvider,
     DatabaseSpec, DbLockProof, DsseEnvelope, DsseSignature, EndpointDelta, ExternalCheckSignal,
-    FlakeVerdict, ForkComputeMode, ForkPolicyConfig, ForkStandinRule, GateAction, GateDecision,
-    HttpMessage, IacBlastRadiusReport, IacConfig, IacEngineKind, IncidentAlert, MakefastConfig,
-    OutboundCall, ProjectConfig, ProofBundleInput, RecordedExchange, ReplayCorpus,
-    ReplayPolicyConfig, ResourceActionCounts, RiskLevel, ServiceSpec, SignedAuditReceipt,
-    SqlLintFinding, SqlMigrationLintReport, StorageBackendPreference, TriForkProofReport,
+    FlakeVerdict, ForkComputeMode, ForkObjectEdge, ForkObjectKind, ForkObjectNode,
+    ForkPolicyConfig, ForkStandinRule, ForkTopologyGraph, GateAction, GateDecision, HttpMessage,
+    IacBlastRadiusReport, IacConfig, IacEngineKind, IncidentAlert, MakefastConfig, OutboundCall,
+    ProjectConfig, ProofBundleInput, RecordedExchange, ReplayCorpus, ReplayDiagramNode,
+    ReplayFlowHop, ReplayPolicyConfig, ReplayTimelineSession, ResourceActionCounts, RiskLevel,
+    ServiceSpec, SignedAuditReceipt, SqlLintFinding, SqlMigrationLintReport,
+    StorageBackendPreference, TriForkProofReport,
 };
 use proptest::prelude::*;
 use serde::{de::DeserializeOwned, Serialize};
@@ -709,7 +711,6 @@ fn arb_iac_report() -> impl Strategy<Value = IacBlastRadiusReport> {
         ),
         proptest::collection::vec(arb_non_empty_ident(), 0..=2),
         proptest::collection::vec(arb_non_empty_ident(), 0..=2),
-        arb_exact_f64(),
         arb_risk_level(),
         any::<bool>(),
     )
@@ -719,7 +720,6 @@ fn arb_iac_report() -> impl Strategy<Value = IacBlastRadiusReport> {
                 (create, update, replace, delete, no_op),
                 destructive_resources,
                 iam_or_network_changes,
-                estimated_monthly_delta_usd,
                 risk_floor,
                 passed_policy,
             )| IacBlastRadiusReport {
@@ -733,7 +733,6 @@ fn arb_iac_report() -> impl Strategy<Value = IacBlastRadiusReport> {
                 },
                 destructive_resources,
                 iam_or_network_changes,
-                estimated_monthly_delta_usd,
                 risk_floor,
                 passed_policy,
             },
@@ -1036,6 +1035,91 @@ proptest! {
     fn prop_replay_corpus_json_and_toml_roundtrip(corpus in arb_replay_corpus()) {
         assert_json_roundtrip(&corpus);
         assert_toml_value_roundtrip(&corpus);
+    }
+
+    #[test]
+    fn prop_fork_topology_and_replay_timeline_json_roundtrip(
+        obj_id in arb_non_empty_ident(),
+        svc_name in arb_non_empty_ident(),
+        route in arb_path_str(),
+        ts in arb_rfc3339(),
+        status in 200u16..=599u16,
+    ) {
+        let graph = ForkTopologyGraph {
+            nodes: vec![
+                ForkObjectNode {
+                    object_id: format!("src-{obj_id}"),
+                    fork_id: None,
+                    name: "golden-parent".to_string(),
+                    kind: ForkObjectKind::SourceSnapshot,
+                    parent_id: None,
+                    source_label: "/var/lib/makefast/golden".to_string(),
+                    status: "ready".to_string(),
+                    endpoint_or_path: Some("/var/lib/makefast/golden".to_string()),
+                    metadata: BTreeMap::new(),
+                },
+                ForkObjectNode {
+                    object_id: obj_id.clone(),
+                    fork_id: Some(format!("fork-{obj_id}")),
+                    name: svc_name.clone(),
+                    kind: ForkObjectKind::Service,
+                    parent_id: Some(format!("src-{obj_id}")),
+                    source_label: "golden-parent".to_string(),
+                    status: "sealed".to_string(),
+                    endpoint_or_path: Some("http://127.0.0.1:4100".to_string()),
+                    metadata: BTreeMap::from([("backend".to_string(), "apfs_clone".to_string())]),
+                },
+            ],
+            edges: vec![ForkObjectEdge {
+                from_id: format!("src-{obj_id}"),
+                to_id: obj_id.clone(),
+                relation: "cow_clone".to_string(),
+            }],
+        };
+        assert_json_roundtrip(&graph);
+
+        let session = ReplayTimelineSession {
+            session_id: format!("sess-{obj_id}"),
+            title: format!("Replay {svc_name}"),
+            source: "replay_corpus".to_string(),
+            created_at_utc: ts.clone(),
+            pii_scrubbed: true,
+            total_duration_ms: 42.5,
+            linked_run_id: None,
+            linked_fork_id: Some(format!("fork-{obj_id}")),
+            nodes: vec![
+                ReplayDiagramNode {
+                    node_id: "client".to_string(),
+                    label: "Ingress".to_string(),
+                    role: "client".to_string(),
+                    detail: None,
+                },
+                ReplayDiagramNode {
+                    node_id: svc_name.clone(),
+                    label: svc_name.clone(),
+                    role: "service".to_string(),
+                    detail: Some("HTTP/1.1".to_string()),
+                },
+            ],
+            hops: vec![ReplayFlowHop {
+                hop_id: "hop-1".to_string(),
+                seq: 1,
+                offset_ms: 0.0,
+                duration_ms: 12.5,
+                recorded_at_utc: ts,
+                from_node: "client".to_string(),
+                to_node: svc_name,
+                protocol: "HTTP".to_string(),
+                method: "GET".to_string(),
+                route,
+                status,
+                sql_queries: 2,
+                request_preview: None,
+                response_preview: Some("{\"ok\":true}".to_string()),
+                diff_note: None,
+            }],
+        };
+        assert_json_roundtrip(&session);
     }
 
     #[test]

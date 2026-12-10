@@ -15,7 +15,7 @@ import type {
   SignedChangeLogEntry,
 } from '../types';
 import { GraphContextStrip } from './GraphContextStrip';
-import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { StageHeader } from './StageHeader';
 
 type ApprovalSubmitResult = { ok: boolean; error?: string } | boolean | void;
 
@@ -173,12 +173,9 @@ export function ApprovalsView({
 
   return (
     <section aria-label="Approvals and Change Log">
-      <ProtossRelicDeck
-        archetype="approvals"
-        imageSrc="/holo/protoss-council-tribunal.jpg"
-        eyebrow="2 · REPLAY · RELEASE GATE & DSSE AUDIT"
+      <StageHeader
+        tag="OPS · APPROVALS"
         title="Release Gate & Signed Change Ledger"
-        subtitle="3-role AI Review Council consensus paired with distinct human Ed25519 PR sign-off"
         metrics={[
           {
             label: 'Signed Ledger',

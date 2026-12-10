@@ -1,11 +1,10 @@
 //! Property-based and differential tests for `mf-rollout`:
 //! - `evaluate_canary_slo`: insufficient samples -> `Hold`; monotonicity under worsening error rate / p99
 //! - `FlagEvaluator` fractional targeting determinism and weight proportionality
-//! - `ingest_focus_1_2_csv` RFC 4180 quoted CSV property + differential oracle test across AWS/GCP/Azure
 //! - `SpeculativeMergeQueue` O(log N) bisection vs. brute-force sequential oracle across 1..=10 PRs & bitmasks
 //! - Local `FlagEvaluator` vs. live HTTP `flagd` OFREP `/ofrep/v1/evaluate/flags` server differential test
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use bytes::Bytes;
@@ -13,110 +12,13 @@ use http::{header, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
-use mf_protocol::{CanaryDecisionKind, CloudProvider, MergeQueueEntryStatus};
+use mf_protocol::{CanaryDecisionKind, MergeQueueEntryStatus};
 use mf_rollout::{
-    canonical_cloud_provider_from_focus, evaluate_canary_slo, ingest_focus_1_2_csv,
-    provider_spend_usd, start_flagd_ofrep_server, CanaryTelemetryWindow, FlagEvalReason,
+    evaluate_canary_slo, start_flagd_ofrep_server, CanaryTelemetryWindow, FlagEvalReason,
     FlagEvaluationResult, FlagEvaluator, OfrepBulkEvaluationResponse, SpeculativeMergeQueue,
 };
 use proptest::prelude::*;
 use serde_json::{json, Value};
-
-#[derive(Debug, Clone)]
-struct FocusRowInput {
-    provider_name: &'static str,
-    service_name: String,
-    billed_cents: u32,
-    effective_cents: u32,
-    resource_id: String,
-    region_id: &'static str,
-}
-
-fn arb_focus_provider() -> impl Strategy<Value = &'static str> {
-    prop_oneof![
-        Just("AWS"),
-        Just("Amazon Web Services"),
-        Just("GCP"),
-        Just("Google Cloud"),
-        Just("Microsoft"),
-        Just("Azure"),
-        Just("Microsoft Azure"),
-    ]
-}
-
-fn arb_focus_service() -> impl Strategy<Value = String> {
-    prop_oneof![
-        Just("Amazon EC2".to_string()),
-        Just("Cloud SQL, PostgreSQL".to_string()),
-        Just("Azure \"AKS\" Managed Cluster".to_string()),
-        Just("S3, Standard & Glacier".to_string()),
-        "[A-Za-z][A-Za-z0-9 ,\"-]{1,20}",
-    ]
-}
-
-fn arb_focus_row() -> impl Strategy<Value = FocusRowInput> {
-    (
-        arb_focus_provider(),
-        arb_focus_service(),
-        0u32..=500_000u32,
-        0u32..=500_000u32,
-        "[a-z0-9/-]{3,20}",
-        prop_oneof![Just("us-east-1"), Just("us-central1"), Just("eastus2")],
-    )
-        .prop_map(
-            |(
-                provider_name,
-                service_name,
-                billed_cents,
-                effective_cents,
-                resource_id,
-                region_id,
-            )| {
-                FocusRowInput {
-                    provider_name,
-                    service_name: service_name.trim().to_string(),
-                    billed_cents,
-                    effective_cents,
-                    resource_id,
-                    region_id,
-                }
-            },
-        )
-        .prop_filter("non-empty trimmed service", |r| !r.service_name.is_empty())
-}
-
-fn encode_rfc4180_field(raw: &str, force_quote: bool) -> String {
-    if force_quote
-        || raw.contains(',')
-        || raw.contains('"')
-        || raw.contains('\n')
-        || raw.contains('\r')
-    {
-        let escaped = raw.replace('"', "\"\"");
-        format!("\"{escaped}\"")
-    } else {
-        raw.to_string()
-    }
-}
-
-fn build_focus_csv(rows: &[FocusRowInput], force_quote: bool) -> String {
-    let mut lines = Vec::with_capacity(rows.len() + 1);
-    lines.push("ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId".to_string());
-    for row in rows {
-        let billed = format!("{:.2}", (row.billed_cents as f64) / 100.0);
-        let effective = format!("{:.2}", (row.effective_cents as f64) / 100.0);
-        lines.push(format!(
-            "{},{},{},{},{},{}",
-            encode_rfc4180_field(row.provider_name, force_quote),
-            encode_rfc4180_field(&row.service_name, force_quote),
-            encode_rfc4180_field(&billed, force_quote),
-            encode_rfc4180_field(&effective, force_quote),
-            encode_rfc4180_field(&row.resource_id, force_quote),
-            encode_rfc4180_field(row.region_id, force_quote),
-        ));
-    }
-    lines.join("\r\n")
-}
 
 /// Independent brute-force sequential oracle for a batch of PRs with a failing PR set:
 /// each PR is tested in isolation against the failing set, so healthy PRs merge in order
@@ -246,57 +148,6 @@ proptest! {
             let repeat = eval.evaluate_flag("exp-rollout", &ctx).expect("repeat eval");
             prop_assert_eq!(&repeat, &first);
         }
-    }
-
-    #[test]
-    fn focus_1_2_csv_matches_independent_oracle_across_clouds_and_quoting(
-        rows in prop::collection::vec(arb_focus_row(), 1..=25),
-        force_quote in any::<bool>(),
-    ) {
-        let csv_text = build_focus_csv(&rows, force_quote);
-        let summary = ingest_focus_1_2_csv(&csv_text).expect("valid RFC 4180 FOCUS 1.2 CSV");
-
-        // Independent reference summation oracle
-        let mut oracle_billed = 0.0f64;
-        let mut oracle_effective = 0.0f64;
-        let mut oracle_by_provider: BTreeMap<String, f64> = BTreeMap::new();
-        let mut oracle_by_service: BTreeMap<String, f64> = BTreeMap::new();
-        let mut oracle_aws = 0.0f64;
-        let mut oracle_gcp = 0.0f64;
-        let mut oracle_azure = 0.0f64;
-
-        for row in &rows {
-            let b = (row.billed_cents as f64) / 100.0;
-            let e = (row.effective_cents as f64) / 100.0;
-            oracle_billed += b;
-            oracle_effective += e;
-            *oracle_by_provider.entry(row.provider_name.to_string()).or_insert(0.0) += e;
-            *oracle_by_service.entry(row.service_name.clone()).or_insert(0.0) += e;
-            match canonical_cloud_provider_from_focus(row.provider_name) {
-                Some(CloudProvider::Aws) => oracle_aws += e,
-                Some(CloudProvider::Gcp) => oracle_gcp += e,
-                Some(CloudProvider::Azure) => oracle_azure += e,
-                None => {}
-            }
-        }
-
-        prop_assert_eq!(summary.records_ingested, rows.len());
-        prop_assert!((summary.total_billed_usd - oracle_billed).abs() < 1e-6);
-        prop_assert!((summary.total_effective_usd - oracle_effective).abs() < 1e-6);
-        prop_assert_eq!(summary.by_provider_usd.len(), oracle_by_provider.len());
-        prop_assert_eq!(summary.by_service_usd.len(), oracle_by_service.len());
-        for (k, v) in &oracle_by_provider {
-            let actual = summary.by_provider_usd.get(k).copied().unwrap_or(f64::NAN);
-            prop_assert!((actual - v).abs() < 1e-6, "provider {}: {} != {}", k, actual, v);
-        }
-        for (k, v) in &oracle_by_service {
-            let actual = summary.by_service_usd.get(k).copied().unwrap_or(f64::NAN);
-            prop_assert!((actual - v).abs() < 1e-6, "service {}: {} != {}", k, actual, v);
-        }
-
-        prop_assert!((provider_spend_usd(&summary, CloudProvider::Aws) - oracle_aws).abs() < 1e-6);
-        prop_assert!((provider_spend_usd(&summary, CloudProvider::Gcp) - oracle_gcp).abs() < 1e-6);
-        prop_assert!((provider_spend_usd(&summary, CloudProvider::Azure) - oracle_azure).abs() < 1e-6);
     }
 }
 

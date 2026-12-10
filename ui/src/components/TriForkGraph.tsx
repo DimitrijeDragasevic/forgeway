@@ -22,7 +22,6 @@ import {
   type GraphLineageContext,
 } from '../prLineage';
 import { GraphContextStrip } from './GraphContextStrip';
-import { ThreeWarpPrismCanvas } from './three/ThreeWarpPrismCanvas';
 
 export type TriForkNodeId = 'root' | 'base-a' | 'base-b' | 'cand' | 'prover' | 'gate';
 
@@ -297,8 +296,7 @@ export function TriForkProofGraph({
         </div>
       </div>
 
-      <div className="kinetic-svg-stage holo-graph-stage">
-        <ThreeWarpPrismCanvas />
+      <div className="kinetic-svg-stage">
         <svg
           key={runSeq}
           viewBox="0 0 1136 340"

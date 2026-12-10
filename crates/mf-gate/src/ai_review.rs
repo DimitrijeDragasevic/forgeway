@@ -2,13 +2,14 @@
 //!
 //! Evaluates pull requests—both Makefast's own proposals and human PRs—across
 //! three specialist reviewer roles (`Security`, `ReliabilityAndData`, and
-//! `CostAndInfra`), combining deterministic proof/diff analysis (`evaluate_ai_council`)
+//! `Infrastructure`), combining deterministic proof/diff analysis (`evaluate_ai_council`)
 //! with concurrent HTTPS BYOK LLM council execution (`evaluate_ai_council_live`)
 //! under Makefast's asymmetric risk model.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fmt::Write as _;
+use std::str::FromStr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -35,7 +36,8 @@ const DEFAULT_COUNCIL_TIMEOUT: Duration = Duration::from_secs(45);
 pub enum ReviewerRole {
     Security,
     ReliabilityAndData,
-    CostAndInfra,
+    #[serde(alias = "cost_and_infra", alias = "CostAndInfra")]
+    Infrastructure,
 }
 
 impl ReviewerRole {
@@ -44,7 +46,7 @@ impl ReviewerRole {
         [
             ReviewerRole::Security,
             ReviewerRole::ReliabilityAndData,
-            ReviewerRole::CostAndInfra,
+            ReviewerRole::Infrastructure,
         ]
     }
 
@@ -53,7 +55,7 @@ impl ReviewerRole {
         match self {
             ReviewerRole::Security => "Security",
             ReviewerRole::ReliabilityAndData => "Reliability & Data",
-            ReviewerRole::CostAndInfra => "Cost & Infra",
+            ReviewerRole::Infrastructure => "Infrastructure",
         }
     }
 
@@ -62,7 +64,22 @@ impl ReviewerRole {
         match self {
             ReviewerRole::Security => "security",
             ReviewerRole::ReliabilityAndData => "reliability_and_data",
-            ReviewerRole::CostAndInfra => "cost_and_infra",
+            ReviewerRole::Infrastructure => "infrastructure",
+        }
+    }
+}
+
+impl FromStr for ReviewerRole {
+    type Err = GateError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "security" => Ok(ReviewerRole::Security),
+            "reliability_and_data" => Ok(ReviewerRole::ReliabilityAndData),
+            "infrastructure" | "cost_and_infra" => Ok(ReviewerRole::Infrastructure),
+            other => Err(GateError::InvalidInput(format!(
+                "unknown ReviewerRole `{other}`"
+            ))),
         }
     }
 }
@@ -301,19 +318,19 @@ impl AiCouncilReview {
 }
 
 /// Evaluates all three roles of the Makefast AI Review Council (`Security`,
-/// `ReliabilityAndData`, and `CostAndInfra`) deterministically over `input`.
+/// `ReliabilityAndData`, and `Infrastructure`) deterministically over `input`.
 pub fn evaluate_ai_council(input: &AiReviewInput<'_>) -> AiCouncilReview {
     let mut findings = Vec::new();
     let parsed_diff = input.diff_patch.map(parse_unified_diff);
 
     evaluate_security_role(input, parsed_diff.as_ref(), &mut findings);
     evaluate_reliability_role(input, parsed_diff.as_ref(), &mut findings);
-    evaluate_cost_infra_role(input, parsed_diff.as_ref(), &mut findings);
+    evaluate_infrastructure_role(input, parsed_diff.as_ref(), &mut findings);
 
     build_council_review_from_findings(findings, None)
 }
 
-/// Evaluates all three specialist roles (`Security`, `ReliabilityAndData`, `CostAndInfra`)
+/// Evaluates all three specialist roles (`Security`, `ReliabilityAndData`, `Infrastructure`)
 /// concurrently over HTTPS/HTTP (`reqwest` + `rustls-tls`) while anchoring on the un-bypassable
 /// deterministic static floor ([`evaluate_ai_council`]):
 ///
@@ -346,7 +363,7 @@ pub async fn evaluate_ai_council_live(
     // 2. Build TLS-capable reqwest client and fan out all 3 specialist roles in parallel!
     let client = build_council_reqwest_client(llm_cfg.root_cert_pem.as_deref())?;
 
-    let (sec_findings, rel_findings, cost_findings) = tokio::try_join!(
+    let (sec_findings, rel_findings, infra_findings) = tokio::try_join!(
         query_specialist_role_llm(&client, &target_url, llm_cfg, ReviewerRole::Security, input),
         query_specialist_role_llm(
             &client,
@@ -359,17 +376,17 @@ pub async fn evaluate_ai_council_live(
             &client,
             &target_url,
             llm_cfg,
-            ReviewerRole::CostAndInfra,
+            ReviewerRole::Infrastructure,
             input
         ),
     )?;
 
     let mut external =
-        Vec::with_capacity(sec_findings.len() + rel_findings.len() + cost_findings.len());
+        Vec::with_capacity(sec_findings.len() + rel_findings.len() + infra_findings.len());
     for mut f in sec_findings
         .into_iter()
         .chain(rel_findings)
-        .chain(cost_findings)
+        .chain(infra_findings)
     {
         if f.severity >= RiskLevel::High {
             f.blocking = true;
@@ -788,10 +805,10 @@ fn compose_council_role_system_prompt(role: ReviewerRole) -> String {
              bugs, lock hazards, schema/API contract breaks, unhandled error paths, and \
              rollback-prone state mutations."
         }
-        ReviewerRole::CostAndInfra => {
-            "Focus strictly on Cost & Infra: unbounded loops/queries, N+1 amplification, \
-             expensive instance/GPU SKUs, destructive StatefulSet/database replacements, \
-             and egress/storage spend regressions."
+        ReviewerRole::Infrastructure => {
+            "Focus strictly on Infrastructure blast radius: destructive StatefulSet/database \
+             replacements or deletions, missing deletion protection, oversized bare-metal or \
+             multi-GPU hardware topologies, and unsafe cluster/network capacity mutations."
         }
     };
 
@@ -1454,7 +1471,7 @@ fn evaluate_reliability_role(
     }
 }
 
-fn evaluate_cost_infra_role(
+fn evaluate_infrastructure_role(
     input: &AiReviewInput<'_>,
     parsed_diff: Option<&ParsedDiff>,
     findings: &mut Vec<AiReviewFinding>,
@@ -1462,7 +1479,7 @@ fn evaluate_cost_infra_role(
     let bundle = input.bundle;
 
     if let Some(iac) = &bundle.iac {
-        // 1. Resource deletes / replacements
+        // 1. Destructive resource deletes / replacements
         if !iac.destructive_resources.is_empty()
             || iac.actions.delete > 0
             || iac.actions.replace > 0
@@ -1481,8 +1498,8 @@ fn evaluate_cost_infra_role(
                 iac.destructive_resources.join(", ")
             };
             findings.push(AiReviewFinding {
-                role: ReviewerRole::CostAndInfra,
-                rule_id: "MF-COST-001".to_string(),
+                role: ReviewerRole::Infrastructure,
+                rule_id: "MF-INFRA-001".to_string(),
                 severity,
                 blocking: !iac.passed_policy,
                 title: "Destructive infrastructure replace/delete actions".to_string(),
@@ -1494,63 +1511,28 @@ fn evaluate_cost_infra_role(
                 source: default_finding_source(),
             });
         }
-
-        // 2. Monthly cloud spend delta spikes
-        let delta = iac.estimated_monthly_delta_usd;
-        if delta >= 500.0 {
-            let severity = if delta >= 2_000.0 {
-                RiskLevel::Critical
-            } else {
-                RiskLevel::High
-            };
-            findings.push(AiReviewFinding {
-                role: ReviewerRole::CostAndInfra,
-                rule_id: "MF-COST-002".to_string(),
-                severity,
-                blocking: true,
-                title: "Significant monthly cloud cost spike".to_string(),
-                detail: format!(
-                    "IaC ({}) plan increases estimated recurring cloud spend by +${delta:.2}/mo",
-                    iac.engine
-                ),
-                file_or_resource: None,
-                source: default_finding_source(),
-            });
-        } else if delta > 100.0 {
-            findings.push(AiReviewFinding {
-                role: ReviewerRole::CostAndInfra,
-                rule_id: "MF-COST-002".to_string(),
-                severity: RiskLevel::Medium,
-                blocking: false,
-                title: "Moderate monthly cloud cost increase".to_string(),
-                detail: format!(
-                    "IaC ({}) plan increases estimated recurring cloud spend by +${delta:.2}/mo",
-                    iac.engine
-                ),
-                file_or_resource: None,
-                source: default_finding_source(),
-            });
-        }
     }
 
-    // 3. Heuristic SKU spike inspection on raw HCL/YAML diffs
+    // 2. Bare-metal / oversized GPU SKU hardware blast-radius inspection on raw HCL/YAML diffs
     if let Some(diff) = parsed_diff {
         for (file, line) in &diff.added_lines {
             let lower = line.to_ascii_lowercase();
-            let expensive_sku = lower.contains(".metal")
+            let oversized_hardware_sku = lower.contains(".metal")
                 || lower.contains("24xlarge")
                 || lower.contains("16xlarge")
                 || lower.contains("p4d.")
                 || lower.contains("p5.")
                 || lower.contains("a2-megagpu");
-            if expensive_sku {
+            if oversized_hardware_sku {
                 findings.push(AiReviewFinding {
-                    role: ReviewerRole::CostAndInfra,
-                    rule_id: "MF-COST-003".to_string(),
+                    role: ReviewerRole::Infrastructure,
+                    rule_id: "MF-INFRA-002".to_string(),
                     severity: RiskLevel::High,
                     blocking: true,
-                    title: "High-cost bare-metal or GPU SKU introduced in diff".to_string(),
-                    detail: "Added configuration provisions a high-cost bare-metal, GPU, or >=16xlarge instance SKU.".to_string(),
+                    title: "Bare-metal or oversized GPU hardware topology introduced in diff"
+                        .to_string(),
+                    detail: "Added configuration provisions a bare-metal, multi-GPU, or >=16xlarge hardware SKU with elevated infrastructure blast radius."
+                        .to_string(),
                     file_or_resource: file.clone(),
                     source: default_finding_source(),
                 });
@@ -1592,8 +1574,9 @@ fn build_council_review_from_findings(
                 ReviewerRole::ReliabilityAndData => {
                     "No behavioral, migration, UI, or rollback hazards detected".to_string()
                 }
-                ReviewerRole::CostAndInfra => {
-                    "No destructive resource actions or cloud spend spikes detected".to_string()
+                ReviewerRole::Infrastructure => {
+                    "No destructive resource actions or oversized hardware blast-radius risks detected"
+                        .to_string()
                 }
             }
         } else {

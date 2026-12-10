@@ -14,6 +14,7 @@
 //!    verifying panel updates with zero uncaught JS errors, and validates `Page.captureScreenshot`
 //!    produces a real decodable non-empty PNG!
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
@@ -27,9 +28,11 @@ use base64::Engine as _;
 use mf_browser::{
     decode_png_to_rgba, discover_chromium_binary, BrowserSupervisor, CdpClient, PNG_SIGNATURE,
 };
-use mf_cli::MakefastEngine;
+use mf_cli::{persist_replay_corpus_in_state_dir, MakefastEngine};
 use mf_protocol::{
-    now_utc_rfc3339, ForkHandle, JobKind, MaskingReport, RiskLevel, StorageBackendKind,
+    now_utc_rfc3339, ApprovalMode, ForkHandle, GateAction, GateDecision, HttpMessage, JobKind,
+    MaskingReport, OutboundCall, ProofRunSummary, RecordedExchange, ReplayCorpus, RiskLevel,
+    StorageBackendKind,
 };
 use mf_telemetry::{ActiveAlarm, AlarmState};
 use serde_json::{json, Value};
@@ -198,6 +201,65 @@ mode = "ask"
         )
         .expect("enqueue job");
 
+    let run = ProofRunSummary {
+        run_id: "run-live-chrome-404".to_string(),
+        created_at_utc: now_utc_rfc3339(),
+        repo: "acme/live-chrome-console".to_string(),
+        pr_number: Some(404),
+        candidate_commit: "deadbeef404040".to_string(),
+        decision: GateDecision {
+            effective_mode: ApprovalMode::Ask,
+            computed_risk: RiskLevel::Low,
+            checks_passed: true,
+            distinct_approver_satisfied: true,
+            action: GateAction::AutoMergeAllowed,
+            reasons: vec!["Tri-fork differential and schema invariants clean".to_string()],
+        },
+        receipt_id: Some("rcpt-live-chrome-404".to_string()),
+        tri_fork_p99_delta_ms: Some(-2.4),
+        browser_diff_pixels: Some(0),
+    };
+    engine
+        .store()
+        .record_proof_run(&run)
+        .expect("record proof run");
+
+    let corpus = ReplayCorpus {
+        corpus_id: "checkout-flow-chrome".to_string(),
+        created_at_utc: now_utc_rfc3339(),
+        pii_scrubbed: true,
+        exchanges: vec![RecordedExchange {
+            exchange_id: "ex-chrome-1".to_string(),
+            recorded_at_utc: now_utc_rfc3339(),
+            inbound_request: HttpMessage {
+                method: Some("POST".to_string()),
+                path: Some("/v1/checkout".to_string()),
+                status: None,
+                headers: BTreeMap::new(),
+                body_utf8: r#"{"cart_id":"c-404"}"#.to_string(),
+            },
+            recorded_response: HttpMessage {
+                method: None,
+                path: None,
+                status: Some(200),
+                headers: BTreeMap::new(),
+                body_utf8: r#"{"ok":true,"order":"ord-404"}"#.to_string(),
+            },
+            outbound_calls: vec![OutboundCall {
+                target_origin: "https://api.payments.test".to_string(),
+                method: "POST".to_string(),
+                path_and_query: "/v1/authorize".to_string(),
+                request_body_sha256: "deadbeef".to_string(),
+                status: 200,
+                response_headers: BTreeMap::new(),
+                response_body_utf8: r#"{"authorized":true}"#.to_string(),
+            }],
+            sql_query_count: Some(3),
+        }],
+    };
+    persist_replay_corpus_in_state_dir(engine.state_dir(), &corpus)
+        .expect("persist replay corpus");
+
     (tmp, job.job_id)
 }
 
@@ -349,7 +411,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
                 title &&
                 title.textContent.includes('live-chrome-console') &&
                 status &&
-                status.textContent.includes('Live snapshot synced (live-chrome-console)')
+                status.textContent.includes('Synced live-chrome-console')
             );
         })()"#,
         Duration::from_secs(15),
@@ -357,49 +419,53 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
     )
     .await;
 
-    // 2. Verify Fleet Overview shows our live project name and queued job.
-    let overview_text = eval_js_value(
+    // 2. Verify initial landing view is Fork Topology displaying our forked CoW volume, service, DB, and egress seal.
+    let fork_text = eval_js_value(
         &cdp,
         "document.querySelector('[role=\"tabpanel\"]')?.innerText || ''",
     )
     .await;
-    let overview_str = overview_text.as_str().unwrap_or("");
+    let fork_str = fork_text.as_str().unwrap_or("");
     assert!(
-        overview_str.contains("live-chrome-console"),
-        "Overview panel must display project_name: {overview_str}"
+        fork_str.contains("Fork Topology") && fork_str.contains("fork-live-chrome-1"),
+        "Default Fork panel must display Fork Topology and active CoW fork: {fork_str}"
     );
     assert!(
-        overview_str.contains(&queued_job_id),
-        "Overview panel must display queued control job `{queued_job_id}`: {overview_str}"
+        !fork_str.contains("FinOps") && !fork_str.contains("Vercel Pro"),
+        "Console must not contain removed FinOps/Vercel cost clutter: {fork_str}"
     );
 
-    // 3. Click across navigation tabs and assert visible panel DOM updates cleanly.
-    let tab_expectations = [
-        ("System Forks", "fork-live-chrome-1"),
-        ("Alarms & On-Call", "Active SLO Alarms"),
-        (
-            "Proof Runs & Replays",
-            "Tri-Fork Replay & Deterministic Browser Proof Runs",
-        ),
-        (
-            "Approvals & Change Log",
-            "Record Distinct Human PR Approval / Rejection",
-        ),
-        ("Observability & Dashboards", "PromQL Query Builder Preview"),
-        ("Fleet Overview", "Queued VPC Control Plane Jobs"),
+    // 3. Click across primary flat tabs (Fork, Replay, Measure) and Ops views, asserting real DOM updates.
+    //    For Replay, also verify the interactive timeline scrubber and recorded hop flow render cleanly.
+    let tab_expectations: &[(&str, bool, &str)] = &[
+        ("Replay", false, "Replay Flow"),
+        ("Measure", false, "Measure"),
+        ("Fork", false, "Fork Topology"),
+        ("Overview", true, "Queued VPC Control Plane Jobs"),
+        ("Alarms", true, "Active SLO Alarms"),
+        ("Approvals", true, "Ed25519-Signed Change Log"),
+        ("Metrics", true, "PromQL Query Builder Preview"),
+        ("Cloud & Emulator", true, "Zero-Cloud-Spend Local AWS Sandbox Matrix"),
     ];
 
-    for (tab_label, expected_panel_substring) in tab_expectations {
+    for &(tab_label, is_ops, expected_panel_substring) in tab_expectations {
         let clicked = eval_js_value(
             &cdp,
             &format!(
                 r#"(() => {{
+                    if ({is_ops}) {{
+                        const opsBtn = document.querySelector('[data-testid="ops-nav-toggle"]');
+                        if (opsBtn && opsBtn.getAttribute('aria-expanded') !== 'true') {{
+                            opsBtn.click();
+                        }}
+                    }}
                     const tabs = Array.from(document.querySelectorAll('button[role="tab"]'));
                     const target = tabs.find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === {label});
                     if (!target) return false;
                     target.click();
                     return true;
                 }})()"#,
+                is_ops = if is_ops { "true" } else { "false" },
                 label = serde_json::to_string(tab_label).unwrap()
             ),
         )
@@ -430,6 +496,36 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             &format!("tab switch to `{tab_label}`"),
         )
         .await;
+
+        if tab_label == "Replay" {
+            let replay_has_editor = eval_js_value(
+                &cdp,
+                r#"Boolean(
+                    document.querySelector('[data-testid="replay-timeline-editor"]') &&
+                    document.querySelector('[data-testid="replay-service-diagram"]') &&
+                    (document.querySelector('[role="tabpanel"]')?.innerText || '').includes('/v1/checkout')
+                )"#,
+            )
+            .await;
+            assert_eq!(
+                replay_has_editor.as_bool(),
+                Some(true),
+                "Replay view must render interactive timeline editor and service diagram with /v1/checkout hop"
+            );
+        }
+
+        if tab_label == "Overview" {
+            let overview_text = eval_js_value(
+                &cdp,
+                "document.querySelector('[role=\"tabpanel\"]')?.innerText || ''",
+            )
+            .await;
+            let overview_str = overview_text.as_str().unwrap_or("");
+            assert!(
+                overview_str.contains(&queued_job_id),
+                "Overview panel must display queued control job `{queued_job_id}`: {overview_str}"
+            );
+        }
     }
 
     // 4. Verify zero uncaught JS exceptions across load and all tab transitions.
@@ -502,12 +598,16 @@ async fn live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e() {
     )
     .await;
 
-    // Click Alarms & On-Call tab and verify the firing alarm ID renders in the table.
+    // Open Ops menu, click Alarms tab, and verify the firing alarm ID renders in the table.
     let clicked_alarms = eval_js_value(
         &cdp,
         r#"(() => {
+            const opsBtn = document.querySelector('[data-testid="ops-nav-toggle"]');
+            if (opsBtn && opsBtn.getAttribute('aria-expanded') !== 'true') {
+                opsBtn.click();
+            }
             const btn = Array.from(document.querySelectorAll('button[role="tab"]'))
-                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'Alarms & On-Call');
+                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'Alarms');
             if (!btn) return false;
             btn.click();
             return true;

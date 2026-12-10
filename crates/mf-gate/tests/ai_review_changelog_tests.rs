@@ -63,7 +63,6 @@ fn clean_bundle() -> ProofBundleInput {
             },
             destructive_resources: Vec::new(),
             iam_or_network_changes: Vec::new(),
-            estimated_monthly_delta_usd: 12.0,
             risk_floor: RiskLevel::Low,
             passed_policy: true,
         }),
@@ -103,7 +102,23 @@ diff --git a/src/handlers.rs b/src/handlers.rs
         review.role_verdicts[1].role,
         ReviewerRole::ReliabilityAndData
     );
-    assert_eq!(review.role_verdicts[2].role, ReviewerRole::CostAndInfra);
+    assert_eq!(review.role_verdicts[2].role, ReviewerRole::Infrastructure);
+    assert_eq!(ReviewerRole::Infrastructure.label(), "Infrastructure");
+    assert_eq!(ReviewerRole::Infrastructure.slug(), "infrastructure");
+    assert_eq!(
+        serde_json::from_str::<ReviewerRole>("\"cost_and_infra\"").expect("legacy alias"),
+        ReviewerRole::Infrastructure
+    );
+    assert_eq!(
+        serde_json::from_str::<ReviewerRole>("\"infrastructure\"").expect("canonical slug"),
+        ReviewerRole::Infrastructure
+    );
+    assert_eq!(
+        "cost_and_infra"
+            .parse::<ReviewerRole>()
+            .expect("legacy from_str"),
+        ReviewerRole::Infrastructure
+    );
     assert!(review.role_verdicts.iter().all(|rv| rv.passed));
 
     let md = review.render_markdown_section();
@@ -111,16 +126,16 @@ diff --git a/src/handlers.rs b/src/handlers.rs
     assert!(md.contains("**Council Verdict:** `PASS`"));
     assert!(md.contains("**Security**"));
     assert!(md.contains("**Reliability & Data**"));
-    assert!(md.contains("**Cost & Infra**"));
+    assert!(md.contains("**Infrastructure**"));
 }
 
 #[test]
-fn ai_council_catches_security_cost_and_rollback_risks() {
+fn ai_council_catches_security_infrastructure_and_rollback_risks() {
     let mut bundle = clean_bundle();
     // Self-approval violation (@Makefast-Agent == makefast-agent)
     bundle.approving_actor = Some("@Makefast-Agent".to_string());
 
-    // Expensive + IAM-modifying OpenTofu plan
+    // IAM-modifying OpenTofu plan
     let plan_json = r#"{
         "format_version": "1.2",
         "terraform_version": "1.8.0 (OpenTofu)",
@@ -149,7 +164,7 @@ fn ai_council_catches_security_cost_and_rollback_risks() {
         ]
     }"#;
     let iac_report = score_plan_json(plan_json, None).expect("valid plan");
-    assert!(iac_report.estimated_monthly_delta_usd >= 500.0);
+    assert_eq!(iac_report.risk_floor, RiskLevel::High);
     bundle.iac = Some(iac_report);
 
     // Browser pixel regression
@@ -174,7 +189,7 @@ fn ai_council_catches_security_cost_and_rollback_risks() {
         passed: false,
     });
 
-    // Diff touching high-risk path with hardcoded AWS key + wildcard IAM
+    // Diff touching high-risk path with hardcoded AWS key + wildcard IAM + oversized GPU topology
     let risky_diff = "\
 diff --git a/services/checkout/auth.rs b/services/checkout/auth.rs
 --- a/services/checkout/auth.rs
@@ -182,6 +197,11 @@ diff --git a/services/checkout/auth.rs b/services/checkout/auth.rs
 @@ -1,2 +1,5 @@
 +const PROD_AWS_KEY: &str = \"AKIAIOSFODNN7EXAMPLE\";
 +const POLICY: &str = r#\"{\"Action\": \"*\", \"Resource\": \"*\"}\"#;
+diff --git a/infra/gpu.tf b/infra/gpu.tf
+--- a/infra/gpu.tf
++++ b/infra/gpu.tf
+@@ -1,2 +1,3 @@
++resource \"aws_instance\" \"trainer\" { instance_type = \"p4d.24xlarge\" }
 ";
 
     let high_risk_paths = vec!["services/checkout/".to_string()];
@@ -213,13 +233,17 @@ diff --git a/services/checkout/auth.rs b/services/checkout/auth.rs
     assert!(!rel_verdict.passed);
     assert_eq!(rel_verdict.max_severity, RiskLevel::High);
 
-    let cost_verdict = review
+    let infra_verdict = review
         .role_verdicts
         .iter()
-        .find(|r| r.role == ReviewerRole::CostAndInfra)
-        .expect("cost verdict");
-    assert!(!cost_verdict.passed);
-    assert!(cost_verdict.max_severity >= RiskLevel::High);
+        .find(|r| r.role == ReviewerRole::Infrastructure)
+        .expect("infrastructure verdict");
+    assert!(!infra_verdict.passed);
+    assert!(infra_verdict.max_severity >= RiskLevel::High);
+    assert!(review
+        .findings
+        .iter()
+        .any(|f| f.rule_id == "MF-INFRA-002" && f.blocking));
 
     // Ensure rollback PR numbers and file targets appear in council findings & markdown
     assert!(review
@@ -445,5 +469,5 @@ fn ai_council_catches_5xx_db_lock_sql_lint_and_stateful_infra_deletes() {
     assert!(review
         .findings
         .iter()
-        .any(|f| f.rule_id == "MF-COST-001" && f.blocking));
+        .any(|f| f.rule_id == "MF-INFRA-001" && f.blocking));
 }

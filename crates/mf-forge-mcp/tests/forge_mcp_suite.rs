@@ -172,7 +172,6 @@ fn sample_proof_bundle() -> ProofBundleInput {
             },
             destructive_resources: vec![],
             iam_or_network_changes: vec!["aws_iam_role_policy.payments_reader".to_string()],
-            estimated_monthly_delta_usd: 24.50,
             risk_floor: RiskLevel::Medium,
             passed_policy: true,
         }),
@@ -345,7 +344,8 @@ fn github_pr_comment_rendering_idempotent_upsert_and_check_runs() {
     assert!(body_v1.contains("`flakes_quarantined`: `1`"));
     assert!(body_v1.contains("**IaC Blast Radius**"));
     assert!(body_v1.contains("engine `opentofu`"));
-    assert!(body_v1.contains("+$24.50/mo"));
+    assert!(body_v1.contains("create `2`, update `1`, replace `0`, delete `0` (risk floor: `medium`)"));
+    assert!(!body_v1.contains("monthly delta"));
     assert!(body_v1.contains("**SQL Migration Lint**"));
     assert!(body_v1.contains("PG-CONCURRENT-INDEX"));
     assert!(body_v1.contains("rcpt-900"));
@@ -520,7 +520,6 @@ impl MakefastOperations for TestMakefastOps {
             },
             destructive_resources: vec![],
             iam_or_network_changes: vec![],
-            estimated_monthly_delta_usd: 8.25,
             risk_floor: RiskLevel::Low,
             passed_policy: true,
         })

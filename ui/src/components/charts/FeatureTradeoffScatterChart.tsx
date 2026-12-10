@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, formatNumber, formatUsd, verdictDisplay } from '../../formatters';
+import { Badge, formatNumber, verdictDisplay } from '../../formatters';
 import type { ConsoleNavigator } from '../../navigation';
 import { buildPortfolioGraphLineage, type GraphLineageContext } from '../../prLineage';
 import type { FeatureAggregateRow, FeaturePortfolioAggregate } from '../../types';
@@ -408,9 +408,6 @@ export function FeatureTradeoffScatterChart({
               <strong>
                 {`${safeNum(hovered.baseline_p99_ms).toFixed(2)}ms → ${safeNum(hovered.candidate_p99_ms).toFixed(2)}ms`}
               </strong>
-            </span>
-            <span>
-              Prod AWS: <strong>{`${formatUsd(safeNum(hovered.prod_aws_monthly_usd))}/mo`}</strong>
             </span>
             <Badge
               label={verdictDisplay(hovered.verdict).label}

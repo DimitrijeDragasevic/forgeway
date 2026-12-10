@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Stage S11 — Microsoft Azure Parity: init, cross-engine OpenTofu/Terraform up + AKS + Flux
 # validated by real `tofu`/`terraform` (`fmt -check`, `init -backend=false`, `validate -json`),
-# SSH key + DenyAllOutbound + OIDC security checks, AKS node autoscaling, Azure brownfield
-# drift import, and Azure FOCUS 1.2 billing.
+# SSH key + DenyAllOutbound + OIDC security checks, AKS node autoscaling, and Azure brownfield
+# drift import.
 #
 # CHECK: S11-01 new — init --cloud azure, up --cloud azure (OpenTofu & Terraform + AKS + Flux) pass real tofu/terraform fmt+init+validate with admin_ssh_key, DenyAllOutbound, and zero makefast-org/ defaults, and autoscale --cloud azure succeeds
-# CHECK: S11-02 new — Azure brownfield drift generates azurerm import HCL and FOCUS 1.2 reconciles Microsoft Azure spend
+# CHECK: S11-02 new — Azure brownfield drift generates azurerm import HCL with 0-diff readiness
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -52,7 +52,7 @@ else
   fail_check "S11-01" "Azure init/up/validate/autoscale failed (init=$S11_INIT_RC tofu=$S11_UP_TOFU_RC tf=$S11_UP_TF_RC tofu_val=${S11_AZ_TOFU_VAL_RC}:${S11_AZ_TOFU_VAL_DETAIL} tf_val=${S11_AZ_TF_VAL_RC}:${S11_AZ_TF_VAL_DETAIL} sec=$az_sec_ok auto=$S11_AUTO_RC)"
 fi
 
-# S11-02: Azure brownfield drift + Azure FOCUS 1.2 CSV
+# S11-02: Azure brownfield drift codification
 cat > "$S11_DIR/azure-inv.json" <<'JSON'
 [
   {
@@ -67,22 +67,14 @@ cat > "$S11_DIR/azure-inv.json" <<'JSON'
 ]
 JSON
 
-cat > "$S11_DIR/azure-focus.csv" <<'CSV'
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId
-Microsoft,Azure Kubernetes Service,210.00,189.00,/subscriptions/sub-1/resourceGroups/rg-prod/providers/Microsoft.ContainerService/managedClusters/aks-prod,eastus
-Microsoft,Azure Database for PostgreSQL,95.50,90.00,/subscriptions/sub-1/resourceGroups/rg-prod/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg-prod,eastus
-CSV
-
 run_cmd S11_DRIFT "$MAKEFAST_BIN" --root "$S11_DIR/repo" --json drift \
   --cloud azure --inventory "$S11_DIR/azure-inv.json" --import-out "$S11_DIR/azure-imports.tf"
-run_cmd S11_FOCUS "$MAKEFAST_BIN" --root "$S11_DIR/repo" --json rollout focus-cost "$S11_DIR/azure-focus.csv"
 
 if [ "$S11_DRIFT_RC" -eq 0 ] && \
+   jq -e '.scanned_resources == 1 and .zero_diff_ready == true' <<<"$S11_DRIFT_OUT" >/dev/null 2>&1 && \
    grep -q 'import {' "$S11_DIR/azure-imports.tf" && \
-   grep -q 'azurerm_storage_account' "$S11_DIR/azure-imports.tf" && \
-   [ "$S11_FOCUS_RC" -eq 0 ] && \
-   jq -e '.records_ingested == 2 and (.total_billed_usd > 305 and .total_billed_usd < 306)' <<<"$S11_FOCUS_OUT" >/dev/null 2>&1; then
-  pass_check "S11-02" "Azure brownfield drift emitted azurerm import HCL and FOCUS 1.2 reconciled Microsoft Azure spend"
+   grep -q 'azurerm_storage_account' "$S11_DIR/azure-imports.tf"; then
+  pass_check "S11-02" "Azure brownfield drift emitted 0-diff azurerm import HCL"
 else
-  fail_check "S11-02" "Azure drift or FOCUS 1.2 failed (drift=$S11_DRIFT_RC focus=$S11_FOCUS_RC)"
+  fail_check "S11-02" "Azure drift failed (drift=$S11_DRIFT_RC)"
 fi

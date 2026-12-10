@@ -2253,7 +2253,6 @@ impl MakefastOperations for MinimalMcpOps {
             },
             destructive_resources: Vec::new(),
             iam_or_network_changes: Vec::new(),
-            estimated_monthly_delta_usd: 0.0,
             risk_floor: RiskLevel::Low,
             passed_policy: true,
         })

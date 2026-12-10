@@ -11,7 +11,7 @@ import type {
   SignedChangeLogEntry,
 } from './types';
 
-export type FeatureLabSection = 'latency' | 'build' | 'endpoints' | 'cost';
+export type FeatureLabSection = 'tests' | 'latency' | 'build' | 'endpoints' | 'sizing';
 export type EndpointFilterKind =
   | 'all'
   | 'added'
@@ -106,22 +106,22 @@ export interface ConsoleNavigator {
 
 export function tabLabel(tab: ConsoleTabId): string {
   switch (tab) {
-    case 'profiles':
-      return 'Feature Lab';
-    case 'aws':
-      return 'AWS Cloud & Edge';
-    case 'overview':
-      return 'Fleet Overview';
-    case 'alarms':
-      return 'Alarms & On-Call';
     case 'forks':
-      return 'System Forks';
+      return 'Fork';
     case 'runs':
-      return 'Proof Runs & Replays';
+      return 'Replay';
+    case 'profiles':
+      return 'Measure';
+    case 'aws':
+      return 'Cloud & Emulator';
+    case 'overview':
+      return 'Overview';
+    case 'alarms':
+      return 'Alarms';
     case 'approvals':
-      return 'Approvals & Change Log';
+      return 'Approvals';
     case 'observability':
-      return 'Observability & Dashboards';
+      return 'Metrics';
   }
 }
 

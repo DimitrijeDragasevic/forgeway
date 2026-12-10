@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Badge, formatNumber, formatUsd, verdictDisplay } from '../../formatters';
+import { Badge, formatNumber, verdictDisplay } from '../../formatters';
 import type { ConsoleNavigator } from '../../navigation';
 import { buildPortfolioGraphLineage, type GraphLineageContext } from '../../prLineage';
 import type { FeatureAggregateRow, FeaturePortfolioAggregate } from '../../types';
@@ -419,9 +419,6 @@ export function FeatureLatencyWaterfallChart({
               <strong>
                 {`${safeNum(hovered.peak_rss_delta_mb) > 0 ? '+' : ''}${safeNum(hovered.peak_rss_delta_mb).toFixed(1)} MiB`}
               </strong>
-            </span>
-            <span>
-              Prod AWS: <strong>{`${formatUsd(safeNum(hovered.prod_aws_monthly_usd))}/mo`}</strong>
             </span>
             <Badge
               label={verdictDisplay(hovered.verdict).label}

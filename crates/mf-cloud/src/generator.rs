@@ -1,5 +1,5 @@
-//! Deterministic OpenTofu & Flux cloud plan orchestrator, SKU cost estimator,
-//! and traversal/symlink/overwrite-safe filesystem writer.
+//! Deterministic OpenTofu & Flux cloud plan orchestrator and
+//! traversal/symlink/overwrite-safe filesystem writer.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::aws::{
     render_aws_files_for_engine, render_aws_serverless_files_for_engine, AwsArchitecture,
-    DEFAULT_AWS_FORK_INSTANCE_TYPE, DEFAULT_AWS_SERVERLESS_SKU,
+    DEFAULT_AWS_FORK_INSTANCE_TYPE,
 };
 use crate::azure::{render_azure_files_for_engine, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
 use crate::flux::{render_base_stack_manifest, render_flux_oci_sync};
@@ -66,167 +66,6 @@ impl CloudUpOptions {
     }
 }
 
-/// Estimates monthly baseline infrastructure USD (`730` hrs/month) from the chosen
-/// Fork-Pool NVMe SKU, outbound NAT networking, and optional managed K8s control plane.
-pub fn estimate_base_monthly_usd(
-    provider: CloudProvider,
-    instance_sku: &str,
-    include_managed_k8s: bool,
-) -> f64 {
-    let instance_monthly = match provider {
-        CloudProvider::Aws => estimate_aws_sku_monthly(instance_sku),
-        CloudProvider::Gcp => estimate_gcp_sku_monthly(instance_sku),
-        CloudProvider::Azure => estimate_azure_sku_monthly(instance_sku),
-    };
-
-    let nat_monthly = match provider {
-        CloudProvider::Aws if instance_sku.starts_with("lambda-") => 0.0, // Serverless Lambda + CloudFront uses zero NAT Gateways
-        CloudProvider::Aws => 32.85, // AWS NAT Gateway ~$0.045/hr * 730h
-        CloudProvider::Gcp => 32.12, // Cloud NAT ~$0.044/hr * 730h
-        CloudProvider::Azure => 32.85, // Azure NAT Gateway Standard ~$0.045/hr * 730h
-    };
-
-    // Managed EKS / GKE / AKS Standard control plane ($0.10/hr * 730h = $73.00/mo) + baseline system node.
-    let k8s_monthly = if include_managed_k8s {
-        match provider {
-            CloudProvider::Aws => 143.08, // EKS control plane ($73.00) + m6i.large system node ($70.08)
-            CloudProvider::Gcp => 170.82, // GKE control plane ($73.00) + e2-standard-4 sys node ($97.82)
-            CloudProvider::Azure => 239.44, // AKS Standard tier ($73.00) + Standard_D4ds_v5 sys node ($166.44)
-        }
-    } else {
-        0.0
-    };
-
-    let raw = instance_monthly + nat_monthly + k8s_monthly;
-    (raw * 100.0).round() / 100.0
-}
-
-/// Estimates AWS Spot monthly USD (`730` hrs/month) for an EC2 SKU (e.g. `t4g.nano` ~$1.15/mo).
-pub fn estimate_aws_spot_monthly_usd(sku: &str) -> f64 {
-    let raw = match sku {
-        "t4g.nano" => 1.15,
-        "t4g.micro" => 2.31,
-        "t4g.small" => 4.63,
-        "t4g.medium" => 9.26,
-        "t4g.large" => 18.52,
-        "c7g.medium" => 9.22,
-        "c7g.large" => 18.45,
-        "c7g.xlarge" => 36.89,
-        "m7g.large" => 20.85,
-        "m7g.xlarge" => 41.70,
-        other => estimate_aws_sku_monthly(other) * 0.35,
-    };
-    (raw * 100.0).round() / 100.0
-}
-
-fn estimate_aws_sku_monthly(sku: &str) -> f64 {
-    match sku {
-        // Serverless ARM64 Lambda + CloudFront Free Tier baseline
-        "lambda-arm64-256m" => 1.80,
-        "lambda-arm64-512m" | "lambda-arm64" => 2.68,
-        "lambda-arm64-1024m" => 4.85,
-        // Graviton ARM64 burstable / compute / general / memory / NVMe families
-        "t4g.nano" => 3.40,
-        "t4g.micro" => 6.81,
-        "t4g.small" => 13.62,
-        "t4g.medium" => 27.24,
-        "t4g.large" => 54.48,
-        "t4g.xlarge" => 108.96,
-        "t4g.2xlarge" => 217.92,
-        "c7g.medium" => 26.35,
-        "c7g.large" => 52.71,
-        "c7g.xlarge" => 105.41,
-        "c7g.2xlarge" => 210.82,
-        "c7g.4xlarge" => 421.65,
-        "m7g.medium" => 29.78,
-        "m7g.large" => 59.57,
-        "m7g.xlarge" => 119.14,
-        "m7g.2xlarge" => 238.27,
-        "r7g.medium" => 38.98,
-        "r7g.large" => 77.96,
-        "r7g.xlarge" => 155.93,
-        "i4g.large" => 112.68,
-        "i4g.xlarge" => 225.35,
-        "i4g.2xlarge" => 450.70,
-        "c6gd.large" => 66.22,
-        "c6gd.xlarge" => 132.45,
-        "m6gd.large" => 77.98,
-        "m6gd.xlarge" => 155.97,
-        // x86_64 general & local NVMe families
-        "m6i.large" => 70.08,
-        "m6i.xlarge" => 140.16,
-        "i4i.large" => 125.20,
-        "i4i.xlarge" => 250.39,
-        "i4i.2xlarge" => 500.78,
-        "i4i.4xlarge" => 1001.56,
-        "i4i.8xlarge" => 2003.12,
-        "i3en.large" => 164.98,
-        "i3en.xlarge" => 329.96,
-        "c6id.large" => 73.58,
-        "c6id.xlarge" => 147.17,
-        "c6id.2xlarge" => 294.34,
-        "m6id.large" => 86.65,
-        "m6id.xlarge" => 173.30,
-        "m6id.2xlarge" => 346.60,
-        other => match other.rsplit('.').next().unwrap_or("") {
-            "nano" => 3.40,
-            "micro" => 7.59,
-            "small" => 15.18,
-            "medium" => 40.00,
-            "large" => 110.00,
-            "xlarge" => 220.00,
-            "2xlarge" => 440.00,
-            "4xlarge" => 880.00,
-            "8xlarge" => 1760.00,
-            _ => 250.39,
-        },
-    }
-}
-
-fn estimate_gcp_sku_monthly(sku: &str) -> f64 {
-    match sku {
-        "c3-standard-4-lssd" => 188.34,
-        "c3-standard-8-lssd" => 376.68,
-        "c3-standard-22-lssd" => 1035.87,
-        "c3-standard-44-lssd" => 2071.74,
-        "c3d-standard-4-lssd" => 169.50,
-        "c3d-standard-8-lssd" => 339.01,
-        "n2-standard-4" => 141.76,
-        "n2-standard-8" => 283.52,
-        other => {
-            // Parse vCPU count segment (e.g. `*-4` or `*-8-lssd`) if present.
-            let vcpus = other
-                .split('-')
-                .find_map(|seg| seg.parse::<u32>().ok())
-                .unwrap_or(4);
-            (vcpus as f64) * 47.085
-        }
-    }
-}
-
-fn estimate_azure_sku_monthly(sku: &str) -> f64 {
-    match sku {
-        "Standard_L8s_v3" => 455.52,
-        "Standard_L16s_v3" => 911.04,
-        "Standard_L32s_v3" => 1822.08,
-        "Standard_L8as_v3" => 405.88,
-        "Standard_L16as_v3" => 811.76,
-        "Standard_D4ds_v5" => 166.44,
-        "Standard_D8ds_v5" => 332.88,
-        "Standard_D16ds_v5" => 665.76,
-        other => {
-            let stripped = other.strip_prefix("Standard_").unwrap_or(other);
-            let digits: String = stripped
-                .chars()
-                .skip_while(|c| !c.is_ascii_digit())
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            let vcpus = digits.parse::<u32>().unwrap_or(8);
-            (vcpus as f64) * 56.94
-        }
-    }
-}
-
 /// Generates a deterministic, validated `CloudGenerationPlan` for AWS, GCP, or Azure
 /// targeting OpenTofu (`IacEngineKind::OpenTofu`). Automatically runs
 /// `validate_hcl_syntax_balance` on every `.tf` file and `validate_yaml_manifest` on
@@ -250,7 +89,7 @@ pub fn generate_cloud_plan_for_engine(
     generate_cloud_plan_for_architecture(opts, engine, AwsArchitecture::ForkPool)
 }
 
-/// Generates a validated AWS Serverless Web stack (`~$2–$4/mo`: ARM64 Lambda container +
+/// Generates a validated AWS Serverless Web stack (ARM64 Lambda container +
 /// `RESPONSE_STREAM` Function URL, CloudFront `PriceClass_100` + S3 OAC, immutable ECR,
 /// GitHub OIDC with both thumbprints, and single-file CloudFormation bootstrap) targeting OpenTofu.
 pub fn generate_aws_serverless_stack(
@@ -323,23 +162,12 @@ pub fn generate_cloud_plan_for_architecture(
         });
     }
 
-    let resolved_sku = match (opts.provider, aws_arch) {
-        (CloudProvider::Aws, AwsArchitecture::ServerlessWeb) => opts
-            .fork_instance_type
-            .as_deref()
-            .unwrap_or(DEFAULT_AWS_SERVERLESS_SKU),
-        _ => opts.resolved_fork_instance_type(),
-    };
-    let estimated_base_monthly_usd =
-        estimate_base_monthly_usd(opts.provider, resolved_sku, opts.include_managed_k8s);
-
     Ok(CloudGenerationPlan {
         provider: opts.provider,
         project_name: opts.project_name.clone(),
         region: opts.region.clone(),
         include_managed_k8s: opts.include_managed_k8s,
         include_flux_gitops: opts.include_flux_gitops,
-        estimated_base_monthly_usd,
         files,
     })
 }

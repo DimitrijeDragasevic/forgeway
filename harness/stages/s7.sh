@@ -3,7 +3,7 @@
 #
 # CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
 # CHECK: S7-02 new — makefast mcp serves 16 platform tools over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
-# CHECK: S7-03 new — embedded Web Console enforces Apple Precision Design System (frosted glass, 1 · Fork → 2 · Replay → 3 · Measure pipeline, saved Protoss archive, #050506, #f5c518, kineticMarch) with zero legacy blue tokens
+# CHECK: S7-03 new — embedded Web Console enforces flat Fork / Replay / Measure navigation (flat-primary-nav, apple-stage-header, #050506, #f5c518, kineticMarch, zero Protoss/Three.js, zero legacy blue tokens)
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -58,15 +58,16 @@ if jq -e '.theme_color == "#050506" and .background_color == "#050506"' <<<"$MAN
    grep -qi '#f5c518' <<<"$ICON_SVG" && \
    grep -q 'kineticMarch' <<<"$SPA_CSS" && \
    grep -q 'apple-stage-header' <<<"$SPA_CSS" && \
-   grep -q 'pipeline-overview-strip' <<<"$SPA_CSS" && \
+   grep -q 'flat-primary-nav' <<<"$SPA_CSS" && \
+   ! grep -q 'pipeline-overview-strip' <<<"$SPA_CSS" && \
    grep -q 'graph-context-strip' <<<"$SPA_CSS" && \
    grep -qi '#f5c518' <<<"$SPA_CSS" && \
-   [[ "$SPA_JS" == *"1 · Fork"* ]] && \
-   [[ "$SPA_JS" == *"2 · Replay"* ]] && \
-   [[ "$SPA_JS" == *"3 · Measure"* ]] && \
+   [[ "$SPA_JS" == *"Fork"* ]] && \
+   [[ "$SPA_JS" == *"Replay"* ]] && \
+   [[ "$SPA_JS" == *"Measure"* ]] && \
    [[ "$SPA_JS" == *"Tested Pull Requests"* ]] && \
    ! grep -qiE '#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb' <<<"$DESIGN_BUNDLE"; then
-  pass_check "S7-03" "embedded Web Console enforced Apple Precision Design System (1 · Fork → 2 · Replay → 3 · Measure pipeline, frosted glass, saved Protoss archive, zero legacy blue tokens)"
+  pass_check "S7-03" "embedded Web Console enforced flat Fork / Replay / Measure navigation and lightweight 2D design system (zero legacy blue tokens)"
 else
   fail_check "S7-03" "embedded Web Console design system enforcement failed (css_href=${CSS_HREF:-none} js_href=${JS_HREF:-none})"
 fi

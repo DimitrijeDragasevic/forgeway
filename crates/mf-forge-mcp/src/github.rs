@@ -406,9 +406,8 @@ fn format_iac_row(report: Option<&IacBlastRadiusReport>) -> (&'static str, Strin
         return ("SKIPPED", "not executed".to_string());
     };
     let status = if iac.passed_policy { "PASS" } else { "FAIL" };
-    let usd = format_usd_delta(iac.estimated_monthly_delta_usd);
     let summary = format!(
-        "engine `{}`: create `{}`, update `{}`, replace `{}`, delete `{}`, monthly delta `{usd}` (risk floor: `{}`)",
+        "engine `{}`: create `{}`, update `{}`, replace `{}`, delete `{}` (risk floor: `{}`)",
         escape_code_span(&iac.engine),
         iac.actions.create,
         iac.actions.update,
@@ -443,14 +442,6 @@ fn format_sql_lint_row(report: Option<&SqlMigrationLintReport>) -> (&'static str
         risk_level_label(sql.risk_floor),
     );
     (status, summary)
-}
-
-fn format_usd_delta(delta: f64) -> String {
-    if delta >= 0.0 {
-        format!("+${delta:.2}/mo")
-    } else {
-        format!("-${:.2}/mo", delta.abs())
-    }
 }
 
 fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {

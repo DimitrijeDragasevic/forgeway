@@ -702,7 +702,8 @@ async fn gateway_executes_live_http_calls_for_all_four_providers_and_emits_clean
         assert_eq!(resp.span.quarantine_nonce, quarantined.nonce);
         assert_eq!(resp.span.injection_attempts_stripped, 2);
         assert!(resp.span.pii_redacted_count >= 2);
-        assert!(resp.span.estimated_cost_usd > 0.0);
+        assert_eq!(resp.span.input_tokens, exp_in);
+        assert_eq!(resp.span.output_tokens, exp_out);
 
         let otlp = to_otlp_genai_span_json(&resp.span);
         assert_eq!(otlp["attributes"]["gen_ai.operation.name"], "chat");

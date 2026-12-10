@@ -96,8 +96,8 @@ fn serverless_stateful_and_iam_network_resources_are_classified_and_scored() {
 }
 
 #[test]
-fn eks_nat_eip_ecs_serverless_and_graviton_monthly_costs_are_scored_accurately() {
-    // 1. EKS cluster ($73) + 2x m7g.large node group ($59.57 * 2 = $119.14) + NAT ($32.85) + EIP ($3.65)
+fn eks_nat_eip_ecs_serverless_and_rds_blast_radius_actions_and_risk_floors_are_scored() {
+    // 1. Pure compute/networking create plan (EKS cluster + node group + NAT + EIP) -> Low risk
     let eks_plan = json!({
         "format_version": "1.2",
         "terraform_version": "1.10.0 (OpenTofu)",
@@ -134,28 +134,31 @@ fn eks_nat_eip_ecs_serverless_and_graviton_monthly_costs_are_scored_accurately()
     .to_string();
 
     let eks_report = score_plan_json(&eks_plan, None).expect("eks plan");
-    // 73.00 + 119.14 + 32.85 + 3.65 = 228.64
-    assert!(
-        (eks_report.estimated_monthly_delta_usd - 228.64).abs() < 0.01,
-        "expected $228.64, got ${}",
-        eks_report.estimated_monthly_delta_usd
-    );
-    assert_eq!(eks_report.risk_floor, RiskLevel::Medium);
+    assert_eq!(eks_report.engine, "opentofu");
+    assert_eq!(eks_report.actions.create, 4);
+    assert_eq!(eks_report.risk_floor, RiskLevel::Low);
+    assert!(eks_report.passed_policy);
 
-    // 2. EKS node group without instance_types defaults to $70.00
-    let default_ng_plan = json!({
+    // 2. Updating EKS node group scaling raises risk floor to Medium
+    let update_ng_plan = json!({
         "terraform_version": "1.10.0",
         "resource_changes": [{
             "address": "aws_eks_node_group.default",
             "type": "aws_eks_node_group",
-            "change": { "actions": ["create"], "before": null, "after": {} }
+            "change": {
+                "actions": ["update"],
+                "before": { "desired_size": 2 },
+                "after": { "desired_size": 4 }
+            }
         }]
     })
     .to_string();
-    let default_ng = score_plan_json(&default_ng_plan, None).expect("default node group");
-    assert!((default_ng.estimated_monthly_delta_usd - 70.00).abs() < 0.01);
+    let update_ng = score_plan_json(&update_ng_plan, None).expect("updated node group");
+    assert_eq!(update_ng.actions.update, 1);
+    assert_eq!(update_ng.risk_floor, RiskLevel::Medium);
+    assert!(update_ng.passed_policy);
 
-    // 3. Serverless stack: Lambda ($1.50) + CloudFront ($0.50) = $2.00
+    // 3. Serverless stack: Lambda + CloudFront (CloudFront is IAM/edge network boundary -> High)
     let serverless_plan = json!({
         "terraform_version": "1.10.0",
         "resource_changes": [
@@ -173,78 +176,115 @@ fn eks_nat_eip_ecs_serverless_and_graviton_monthly_costs_are_scored_accurately()
     })
     .to_string();
     let srv_report = score_plan_json(&serverless_plan, None).expect("serverless plan");
-    assert!((srv_report.estimated_monthly_delta_usd - 2.00).abs() < 0.01);
+    assert_eq!(srv_report.actions.create, 2);
+    assert_eq!(
+        srv_report.iam_or_network_changes,
+        vec!["aws_cloudfront_distribution.web"]
+    );
+    assert_eq!(srv_report.risk_floor, RiskLevel::High);
+    assert!(srv_report.passed_policy);
 
-    // 4. ECS service + Graviton EC2 t4g.nano ($3.40) + Graviton RDS db.t4g.micro ($6.81 * 1.45 = $9.8745)
-    let graviton_plan = json!({
+    // 4. Replacing stateless EC2 raises High, while replacing stateful RDS raises Critical & fails policy
+    let stateless_replace_plan = json!({
         "terraform_version": "1.10.0",
-        "resource_changes": [
-            {
-                "address": "aws_instance.edge",
-                "type": "aws_instance",
-                "change": { "actions": ["create"], "before": null, "after": { "instance_type": "t4g.nano" } }
-            },
-            {
-                "address": "aws_db_instance.meta",
-                "type": "aws_db_instance",
-                "change": { "actions": ["create"], "before": null, "after": { "instance_class": "db.t4g.micro" } }
-            },
-            {
-                "address": "aws_ecs_service.api",
-                "type": "aws_ecs_service",
-                "change": { "actions": ["create"], "before": null, "after": { "desired_count": 2 } }
+        "resource_changes": [{
+            "address": "aws_instance.edge",
+            "type": "aws_instance",
+            "change": {
+                "actions": ["delete", "create"],
+                "before": { "instance_type": "t4g.nano" },
+                "after": { "instance_type": "t4g.micro" }
             }
-        ]
+        }]
     })
     .to_string();
-    let grav_report = score_plan_json(&graviton_plan, None).expect("graviton plan");
-    // 3.40 + (6.81 * 1.45) + (18.14 * 2) = 3.40 + 9.8745 + 36.28 = 49.5545 -> 49.55
-    assert!(
-        (grav_report.estimated_monthly_delta_usd - 49.55).abs() < 0.02,
-        "expected ~$49.55, got ${}",
-        grav_report.estimated_monthly_delta_usd
-    );
+    let stateless_rep =
+        score_plan_json(&stateless_replace_plan, None).expect("stateless replace plan");
+    assert_eq!(stateless_rep.actions.replace, 1);
+    assert_eq!(stateless_rep.risk_floor, RiskLevel::High);
+    assert!(stateless_rep.passed_policy);
+
+    let stateful_replace_plan = json!({
+        "terraform_version": "1.10.0",
+        "resource_changes": [{
+            "address": "aws_db_instance.meta",
+            "type": "aws_db_instance",
+            "change": {
+                "actions": ["delete", "create"],
+                "before": { "instance_class": "db.t4g.micro" },
+                "after": { "instance_class": "db.t4g.small" }
+            }
+        }]
+    })
+    .to_string();
+    let stateful_rep =
+        score_plan_json(&stateful_replace_plan, None).expect("stateful replace plan");
+    assert_eq!(stateful_rep.actions.replace, 1);
+    assert_eq!(stateful_rep.risk_floor, RiskLevel::Critical);
+    assert!(!stateful_rep.passed_policy);
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     #[test]
-    fn prop_eks_cluster_plus_node_group_always_scores_over_100_and_scales_linearly(
-        desired_size in 1u64..=8u64,
-        sku in prop_oneof![
-            Just("t4g.large"),
-            Just("c7g.large"),
-            Just("m7g.large"),
-            Just("m7g.xlarge"),
-        ],
+    fn prop_eks_and_compute_blast_radius_action_counts_and_risk_hierarchy(
+        creates in 0usize..=4usize,
+        updates in 0usize..=4usize,
+        stateless_deletes in 0usize..=2usize,
+        stateful_delete in any::<bool>(),
     ) {
-        let plan_one = json!({
+        let mut changes = Vec::new();
+        for i in 0..creates {
+            changes.push(json!({
+                "address": format!("aws_eks_node_group.create_{i}"),
+                "type": "aws_eks_node_group",
+                "change": { "actions": ["create"], "before": null, "after": {} }
+            }));
+        }
+        for i in 0..updates {
+            changes.push(json!({
+                "address": format!("aws_eks_node_group.update_{i}"),
+                "type": "aws_eks_node_group",
+                "change": { "actions": ["update"], "before": {}, "after": {} }
+            }));
+        }
+        for i in 0..stateless_deletes {
+            changes.push(json!({
+                "address": format!("aws_instance.del_{i}"),
+                "type": "aws_instance",
+                "change": { "actions": ["delete"], "before": {}, "after": null }
+            }));
+        }
+        if stateful_delete {
+            changes.push(json!({
+                "address": "aws_rds_cluster.primary",
+                "type": "aws_rds_cluster",
+                "change": { "actions": ["delete"], "before": {}, "after": null }
+            }));
+        }
+
+        let plan = json!({
             "terraform_version": "1.10.0 (OpenTofu)",
-            "resource_changes": [
-                {
-                    "address": "aws_eks_cluster.main",
-                    "type": "aws_eks_cluster",
-                    "change": { "actions": ["create"], "before": null, "after": {} }
-                },
-                {
-                    "address": "aws_eks_node_group.pool",
-                    "type": "aws_eks_node_group",
-                    "change": {
-                        "actions": ["create"],
-                        "before": null,
-                        "after": {
-                            "instance_types": [sku],
-                            "scaling_config": [{ "desired_size": desired_size }]
-                        }
-                    }
-                }
-            ]
+            "resource_changes": changes
         }).to_string();
 
-        let report = score_plan_json(&plan_one, None).expect("eks proptest");
-        prop_assert!(report.estimated_monthly_delta_usd > 100.0);
-        prop_assert!(report.risk_floor >= RiskLevel::Medium);
+        let report = score_plan_json(&plan, None).expect("eks blast-radius proptest");
+        prop_assert_eq!(report.actions.create, creates);
+        prop_assert_eq!(report.actions.update, updates);
+        prop_assert_eq!(report.actions.delete, stateless_deletes + usize::from(stateful_delete));
+
+        let expected_risk = if stateful_delete {
+            RiskLevel::Critical
+        } else if stateless_deletes > 0 {
+            RiskLevel::High
+        } else if updates > 0 {
+            RiskLevel::Medium
+        } else {
+            RiskLevel::Low
+        };
+        prop_assert_eq!(report.risk_floor, expected_risk);
+        prop_assert_eq!(report.passed_policy, !stateful_delete);
     }
 
     #[test]

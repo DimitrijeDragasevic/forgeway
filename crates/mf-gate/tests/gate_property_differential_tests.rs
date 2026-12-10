@@ -91,7 +91,6 @@ fn bundle_with(
                 vec!["aws_rds_cluster.main".to_string()]
             },
             iam_or_network_changes: Vec::new(),
-            estimated_monthly_delta_usd: 0.0,
             risk_floor: risk,
             passed_policy: checks_passed,
         }),

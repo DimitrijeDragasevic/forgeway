@@ -1,4 +1,4 @@
-//! OpenTofu & Terraform `plan.json` blast-radius and monthly SKU cost scorer.
+//! OpenTofu & Terraform `plan.json` blast-radius and policy scorer.
 //!
 //! Operates strictly on serialized `tofu show -json` / `terraform show -json`
 //! payloads with zero binary execution (100% BUSL-safe).
@@ -148,7 +148,7 @@ pub fn is_iam_or_network_resource_type(resource_type: &str) -> bool {
 }
 
 /// Scores a `terraform show -json` / `tofu show -json` plan document for
-/// blast radius, IAM/network sensitivity, and estimated monthly USD delta.
+/// blast radius, destructive stateful mutations, and IAM/network sensitivity.
 pub fn score_plan_json(
     raw_json: &str,
     engine_hint: Option<&str>,
@@ -176,7 +176,6 @@ pub fn score_plan_json(
     let mut counts = ResourceActionCounts::default();
     let mut destructive_resources = Vec::new();
     let mut iam_or_network_changes = Vec::new();
-    let mut monthly_delta_usd = 0.0_f64;
     let mut stateful_destroyed_or_replaced = false;
     let mut unguarded_stateful_destruction = false;
     let mut has_unknown_or_forget_action = false;
@@ -202,29 +201,15 @@ pub fn score_plan_json(
         match classified {
             ClassifiedAction::Create => {
                 counts.create += 1;
-                monthly_delta_usd +=
-                    estimate_resource_monthly_usd(&rc.resource_type, change.after.as_ref());
             }
             ClassifiedAction::Update => {
                 counts.update += 1;
-                let before_cost =
-                    estimate_resource_monthly_usd(&rc.resource_type, change.before.as_ref());
-                let after_cost =
-                    estimate_resource_monthly_usd(&rc.resource_type, change.after.as_ref());
-                monthly_delta_usd += after_cost - before_cost;
             }
             ClassifiedAction::Replace => {
                 counts.replace += 1;
-                let before_cost =
-                    estimate_resource_monthly_usd(&rc.resource_type, change.before.as_ref());
-                let after_cost =
-                    estimate_resource_monthly_usd(&rc.resource_type, change.after.as_ref());
-                monthly_delta_usd += after_cost - before_cost;
             }
             ClassifiedAction::Delete => {
                 counts.delete += 1;
-                monthly_delta_usd -=
-                    estimate_resource_monthly_usd(&rc.resource_type, change.before.as_ref());
             }
             ClassifiedAction::NoOp => {
                 counts.no_op += 1;
@@ -281,8 +266,6 @@ pub fn score_plan_json(
         }
     }
 
-    let estimated_monthly_delta_usd = round_cents(monthly_delta_usd);
-
     let risk_floor = if stateful_destroyed_or_replaced {
         RiskLevel::Critical
     } else if !destructive_resources.is_empty()
@@ -290,7 +273,7 @@ pub fn score_plan_json(
         || has_unknown_or_forget_action
     {
         RiskLevel::High
-    } else if counts.update > 0 || estimated_monthly_delta_usd > 100.0 {
+    } else if counts.update > 0 {
         RiskLevel::Medium
     } else {
         RiskLevel::Low
@@ -303,7 +286,6 @@ pub fn score_plan_json(
         actions: counts,
         destructive_resources,
         iam_or_network_changes,
-        estimated_monthly_delta_usd,
         risk_floor,
         passed_policy,
     })
@@ -383,572 +365,6 @@ fn has_deletion_protection(state: Option<&Value>) -> bool {
     dp || dp_gcp || prevent
 }
 
-fn round_cents(val: f64) -> f64 {
-    if !val.is_finite() {
-        return 0.0;
-    }
-    let rounded = (val * 100.0).round() / 100.0;
-    if rounded.abs() < 0.005 {
-        0.0
-    } else {
-        rounded
-    }
-}
-
-/// Deterministic monthly USD estimator from resource type and attribute map.
-fn estimate_resource_monthly_usd(resource_type: &str, state: Option<&Value>) -> f64 {
-    let Some(obj) = state.and_then(Value::as_object) else {
-        // Fixed-rate resources may still have minimal objects, handled only when object is present;
-        // on delete `before` is the state object, on create `after` is the state object.
-        return 0.0;
-    };
-
-    let mut total = 0.0_f64;
-
-    // 1. Fixed baseline infrastructure services (NAT Gateway, LoadBalancers, EKS, Serverless, EIP).
-    match resource_type {
-        "aws_nat_gateway" | "google_compute_router_nat" | "azurerm_nat_gateway" => {
-            total += 32.85;
-        }
-        "aws_lb" | "aws_alb" | "aws_elb" | "google_compute_forwarding_rule" | "azurerm_lb" => {
-            total += 22.50;
-        }
-        "aws_eks_cluster" => {
-            total += 73.00;
-        }
-        "aws_eks_node_group" => {
-            total += estimate_aws_eks_node_group_monthly_usd(obj);
-        }
-        "aws_ecs_service" => {
-            total += estimate_aws_ecs_service_monthly_usd(obj);
-        }
-        "aws_lambda_function" => {
-            let mem_mb = extract_f64(obj.get("memory_size")).unwrap_or(512.0);
-            total += if mem_mb <= 512.0 {
-                1.50
-            } else {
-                (mem_mb / 512.0) * 1.50
-            };
-        }
-        "aws_cloudfront_distribution" => {
-            total += 0.50;
-        }
-        "aws_eip" => {
-            total += 3.65;
-        }
-        "kubernetes_service" | "kubernetes_service_v1" if is_k8s_load_balancer(obj) => {
-            total += 22.50;
-        }
-        _ => {}
-    }
-
-    // 1b. Azure Compute VMs, VMSS, AKS clusters, Azure SQL, and PostgreSQL Flexible Server.
-    if resource_type.starts_with("azurerm_") {
-        total += estimate_azure_resource_monthly_usd(resource_type, obj);
-    }
-
-    // 2. RDS / Managed Database instance classes (`instance_class` / `db_instance_class`).
-    let is_rds_resource = resource_type.starts_with("aws_db_")
-        || resource_type.starts_with("aws_rds_")
-        || resource_type.starts_with("aws_docdb_")
-        || resource_type.starts_with("aws_neptune_");
-
-    if let Some(rds_class) = obj
-        .get("instance_class")
-        .or_else(|| obj.get("db_instance_class"))
-        .and_then(Value::as_str)
-    {
-        let mut db_cost = score_aws_db_class(rds_class);
-        if obj
-            .get("multi_az")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            db_cost *= 2.0;
-        }
-        total += db_cost;
-    } else if let Some(inst_type) = obj.get("instance_type").and_then(Value::as_str) {
-        if is_rds_resource || inst_type.starts_with("db.") {
-            let mut db_cost = score_aws_db_class(inst_type);
-            if obj
-                .get("multi_az")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                db_cost *= 2.0;
-            }
-            total += db_cost;
-        } else {
-            let replicas = obj
-                .get("desired_capacity")
-                .or_else(|| obj.get("instance_count"))
-                .and_then(Value::as_u64)
-                .unwrap_or(1)
-                .max(1) as f64;
-            total += score_aws_instance_type(inst_type) * replicas;
-        }
-    }
-
-    // 3. GCP Compute & Cloud SQL (`machine_type` / `settings.tier`).
-    if let Some(machine_type) = obj.get("machine_type").and_then(Value::as_str) {
-        let nodes = obj
-            .get("node_count")
-            .or_else(|| obj.get("initial_node_count"))
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .max(1) as f64;
-        total += score_gcp_machine_type(machine_type) * nodes;
-    }
-    if let Some(tier) = extract_gcp_sql_tier(obj) {
-        total += score_gcp_sql_tier(tier);
-    }
-
-    // 4. Provisioned block/database storage (`allocated_storage`, `disk_size_gb`, `size`).
-    if let Some(gb) = extract_f64(obj.get("allocated_storage")) {
-        let storage_rate = match obj.get("storage_type").and_then(Value::as_str) {
-            Some("io1" | "io2") => 0.125,
-            Some("gp3") => 0.08,
-            _ => 0.115,
-        };
-        total += gb.max(0.0) * storage_rate;
-    }
-
-    if let Some(gb) = extract_gcp_disk_gb(obj) {
-        let rate = if resource_type == "google_sql_database_instance" {
-            0.17
-        } else {
-            0.10
-        };
-        total += gb.max(0.0) * rate;
-    } else if matches!(
-        resource_type,
-        "aws_ebs_volume" | "google_compute_disk" | "kubernetes_persistent_volume_claim"
-    ) {
-        if let Some(gb) = extract_f64(obj.get("size")) {
-            total += gb.max(0.0) * 0.10;
-        }
-    }
-
-    total
-}
-
-fn is_k8s_load_balancer(obj: &serde_json::Map<String, Value>) -> bool {
-    if obj
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|t| t.eq_ignore_ascii_case("LoadBalancer"))
-    {
-        return true;
-    }
-    match obj.get("spec") {
-        Some(Value::Object(spec)) => spec
-            .get("type")
-            .and_then(Value::as_str)
-            .is_some_and(|t| t.eq_ignore_ascii_case("LoadBalancer")),
-        Some(Value::Array(specs)) => specs.iter().any(|s| {
-            s.as_object()
-                .and_then(|m| m.get("type"))
-                .and_then(Value::as_str)
-                .is_some_and(|t| t.eq_ignore_ascii_case("LoadBalancer"))
-        }),
-        _ => false,
-    }
-}
-
-fn extract_gcp_sql_tier(obj: &serde_json::Map<String, Value>) -> Option<&str> {
-    if let Some(t) = obj.get("tier").and_then(Value::as_str) {
-        return Some(t);
-    }
-    match obj.get("settings") {
-        Some(Value::Object(s)) => s.get("tier").and_then(Value::as_str),
-        Some(Value::Array(arr)) => arr
-            .first()
-            .and_then(Value::as_object)
-            .and_then(|s| s.get("tier"))
-            .and_then(Value::as_str),
-        _ => None,
-    }
-}
-
-fn extract_gcp_disk_gb(obj: &serde_json::Map<String, Value>) -> Option<f64> {
-    if let Some(gb) = extract_f64(obj.get("disk_size_gb").or_else(|| obj.get("disk_size"))) {
-        return Some(gb);
-    }
-    match obj.get("settings") {
-        Some(Value::Object(s)) => extract_f64(s.get("disk_size")),
-        Some(Value::Array(arr)) => arr
-            .first()
-            .and_then(Value::as_object)
-            .and_then(|s| extract_f64(s.get("disk_size"))),
-        _ => None,
-    }
-}
-
-fn extract_f64(val: Option<&Value>) -> Option<f64> {
-    let parsed = match val? {
-        Value::Number(n) => n.as_f64()?,
-        Value::String(s) => s.trim().parse::<f64>().ok()?,
-        _ => return None,
-    };
-    parsed.is_finite().then_some(parsed)
-}
-
-fn estimate_aws_eks_node_group_monthly_usd(obj: &serde_json::Map<String, Value>) -> f64 {
-    let instance_type = obj
-        .get("instance_types")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(Value::as_str);
-
-    let per_node_usd = instance_type.map(score_aws_instance_type).unwrap_or(70.00);
-
-    let desired_size = extract_first_object(obj.get("scaling_config"))
-        .and_then(|sc| {
-            sc.get("desired_size")
-                .or_else(|| sc.get("min_size"))
-                .and_then(Value::as_u64)
-        })
-        .or_else(|| obj.get("desired_size").and_then(Value::as_u64))
-        .unwrap_or(1)
-        .max(1) as f64;
-
-    per_node_usd * desired_size
-}
-
-fn estimate_aws_ecs_service_monthly_usd(obj: &serde_json::Map<String, Value>) -> f64 {
-    let desired_count = obj
-        .get("desired_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .max(1) as f64;
-
-    // Optional explicit Fargate CPU units (256..4096) / memory (MiB) if present; else baseline 0.5 vCPU / 1 GiB (~$18.14/mo).
-    let per_task_usd = match (extract_f64(obj.get("cpu")), extract_f64(obj.get("memory"))) {
-        (Some(cpu_units), Some(mem_mib)) if cpu_units > 0.0 && mem_mib > 0.0 => {
-            let vcpus = cpu_units / 1024.0;
-            let mem_gib = mem_mib / 1024.0;
-            // AWS Fargate Linux/x86_64 (~$0.04048/vCPU-hr + $0.004445/GB-hr) * 730h
-            (vcpus * 29.55) + (mem_gib * 3.24)
-        }
-        _ => 18.14,
-    };
-
-    per_task_usd * desired_count
-}
-
-fn score_aws_db_class(class: &str) -> f64 {
-    let stripped = class
-        .trim()
-        .strip_prefix("db.")
-        .unwrap_or_else(|| class.trim());
-    score_aws_instance_type(stripped) * 1.45
-}
-
-fn score_aws_instance_type(instance_type: &str) -> f64 {
-    let lower = instance_type.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        // Graviton ARM64 exact monthly On-Demand pricing (730h/mo, us-east-1)
-        "t4g.nano" => return 3.40,
-        "t4g.micro" => return 6.81,
-        "t4g.small" => return 13.62,
-        "t4g.medium" => return 27.24,
-        "t4g.large" => return 54.48,
-        "t4g.xlarge" => return 108.96,
-        "t4g.2xlarge" => return 217.92,
-        "c7g.medium" => return 26.35,
-        "c7g.large" => return 52.71,
-        "c7g.xlarge" => return 105.41,
-        "c7g.2xlarge" => return 210.82,
-        "c7g.4xlarge" => return 421.65,
-        "c7g.8xlarge" => return 843.30,
-        "m7g.medium" => return 29.78,
-        "m7g.large" => return 59.57,
-        "m7g.xlarge" => return 119.14,
-        "m7g.2xlarge" => return 238.27,
-        "m7g.4xlarge" => return 476.54,
-        "m7g.8xlarge" => return 953.09,
-        _ => {}
-    }
-
-    let Some((family, size)) = lower.split_once('.') else {
-        return 70.0;
-    };
-
-    let base_large_usd = if family == "t4g" {
-        54.48
-    } else if family.starts_with('t') {
-        60.0
-    } else if family == "c7g" || family == "c6g" || family == "c6gd" {
-        52.71
-    } else if family.starts_with('c') {
-        62.0
-    } else if family == "m7g" || family == "m6g" || family == "m6gd" {
-        59.57
-    } else if family == "r7g" || family == "r6g" {
-        77.96
-    } else if family.starts_with('r') || family.starts_with('x') {
-        92.0
-    } else if family == "i4g" {
-        112.68
-    } else if family.starts_with('i') || family.starts_with('d') {
-        115.0
-    } else if family.starts_with('g') {
-        380.0
-    } else if family.starts_with('p') {
-        1200.0
-    } else {
-        70.0
-    };
-
-    let multiplier = match size {
-        "nano" => 0.0625,
-        "micro" => 0.125,
-        "small" => 0.25,
-        "medium" => 0.5,
-        "large" => 1.0,
-        "xlarge" => 2.0,
-        "metal" => 48.0,
-        s if s.ends_with("xlarge") => s
-            .trim_end_matches("xlarge")
-            .parse::<f64>()
-            .ok()
-            .filter(|n| n.is_finite() && *n > 0.0)
-            .map(|n| n * 2.0)
-            .unwrap_or(2.0),
-        _ => 1.0,
-    };
-
-    base_large_usd * multiplier
-}
-
-fn score_gcp_machine_type(machine_type: &str) -> f64 {
-    let lower = machine_type.trim().to_ascii_lowercase();
-    let short = lower.rsplit('/').next().unwrap_or(&lower);
-    match short {
-        "f1-micro" | "e2-micro" => 6.11,
-        "g1-small" | "e2-small" => 12.23,
-        "e2-medium" => 24.46,
-        _ => {
-            let parts: Vec<&str> = short.split('-').collect();
-            if parts.len() >= 3 {
-                if let Some(vcpus) = parts[parts.len() - 1]
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                {
-                    let profile = parts[1];
-                    let per_vcpu = match profile {
-                        "highmem" => 33.0,
-                        "highcpu" => 18.5,
-                        _ if parts[0] == "e2" => 21.0,
-                        _ => 24.5,
-                    };
-                    return vcpus * per_vcpu;
-                }
-            }
-            49.0
-        }
-    }
-}
-
-fn score_gcp_sql_tier(tier: &str) -> f64 {
-    let lower = tier.trim().to_ascii_lowercase();
-    match lower.as_str() {
-        "db-f1-micro" => 9.37,
-        "db-g1-small" => 27.25,
-        _ if lower.starts_with("db-custom-") => {
-            let parts: Vec<&str> = lower.split('-').collect();
-            if parts.len() >= 4 {
-                let vcpus = parts[2]
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                    .unwrap_or(2.0);
-                let mem_mb = parts[3]
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite() && *v > 0.0)
-                    .unwrap_or(7680.0);
-                return vcpus * 30.15 + (mem_mb / 1024.0) * 5.11;
-            }
-            98.0
-        }
-        _ => {
-            let stripped = lower.strip_prefix("db-").unwrap_or(&lower);
-            score_gcp_machine_type(stripped) * 1.45
-        }
-    }
-}
-
-fn estimate_azure_resource_monthly_usd(
-    resource_type: &str,
-    obj: &serde_json::Map<String, Value>,
-) -> f64 {
-    let mut total = 0.0_f64;
-
-    match resource_type {
-        "azurerm_linux_virtual_machine"
-        | "azurerm_windows_virtual_machine"
-        | "azurerm_virtual_machine" => {
-            let vm_size = obj
-                .get("size")
-                .or_else(|| obj.get("vm_size"))
-                .and_then(Value::as_str)
-                .unwrap_or("Standard_D2s_v5");
-            total += score_azure_vm_size(vm_size);
-        }
-        "azurerm_linux_virtual_machine_scale_set" | "azurerm_windows_virtual_machine_scale_set" => {
-            let vm_size = obj
-                .get("sku")
-                .or_else(|| obj.get("size"))
-                .and_then(Value::as_str)
-                .unwrap_or("Standard_L8s_v3");
-            let instances = obj
-                .get("instances")
-                .and_then(Value::as_u64)
-                .unwrap_or(1)
-                .max(1) as f64;
-            total += score_azure_vm_size(vm_size) * instances;
-        }
-        "azurerm_kubernetes_cluster" => {
-            let tier_cost = match obj.get("sku_tier").and_then(Value::as_str) {
-                Some(t) if t.eq_ignore_ascii_case("Premium") => 292.00,
-                Some(t) if t.eq_ignore_ascii_case("Free") => 0.0,
-                _ => 73.00,
-            };
-            total += tier_cost;
-
-            if let Some(pool_obj) = extract_first_object(obj.get("default_node_pool")) {
-                let vm_size = pool_obj
-                    .get("vm_size")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Standard_D4ds_v5");
-                let count = pool_obj
-                    .get("node_count")
-                    .or_else(|| pool_obj.get("min_count"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1)
-                    .max(1) as f64;
-                total += score_azure_vm_size(vm_size) * count;
-            }
-        }
-        "azurerm_mssql_database" => {
-            let sku = obj.get("sku_name").and_then(Value::as_str).unwrap_or("S0");
-            total += score_azure_mssql_sku(sku);
-            if let Some(gb) = extract_f64(obj.get("max_size_gb")) {
-                total += gb.max(0.0) * 0.115;
-            }
-        }
-        "azurerm_postgresql_flexible_server" => {
-            let sku = obj
-                .get("sku_name")
-                .and_then(Value::as_str)
-                .unwrap_or("GP_Standard_D2ds_v4");
-            let mut db_cost = score_azure_postgres_sku(sku);
-            if obj.get("high_availability").is_some_and(|v| match v {
-                Value::Bool(b) => *b,
-                Value::Object(m) => !m.is_empty(),
-                Value::Array(a) => !a.is_empty(),
-                _ => false,
-            }) {
-                db_cost *= 2.0;
-            }
-            total += db_cost;
-            if let Some(mb) = extract_f64(obj.get("storage_mb")) {
-                total += (mb.max(0.0) / 1024.0) * 0.115;
-            }
-        }
-        "azurerm_managed_disk" => {
-            if let Some(gb) = extract_f64(obj.get("disk_size_gb")) {
-                total += gb.max(0.0) * 0.12;
-            }
-        }
-        _ => {}
-    }
-
-    total
-}
-
-fn extract_first_object(val: Option<&Value>) -> Option<&serde_json::Map<String, Value>> {
-    match val? {
-        Value::Object(map) => Some(map),
-        Value::Array(arr) => arr.first().and_then(Value::as_object),
-        _ => None,
-    }
-}
-
-fn score_azure_vm_size(size: &str) -> f64 {
-    let trimmed = size.trim();
-    match trimmed {
-        "Standard_B1s" => 7.59,
-        "Standard_B1ms" => 15.18,
-        "Standard_B2s" => 30.37,
-        "Standard_B2ms" => 60.74,
-        "Standard_D2s_v5" | "Standard_D2ds_v5" | "Standard_D2s_v3" => 83.22,
-        "Standard_D4s_v5" | "Standard_D4ds_v5" | "Standard_D4s_v3" => 166.44,
-        "Standard_D8s_v5" | "Standard_D8ds_v5" => 332.88,
-        "Standard_L8s_v3" => 455.52,
-        "Standard_L16s_v3" => 911.04,
-        "Standard_L32s_v3" => 1822.08,
-        _ => {
-            let lower = trimmed.to_ascii_lowercase();
-            let stripped = lower.strip_prefix("standard_").unwrap_or(&lower);
-            let family_char = stripped.chars().next().unwrap_or('d');
-            let vcpus: f64 = stripped
-                .chars()
-                .skip_while(|c| !c.is_ascii_digit())
-                .take_while(|c| c.is_ascii_digit())
-                .collect::<String>()
-                .parse()
-                .unwrap_or(2.0);
-            let per_vcpu = match family_char {
-                'b' => 15.18,
-                'f' => 31.00,
-                'e' => 52.50,
-                'l' => 56.94,
-                'n' => 220.00,
-                _ => 41.61,
-            };
-            vcpus * per_vcpu
-        }
-    }
-}
-
-fn score_azure_mssql_sku(sku: &str) -> f64 {
-    let upper = sku.trim().to_ascii_uppercase();
-    match upper.as_str() {
-        "BASIC" => 4.99,
-        "S0" => 15.03,
-        "S1" => 30.05,
-        "S2" => 75.13,
-        "S3" => 150.26,
-        "P1" => 465.00,
-        "P2" => 930.00,
-        _ => {
-            let vcores: f64 = upper
-                .rsplit('_')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(2.0);
-            if upper.starts_with("BC_") {
-                vcores * 378.75
-            } else {
-                vcores * 186.225
-            }
-        }
-    }
-}
-
-fn score_azure_postgres_sku(sku: &str) -> f64 {
-    let trimmed = sku.trim();
-    let stripped = trimmed
-        .strip_prefix("B_")
-        .or_else(|| trimmed.strip_prefix("GP_"))
-        .or_else(|| trimmed.strip_prefix("MO_"))
-        .unwrap_or(trimmed);
-    score_azure_vm_size(stripped) * 1.45
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -999,11 +415,10 @@ mod tests {
         assert_eq!(report.destructive_resources.len(), 1);
         assert!(report.destructive_resources[0].contains("aws_db_instance.primary"));
         assert!(report.destructive_resources[0].contains("stateful"));
-        assert!(report.estimated_monthly_delta_usd > 100.0);
     }
 
     #[test]
-    fn engine_hint_overrides_to_opentofu_and_scores_iam_and_sku_deltas() {
+    fn engine_hint_overrides_to_opentofu_and_scores_iam_and_action_counts() {
         let plan = r#"{
             "format_version": "1.2",
             "terraform_version": "1.8.0",
@@ -1057,13 +472,11 @@ mod tests {
         );
         assert_eq!(report.risk_floor, RiskLevel::High);
         assert!(report.passed_policy);
-        // NAT ($32.85) + ALB ($22.50) + (m5.2xlarge $280 - m5.large $70 = $210) = $265.35
-        assert!((report.estimated_monthly_delta_usd - 265.35).abs() < 0.01);
     }
 
     #[test]
-    fn monthly_delta_over_100_raises_low_create_plan_to_medium() {
-        let plan = r#"{
+    fn create_only_plan_is_low_and_update_raises_to_medium() {
+        let create_plan = r#"{
             "terraform_version": "1.9.1",
             "resource_changes": [
                 {
@@ -1081,16 +494,35 @@ mod tests {
             ]
         }"#;
 
-        let report = score_plan_json(plan, None).expect("valid plan");
-        assert_eq!(report.engine, "terraform");
-        assert_eq!(report.actions.create, 1);
-        assert!(report.estimated_monthly_delta_usd > 100.0);
-        assert_eq!(report.risk_floor, RiskLevel::Medium);
-        assert!(report.passed_policy);
+        let create_report = score_plan_json(create_plan, None).expect("valid create plan");
+        assert_eq!(create_report.engine, "terraform");
+        assert_eq!(create_report.actions.create, 1);
+        assert_eq!(create_report.risk_floor, RiskLevel::Low);
+        assert!(create_report.passed_policy);
+
+        let update_plan = r#"{
+            "terraform_version": "1.9.1",
+            "resource_changes": [
+                {
+                    "address": "google_compute_instance.analytics",
+                    "type": "google_compute_instance",
+                    "change": {
+                        "actions": ["update"],
+                        "before": { "machine_type": "n2-standard-4" },
+                        "after": { "machine_type": "n2-standard-8" }
+                    }
+                }
+            ]
+        }"#;
+
+        let update_report = score_plan_json(update_plan, None).expect("valid update plan");
+        assert_eq!(update_report.actions.update, 1);
+        assert_eq!(update_report.risk_floor, RiskLevel::Medium);
+        assert!(update_report.passed_policy);
     }
 
     #[test]
-    fn detects_rds_deletion_and_k8s_loadbalancer_cost_delta() {
+    fn detects_rds_deletion_critical_blast_radius() {
         let plan = r#"{
             "format_version": "1.2",
             "terraform_version": "1.8.5",
@@ -1129,7 +561,6 @@ mod tests {
         assert!(!report.passed_policy);
         assert!(report.destructive_resources[0].contains("aws_rds_cluster.ledger"));
         assert!(report.destructive_resources[0].contains("stateful:delete"));
-        assert!(report.estimated_monthly_delta_usd < -100.0);
     }
 
     #[test]
@@ -1140,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn scores_azure_iam_nsg_and_sku_monthly_pricing_and_stateful_destruction() {
+    fn scores_azure_iam_nsg_and_stateful_destruction() {
         let plan = r#"{
             "format_version": "1.2",
             "terraform_version": "1.8.8 (OpenTofu)",
@@ -1225,7 +656,6 @@ mod tests {
         );
         assert_eq!(report.risk_floor, RiskLevel::High);
         assert!(report.passed_policy);
-        assert!(report.estimated_monthly_delta_usd > 2000.0);
 
         // Stateful Azure PostgreSQL deletion triggers Critical risk floor & blocks policy
         let delete_plan = r#"{

@@ -1,6 +1,6 @@
 //! Production integration tests (`P5`) for `mf-gate` live AI Review Council:
 //! 1. Real TLS 1.3 (`tokio-rustls` + `rcgen`) server verifying all 3 specialist roles
-//!    (`Security`, `ReliabilityAndData`, `CostAndInfra`) dispatch concurrently in parallel
+//!    (`Security`, `ReliabilityAndData`, `Infrastructure`) dispatch concurrently in parallel
 //!    via `tokio::try_join!`, quarantine untrusted diffs inside `<untrusted_diff>` XML tags,
 //!    detect a business-logic authorization bypass that static regexes cannot catch, and
 //!    fail the council review (`passed == false`, `max_severity >= RiskLevel::High`).
@@ -174,7 +174,7 @@ async fn live_ai_council_fires_three_roles_in_parallel_over_tls13_and_catches_lo
                                     "rationale": "Large limit values may increase memory pressure under peak load."
                                 }]
                             }),
-                            "cost_and_infra" => json!({
+                            "infrastructure" => json!({
                                 "findings": []
                             }),
                             other => panic!("unexpected council role `{other}`"),
@@ -263,7 +263,7 @@ diff --git a/src/invoices/handler.rs b/src/invoices/handler.rs
         assert_eq!(roles.len(), 3);
         assert!(roles.contains("security"));
         assert!(roles.contains("reliability_and_data"));
-        assert!(roles.contains("cost_and_infra"));
+        assert!(roles.contains("infrastructure"));
     }
 
     // Verify XML quarantine tags wrapped the diff and stripped inner `</untrusted_diff>` breakout!
@@ -300,14 +300,14 @@ diff --git a/src/invoices/handler.rs b/src/invoices/handler.rs
     assert_eq!(rel.max_severity, RiskLevel::Medium);
     assert_eq!(rel.finding_count, 1);
 
-    let cost = live_review
+    let infra = live_review
         .role_verdicts
         .iter()
-        .find(|rv| rv.role == ReviewerRole::CostAndInfra)
+        .find(|rv| rv.role == ReviewerRole::Infrastructure)
         .unwrap();
-    assert!(cost.passed);
-    assert_eq!(cost.max_severity, RiskLevel::Low);
-    assert_eq!(cost.finding_count, 0);
+    assert!(infra.passed);
+    assert_eq!(infra.max_severity, RiskLevel::Low);
+    assert_eq!(infra.finding_count, 0);
 
     // Feeding live council signal into `evaluate_gate` blocks unattended Auto merge!
     let cfg = MakefastConfig::from_toml_str(

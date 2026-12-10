@@ -135,7 +135,7 @@ export function CommandPalette({
       for (const fork of forks) {
         entityItems.push({
           id: `fork:${fork.fork_id}`,
-          group: 'System Forks',
+          group: 'Fork',
           label: `${fork.fork_id} (${fork.backend_used})`,
           hint: `${fork.duration_ms}ms CoW`,
           action: () => {
@@ -153,7 +153,7 @@ export function CommandPalette({
         const repoPr = run.pr_number ? `${run.repo}#${run.pr_number}` : run.repo;
         entityItems.push({
           id: `run:${run.run_id}`,
-          group: 'Proof Runs',
+          group: 'Replay',
           label: `${run.run_id} — ${repoPr}`,
           hint: run.decision.checks_passed ? 'PASS' : 'REGRESSION',
           action: () => {
@@ -255,7 +255,7 @@ export function CommandPalette({
       })),
       ...profiles.map((p) => ({
         id: `profile:${p.profile_id}`,
-        group: 'Feature Profiles',
+        group: 'Measure',
         label: `${p.app_name} — ${p.feature_name}`,
         hint: `${p.baseline_ref} → ${p.candidate_ref}`,
         action: () => {
@@ -300,6 +300,8 @@ export function CommandPalette({
         ? (
             [
               { id: 'gold', label: 'Accent: Noir & Gold (Default)' },
+              { id: 'psionic', label: 'Accent: Psionic Cyan' },
+              { id: 'void', label: 'Accent: Void Violet' },
               { id: 'mono', label: 'Accent: Monochrome Noir (White)' },
               { id: 'ember', label: 'Accent: Ember Forge (Orange)' },
               { id: 'crimson', label: 'Accent: Crimson Noir (Red)' },

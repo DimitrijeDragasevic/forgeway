@@ -18,14 +18,10 @@ import { CommandPalette } from './components/CommandPalette';
 import { FeatureProfileView } from './components/FeatureProfileView';
 import { FiringAlarmBanner } from './components/FiringAlarmBanner';
 import { ForksView } from './components/ForksView';
-import type { ConsoleDepthLevel } from './components/HoloDepthPod';
-import { HolographicBackdrop } from './components/HolographicBackdrop';
 import { JourneyContextBar } from './components/JourneyContextBar';
 import { ObservabilityView } from './components/ObservabilityView';
 import { OverviewView } from './components/OverviewView';
-import { PipelineOverviewStrip } from './components/PipelineOverviewStrip';
 import { ProofRunsView } from './components/ProofRunsView';
-import { DesignSkinContext } from './components/ProtossRelicDeck';
 import { ReceiptInspectorModal } from './components/ReceiptInspectorModal';
 import { Badge } from './formatters';
 import {
@@ -38,21 +34,11 @@ import {
 } from './navigation';
 import type {
   ConsoleAccent,
-  ConsoleDesignSkin,
   ConsoleExtendedSnapshot,
   ConsoleTabId,
   ConsoleTheme,
   SseConnectionState,
 } from './types';
-
-const ACCENT_OPTIONS: Array<{ id: ConsoleAccent; label: string }> = [
-  { id: 'gold', label: 'Gold' },
-  { id: 'psionic', label: 'Psionic' },
-  { id: 'void', label: 'Void' },
-  { id: 'mono', label: 'Noir' },
-  { id: 'ember', label: 'Ember' },
-  { id: 'crimson', label: 'Crimson' },
-];
 
 const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
   snapshot: {
@@ -71,17 +57,27 @@ const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
   changelog: [],
   push_subscriptions_count: 0,
   feature_profiles: [],
+  fork_topology: null,
+  replay_sessions: [],
 };
 
-const TABS: Array<{ id: ConsoleTabId; label: string; short: string }> = [
-  { id: 'profiles', label: 'Feature Lab', short: 'Lab' },
-  { id: 'aws', label: 'AWS Cloud & Edge', short: 'AWS' },
-  { id: 'overview', label: 'Fleet Overview', short: 'Fleet' },
-  { id: 'alarms', label: 'Alarms & On-Call', short: 'Alarms' },
-  { id: 'forks', label: 'System Forks', short: 'Forks' },
-  { id: 'runs', label: 'Proof Runs & Replays', short: 'Proofs' },
-  { id: 'approvals', label: 'Approvals & Change Log', short: 'Approvals' },
-  { id: 'observability', label: 'Observability & Dashboards', short: 'Metrics' },
+const PRIMARY_TABS: Array<{ id: ConsoleTabId; label: string }> = [
+  { id: 'forks', label: 'Fork' },
+  { id: 'runs', label: 'Replay' },
+  { id: 'profiles', label: 'Measure' },
+];
+
+const OPS_TABS: Array<{ id: ConsoleTabId; label: string; short: string }> = [
+  { id: 'overview', label: 'Overview', short: 'Overview' },
+  { id: 'aws', label: 'Cloud & Emulator', short: 'Cloud' },
+  { id: 'alarms', label: 'Alarms', short: 'Alarms' },
+  { id: 'approvals', label: 'Approvals', short: 'Approvals' },
+  { id: 'observability', label: 'Metrics', short: 'Metrics' },
+];
+
+const ALL_TABS: Array<{ id: ConsoleTabId; label: string }> = [
+  ...PRIMARY_TABS,
+  ...OPS_TABS.map(({ id, label }) => ({ id, label })),
 ];
 
 interface NavState {
@@ -92,7 +88,7 @@ interface NavState {
 }
 
 type NavAction =
-  | { type: 'auto_focus_profiles' }
+  | { type: 'auto_focus_tab'; tab: ConsoleTabId }
   | { type: 'select_tab'; tab: ConsoleTabId }
   | { type: 'navigate'; intent: SequencedJourneyIntent }
   | { type: 'consume_intent'; seq: number }
@@ -101,8 +97,8 @@ type NavAction =
 
 function navReducer(state: NavState, action: NavAction): NavState {
   switch (action.type) {
-    case 'auto_focus_profiles':
-      return { ...state, activeTab: 'profiles' };
+    case 'auto_focus_tab':
+      return { ...state, activeTab: action.tab };
     case 'select_tab':
       return {
         activeTab: action.tab,
@@ -160,6 +156,27 @@ function navReducer(state: NavState, action: NavAction): NavState {
 
 function NavIcon({ id }: { id: ConsoleTabId }) {
   switch (id) {
+    case 'forks':
+      return (
+        <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
+          <circle cx="6" cy="5" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="14" cy="5" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="10" cy="15" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1" fill="none" stroke="currentColor" strokeWidth="1.6" />
+        </svg>
+      );
+    case 'runs':
+      return (
+        <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
+          <polygon
+            points="6,4.5 15.5,10 6,15.5"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
     case 'profiles':
       return (
         <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
@@ -207,28 +224,6 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
           />
         </svg>
       );
-    case 'forks':
-      return (
-        <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
-          <circle cx="6" cy="5" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          <circle cx="14" cy="5" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          <circle cx="10" cy="15" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
-          <path d="M6 7v2a3 3 0 0 0 3 3h2a3 3 0 0 0 3-3V7M10 12v1" fill="none" stroke="currentColor" strokeWidth="1.6" />
-        </svg>
-      );
-    case 'runs':
-      return (
-        <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
-          <path
-            d="M4 10.5 8 14.5 16 6.5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
     case 'approvals':
       return (
         <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
@@ -259,7 +254,7 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
 
 export function App() {
   const [navState, dispatchNav] = useReducer(navReducer, {
-    activeTab: 'overview',
+    activeTab: 'forks',
     activeIntent: null,
     history: [],
     reason: null,
@@ -273,9 +268,7 @@ export function App() {
   const [audibleEnabled, setAudibleEnabled] = useState(false);
   const [theme, setTheme] = useState<ConsoleTheme>('dark');
   const [accent, setAccent] = useState<ConsoleAccent>('gold');
-  const [skin, setSkin] = useState<ConsoleDesignSkin>('apple');
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [depthLevel, setDepthLevel] = useState<ConsoleDepthLevel>(1);
+  const [opsOpen, setOpsOpen] = useState(false);
   const [deckOpen, setDeckOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [sseState, setSseState] = useState<SseConnectionState>('connecting');
@@ -327,7 +320,6 @@ export function App() {
     };
   }, []);
 
-  // Debounce Bearer token changes (350ms) so typing never triggers a network/SSE storm (NEW-25).
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedBearerToken(bearerTokenInput);
@@ -335,7 +327,6 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [bearerTokenInput]);
 
-  // Global Cmd+K / Ctrl+K shortcut for Command Palette (closes stacked Receipt modal first).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -353,17 +344,21 @@ export function App() {
     try {
       const next = await fetchExtendedSnapshot(tok);
       setData(next);
-      // Do not overwrite recent action errors or confirmations during silent background polls
       if (!isBackgroundPoll || Date.now() >= stickyStatusUntilRef.current) {
-        setStatusMessage(`Live snapshot synced (${next.snapshot.project_name})`);
+        setStatusMessage(`Synced ${next.snapshot.project_name}`);
       }
 
-      if (
-        !userPickedTabRef.current &&
-        Array.isArray(next.feature_profiles) &&
-        next.feature_profiles.length > 0
-      ) {
-        dispatchNav({ type: 'auto_focus_profiles' });
+      if (!userPickedTabRef.current) {
+        if (next.snapshot.active_forks.length > 0) {
+          dispatchNav({ type: 'auto_focus_tab', tab: 'forks' });
+        } else if (Array.isArray(next.feature_profiles) && next.feature_profiles.length > 0) {
+          dispatchNav({ type: 'auto_focus_tab', tab: 'profiles' });
+        } else if (
+          (Array.isArray(next.replay_sessions) && next.replay_sessions.length > 0) ||
+          next.snapshot.recent_runs.length > 0
+        ) {
+          dispatchNav({ type: 'auto_focus_tab', tab: 'runs' });
+        }
       }
 
       const currentFiringIds = new Set(
@@ -381,19 +376,17 @@ export function App() {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      setStatusMessage(`Snapshot sync error: ${message}`);
+      setStatusMessage(`Sync error: ${message}`);
     }
   }, []);
 
   const refreshRef = useRef(refreshData);
   refreshRef.current = refreshData;
 
-  // Initial sync & sync whenever the debounced bearer token settles.
   useEffect(() => {
     void refreshData(debouncedBearerToken, false);
   }, [debouncedBearerToken, refreshData]);
 
-  // Auto-refresh polling interval (uses debounced token via ref).
   useEffect(() => {
     if (pollIntervalMs <= 0) {
       return undefined;
@@ -404,7 +397,6 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [pollIntervalMs]);
 
-  // Single persistent SSE subscription to GET /api/v1/events (uses authenticated fetch stream when Bearer token is set).
   useEffect(() => {
     return subscribeLiveEvents(
       () => {
@@ -419,11 +411,13 @@ export function App() {
 
   const selectTab = useCallback((tab: ConsoleTabId) => {
     userPickedTabRef.current = true;
+    setOpsOpen(false);
     dispatchNav({ type: 'select_tab', tab });
   }, []);
 
   const navigateWithIntent = useCallback((intent: ConsoleJourneyIntent) => {
     userPickedTabRef.current = true;
+    setOpsOpen(false);
     if (intent.tab === 'profiles' && intent.profileId) {
       setSelectedProfileId(intent.profileId);
     }
@@ -449,7 +443,7 @@ export function App() {
     (text: string, label: string) => {
       const announceOk = () => {
         stickyStatusUntilRef.current = Date.now() + 8000;
-        const msg = `Copied ${label} to clipboard`;
+        const msg = `Copied ${label}`;
         setStatusMessage(msg);
         showToast(msg, 'ok');
       };
@@ -472,7 +466,6 @@ export function App() {
         return;
       }
 
-      // Honest fallback via textarea + execCommand when Clipboard API isn't present
       if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
         try {
           const ta = document.createElement('textarea');
@@ -489,7 +482,7 @@ export function App() {
             return;
           }
         } catch {
-          // Fall through to honest unavailable notice
+          // Fall through
         }
       }
       announceFallback();
@@ -589,7 +582,6 @@ export function App() {
     }
   };
 
-  // SECURITY / CORRECTNESS (NEW-25): Never fabricate local-pwa-push:// endpoints or swallow errors.
   const handleSubscribePush = async () => {
     const token = bearerTokenRef.current;
     try {
@@ -598,7 +590,7 @@ export function App() {
       if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
         stickyStatusUntilRef.current = Date.now() + 12000;
         setStatusMessage(
-          'Web Push subscribe error: browser notification permission is denied. Enable notifications in site settings.'
+          'Web Push subscribe error: browser notification permission is denied.'
         );
         return;
       }
@@ -612,7 +604,7 @@ export function App() {
       ) {
         stickyStatusUntilRef.current = Date.now() + 12000;
         setStatusMessage(
-          'Web Push unavailable: browser PushManager or Service Worker is not supported in this context.'
+          'Web Push unavailable: browser PushManager or Service Worker is not supported.'
         );
         return;
       }
@@ -637,17 +629,13 @@ export function App() {
 
       if (!endpoint || !p256dh || !auth) {
         stickyStatusUntilRef.current = Date.now() + 12000;
-        setStatusMessage(
-          'Web Push subscribe error: browser returned an incomplete push subscription key bundle.'
-        );
+        setStatusMessage('Web Push subscribe error: incomplete push subscription key bundle.');
         return;
       }
 
       const result = await subscribePush({ endpoint, p256dh, auth }, token);
       stickyStatusUntilRef.current = Date.now() + 8000;
-      setStatusMessage(
-        `Subscribed Web Push alerts (${result.push_subscriptions_count} active)`
-      );
+      setStatusMessage(`Subscribed Web Push alerts (${result.push_subscriptions_count} active)`);
       showToast(`Web Push alerts enabled (${result.push_subscriptions_count} active)`, 'ok');
       await refreshData(token, true);
     } catch (err) {
@@ -676,18 +664,27 @@ export function App() {
     navState.history.length > 0 ? navState.history[navState.history.length - 1] : null;
   const { activeTab, activeIntent, reason: journeyReason } = navState;
 
+  const replayCount =
+    (data.replay_sessions?.length ?? 0) > 0
+      ? data.replay_sessions!.length
+      : snapshot.recent_runs.length;
+  const measureCount =
+    sortedProfiles.length > 0 ? sortedProfiles.length : snapshot.recent_runs.length;
+
   const tabCount = (id: ConsoleTabId): number | null => {
     switch (id) {
+      case 'forks':
+        return snapshot.active_forks.length > 0 ? snapshot.active_forks.length : null;
+      case 'runs':
+        return replayCount > 0 ? replayCount : null;
       case 'profiles':
-        return sortedProfiles.length > 0 ? sortedProfiles.length : null;
+        return measureCount > 0 ? measureCount : null;
       case 'aws':
         return data.aws_emulator?.running ? 9 : null;
       case 'alarms':
         return firingCount > 0 ? firingCount : null;
-      case 'forks':
-        return snapshot.active_forks.length > 0 ? snapshot.active_forks.length : null;
-      case 'runs':
-        return snapshot.recent_runs.length > 0 ? snapshot.recent_runs.length : null;
+      case 'approvals':
+        return data.changelog.length > 0 ? data.changelog.length : null;
       default:
         return null;
     }
@@ -695,325 +692,151 @@ export function App() {
 
   const sseLabel =
     sseState === 'live'
-      ? 'SSE Live'
+      ? 'Live'
       : sseState === 'connecting'
-        ? 'SSE Connecting'
+        ? 'Connecting'
         : sseState === 'reconnecting'
-          ? 'SSE Reconnecting'
+          ? 'Reconnecting'
           : 'Polling';
 
-  const isInfraPillar = activeTab === 'forks' || activeTab === 'aws';
-  const isShipPillar = activeTab === 'runs' || activeTab === 'approvals';
-  const isAdvancedPillar =
-    activeTab === 'overview' || activeTab === 'alarms' || activeTab === 'observability';
-
-  const advancedTabs: Array<{ id: ConsoleTabId; label: string; short: string }> = [
-    { id: 'overview', label: 'Fleet Overview', short: 'Fleet' },
-    { id: 'alarms', label: 'Alarms & On-Call', short: 'Alarms' },
-    { id: 'observability', label: 'Observability & Dashboards', short: 'Metrics' },
-  ];
-
-  const activeAdvancedShort =
-    advancedTabs.find((t) => t.id === activeTab)?.short ?? null;
+  const activeOpsTab = OPS_TABS.find((t) => t.id === activeTab) ?? null;
 
   return (
-    <DesignSkinContext.Provider value={skin}>
-      <div className="console-shell" data-theme={theme} data-accent={accent} data-skin={skin}>
-        <HolographicBackdrop />
-        <header className="topbar">
-          <div className="brand">
-            <button
-              type="button"
-              className="brand-home-btn"
-              aria-label="Go to Fleet Overview"
-              onClick={() => {
-                setAdvancedOpen(false);
-                selectTab('overview');
-              }}
-            >
-              {skin === 'apple' ? (
-                <svg
-                  viewBox="0 0 64 64"
-                  width="26"
-                  height="26"
-                  className="brand-logo"
-                  aria-hidden="true"
-                >
-                  <rect
-                    x="4"
-                    y="4"
-                    width="56"
-                    height="56"
-                    rx="14"
-                    fill="#050506"
-                    stroke="rgba(255,255,255,0.18)"
-                    strokeWidth="2"
-                  />
-                  <path
-                    d="M18 46V35.5L32 28M32 28V16M46 46V35.5L32 28"
-                    fill="none"
-                    stroke="#f5f5f7"
-                    strokeWidth="3.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  <path
-                    d="M32 28L46 19"
-                    fill="none"
-                    stroke="#64d2ff"
-                    strokeWidth="3.6"
-                    strokeLinecap="round"
-                  />
-                  <circle cx="32" cy="28" r="5" fill="#f5c518" />
-                </svg>
-              ) : (
-                <svg
-                  viewBox="0 0 64 64"
-                  width="28"
-                  height="28"
-                  className="brand-logo"
-                  aria-hidden="true"
-                >
-                  <polygon
-                    points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"
-                    fill="var(--surface-0)"
-                    stroke="var(--accent)"
-                    strokeWidth="3.2"
-                  />
-                  <polygon points="32,14 42,32 32,50 22,32" fill="var(--psionic)" />
-                </svg>
-              )}
-              <span className="brand-title">{snapshot.project_name}</span>
-            </button>
-            <button
-              type="button"
-              className="pill-btn-reset"
-              title="Click to sync live snapshot now"
-              onClick={handleManualRefresh}
-            >
-              <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
-                <span className="sse-dot" aria-hidden="true" />
-                <span>{sseLabel}</span>
-              </span>
-            </button>
-          </div>
-
-          {/* 3-Step Empirical Pipeline Segmented Control (1 · Fork → 2 · Replay → 3 · Measure) + Ops */}
-          <nav
-            className="protoss-workflow-nav apple-pipeline-nav"
-            role="tablist"
-            aria-label="Makefast Console Views"
+    <div className="console-shell" data-theme={theme} data-accent={accent}>
+      <header className="topbar">
+        <div className="brand">
+          <button
+            type="button"
+            className="brand-home-btn"
+            aria-label="Go to Fork Topology"
+            onClick={() => selectTab('forks')}
           >
-            <div
-              className={`pipeline-step-cluster ${
-                isInfraPillar ? 'pipeline-step-cluster-active' : ''
-              }`}
+            <svg
+              viewBox="0 0 64 64"
+              width="24"
+              height="24"
+              className="brand-logo"
+              aria-hidden="true"
             >
-              <button
-                type="button"
-                aria-label="1 · Fork"
-                aria-pressed={isInfraPillar}
-                className={`workflow-pillar-btn ${isInfraPillar ? 'workflow-pillar-active' : ''}`}
-                onClick={() => {
-                  setAdvancedOpen(false);
-                  selectTab(activeTab === 'aws' ? 'aws' : 'forks');
-                }}
-              >
-                <NavIcon id="forks" />
-                <span>1 · Fork</span>
-                {!isInfraPillar && snapshot.active_forks.length > 0 && (
-                  <span className="rail-count tabular">{snapshot.active_forks.length}</span>
-                )}
-              </button>
-              <div
-                className={`pillar-inline-tabs ${
-                  isInfraPillar ? 'pillar-inline-tabs-open' : 'pillar-inline-tabs-collapsed'
-                }`}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-label="System Forks"
-                  aria-selected={activeTab === 'forks'}
-                  className={`pillar-subnav-btn ${
-                    activeTab === 'forks' ? 'pillar-subnav-active' : ''
-                  }`}
-                  onClick={() => {
-                    setAdvancedOpen(false);
-                    selectTab('forks');
-                  }}
-                >
-                  {`Forks & DBs (${snapshot.active_forks.length})`}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-label="AWS Cloud & Edge"
-                  aria-selected={activeTab === 'aws'}
-                  className={`pillar-subnav-btn ${
-                    activeTab === 'aws' ? 'pillar-subnav-active' : ''
-                  }`}
-                  onClick={() => {
-                    setAdvancedOpen(false);
-                    selectTab('aws');
-                  }}
-                >
-                  AWS Env
-                </button>
-              </div>
-            </div>
-
-            <span className="pipeline-nav-chevron" aria-hidden="true">
-              ›
+              <rect
+                x="4"
+                y="4"
+                width="56"
+                height="56"
+                rx="14"
+                fill="#050506"
+                stroke="rgba(255,255,255,0.2)"
+                strokeWidth="2.4"
+              />
+              <path
+                d="M18 46V35.5L32 28M32 28V16M46 46V35.5L32 28"
+                fill="none"
+                stroke="#f5f5f7"
+                strokeWidth="3.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <circle cx="32" cy="28" r="5" fill="#f5c518" />
+            </svg>
+            <span className="brand-title">{snapshot.project_name}</span>
+          </button>
+          <button
+            type="button"
+            className="pill-btn-reset"
+            title="Sync live snapshot"
+            onClick={handleManualRefresh}
+          >
+            <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
+              <span className="sse-dot" aria-hidden="true" />
+              <span>{sseLabel}</span>
             </span>
+          </button>
+        </div>
 
-            <div
-              className={`pipeline-step-cluster ${
-                isShipPillar ? 'pipeline-step-cluster-active' : ''
-              }`}
-            >
+        {/* Single flat primary navigation bar: Fork · Replay · Measure */}
+        <nav
+          className="flat-primary-nav"
+          role="tablist"
+          aria-label="Makefast Console Views"
+        >
+          {PRIMARY_TABS.map((tab) => {
+            const isSelected = activeTab === tab.id;
+            const count = tabCount(tab.id);
+            return (
               <button
+                key={tab.id}
                 type="button"
-                aria-label="2 · Replay"
-                aria-pressed={isShipPillar}
-                className={`workflow-pillar-btn ${isShipPillar ? 'workflow-pillar-active' : ''}`}
-                onClick={() => {
-                  setAdvancedOpen(false);
-                  selectTab(activeTab === 'approvals' ? 'approvals' : 'runs');
-                }}
+                role="tab"
+                aria-label={tab.label}
+                aria-selected={isSelected}
+                className={`flat-nav-tab ${isSelected ? 'flat-nav-tab-active' : ''}`}
+                onClick={() => selectTab(tab.id)}
               >
-                <NavIcon id="runs" />
-                <span>2 · Replay</span>
-                {!isShipPillar && snapshot.recent_runs.length > 0 && (
-                  <span className="rail-count tabular">{snapshot.recent_runs.length}</span>
-                )}
+                <NavIcon id={tab.id} />
+                <span>{tab.label}</span>
+                {count !== null && <span className="rail-count tabular">{count}</span>}
               </button>
-              <div
-                className={`pillar-inline-tabs ${
-                  isShipPillar ? 'pillar-inline-tabs-open' : 'pillar-inline-tabs-collapsed'
-                }`}
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-label="Proof Runs & Replays"
-                  aria-selected={activeTab === 'runs'}
-                  className={`pillar-subnav-btn ${
-                    activeTab === 'runs' ? 'pillar-subnav-active' : ''
-                  }`}
-                  onClick={() => {
-                    setAdvancedOpen(false);
-                    selectTab('runs');
-                  }}
-                >
-                  {`PR Test Runs (${snapshot.recent_runs.length})`}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-label="Approvals & Change Log"
-                  aria-selected={activeTab === 'approvals'}
-                  className={`pillar-subnav-btn ${
-                    activeTab === 'approvals' ? 'pillar-subnav-active' : ''
-                  }`}
-                  onClick={() => {
-                    setAdvancedOpen(false);
-                    selectTab('approvals');
-                  }}
-                >
-                  {`PR Approvals (${data.changelog.length})`}
-                </button>
-              </div>
-            </div>
-
-            <span className="pipeline-nav-chevron" aria-hidden="true">
-              ›
-            </span>
-
-            <button
-              type="button"
-              role="tab"
-              aria-label="Feature Lab"
-              aria-selected={activeTab === 'profiles'}
-              className={`workflow-pillar-btn ${
-                activeTab === 'profiles' ? 'workflow-pillar-active' : ''
-              }`}
-              onClick={() => {
-                setAdvancedOpen(false);
-                selectTab('profiles');
-              }}
-            >
-              <NavIcon id="profiles" />
-              <span>3 · Measure</span>
-              {sortedProfiles.length > 0 && (
-                <span className="rail-count tabular">{sortedProfiles.length}</span>
-              )}
-            </button>
-
-            <span className="pipeline-nav-divider" aria-hidden="true" />
-
-            <div className="advanced-menu-wrap">
-              <button
-                type="button"
-                aria-expanded={advancedOpen}
-                aria-haspopup="menu"
-                aria-label="Advanced Views"
-                data-testid="advanced-nav-toggle"
-                className={`workflow-pillar-btn workflow-advanced-trigger ${
-                  isAdvancedPillar || advancedOpen ? 'workflow-pillar-active' : ''
-                }`}
-                onClick={() => setAdvancedOpen((prev) => !prev)}
-              >
-                <span>{activeAdvancedShort ? `Ops · ${activeAdvancedShort}` : 'Ops'}</span>
-                {firingCount > 0 && (
-                  <span className="rail-count rail-count-err tabular">{firingCount}</span>
-                )}
-                <span aria-hidden="true" className="advanced-caret">
-                  ▾
-                </span>
-              </button>
-
-              <div
-                className={`advanced-dropdown-menu ${
-                  advancedOpen ? 'advanced-dropdown-open' : 'advanced-dropdown-collapsed'
-                }`}
-                aria-label="Advanced Console Views"
-              >
-                {advancedTabs.map((tab) => {
-                  const count = tabCount(tab.id);
-                  const isSel = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-label={tab.label}
-                      aria-selected={isSel}
-                      className={`advanced-menu-item ${isSel ? 'advanced-menu-item-active' : ''}`}
-                      onClick={() => {
-                        setAdvancedOpen(false);
-                        selectTab(tab.id);
-                      }}
-                    >
-                      <NavIcon id={tab.id} />
-                      <span>{tab.label}</span>
-                      {count !== null && (
-                        <span
-                          className={`rail-count tabular ${
-                            tab.id === 'alarms' ? 'rail-count-err' : ''
-                          }`}
-                        >
-                          {count}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </nav>
+            );
+          })}
+        </nav>
 
         <div className="controls">
+          <div className="advanced-menu-wrap">
+            <button
+              type="button"
+              aria-expanded={opsOpen}
+              aria-haspopup="menu"
+              aria-label="Operations Views"
+              data-testid="ops-nav-toggle"
+              className={`cmd-trigger ${activeOpsTab || opsOpen ? 'cmd-trigger-active' : ''}`}
+              onClick={() => setOpsOpen((prev) => !prev)}
+            >
+              <span>{activeOpsTab ? `Ops · ${activeOpsTab.short}` : 'Ops'}</span>
+              {firingCount > 0 && (
+                <span className="rail-count rail-count-err tabular">{firingCount}</span>
+              )}
+              <span aria-hidden="true" className="advanced-caret">
+                ▾
+              </span>
+            </button>
+
+            <div
+              className={`advanced-dropdown-menu ${
+                opsOpen ? 'advanced-dropdown-open' : 'advanced-dropdown-collapsed'
+              }`}
+              role="tablist"
+              aria-label="Operations Views"
+            >
+              {OPS_TABS.map((tab) => {
+                const count = tabCount(tab.id);
+                const isSel = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-label={tab.label}
+                    aria-selected={isSel}
+                    className={`advanced-menu-item ${isSel ? 'advanced-menu-item-active' : ''}`}
+                    onClick={() => selectTab(tab.id)}
+                  >
+                    <NavIcon id={tab.id} />
+                    <span>{tab.label}</span>
+                    {count !== null && (
+                      <span
+                        className={`rail-count tabular ${
+                          tab.id === 'alarms' ? 'rail-count-err' : ''
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <button
             type="button"
             className="cmd-trigger"
@@ -1026,18 +849,19 @@ export function App() {
             <span>Jump</span>
             <kbd className="kbd-chip">⌘K</kbd>
           </button>
+
           <button
             type="button"
             className={`cmd-trigger ${deckOpen ? 'cmd-trigger-active' : ''}`}
             aria-expanded={deckOpen}
-            aria-label="Toggle System Control Deck"
+            aria-label="Toggle Settings"
             onClick={() => setDeckOpen((prev) => !prev)}
           >
-            <span>{deckOpen ? 'Close ▴' : '⚙'}</span>
+            <span>{deckOpen ? 'Done' : 'Settings'}</span>
           </button>
         </div>
 
-        {/* Collapsible System Settings Drawer (Hidden by default — zero top clutter) */}
+        {/* Clean single-row operator settings drawer */}
         <div
           className={`topbar-deck ${deckOpen ? 'topbar-deck-open' : 'topbar-deck-collapsed'}`}
           data-testid="topbar-system-deck"
@@ -1046,7 +870,7 @@ export function App() {
             <input
               type="password"
               aria-label="Bearer token"
-              placeholder="OIDC / Bearer token"
+              placeholder="Bearer token"
               value={bearerTokenInput}
               onChange={(e) => setBearerTokenInput(e.target.value)}
               onKeyDown={(e) => {
@@ -1079,7 +903,7 @@ export function App() {
             </button>
             <button
               type="button"
-              className="btn-accent"
+              className="btn-ghost-sm"
               onClick={() => void handleSubscribePush()}
             >
               Enable Push Alerts
@@ -1090,142 +914,46 @@ export function App() {
               aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
             >
-              {theme === 'dark' ? '☀ Light' : '☾ Dark'}
+              {theme === 'dark' ? 'Light' : 'Dark'}
             </button>
-            <div
-              className="design-skin-switcher"
-              role="group"
-              aria-label="Design System"
-              data-testid="design-skin-toggle"
-            >
-              <button
-                type="button"
-                aria-pressed={skin === 'apple'}
-                className={`design-skin-btn ${skin === 'apple' ? 'design-skin-btn-active' : ''}`}
-                onClick={() => setSkin('apple')}
-              >
-                Apple Precision
-              </button>
-              <button
-                type="button"
-                aria-pressed={skin === 'protoss'}
-                className={`design-skin-btn ${skin === 'protoss' ? 'design-skin-btn-active' : ''}`}
-                onClick={() => setSkin('protoss')}
-              >
-                Protoss (Saved)
-              </button>
-            </div>
-            <div className="accent-switcher" role="group" aria-label="Accent Palette">
-              {ACCENT_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`accent-btn ${accent === opt.id ? 'accent-btn-active' : ''}`}
-                  aria-pressed={accent === opt.id}
-                  onClick={() => setAccent(opt.id)}
-                >
-                  <span className={`accent-swatch accent-swatch-${opt.id}`} aria-hidden="true" />
-                  <span>{opt.label}</span>
-                </button>
-              ))}
-            </div>
-            <div
-              className="holo-depth-dial"
-              role="group"
-              aria-label="Telemetry Depth Level"
-              data-testid="holo-depth-dial"
-            >
-              {([
-                { level: 1 as ConsoleDepthLevel, label: 'L1 · Bridge' },
-                { level: 2 as ConsoleDepthLevel, label: 'L2 · Analysis' },
-                { level: 3 as ConsoleDepthLevel, label: 'L3 · Forensics' },
-              ]).map((m) => (
-                <button
-                  key={m.level}
-                  type="button"
-                  aria-pressed={depthLevel === m.level}
-                  className={`holo-depth-dial-btn mono ${
-                    depthLevel === m.level ? 'holo-depth-dial-btn-active' : ''
-                  }`}
-                  onClick={() => setDepthLevel(m.level)}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
+
             <div className="meta-pills">
+              <Badge
+                label={`MODE: ${modeUpper}`}
+                tone={modeUpper === 'AUTO' ? 'ok' : 'warn'}
+              />
               <button
                 type="button"
                 className="pill-btn-reset"
-                title="Open Approvals & Governance"
-                onClick={() =>
-                  navigateWithIntent({
-                    tab: 'approvals',
-                    reason: `Approval gate mode: ${modeUpper}`,
-                  })
-                }
-              >
-                <Badge
-                  label={`MODE: ${modeUpper}`}
-                  tone={modeUpper === 'AUTO' ? 'ok' : 'warn'}
-                />
-              </button>
-              <button
-                type="button"
-                className="pill-btn-reset"
-                title="Open AWS Cloud & Edge topology"
-                onClick={() =>
-                  navigateWithIntent({
-                    tab: 'aws',
-                    reason: `Cloud target: ${cloudUpper}`,
-                  })
-                }
+                title="Open Cloud & Emulator topology"
+                onClick={() => selectTab('aws')}
               >
                 <Badge label={`CLOUD: ${cloudUpper}`} />
               </button>
-              <button
-                type="button"
-                className="pill-btn-reset"
-                title="Open Alarms & On-Call notification routing"
-                onClick={() =>
-                  navigateWithIntent({
-                    tab: 'alarms',
-                    reason: `Push alert subscriptions: ${data.push_subscriptions_count}`,
-                  })
-                }
-              >
-                <Badge
-                  label={`PUSH SUBS: ${data.push_subscriptions_count}`}
-                  tone={data.push_subscriptions_count > 0 ? 'ok' : 'info'}
-                />
-              </button>
+              <Badge
+                label={`PUSH SUBS: ${data.push_subscriptions_count}`}
+                tone={data.push_subscriptions_count > 0 ? 'ok' : 'info'}
+              />
               <span className="muted-text mono" data-testid="console-status">
                 {statusMessage}
               </span>
-              <button
-                type="button"
-                className="btn-ghost-sm mono"
-                disabled={!snapshot.public_key_hex}
-                onClick={() => {
-                  if (snapshot.public_key_hex) {
-                    copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key');
+              {snapshot.public_key_hex && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm mono"
+                  onClick={() =>
+                    copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key')
                   }
-                }}
-              >
-                {snapshot.public_key_hex
-                  ? `Ed25519 Key: ${snapshot.public_key_hex.slice(0, 12)}...`
-                  : 'Ed25519 Key: pending'}
-              </button>
+                >
+                  {`Key ${snapshot.public_key_hex.slice(0, 10)}…`}
+                </button>
+              )}
             </div>
           </div>
         </div>
       </header>
 
-      <main
-        className={`main-stage main-stage-centered ${
-          isInfraPillar || isShipPillar ? 'main-stage-with-subnav' : ''
-        }`}
-      >
+      <main className="main-stage main-stage-centered">
         <FiringAlarmBanner
           alarms={data.active_alarms}
           audibleEnabled={audibleEnabled}
@@ -1241,130 +969,126 @@ export function App() {
           onDismiss={() => dispatchNav({ type: 'dismiss_context' })}
         />
 
-        <PipelineOverviewStrip
-          data={data}
-          activeTab={activeTab}
-          onSelectTab={(tab) => {
-            setAdvancedOpen(false);
-            selectTab(tab);
-          }}
-        />
-
         <div role="tabpanel">
-            {activeTab === 'profiles' && (
-              <FeatureProfileView
-                profiles={sortedProfiles}
-                featureAggregate={data.feature_aggregate ?? null}
-                selectedProfileId={selectedProfileId}
-                onSelectProfile={(id) => setSelectedProfileId(id)}
-                recentRuns={snapshot.recent_runs}
-                activeForks={snapshot.active_forks}
-                awsLive={data.aws_live}
-                awsEmulator={data.aws_emulator}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
-                depthLevel={depthLevel}
-              />
-            )}
-            {activeTab === 'aws' && (
-              <AwsCloudView
-                awsLive={data.aws_live}
-                awsEmulator={data.aws_emulator}
-                latestProfile={activeProfileForAws}
-                activeForks={snapshot.active_forks}
-                recentRuns={snapshot.recent_runs}
-                onOpenFeatureLab={(profileId, tierName) => {
-                  navigateWithIntent({
-                    tab: 'profiles',
-                    profileId,
-                    focusSection: 'cost',
-                    tierName,
-                    reason: tierName
-                      ? `AWS Cloud & Edge → Feature Lab Cost Studio (${tierName})`
-                      : 'AWS Cloud & Edge → Feature Lab Cost Studio',
-                  });
-                }}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'aws' ? activeIntent : null}
-              />
-            )}
-            {activeTab === 'overview' && (
-              <OverviewView
-                data={data}
-                onOpenFeatureLab={(profileId) => {
-                  navigateWithIntent({
-                    tab: 'profiles',
-                    profileId,
-                    reason: 'Fleet Overview → Feature Lab',
-                  });
-                }}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'overview' ? activeIntent : null}
-              />
-            )}
-            {activeTab === 'alarms' && (
-              <AlarmsView
-                alarms={data.active_alarms}
-                incidents={snapshot.recent_incidents}
-                activeForks={snapshot.active_forks}
-                audibleEnabled={audibleEnabled}
-                onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
-                onAcknowledge={handleAckAlarm}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'alarms' ? activeIntent : null}
-              />
-            )}
-            {activeTab === 'forks' && (
-              <ForksView
-                forks={snapshot.active_forks}
-                incidents={snapshot.recent_incidents}
-                recentRuns={snapshot.recent_runs}
-                awsLive={data.aws_live}
-                awsEmulator={data.aws_emulator}
-                onDestroyFork={handleDestroyFork}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'forks' ? activeIntent : null}
-              />
-            )}
-            {activeTab === 'runs' && (
-              <ProofRunsView
-                runs={snapshot.recent_runs}
-                activeForks={snapshot.active_forks}
-                profiles={sortedProfiles}
-                awsLive={data.aws_live}
-                awsEmulator={data.aws_emulator}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'runs' ? activeIntent : null}
-              />
-            )}
-            {activeTab === 'approvals' && (
-              <ApprovalsView
-                changelog={data.changelog}
-                recentRuns={snapshot.recent_runs}
-                activeForks={snapshot.active_forks}
-                profiles={sortedProfiles}
-                awsLive={data.aws_live}
-                actor={actor}
-                onSubmitApproval={handleSubmitApproval}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'approvals' ? activeIntent : null}
-              />
-            )}
-            {activeTab === 'observability' && (
-              <ObservabilityView
-                dashboards={data.dashboards}
-                defaultService={data.active_alarms[0]?.service ?? snapshot.project_name}
-                telemetrySummary={data.telemetry_summary}
-                bearerToken={debouncedBearerToken}
-                alarms={data.active_alarms}
-                profiles={sortedProfiles}
-                activeForks={snapshot.active_forks}
-                recentRuns={snapshot.recent_runs}
-                awsLive={data.aws_live}
-                navigator={consoleNavigator}
-                intent={activeIntent?.tab === 'observability' ? activeIntent : null}
-              />
-            )}
+          {activeTab === 'forks' && (
+            <ForksView
+              forks={snapshot.active_forks}
+              forkTopology={data.fork_topology ?? null}
+              telemetrySummary={data.telemetry_summary}
+              profiles={sortedProfiles}
+              incidents={snapshot.recent_incidents}
+              recentRuns={snapshot.recent_runs}
+              awsLive={data.aws_live}
+              awsEmulator={data.aws_emulator}
+              onDestroyFork={handleDestroyFork}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'forks' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'runs' && (
+            <ProofRunsView
+              runs={snapshot.recent_runs}
+              replaySessions={data.replay_sessions ?? []}
+              activeForks={snapshot.active_forks}
+              profiles={sortedProfiles}
+              telemetrySummary={data.telemetry_summary}
+              awsLive={data.aws_live}
+              awsEmulator={data.aws_emulator}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'runs' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'profiles' && (
+            <FeatureProfileView
+              profiles={sortedProfiles}
+              featureAggregate={data.feature_aggregate ?? null}
+              selectedProfileId={selectedProfileId}
+              onSelectProfile={(id) => setSelectedProfileId(id)}
+              recentRuns={snapshot.recent_runs}
+              changelog={data.changelog}
+              activeForks={snapshot.active_forks}
+              awsLive={data.aws_live}
+              awsEmulator={data.aws_emulator}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'aws' && (
+            <AwsCloudView
+              awsLive={data.aws_live}
+              awsEmulator={data.aws_emulator}
+              latestProfile={activeProfileForAws}
+              activeForks={snapshot.active_forks}
+              recentRuns={snapshot.recent_runs}
+              onOpenFeatureLab={(profileId, tierName) => {
+                navigateWithIntent({
+                  tab: 'profiles',
+                  profileId,
+                  focusSection: 'sizing',
+                  tierName,
+                  reason: tierName
+                    ? `Cloud → Measure Sizing (${tierName})`
+                    : 'Cloud → Measure Sizing',
+                });
+              }}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'aws' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'overview' && (
+            <OverviewView
+              data={data}
+              onOpenFeatureLab={(profileId) => {
+                navigateWithIntent({
+                  tab: 'profiles',
+                  profileId,
+                  reason: 'Overview → Measure',
+                });
+              }}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'overview' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'alarms' && (
+            <AlarmsView
+              alarms={data.active_alarms}
+              incidents={snapshot.recent_incidents}
+              activeForks={snapshot.active_forks}
+              audibleEnabled={audibleEnabled}
+              onToggleAudible={() => setAudibleEnabled((prev) => !prev)}
+              onAcknowledge={handleAckAlarm}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'alarms' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'approvals' && (
+            <ApprovalsView
+              changelog={data.changelog}
+              recentRuns={snapshot.recent_runs}
+              activeForks={snapshot.active_forks}
+              profiles={sortedProfiles}
+              awsLive={data.aws_live}
+              actor={actor}
+              onSubmitApproval={handleSubmitApproval}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'approvals' ? activeIntent : null}
+            />
+          )}
+          {activeTab === 'observability' && (
+            <ObservabilityView
+              dashboards={data.dashboards}
+              defaultService={data.active_alarms[0]?.service ?? snapshot.project_name}
+              telemetrySummary={data.telemetry_summary}
+              bearerToken={debouncedBearerToken}
+              alarms={data.active_alarms}
+              profiles={sortedProfiles}
+              activeForks={snapshot.active_forks}
+              recentRuns={snapshot.recent_runs}
+              awsLive={data.aws_live}
+              navigator={consoleNavigator}
+              intent={activeIntent?.tab === 'observability' ? activeIntent : null}
+            />
+          )}
         </div>
       </main>
 
@@ -1379,7 +1103,7 @@ export function App() {
       <CommandPalette
         open={commandOpen}
         onClose={() => setCommandOpen(false)}
-        tabs={TABS}
+        tabs={ALL_TABS}
         profiles={sortedProfiles}
         alarms={data.active_alarms}
         forks={snapshot.active_forks}
@@ -1415,7 +1139,6 @@ export function App() {
           </button>
         </div>
       )}
-      </div>
-    </DesignSkinContext.Provider>
+    </div>
   );
 }

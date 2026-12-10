@@ -517,6 +517,8 @@ fn arb_extended_snapshot() -> impl Strategy<Value = ConsoleExtendedSnapshot> {
                     aws_emulator: None,
                     aws_live: None,
                     feature_aggregate: None,
+                    fork_topology: None,
+                    replay_sessions: Vec::new(),
                 }
             },
         )
@@ -795,6 +797,8 @@ fn prop_web_console_security_headers_and_bearer_auth_invariants() {
         aws_emulator: None,
         aws_live: None,
         feature_aggregate: None,
+        fork_topology: None,
+        replay_sessions: Vec::new(),
     };
 
     let handler = Arc::new(LiveTestConsoleHandler::new(base_extended));
@@ -1135,6 +1139,8 @@ async fn differential_live_ui_server_snapshots_match_direct_handler_exactly() {
         aws_emulator: None,
         aws_live: None,
         feature_aggregate: None,
+        fork_topology: None,
+        replay_sessions: Vec::new(),
     };
 
     let token = "diff-console-token";

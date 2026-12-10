@@ -107,7 +107,6 @@ fn approval_mode_auto_merges_only_when_checks_pass_and_risk_is_low() {
         },
         destructive_resources: Vec::new(),
         iam_or_network_changes: vec!["aws_iam_role_policy.orders".to_string()],
-        estimated_monthly_delta_usd: 0.0,
         risk_floor: RiskLevel::High,
         passed_policy: true,
     });
@@ -396,7 +395,7 @@ async fn live_ai_council_supports_all_four_providers_over_tls_and_http_and_prese
         assert!(review
             .findings
             .iter()
-            .any(|f| f.rule_id == "MF-COST-001" && f.blocking));
+            .any(|f| f.rule_id == "MF-INFRA-001" && f.blocking));
     }
 
     // Part C: Vertex AI full publisher resource model path (`projects/.../models/...`).

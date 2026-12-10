@@ -2,7 +2,6 @@ import { useId, useMemo, useState } from 'react';
 import {
   Badge,
   formatNumber,
-  formatUsd,
   verdictDisplay,
 } from '../formatters';
 import type { ConsoleNavigator } from '../navigation';
@@ -14,10 +13,8 @@ import type {
 } from '../types';
 import { FeatureLatencyWaterfallChart } from './charts/FeatureLatencyWaterfallChart';
 import { FeatureTradeoffScatterChart } from './charts/FeatureTradeoffScatterChart';
-import { PortfolioCostChart } from './charts/PortfolioCostChart';
 import { GraphContextStrip } from './GraphContextStrip';
-import { HoloDepthPod } from './HoloDepthPod';
-import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { StageHeader } from './StageHeader';
 
 interface FeaturePortfolioViewProps {
   aggregate: FeaturePortfolioAggregate;
@@ -37,9 +34,7 @@ type LedgerSortKey =
   | 'p99_delta_pct'
   | 'rps_delta_pct'
   | 'peak_rss_delta_mb'
-  | 'build_duration_ms'
-  | 'prod_aws_monthly_usd'
-  | 'prod_savings_pct';
+  | 'build_duration_ms';
 
 function safeNum(v: number | null | undefined): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
@@ -78,7 +73,7 @@ function verdictRank(verdict: string): number {
   return 0;
 }
 
-type StatFormatKind = 'signed_ms' | 'signed_pct' | 'signed_mb' | 'ms' | 'usd';
+type StatFormatKind = 'signed_ms' | 'signed_pct' | 'signed_mb' | 'ms';
 
 function formatStatCell(
   stats: MetricDistributionStats,
@@ -88,9 +83,6 @@ function formatStatCell(
 ): string {
   if (!stats || stats.count === 0) return '—';
   const n = safeNum(val);
-  if (kind === 'usd') {
-    return formatUsd(n);
-  }
   if (kind === 'ms') {
     return `${n.toFixed(1)}ms`;
   }
@@ -128,9 +120,6 @@ export function FeaturePortfolioView({
     : null;
   const heaviestRegression = aggregate.heaviest_regression_id
     ? featureById.get(aggregate.heaviest_regression_id) ?? null
-    : null;
-  const lowestCostFeature = aggregate.lowest_cost_feature_id
-    ? featureById.get(aggregate.lowest_cost_feature_id) ?? null
     : null;
 
   const filterCounts = useMemo(() => {
@@ -210,12 +199,6 @@ export function FeaturePortfolioView({
         case 'build_duration_ms':
           cmp = safeNum(a.build_duration_ms) - safeNum(b.build_duration_ms);
           break;
-        case 'prod_aws_monthly_usd':
-          cmp = safeNum(a.prod_aws_monthly_usd) - safeNum(b.prod_aws_monthly_usd);
-          break;
-        case 'prod_savings_pct':
-          cmp = safeNum(a.prod_savings_pct) - safeNum(b.prod_savings_pct);
-          break;
       }
       if (cmp === 0) {
         return a.index - b.index;
@@ -259,8 +242,6 @@ export function FeaturePortfolioView({
     { label: 'ΔRSS (MiB)', stats: aggregate.peak_rss_delta_mb, kind: 'signed_mb' },
     { label: 'Build (ms)', stats: aggregate.build_duration_ms, kind: 'ms' },
     { label: 'CoW Fork (ms)', stats: aggregate.fork_latency_ms, kind: 'ms' },
-    { label: 'Prod AWS ($/mo)', stats: aggregate.prod_aws_monthly_usd, kind: 'usd' },
-    { label: 'Savings ($/mo)', stats: aggregate.prod_savings_usd, kind: 'usd' },
   ];
 
   const ledgerColumns: Array<{ key: LedgerSortKey; label: string }> = [
@@ -275,23 +256,18 @@ export function FeaturePortfolioView({
     { key: 'rps_delta_pct', label: 'RPS Δ%' },
     { key: 'peak_rss_delta_mb', label: 'RSS ΔMB' },
     { key: 'build_duration_ms', label: 'Build ms' },
-    { key: 'prod_aws_monthly_usd', label: 'Prod AWS $/mo' },
-    { key: 'prod_savings_pct', label: 'Save %' },
   ];
 
   return (
     <div className="portfolio-aggregate-view" data-testid="feature-portfolio-view">
-      <ProtossRelicDeck
-        archetype="portfolio"
-        imageSrc="/holo/protoss-solar-constellation.jpg"
-        eyebrow="SOLAR CORE CONSTELLATION // PORTFOLIO ORACLE"
-        title={`${aggregate.app_name} — ${aggregate.total_features} Crystal Feature Shards`}
-        subtitle="Server-verified rollup across Tri-Fork profiles, Ed25519 DSSE seals, and 4-tier AWS sizing"
+      <StageHeader
+        tag="PORTFOLIO ROLLUP"
+        title={`${aggregate.app_name} — ${aggregate.total_features} Benchmarks`}
         metrics={[
           {
             label: 'Ship-Ready',
             value: `${shipPct.toFixed(0)}%`,
-            sub: `${aggregate.ship_ready_count}/${aggregate.total_features} shards`,
+            sub: `${aggregate.ship_ready_count}/${aggregate.total_features}`,
             tone: 'cyan',
           },
           {
@@ -301,41 +277,21 @@ export function FeaturePortfolioView({
             tone: aggregate.p99_delta_pct.mean <= 0 ? 'cyan' : 'crimson',
           },
           {
-            label: 'Prod AWS Mean',
-            value: formatUsd(aggregate.prod_aws_monthly_usd.mean),
-            sub: 'per month',
-            tone: 'gold',
-          },
-          {
-            label: 'AWS Savings',
-            value: formatUsd(aggregate.prod_savings_usd.mean),
-            sub: 'vs Vercel + Neon',
+            label: 'Verified',
+            value: `${aggregate.verified_receipts_count}/${aggregate.total_features}`,
+            sub: 'DSSE receipts',
             tone: 'gold',
           },
         ]}
       />
-
-      {/* Deep Portfolio Analytics Tucked Into On-Click Expansion Pod */}
-      <HoloDepthPod
-        layer="L2"
-        title="Portfolio Charts, Statistical Precision & Endpoint Matrix"
-        summary={`${aggregate.total_features} features • ${aggregate.invariants_checked}/${aggregate.invariants_checked} invariants verified • 3 charts & matrices`}
-        metricBadge={`${shipPct.toFixed(0)}% SHIP READY`}
-        metricTone="cyan"
-        depthLevel={1}
-        testId="depth-pod-portfolio-analytics"
-      >
       {/* Executive KPI Header Band */}
       <div className="panel-card portfolio-hero-card" data-testid="portfolio-kpi-header">
         <div className="panel-card-header">
           <div>
-            <span className="eyebrow-tag">MULTI-FEATURE PORTFOLIO AGGREGATE</span>
+            <span className="eyebrow-tag">PORTFOLIO AGGREGATE</span>
             <h2 className="portfolio-hero-title">
-              {`${aggregate.app_name} — ${aggregate.total_features}-Feature Precision Benchmark`}
+              {`${aggregate.app_name} — ${aggregate.total_features}-Feature Benchmark Rollup`}
             </h2>
-            <p className="panel-card-subtitle">
-              Exact server-verified statistical rollup across persisted Tri-Fork profiles, Ed25519 DSSE receipts, and 4-tier AWS Direct vs. Vercel + Neon sizing
-            </p>
           </div>
           <div className="meta-pills">
             <span
@@ -422,7 +378,7 @@ export function FeaturePortfolioView({
         </div>
 
         {/* Notable Feature Quick-Jumps */}
-        {(fastestFeature || heaviestRegression || lowestCostFeature) && (
+        {(fastestFeature || heaviestRegression) && (
           <div className="portfolio-highlights-row">
             {fastestFeature && (
               <button
@@ -445,18 +401,6 @@ export function FeaturePortfolioView({
                 <span className="highlight-chip-label">Heaviest Regression</span>
                 <span className="mono tabular delta-err strong">
                   {`${/^F\d+\b/i.test(heaviestRegression.feature_name.trim()) ? heaviestRegression.feature_name : `${featureTag(heaviestRegression.index)} ${heaviestRegression.feature_name}`} (${signedFixed(heaviestRegression.p99_delta_ms, 2, 'ms')})`}
-                </span>
-              </button>
-            )}
-            {lowestCostFeature && (
-              <button
-                type="button"
-                className="portfolio-highlight-chip"
-                onClick={() => onInspectFeature(lowestCostFeature.profile_id)}
-              >
-                <span className="highlight-chip-label">Lowest Prod AWS Cost</span>
-                <span className="mono tabular strong">
-                  {`${/^F\d+\b/i.test(lowestCostFeature.feature_name.trim()) ? lowestCostFeature.feature_name : `${featureTag(lowestCostFeature.index)} ${lowestCostFeature.feature_name}`} (${formatUsd(lowestCostFeature.prod_aws_monthly_usd)}/mo)`}
                 </span>
               </button>
             )}
@@ -625,13 +569,42 @@ export function FeaturePortfolioView({
         onSelectFeature={onInspectFeature}
       />
 
-      <PortfolioCostChart
-        features={aggregate.features}
-        tiers={aggregate.tiers}
-        aggregate={aggregate}
-        navigator={navigator}
-        onSelectFeature={onInspectFeature}
-      />
+      {aggregate.tiers.length > 0 && (
+        <div className="panel-card" data-testid="portfolio-tier-summary-table">
+          <div className="panel-card-header">
+            <div>
+              <span className="eyebrow-tag">CAPACITY ROLLUP</span>
+              <h3 className="panel-card-title">Mean Machine Capacity by Traffic Tier</h3>
+            </div>
+          </div>
+          <div className="table-wrap table-wrap-flush">
+            <table>
+              <thead>
+                <tr>
+                  <th>Traffic Tier</th>
+                  <th>Target RPM</th>
+                  <th>Features</th>
+                  <th>Mean Capacity</th>
+                  <th>Mean Proj. p99</th>
+                  <th>Mean Headroom</th>
+                </tr>
+              </thead>
+              <tbody>
+                {aggregate.tiers.map((t) => (
+                  <tr key={t.tier_name}>
+                    <td className="strong">{t.tier_name}</td>
+                    <td className="mono tabular">{`${formatNumber(t.target_rpm)} rpm`}</td>
+                    <td className="mono tabular">{t.feature_count}</td>
+                    <td className="mono tabular">{`${safeNum(t.mean_total_vcpus).toFixed(1)} vCPU`}</td>
+                    <td className="mono tabular">{`${safeNum(t.mean_projected_p99_ms).toFixed(1)}ms`}</td>
+                    <td className="mono tabular">{`${safeNum(t.mean_headroom_pct).toFixed(1)}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Cross-Feature Endpoint Impact Matrix */}
       {aggregate.endpoints.length > 0 && (
@@ -723,7 +696,6 @@ export function FeaturePortfolioView({
           </div>
         </div>
       )}
-      </HoloDepthPod>
 
       {/* Sortable & Filterable Full Feature Benchmark Ledger Table */}
       <div className="panel-card" data-testid="feature-benchmark-ledger">
@@ -879,12 +851,6 @@ export function FeaturePortfolioView({
                       </td>
                       <td className="mono tabular">
                         {`${formatNumber(Math.round(safeNum(row.build_duration_ms)))}ms`}
-                      </td>
-                      <td className="mono tabular strong">
-                        {formatUsd(safeNum(row.prod_aws_monthly_usd))}
-                      </td>
-                      <td className="mono tabular delta-ok">
-                        {`${safeNum(row.prod_savings_pct).toFixed(1)}%`}
                       </td>
                       <td>
                         <button

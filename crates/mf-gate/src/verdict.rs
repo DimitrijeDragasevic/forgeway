@@ -37,12 +37,8 @@ pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateD
         computed_risk = computed_risk.max(iac.risk_floor);
         if iac.risk_floor > RiskLevel::Low {
             reasons.push(format!(
-                "IaC ({}) risk floor is {:?} (replace={}, delete={}, delta_usd={:+.2})",
-                iac.engine,
-                iac.risk_floor,
-                iac.actions.replace,
-                iac.actions.delete,
-                iac.estimated_monthly_delta_usd
+                "IaC ({}) risk floor is {:?} (replace={}, delete={})",
+                iac.engine, iac.risk_floor, iac.actions.replace, iac.actions.delete
             ));
         }
         if !iac.passed_policy {
@@ -348,7 +344,6 @@ name = "payments-core"
             },
             destructive_resources: Vec::new(),
             iam_or_network_changes: vec!["aws_iam_policy.payments".to_string()],
-            estimated_monthly_delta_usd: 0.0,
             risk_floor: RiskLevel::High,
             passed_policy: true,
         });
@@ -364,6 +359,11 @@ name = "payments-core"
         assert_eq!(decision.computed_risk, RiskLevel::High);
         assert!(decision.checks_passed);
         assert_eq!(decision.action, GateAction::AwaitHumanApproval);
+        assert!(decision
+            .reasons
+            .iter()
+            .any(|r| r == "IaC (opentofu) risk floor is High (replace=0, delete=0)"));
+        assert!(decision.reasons.iter().all(|r| !r.contains("delta_usd")));
 
         // Now add a SAST scanner raising risk to Critical and failing checks.
         bundle.external_signals.push(ExternalCheckSignal {

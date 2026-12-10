@@ -1,0 +1,1350 @@
+//! Replay Data-Flow Timeline Session Builders (`product-plan.md §3.3, §3.8`).
+//!
+//! Converts recorded L7 traffic corpora ([`mf_protocol::ReplayCorpus`]) and persisted
+//! OpenTelemetry trace/workload spans ([`crate::TelemetryStore`]) into deterministic,
+//! scrubbable [`mf_protocol::ReplayTimelineSession`] timelines for the Web Console.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use chrono::DateTime;
+use mf_protocol::{
+    now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, ForkHandle, ForkObjectEdge,
+    ForkObjectKind, ForkObjectNode, ForkTopologyGraph, MakefastConfig, ProofRunSummary,
+    ReplayCorpus, ReplayDiagramNode, ReplayFlowHop, ReplayTimelineSession,
+    TelemetryConsoleSummary,
+};
+
+use crate::{SpanRecord, TelemetryError, TelemetryStore};
+
+const MAX_PREVIEW_CHARS: usize = 240;
+const MAX_SPANS_PER_OTEL_SESSION: usize = 40;
+
+fn round2(val: f64) -> f64 {
+    if !val.is_finite() {
+        return 0.0;
+    }
+    let r = (val * 100.0).round() / 100.0;
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
+fn round3(val: f64) -> f64 {
+    if !val.is_finite() {
+        return 0.0;
+    }
+    let r = (val * 1000.0).round() / 1000.0;
+    if r == 0.0 {
+        0.0
+    } else {
+        r
+    }
+}
+
+/// Truncates a UTF-8 body preview cleanly on character boundaries to at most `240` characters,
+/// returning `None` when the trimmed body is empty.
+fn truncate_preview(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let head: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
+    if chars.next().is_none() {
+        Some(head)
+    } else {
+        let clipped: String = head.chars().take(MAX_PREVIEW_CHARS - 3).collect();
+        Some(format!("{clipped}..."))
+    }
+}
+
+/// Extracts the normalized `<host>` (or `<host:port>`) authority from an origin URL.
+fn extract_origin_host(target_origin: &str) -> String {
+    let trimmed = target_origin.trim();
+    if trimmed.is_empty() {
+        return "external".to_string();
+    }
+    let without_scheme = match trimmed.split_once("://") {
+        Some((_, rest)) => rest,
+        None => trimmed,
+    };
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let host = match authority.rsplit_once('@') {
+        Some((_, h)) => h.trim(),
+        None => authority,
+    };
+    if host.is_empty() {
+        "external".to_string()
+    } else {
+        host.to_ascii_lowercase()
+    }
+}
+
+fn parse_rfc3339_epoch_ms_f64(raw: &str) -> Option<f64> {
+    let dt = DateTime::parse_from_rfc3339(raw.trim()).ok()?;
+    let secs_ms = (dt.timestamp() as f64) * 1000.0;
+    let subsec_ms = (dt.timestamp_subsec_micros() as f64) / 1000.0;
+    let total = secs_ms + subsec_ms;
+    if total.is_finite() {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+/// Converts a [`ReplayCorpus`] into a deterministic, scrubbable [`ReplayTimelineSession`]
+/// (`source = "replay_corpus"`).
+///
+/// - Parses `recorded_at_utc` RFC3339 timestamps across exchanges into relative `offset_ms`
+///   values, falling back to strictly increasing sequential offsets whenever timestamps are
+///   identical, out-of-order, or unparseable so scrubbing from `0.0 ..= total_duration_ms`
+///   steps cleanly through every hop in order.
+/// - Builds service diagram nodes: `"client"`, `"service"`, optional `"database"` (whenever
+///   `db_label.is_some()` or any exchange records `sql_query_count > 0`), and `"egress:<host>"`
+///   for each distinct outbound target host.
+/// - Emits ordered hops per exchange: Inbound `HTTP`, optional `SQL`, `0..N` `EGRESS`, and
+///   Response `HTTP` (`method: "RESP"`).
+pub fn corpus_to_replay_session(
+    corpus: &ReplayCorpus,
+    service_name: &str,
+    db_label: Option<&str>,
+    linked_run_id: Option<String>,
+    linked_fork_id: Option<String>,
+) -> ReplayTimelineSession {
+    let svc_label = {
+        let trimmed = service_name.trim();
+        if trimmed.is_empty() {
+            "Service"
+        } else {
+            trimmed
+        }
+    };
+    let include_db = db_label.is_some()
+        || corpus
+            .exchanges
+            .iter()
+            .any(|ex| ex.sql_query_count.unwrap_or(0) > 0);
+    let resolved_db_label = db_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("PostgreSQL CoW");
+
+    let mut nodes = vec![
+        ReplayDiagramNode {
+            node_id: "client".to_string(),
+            label: "Ingress / Replay".to_string(),
+            role: "client".to_string(),
+            detail: Some("Recorded L7 traffic replay".to_string()),
+        },
+        ReplayDiagramNode {
+            node_id: "service".to_string(),
+            label: svc_label.to_string(),
+            role: "service".to_string(),
+            detail: None,
+        },
+    ];
+
+    if include_db {
+        nodes.push(ReplayDiagramNode {
+            node_id: "database".to_string(),
+            label: resolved_db_label.to_string(),
+            role: "database".to_string(),
+            detail: None,
+        });
+    }
+
+    let mut seen_egress_hosts = BTreeSet::new();
+    for ex in &corpus.exchanges {
+        for call in &ex.outbound_calls {
+            let host = extract_origin_host(&call.target_origin);
+            if seen_egress_hosts.insert(host.clone()) {
+                let detail = {
+                    let t = call.target_origin.trim();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t.to_string())
+                    }
+                };
+                nodes.push(ReplayDiagramNode {
+                    node_id: format!("egress:{host}"),
+                    label: host,
+                    role: "egress".to_string(),
+                    detail,
+                });
+            }
+        }
+    }
+
+    let parsed_epochs: Vec<Option<f64>> = corpus
+        .exchanges
+        .iter()
+        .map(|ex| parse_rfc3339_epoch_ms_f64(&ex.recorded_at_utc))
+        .collect();
+    let base_epoch_ms: Option<f64> = parsed_epochs.iter().copied().flatten().next();
+
+    let mut hops: Vec<ReplayFlowHop> = Vec::new();
+    let mut seq = 0usize;
+    let mut min_next_offset_ms = 0.0_f64;
+
+    for (ex_idx, ex) in corpus.exchanges.iter().enumerate() {
+        let sql_n = ex.sql_query_count.unwrap_or(0);
+        let hop_count = 2usize + usize::from(sql_n > 0) + ex.outbound_calls.len();
+
+        let raw_ex_offset = match (parsed_epochs[ex_idx], base_epoch_ms) {
+            (Some(ts), Some(base)) if ts >= base => ts - base,
+            _ => min_next_offset_ms,
+        };
+        let ex_start_ms = if ex_idx == 0 {
+            0.0
+        } else {
+            raw_ex_offset.max(min_next_offset_ms)
+        };
+
+        let next_raw_offset = parsed_epochs
+            .get(ex_idx + 1)
+            .copied()
+            .flatten()
+            .zip(base_epoch_ms)
+            .map(|(next_ts, base)| (next_ts - base).max(0.0));
+
+        let step_ms = match next_raw_offset {
+            Some(next_off) if next_off > ex_start_ms => {
+                let gap = next_off - ex_start_ms;
+                (gap / ((hop_count as f64) + 0.5)).clamp(0.5, 6.0)
+            }
+            _ => 4.0,
+        };
+        let hop_duration_ms = round3((step_ms * 0.85).max(0.4));
+
+        let req_method = ex
+            .inbound_request
+            .method
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("GET")
+            .to_ascii_uppercase();
+        let req_path = ex
+            .inbound_request
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("/")
+            .to_string();
+        let resp_status = ex.recorded_response.status.unwrap_or(200);
+        let recorded_at = if ex.recorded_at_utc.trim().is_empty() {
+            if corpus.created_at_utc.trim().is_empty() {
+                now_utc_rfc3339()
+            } else {
+                corpus.created_at_utc.clone()
+            }
+        } else {
+            ex.recorded_at_utc.clone()
+        };
+        let ex_id_prefix = if ex.exchange_id.trim().is_empty() {
+            format!("ex-{}", ex_idx + 1)
+        } else {
+            ex.exchange_id.trim().to_string()
+        };
+
+        let mut sub_idx = 0usize;
+        let mut next_hop_timing = |sub: &mut usize| -> (usize, String, f64) {
+            seq += 1;
+            let cur_sub = *sub;
+            *sub += 1;
+            let off = round3(ex_start_ms + (cur_sub as f64) * step_ms);
+            let hid = format!("{ex_id_prefix}-hop-{seq}");
+            (seq, hid, off)
+        };
+
+        // 1) Inbound HTTP hop (client -> service)
+        {
+            let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            hops.push(ReplayFlowHop {
+                hop_id,
+                seq: hop_seq,
+                offset_ms,
+                duration_ms: hop_duration_ms,
+                recorded_at_utc: recorded_at.clone(),
+                from_node: "client".to_string(),
+                to_node: "service".to_string(),
+                protocol: "HTTP".to_string(),
+                method: req_method,
+                route: req_path.clone(),
+                status: resp_status,
+                sql_queries: 0,
+                request_preview: truncate_preview(&ex.inbound_request.body_utf8),
+                response_preview: None,
+                diff_note: None,
+            });
+        }
+
+        // 2) Optional SQL hop (service -> database)
+        if sql_n > 0 {
+            let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            hops.push(ReplayFlowHop {
+                hop_id,
+                seq: hop_seq,
+                offset_ms,
+                duration_ms: hop_duration_ms,
+                recorded_at_utc: recorded_at.clone(),
+                from_node: "service".to_string(),
+                to_node: "database".to_string(),
+                protocol: "SQL".to_string(),
+                method: "SQL".to_string(),
+                route: format!("{sql_n} queries"),
+                status: 200,
+                sql_queries: sql_n,
+                request_preview: None,
+                response_preview: None,
+                diff_note: None,
+            });
+        }
+
+        // 3) Outbound EGRESS hops (service -> egress:<host>)
+        for call in &ex.outbound_calls {
+            let host = extract_origin_host(&call.target_origin);
+            let call_method = {
+                let m = call.method.trim();
+                if m.is_empty() {
+                    "GET".to_string()
+                } else {
+                    m.to_ascii_uppercase()
+                }
+            };
+            let call_route = {
+                let r = call.path_and_query.trim();
+                if r.is_empty() {
+                    "/".to_string()
+                } else {
+                    r.to_string()
+                }
+            };
+            let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            hops.push(ReplayFlowHop {
+                hop_id,
+                seq: hop_seq,
+                offset_ms,
+                duration_ms: hop_duration_ms,
+                recorded_at_utc: recorded_at.clone(),
+                from_node: "service".to_string(),
+                to_node: format!("egress:{host}"),
+                protocol: "EGRESS".to_string(),
+                method: call_method,
+                route: call_route,
+                status: call.status,
+                sql_queries: 0,
+                request_preview: None,
+                response_preview: truncate_preview(&call.response_body_utf8),
+                diff_note: None,
+            });
+        }
+
+        // 4) Response HTTP hop (service -> client)
+        {
+            let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            hops.push(ReplayFlowHop {
+                hop_id,
+                seq: hop_seq,
+                offset_ms,
+                duration_ms: hop_duration_ms,
+                recorded_at_utc: recorded_at,
+                from_node: "service".to_string(),
+                to_node: "client".to_string(),
+                protocol: "HTTP".to_string(),
+                method: "RESP".to_string(),
+                route: req_path,
+                status: resp_status,
+                sql_queries: sql_n,
+                request_preview: None,
+                response_preview: truncate_preview(&ex.recorded_response.body_utf8),
+                diff_note: None,
+            });
+        }
+
+        min_next_offset_ms = round3(ex_start_ms + (hop_count as f64) * step_ms);
+    }
+
+    let total_duration_ms = hops
+        .last()
+        .map(|last| round3(last.offset_ms + last.duration_ms))
+        .unwrap_or(0.0);
+
+    let corpus_id = {
+        let trimmed = corpus.corpus_id.trim();
+        if trimmed.is_empty() {
+            "corpus"
+        } else {
+            trimmed
+        }
+    };
+    let created_at_utc = if corpus.created_at_utc.trim().is_empty() {
+        now_utc_rfc3339()
+    } else {
+        corpus.created_at_utc.clone()
+    };
+
+    ReplayTimelineSession {
+        session_id: format!("replay-{corpus_id}"),
+        title: format!(
+            "{svc_label} · {corpus_id} ({} exchange{})",
+            corpus.exchanges.len(),
+            if corpus.exchanges.len() == 1 { "" } else { "s" }
+        ),
+        source: "replay_corpus".to_string(),
+        created_at_utc,
+        pii_scrubbed: corpus.pii_scrubbed,
+        total_duration_ms,
+        linked_run_id,
+        linked_fork_id,
+        nodes,
+        hops,
+    }
+}
+
+/// Groups persisted OpenTelemetry spans in `store` into up to `max_sessions` scrubbable
+/// [`ReplayTimelineSession`] timelines.
+///
+/// - Multi-span distributed traces are grouped by `trace_id` (split into chronological windows
+///   of up to 40 spans when a single trace contains a large benchmark burst).
+/// - Consecutive single-span workload probes for the same `service_name` are coalesced into
+///   service burst sessions of up to 40 spans so HTTP benchmarks automatically appear as
+///   scrubbable timeline sessions.
+pub fn build_otel_replay_sessions(
+    store: &TelemetryStore,
+    max_sessions: usize,
+) -> Result<Vec<ReplayTimelineSession>, TelemetryError> {
+    if max_sessions == 0 {
+        return Ok(Vec::new());
+    }
+
+    let all_spans = store.all_spans_with_epoch()?;
+    if all_spans.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut trace_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (span, _) in &all_spans {
+        *trace_counts.entry(span.trace_id.clone()).or_insert(0) += 1;
+    }
+
+    struct RawSessionGroup {
+        key: String,
+        source: &'static str,
+        spans: Vec<(SpanRecord, i64)>,
+    }
+
+    let mut multi_trace_groups: BTreeMap<String, Vec<(SpanRecord, i64)>> = BTreeMap::new();
+    let mut trace_first_order: Vec<String> = Vec::new();
+    let mut single_span_stream: Vec<(SpanRecord, i64)> = Vec::new();
+
+    for (span, epoch_ms) in all_spans {
+        let count = trace_counts.get(&span.trace_id).copied().unwrap_or(1);
+        if count > 1 {
+            if !multi_trace_groups.contains_key(&span.trace_id) {
+                trace_first_order.push(span.trace_id.clone());
+            }
+            multi_trace_groups
+                .entry(span.trace_id.clone())
+                .or_default()
+                .push((span, epoch_ms));
+        } else {
+            single_span_stream.push((span, epoch_ms));
+        }
+    }
+
+    let mut groups: Vec<RawSessionGroup> = Vec::new();
+
+    // 1. Multi-span trace groups (chunked to <= 40 spans if a workload benchmark emitted > 40).
+    for trace_id in trace_first_order {
+        let Some(spans) = multi_trace_groups.remove(&trace_id) else {
+            continue;
+        };
+        let is_workload = spans
+            .iter()
+            .any(|(s, _)| s.attributes.contains_key("workload.label"));
+        let source = if is_workload {
+            "workload_probe"
+        } else {
+            "otel_trace"
+        };
+        let total_chunks = spans.len().div_ceil(MAX_SPANS_PER_OTEL_SESSION);
+        for (chunk_idx, chunk) in spans.chunks(MAX_SPANS_PER_OTEL_SESSION).enumerate() {
+            let key = if total_chunks == 1 {
+                format!("trace-{trace_id}")
+            } else {
+                format!("trace-{trace_id}-part-{}", chunk_idx + 1)
+            };
+            groups.push(RawSessionGroup {
+                key,
+                source,
+                spans: chunk.to_vec(),
+            });
+        }
+    }
+
+    // 2. Coalesce consecutive single-span probes for the same `service_name` into bursts of <= 40.
+    let mut current_service: Option<String> = None;
+    let mut current_burst: Vec<(SpanRecord, i64)> = Vec::new();
+    let mut burst_counter = 0usize;
+
+    let flush_burst = |svc: &str,
+                       burst: Vec<(SpanRecord, i64)>,
+                       counter: &mut usize,
+                       out: &mut Vec<RawSessionGroup>| {
+        if burst.is_empty() {
+            return;
+        }
+        *counter += 1;
+        let is_workload = burst.len() > 1
+            || burst
+                .iter()
+                .any(|(s, _)| s.attributes.contains_key("workload.label"));
+        let key = if burst.len() == 1 && !is_workload {
+            format!("trace-{}", burst[0].0.trace_id)
+        } else {
+            let first_trace = &burst[0].0.trace_id;
+            let short_trace = &first_trace[..first_trace.len().min(12)];
+            format!("burst-{svc}-{counter}-{short_trace}")
+        };
+        out.push(RawSessionGroup {
+            key,
+            source: if is_workload {
+                "workload_probe"
+            } else {
+                "otel_trace"
+            },
+            spans: burst,
+        });
+    };
+
+    for (span, epoch_ms) in single_span_stream {
+        let svc = span.service_name.trim().to_string();
+        let should_flush = match &current_service {
+            Some(prev_svc) => prev_svc != &svc || current_burst.len() >= MAX_SPANS_PER_OTEL_SESSION,
+            None => false,
+        };
+        if should_flush {
+            if let Some(prev_svc) = current_service.take() {
+                let drained = std::mem::take(&mut current_burst);
+                flush_burst(&prev_svc, drained, &mut burst_counter, &mut groups);
+            }
+        }
+        if current_service.is_none() {
+            current_service = Some(svc);
+        }
+        current_burst.push((span, epoch_ms));
+    }
+    if let Some(last_svc) = current_service.take() {
+        flush_burst(&last_svc, current_burst, &mut burst_counter, &mut groups);
+    }
+
+    // Select up to `max_sessions` most recent sessions (by latest span epoch_ms descending).
+    groups.sort_by(|a, b| {
+        let a_last = a.spans.last().map(|(_, ms)| *ms).unwrap_or(0);
+        let b_last = b.spans.last().map(|(_, ms)| *ms).unwrap_or(0);
+        b_last.cmp(&a_last).then_with(|| a.key.cmp(&b.key))
+    });
+    groups.truncate(max_sessions);
+
+    let mut sessions = Vec::with_capacity(groups.len());
+    for group in groups {
+        sessions.push(build_session_from_span_group(
+            group.key,
+            group.source,
+            &group.spans,
+        ));
+    }
+    Ok(sessions)
+}
+
+fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, String) {
+    let attr_method = span
+        .attributes
+        .get("http.method")
+        .or_else(|| span.attributes.get("http.request.method"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_uppercase);
+
+    let op_trimmed = span.operation_name.trim();
+    let parsed_op_verb = op_trimmed
+        .split_once(' ')
+        .and_then(|(verb, rest)| {
+            let upper = verb.trim().to_ascii_uppercase();
+            if matches!(
+                upper.as_str(),
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+            ) && !rest.trim().is_empty()
+            {
+                Some((upper, rest.trim().to_string()))
+            } else {
+                None
+            }
+        });
+
+    let route_opt = span
+        .http_route
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            span.attributes
+                .get("http.route")
+                .or_else(|| span.attributes.get("url.path"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
+
+    if attr_method.is_some() || parsed_op_verb.is_some() || route_opt.is_some() {
+        let method = attr_method
+            .or_else(|| parsed_op_verb.as_ref().map(|(m, _)| m.clone()))
+            .unwrap_or_else(|| "GET".to_string());
+        let route = route_opt
+            .or_else(|| parsed_op_verb.map(|(_, r)| r))
+            .unwrap_or_else(|| {
+                if op_trimmed.is_empty() {
+                    "/".to_string()
+                } else {
+                    op_trimmed.to_string()
+                }
+            });
+        return ("HTTP".to_string(), method, route);
+    }
+
+    if let Some(db_sys) = span
+        .attributes
+        .get("db.system")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let route = if op_trimmed.is_empty() {
+            "query".to_string()
+        } else {
+            op_trimmed.to_string()
+        };
+        return ("SQL".to_string(), db_sys.to_ascii_uppercase(), route);
+    }
+
+    let route = if op_trimmed.is_empty() {
+        "span".to_string()
+    } else {
+        op_trimmed.to_string()
+    };
+    ("TRACE".to_string(), "SPAN".to_string(), route)
+}
+
+fn build_session_from_span_group(
+    session_id: String,
+    source: &str,
+    spans: &[(SpanRecord, i64)],
+) -> ReplayTimelineSession {
+    let mut nodes = vec![ReplayDiagramNode {
+        node_id: "client".to_string(),
+        label: "Ingress / OTLP".to_string(),
+        role: "client".to_string(),
+        detail: Some(format!("OpenTelemetry {source}")),
+    }];
+
+    let mut seen_services = BTreeSet::new();
+    let mut span_service_by_id: BTreeMap<&str, String> = BTreeMap::new();
+    let mut primary_service = String::new();
+
+    for (span, _) in spans {
+        let svc = {
+            let t = span.service_name.trim();
+            if t.is_empty() {
+                "service"
+            } else {
+                t
+            }
+        };
+        if primary_service.is_empty() {
+            primary_service = svc.to_string();
+        }
+        span_service_by_id.insert(span.span_id.as_str(), svc.to_string());
+        if seen_services.insert(svc.to_string()) {
+            nodes.push(ReplayDiagramNode {
+                node_id: format!("service:{svc}"),
+                label: svc.to_string(),
+                role: "service".to_string(),
+                detail: None,
+            });
+        }
+    }
+
+    let base_epoch_ms = spans.first().map(|(_, ms)| *ms).unwrap_or(0);
+    let created_at_utc = spans
+        .first()
+        .map(|(s, _)| s.recorded_at_utc.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(now_utc_rfc3339);
+
+    let mut hops = Vec::with_capacity(spans.len());
+    let mut prev_offset_ms = -1.0_f64;
+
+    for (idx, (span, epoch_ms)) in spans.iter().enumerate() {
+        let svc = {
+            let t = span.service_name.trim();
+            if t.is_empty() {
+                "service"
+            } else {
+                t
+            }
+        };
+        let to_node = format!("service:{svc}");
+        let from_node = span
+            .attributes
+            .get("parent_span_id")
+            .or_else(|| span.attributes.get("otel.parent_span_id"))
+            .and_then(|pid| span_service_by_id.get(pid.trim()))
+            .filter(|parent_svc| parent_svc.as_str() != svc)
+            .map(|parent_svc| format!("service:{parent_svc}"))
+            .unwrap_or_else(|| "client".to_string());
+
+        let raw_offset = ((*epoch_ms - base_epoch_ms).max(0)) as f64;
+        let offset_ms = if idx == 0 {
+            0.0
+        } else {
+            round3(raw_offset.max(prev_offset_ms + 0.25))
+        };
+        prev_offset_ms = offset_ms;
+
+        let duration_ms = round3(if span.duration_ms.is_finite() && span.duration_ms >= 0.0 {
+            span.duration_ms
+        } else {
+            0.0
+        });
+        let (protocol, method, route) = classify_span_protocol_method_route(span);
+        let status = if span.status_code > 0 {
+            span.status_code
+        } else if span.is_error {
+            500
+        } else {
+            200
+        };
+
+        let request_preview = span
+            .attributes
+            .get("db.statement")
+            .or_else(|| span.attributes.get("http.request.body"))
+            .and_then(|s| truncate_preview(s));
+        let response_preview = span
+            .attributes
+            .get("error.message")
+            .or_else(|| span.attributes.get("otel.status_description"))
+            .or_else(|| span.attributes.get("http.response.body"))
+            .and_then(|s| truncate_preview(s));
+
+        hops.push(ReplayFlowHop {
+            hop_id: format!("{}-hop-{}", span.span_id, idx + 1),
+            seq: idx + 1,
+            offset_ms,
+            duration_ms,
+            recorded_at_utc: span.recorded_at_utc.clone(),
+            from_node,
+            to_node,
+            protocol,
+            method,
+            route,
+            status,
+            sql_queries: 0,
+            request_preview,
+            response_preview,
+            diff_note: None,
+        });
+    }
+
+    let total_duration_ms = round2(
+        hops.iter()
+            .map(|h| h.offset_ms + h.duration_ms)
+            .fold(0.0_f64, f64::max),
+    )
+    .max(hops.last().map(|h| h.offset_ms).unwrap_or(0.0));
+
+    let workload_label = spans
+        .first()
+        .and_then(|(s, _)| s.attributes.get("workload.label"))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+
+    let title = if let Some(wl) = workload_label {
+        format!("{primary_service} · {wl} ({} spans)", hops.len())
+    } else if seen_services.len() > 1 {
+        format!(
+            "{primary_service} +{} services · trace ({} spans)",
+            seen_services.len() - 1,
+            hops.len()
+        )
+    } else {
+        let first_trace = spans.first().map(|(s, _)| s.trace_id.as_str()).unwrap_or("trace");
+        let short_trace = &first_trace[..first_trace.len().min(12)];
+        format!("{primary_service} · {short_trace} ({} spans)", hops.len())
+    };
+
+    ReplayTimelineSession {
+        session_id,
+        title,
+        source: source.to_string(),
+        created_at_utc,
+        pii_scrubbed: false,
+        total_duration_ms,
+        linked_run_id: None,
+        linked_fork_id: None,
+        nodes,
+        hops,
+    }
+}
+
+fn short_path_label(raw: &str) -> String {
+    let parts: Vec<&str> = raw
+        .trim_end_matches('/')
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .collect();
+    match parts.len() {
+        0 => {
+            if raw.is_empty() {
+                "golden".to_string()
+            } else {
+                raw.to_string()
+            }
+        }
+        1 => parts[0].to_string(),
+        n => format!("{}/{}", parts[n - 2], parts[n - 1]),
+    }
+}
+
+/// Builds the concrete [`ForkTopologyGraph`] for the Fork object visualizer when active forks exist.
+pub fn build_fork_topology_graph(
+    config: &MakefastConfig,
+    forks: &[ForkHandle],
+    telemetry_summary: &TelemetryConsoleSummary,
+    aws_emulator: Option<&AwsEmulatorStatus>,
+    aws_live: Option<&AwsLiveDeploymentOverview>,
+) -> Option<ForkTopologyGraph> {
+    if forks.is_empty() {
+        return None;
+    }
+
+    let mut nodes: Vec<ForkObjectNode> = Vec::new();
+    let mut edges: Vec<ForkObjectEdge> = Vec::new();
+    let mut source_ids: BTreeMap<String, String> = BTreeMap::new();
+
+    let mut service_names: Vec<String> = Vec::new();
+    for svc in &config.app.services {
+        if !svc.name.trim().is_empty() && !service_names.contains(&svc.name) {
+            service_names.push(svc.name.clone());
+        }
+    }
+    for svc in &config.services {
+        if !svc.name.trim().is_empty() && !service_names.contains(&svc.name) {
+            service_names.push(svc.name.clone());
+        }
+    }
+    for svc in &telemetry_summary.services {
+        if !svc.service.trim().is_empty() && !service_names.contains(&svc.service) {
+            service_names.push(svc.service.clone());
+        }
+    }
+    if service_names.is_empty() {
+        service_names.push(config.project.name.clone());
+    }
+
+    for fork in forks {
+        let src_key = if fork.source_dir.trim().is_empty() {
+            "/golden".to_string()
+        } else {
+            fork.source_dir.clone()
+        };
+        let src_node_id = source_ids
+            .entry(src_key.clone())
+            .or_insert_with(|| {
+                let id = format!("src:{src_key}");
+                let child_count = forks.iter().filter(|f| f.source_dir == src_key).count();
+                let mut meta = BTreeMap::new();
+                meta.insert("path".to_string(), src_key.clone());
+                meta.insert("cloned_forks".to_string(), child_count.to_string());
+                meta.insert("logical_bytes".to_string(), fork.logical_bytes.to_string());
+                nodes.push(ForkObjectNode {
+                    object_id: id.clone(),
+                    fork_id: None,
+                    name: short_path_label(&src_key),
+                    kind: ForkObjectKind::SourceSnapshot,
+                    parent_id: None,
+                    source_label: src_key.clone(),
+                    status: "golden".to_string(),
+                    endpoint_or_path: Some(src_key.clone()),
+                    metadata: meta,
+                });
+                id
+            })
+            .clone();
+
+        let vol_id = format!("vol:{}", fork.fork_id);
+        let savings_pct = if fork.logical_bytes > 0 {
+            ((1.0 - (fork.physical_delta_bytes as f64) / (fork.logical_bytes as f64)) * 100.0)
+                .clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let mut vol_meta = BTreeMap::new();
+        vol_meta.insert("fork_dir".to_string(), fork.fork_dir.clone());
+        vol_meta.insert("source_dir".to_string(), fork.source_dir.clone());
+        vol_meta.insert("backend".to_string(), format!("{:?}", fork.backend_used));
+        vol_meta.insert("clone_ms".to_string(), format!("{} ms", fork.duration_ms));
+        vol_meta.insert(
+            "physical_delta_bytes".to_string(),
+            fork.physical_delta_bytes.to_string(),
+        );
+        vol_meta.insert("logical_bytes".to_string(), fork.logical_bytes.to_string());
+        vol_meta.insert("cow_saved".to_string(), format!("{savings_pct:.1}%"));
+        if let Some(ref m) = fork.masking {
+            vol_meta.insert("fields_masked".to_string(), m.fields_masked.to_string());
+            vol_meta.insert(
+                "secrets_scrubbed".to_string(),
+                m.secrets_scrubbed.to_string(),
+            );
+        }
+        nodes.push(ForkObjectNode {
+            object_id: vol_id.clone(),
+            fork_id: Some(fork.fork_id.clone()),
+            name: fork.fork_id.clone(),
+            kind: ForkObjectKind::CowVolume,
+            parent_id: Some(src_node_id.clone()),
+            source_label: short_path_label(&src_key),
+            status: format!("{:?} · {}ms", fork.backend_used, fork.duration_ms),
+            endpoint_or_path: Some(fork.fork_dir.clone()),
+            metadata: vol_meta,
+        });
+        edges.push(ForkObjectEdge {
+            from_id: src_node_id,
+            to_id: vol_id.clone(),
+            relation: format!("CoW {}ms", fork.duration_ms),
+        });
+
+        let mut fork_svc_ids = Vec::new();
+        for svc_name in service_names.iter().take(4) {
+            let svc_id = if service_names.len() == 1 {
+                format!("svc:{}", fork.fork_id)
+            } else {
+                format!("svc:{}:{svc_name}", fork.fork_id)
+            };
+            let mut svc_meta = BTreeMap::new();
+            svc_meta.insert("runtime_mount".to_string(), fork.fork_dir.clone());
+            svc_meta.insert(
+                "isolation".to_string(),
+                if fork.network_sealed {
+                    "Network Sealed (HTTP 599)".to_string()
+                } else {
+                    "Unsealed".to_string()
+                },
+            );
+            svc_meta.insert(
+                "clock_offset_sec".to_string(),
+                fork.virtual_time_offset_sec.to_string(),
+            );
+            if let Some(m) = telemetry_summary
+                .services
+                .iter()
+                .find(|s| s.service == *svc_name)
+            {
+                svc_meta.insert("spans".to_string(), m.total_spans.to_string());
+                svc_meta.insert("p99_ms".to_string(), format!("{:.1}", m.p99_ms));
+            }
+            nodes.push(ForkObjectNode {
+                object_id: svc_id.clone(),
+                fork_id: Some(fork.fork_id.clone()),
+                name: svc_name.clone(),
+                kind: ForkObjectKind::Service,
+                parent_id: Some(vol_id.clone()),
+                source_label: fork.fork_id.clone(),
+                status: if fork.network_sealed {
+                    "sealed".to_string()
+                } else {
+                    "live".to_string()
+                },
+                endpoint_or_path: Some(fork.fork_dir.clone()),
+                metadata: svc_meta,
+            });
+            edges.push(ForkObjectEdge {
+                from_id: vol_id.clone(),
+                to_id: svc_id.clone(),
+                relation: "mounts".to_string(),
+            });
+            fork_svc_ids.push(svc_id);
+        }
+
+        let primary_svc_id = fork_svc_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| vol_id.clone());
+
+        if let Some(db_port) = fork.db_port {
+            let db_id = format!("db:{}", fork.fork_id);
+            let db_name = config
+                .app
+                .databases
+                .first()
+                .map(|d| format!("{}:{db_port}", d.name))
+                .unwrap_or_else(|| format!("postgres:{db_port}"));
+            let mut db_meta = BTreeMap::new();
+            db_meta.insert("engine".to_string(), "PostgreSQL (CoW Twin)".to_string());
+            db_meta.insert("port".to_string(), db_port.to_string());
+            db_meta.insert(
+                "connect_cmd".to_string(),
+                format!("psql -h 127.0.0.1 -p {db_port}"),
+            );
+            if let Some(ref m) = fork.masking {
+                db_meta.insert("fields_masked".to_string(), m.fields_masked.to_string());
+            }
+            nodes.push(ForkObjectNode {
+                object_id: db_id.clone(),
+                fork_id: Some(fork.fork_id.clone()),
+                name: db_name,
+                kind: ForkObjectKind::Database,
+                parent_id: Some(vol_id.clone()),
+                source_label: fork.fork_id.clone(),
+                status: format!("127.0.0.1:{db_port}"),
+                endpoint_or_path: Some(format!("psql -h 127.0.0.1 -p {db_port}")),
+                metadata: db_meta,
+            });
+            edges.push(ForkObjectEdge {
+                from_id: primary_svc_id.clone(),
+                to_id: db_id,
+                relation: format!(":{db_port}"),
+            });
+        }
+
+        let seal_id = format!("seal:{}", fork.fork_id);
+        let mut seal_meta = BTreeMap::new();
+        seal_meta.insert(
+            "mode".to_string(),
+            if fork.network_sealed {
+                "Sealed (HTTP 599)".to_string()
+            } else {
+                "Open egress".to_string()
+            },
+        );
+        if let Some(ref ep) = fork.egress_stub_endpoint {
+            seal_meta.insert("stub_endpoint".to_string(), ep.clone());
+        }
+        nodes.push(ForkObjectNode {
+            object_id: seal_id.clone(),
+            fork_id: Some(fork.fork_id.clone()),
+            name: fork
+                .egress_stub_endpoint
+                .as_ref()
+                .map(|ep| format!("standin ({ep})"))
+                .unwrap_or_else(|| "egress-seal".to_string()),
+            kind: ForkObjectKind::EgressSeal,
+            parent_id: Some(primary_svc_id.clone()),
+            source_label: fork.fork_id.clone(),
+            status: if fork.network_sealed {
+                "HTTP 599".to_string()
+            } else {
+                "open".to_string()
+            },
+            endpoint_or_path: fork.egress_stub_endpoint.clone(),
+            metadata: seal_meta,
+        });
+        edges.push(ForkObjectEdge {
+            from_id: primary_svc_id,
+            to_id: seal_id,
+            relation: "egress".to_string(),
+        });
+    }
+
+    let first_svc = nodes
+        .iter()
+        .find(|n| n.kind == ForkObjectKind::Service)
+        .map(|n| (n.object_id.clone(), n.fork_id.clone()));
+
+    if let Some((svc_id, fork_id)) = first_svc {
+        let mut added_emu = false;
+        if let Some(emu) = aws_emulator {
+            for svc in emu
+                .services
+                .iter()
+                .filter(|s| s.resources > 0 || s.requests > 0)
+                .take(4)
+            {
+                added_emu = true;
+                let dep_id = format!("cloud:emu:{}", svc.service.to_ascii_lowercase());
+                let mut dep_meta = BTreeMap::new();
+                dep_meta.insert("provider".to_string(), "Local AWS Emulator".to_string());
+                dep_meta.insert("endpoint".to_string(), emu.endpoint.clone());
+                dep_meta.insert("region".to_string(), emu.region.clone());
+                dep_meta.insert("resources".to_string(), svc.resources.to_string());
+                dep_meta.insert("requests".to_string(), svc.requests.to_string());
+                nodes.push(ForkObjectNode {
+                    object_id: dep_id.clone(),
+                    fork_id: fork_id.clone(),
+                    name: format!("{} Emulator", svc.service.to_ascii_uppercase()),
+                    kind: ForkObjectKind::CloudDependency,
+                    parent_id: Some(svc_id.clone()),
+                    source_label: emu.endpoint.clone(),
+                    status: format!("{} res · {} reqs", svc.resources, svc.requests),
+                    endpoint_or_path: Some(emu.endpoint.clone()),
+                    metadata: dep_meta,
+                });
+                edges.push(ForkObjectEdge {
+                    from_id: svc_id.clone(),
+                    to_id: dep_id,
+                    relation: "emulated".to_string(),
+                });
+            }
+        }
+        if !added_emu {
+            if let Some(live) = aws_live {
+                let dep_id = format!("cloud:live:{}", live.region);
+                let mut dep_meta = BTreeMap::new();
+                dep_meta.insert("region".to_string(), live.region.clone());
+                dep_meta.insert("architecture".to_string(), live.architecture.clone());
+                if let Some(ref fn_name) = live.lambda_function_name {
+                    dep_meta.insert("lambda".to_string(), fn_name.clone());
+                }
+                nodes.push(ForkObjectNode {
+                    object_id: dep_id.clone(),
+                    fork_id,
+                    name: format!("AWS {}", live.region),
+                    kind: ForkObjectKind::CloudDependency,
+                    parent_id: Some(svc_id.clone()),
+                    source_label: live.architecture.clone(),
+                    status: live
+                        .lambda_function_name
+                        .clone()
+                        .unwrap_or_else(|| live.architecture.clone()),
+                    endpoint_or_path: live.live_url.clone(),
+                    metadata: dep_meta,
+                });
+                edges.push(ForkObjectEdge {
+                    from_id: svc_id,
+                    to_id: dep_id,
+                    relation: "cloud".to_string(),
+                });
+            }
+        }
+    }
+
+    Some(ForkTopologyGraph { nodes, edges })
+}
+
+/// Loads saved [`ReplayCorpus`] JSON files from `<state_dir>/replays/*.json` (when `state_dir` is provided)
+/// and combines them with recorded OpenTelemetry span sessions from `telemetry_store`.
+pub fn load_replay_sessions_for_console(
+    state_dir: Option<&Path>,
+    config: &MakefastConfig,
+    forks: &[ForkHandle],
+    recent_runs: &[ProofRunSummary],
+    telemetry_store: Option<&TelemetryStore>,
+) -> Vec<ReplayTimelineSession> {
+    let mut sessions: Vec<ReplayTimelineSession> = Vec::new();
+    let default_svc = config
+        .app
+        .services
+        .first()
+        .map(|s| s.name.as_str())
+        .or_else(|| config.services.first().map(|s| s.name.as_str()))
+        .unwrap_or(config.project.name.as_str());
+    let db_label = forks
+        .iter()
+        .find_map(|f| f.db_port.map(|p| format!("PostgreSQL :{p}")));
+    let linked_fork_id = forks.first().map(|f| f.fork_id.clone());
+    let linked_run_id = recent_runs.first().map(|r| r.run_id.clone());
+
+    if let Some(dir) = state_dir {
+        let replays_dir = dir.join("replays");
+        if let Ok(entries) = fs::read_dir(&replays_dir) {
+            let mut json_paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("json"))
+                .collect();
+            json_paths.sort();
+            for path in json_paths.into_iter().take(16) {
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if let Ok(corpus) = serde_json::from_str::<ReplayCorpus>(&raw) {
+                        if !corpus.exchanges.is_empty() {
+                            sessions.push(corpus_to_replay_session(
+                                &corpus,
+                                default_svc,
+                                db_label.as_deref(),
+                                linked_run_id.clone(),
+                                linked_fork_id.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(store) = telemetry_store {
+        if let Ok(mut otel_sessions) = build_otel_replay_sessions(store, 12) {
+            sessions.append(&mut otel_sessions);
+        }
+    }
+
+    sessions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mf_protocol::{HttpMessage, OutboundCall, RecordedExchange};
+
+    #[test]
+    fn truncate_preview_handles_multibyte_utf8_cleanly() {
+        assert_eq!(truncate_preview("   "), None);
+        assert_eq!(truncate_preview("{\"ok\":true}"), Some("{\"ok\":true}".to_string()));
+
+        let emoji_body = "🦀".repeat(300);
+        let preview = truncate_preview(&emoji_body).expect("non-empty preview");
+        assert!(preview.chars().count() <= 240);
+        assert!(preview.ends_with("..."));
+    }
+
+    #[test]
+    fn extract_origin_host_normalizes_urls() {
+        assert_eq!(
+            extract_origin_host("https://api.stripe.com/v1/charges"),
+            "api.stripe.com"
+        );
+        assert_eq!(
+            extract_origin_host("http://127.0.0.1:4566"),
+            "127.0.0.1:4566"
+        );
+        assert_eq!(extract_origin_host(""), "external");
+    }
+
+    #[test]
+    fn corpus_to_replay_session_emits_deterministic_ordered_hops_and_nodes() {
+        let long_json = format!("{{\"payload\":\"{}\"}}", "x".repeat(400));
+        let corpus = ReplayCorpus {
+            corpus_id: "corp-checkout".to_string(),
+            created_at_utc: "2026-05-01T10:00:00.000Z".to_string(),
+            pii_scrubbed: true,
+            exchanges: vec![
+                RecordedExchange {
+                    exchange_id: "ex-1".to_string(),
+                    recorded_at_utc: "2026-05-01T10:00:00.000Z".to_string(),
+                    inbound_request: HttpMessage {
+                        method: Some("POST".to_string()),
+                        path: Some("/api/checkout".to_string()),
+                        status: None,
+                        headers: BTreeMap::new(),
+                        body_utf8: long_json.clone(),
+                    },
+                    recorded_response: HttpMessage {
+                        method: None,
+                        path: None,
+                        status: Some(201),
+                        headers: BTreeMap::new(),
+                        body_utf8: "{\"order_id\":\"ord_1\"}".to_string(),
+                    },
+                    outbound_calls: vec![OutboundCall {
+                        target_origin: "https://api.stripe.com".to_string(),
+                        method: "POST".to_string(),
+                        path_and_query: "/v1/payment_intents".to_string(),
+                        request_body_sha256: "abc123".to_string(),
+                        status: 200,
+                        response_headers: BTreeMap::new(),
+                        response_body_utf8: "{\"id\":\"pi_1\"}".to_string(),
+                    }],
+                    sql_query_count: Some(3),
+                },
+                RecordedExchange {
+                    exchange_id: "ex-2".to_string(),
+                    recorded_at_utc: "2026-05-01T10:00:00.000Z".to_string(), // Identical timestamp tests fallback!
+                    inbound_request: HttpMessage {
+                        method: Some("GET".to_string()),
+                        path: Some("/api/orders/ord_1".to_string()),
+                        status: None,
+                        headers: BTreeMap::new(),
+                        body_utf8: String::new(),
+                    },
+                    recorded_response: HttpMessage {
+                        method: None,
+                        path: None,
+                        status: Some(200),
+                        headers: BTreeMap::new(),
+                        body_utf8: "{\"status\":\"paid\"}".to_string(),
+                    },
+                    outbound_calls: vec![],
+                    sql_query_count: Some(0),
+                },
+            ],
+        };
+
+        let session = corpus_to_replay_session(
+            &corpus,
+            "checkout-api",
+            None,
+            Some("run-42".to_string()),
+            Some("fork-99".to_string()),
+        );
+
+        assert_eq!(session.source, "replay_corpus");
+        assert!(session.pii_scrubbed);
+        assert_eq!(session.linked_run_id.as_deref(), Some("run-42"));
+        assert_eq!(session.linked_fork_id.as_deref(), Some("fork-99"));
+
+        let node_ids: Vec<&str> = session.nodes.iter().map(|n| n.node_id.as_str()).collect();
+        assert_eq!(
+            node_ids,
+            vec!["client", "service", "database", "egress:api.stripe.com"]
+        );
+
+        // ex-1 emits 4 hops (HTTP, SQL, EGRESS, RESP) + ex-2 emits 2 hops (HTTP, RESP) = 6 hops
+        assert_eq!(session.hops.len(), 6);
+        assert_eq!(session.hops[0].protocol, "HTTP");
+        assert_eq!(session.hops[0].method, "POST");
+        assert_eq!(session.hops[0].from_node, "client");
+        assert_eq!(session.hops[0].to_node, "service");
+        assert!(
+            session.hops[0]
+                .request_preview
+                .as_ref()
+                .unwrap()
+                .chars()
+                .count()
+                <= 240
+        );
+
+        assert_eq!(session.hops[1].protocol, "SQL");
+        assert_eq!(session.hops[1].route, "3 queries");
+        assert_eq!(session.hops[1].sql_queries, 3);
+        assert_eq!(session.hops[1].to_node, "database");
+
+        assert_eq!(session.hops[2].protocol, "EGRESS");
+        assert_eq!(session.hops[2].to_node, "egress:api.stripe.com");
+        assert_eq!(session.hops[2].route, "/v1/payment_intents");
+
+        assert_eq!(session.hops[3].protocol, "HTTP");
+        assert_eq!(session.hops[3].method, "RESP");
+        assert_eq!(session.hops[3].status, 201);
+        assert_eq!(session.hops[3].sql_queries, 3);
+
+        for pair in session.hops.windows(2) {
+            assert!(
+                pair[1].offset_ms > pair[0].offset_ms,
+                "offsets must step monotonically: {} vs {}",
+                pair[0].offset_ms,
+                pair[1].offset_ms
+            );
+        }
+        assert!(session.hops.last().unwrap().offset_ms <= session.total_duration_ms);
+    }
+}

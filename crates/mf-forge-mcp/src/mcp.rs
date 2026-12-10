@@ -1198,7 +1198,7 @@ fn core_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "plan_score",
-            "description": "Score a Terraform/OpenTofu/Pulumi JSON plan for blast radius, destructive actions, and monthly USD delta.",
+            "description": "Score a Terraform/OpenTofu/Pulumi JSON plan for blast radius, destructive actions, and IAM/network sensitivity.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

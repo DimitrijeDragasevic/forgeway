@@ -307,10 +307,6 @@ proptest! {
         let tofu_paths: Vec<&str> = tofu_plan.files.iter().map(|f| f.relative_path.as_str()).collect();
         let tf_paths: Vec<&str> = tf_plan.files.iter().map(|f| f.relative_path.as_str()).collect();
         prop_assert_eq!(tofu_paths, tf_paths);
-        prop_assert_eq!(
-            tofu_plan.estimated_base_monthly_usd.to_bits(),
-            tf_plan.estimated_base_monthly_usd.to_bits()
-        );
 
         for (tofu_file, tf_file) in tofu_plan.files.iter().zip(tf_plan.files.iter()) {
             prop_assert_eq!(&tofu_file.relative_path, &tf_file.relative_path);

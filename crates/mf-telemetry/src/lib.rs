@@ -11,6 +11,7 @@ pub mod otlp_proto;
 pub mod profiler;
 pub mod prometheus;
 pub mod promql;
+pub mod replay_timeline;
 pub mod store;
 
 pub use alarms::*;
@@ -22,6 +23,7 @@ pub use otlp_proto::*;
 pub use profiler::*;
 pub use prometheus::*;
 pub use promql::*;
+pub use replay_timeline::*;
 pub use store::*;
 
 /// Errors returned by the `mf-telemetry` store, Prometheus parser/scraper,

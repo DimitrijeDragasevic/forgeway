@@ -27,9 +27,10 @@ use mf_protocol::{
     ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt, TelemetryConsoleSummary,
 };
 use mf_telemetry::{
-    build_aws_live_overview_with_cached_edge, compute_feature_portfolio_aggregate,
-    evaluate_promql_instant, evaluate_promql_range, generate_service_observability,
-    list_prometheus_labels, load_emulator_status_file, load_live_aws_edge_file, parse_prom_step_ms,
+    build_aws_live_overview_with_cached_edge, build_fork_topology_graph,
+    compute_feature_portfolio_aggregate, evaluate_promql_instant, evaluate_promql_range,
+    generate_service_observability, list_prometheus_labels, load_emulator_status_file,
+    load_live_aws_edge_file, load_replay_sessions_for_console, parse_prom_step_ms,
     parse_prom_timestamp_ms, AlarmEngine, AlarmStore, TelemetryError, TelemetryStore,
 };
 use mf_ui::{
@@ -824,6 +825,39 @@ async fn handle_http_request(
                 return *resp;
             }
             handle_get_profiles(server, query.as_deref()).await
+        }
+
+        (Method::GET, "/api/v1/replays") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            let effective_cfg = server
+                .makefast_config
+                .clone()
+                .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+            let store = Arc::clone(&server.state_store);
+            let (forks, runs) = tokio::task::spawn_blocking(move || {
+                (
+                    store.list_forks().unwrap_or_default(),
+                    store.list_proof_runs(50).unwrap_or_default(),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            let state_dir = server.repo_root.as_ref().map(|r| r.join(".makefast"));
+            let tel_clone = server.telemetry_store.clone();
+            let sessions = tokio::task::spawn_blocking(move || {
+                load_replay_sessions_for_console(
+                    state_dir.as_deref(),
+                    &effective_cfg,
+                    &forks,
+                    &runs,
+                    tel_clone.as_deref(),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            console_json_response(StatusCode::OK, &json!({ "sessions": sessions }))
         }
 
         (Method::GET, "/api/v1/query") => {
@@ -2155,6 +2189,31 @@ async fn handle_get_extended_snapshot(
         cached_aws_edge,
     );
     let feature_aggregate = compute_feature_portfolio_aggregate(&feature_profiles);
+    let fork_topology = build_fork_topology_graph(
+        &effective_cfg,
+        &snapshot.active_forks,
+        &telemetry_summary,
+        aws_emulator.as_ref(),
+        aws_live.as_ref(),
+    );
+    let replay_sessions = {
+        let state_dir = server.repo_root.as_ref().map(|r| r.join(".makefast"));
+        let cfg_clone = effective_cfg.clone();
+        let forks_clone = snapshot.active_forks.clone();
+        let runs_clone = snapshot.recent_runs.clone();
+        let tel_clone = server.telemetry_store.clone();
+        tokio::task::spawn_blocking(move || {
+            load_replay_sessions_for_console(
+                state_dir.as_deref(),
+                &cfg_clone,
+                &forks_clone,
+                &runs_clone,
+                tel_clone.as_deref(),
+            )
+        })
+        .await
+        .unwrap_or_default()
+    };
 
     let extended = ConsoleExtendedSnapshot {
         snapshot,
@@ -2167,6 +2226,8 @@ async fn handle_get_extended_snapshot(
         aws_emulator,
         aws_live,
         feature_aggregate,
+        fork_topology,
+        replay_sessions,
     };
     console_json_response(StatusCode::OK, &extended)
 }

@@ -1915,31 +1915,6 @@ fn parse_json_object_or_wrap(raw: &str) -> Value {
     }
 }
 
-/// Estimates USD token cost for a single model invocation based on provider/model pricing.
-pub fn estimate_model_cost_usd(
-    provider: ModelProvider,
-    model: &str,
-    input_tokens: u64,
-    output_tokens: u64,
-) -> f64 {
-    let lower = model.to_ascii_lowercase();
-    let (in_per_million, out_per_million) = if lower.contains("opus") {
-        (15.0, 75.0)
-    } else if lower.contains("haiku") || lower.contains("mini") || lower.contains("flash") {
-        (0.25, 1.25)
-    } else {
-        match provider {
-            ModelProvider::Anthropic | ModelProvider::Bedrock => (3.0, 15.0),
-            ModelProvider::OpenAi => (2.5, 10.0),
-            ModelProvider::Vertex => (1.25, 5.0),
-        }
-    };
-
-    let raw = (input_tokens as f64 / 1_000_000.0) * in_per_million
-        + (output_tokens as f64 / 1_000_000.0) * out_per_million;
-    (raw * 1_000_000_000.0).round() / 1_000_000_000.0
-}
-
 /// Serializes an [`OtelGenAiSpan`] into an OpenTelemetry GenAI (`gen_ai.*`) JSON span
 /// representation while guaranteeing that zero credentials, prompts, or PII leak into
 /// span attributes.
@@ -1961,7 +1936,6 @@ pub fn to_otlp_genai_span_json(span: &OtelGenAiSpan) -> Value {
             "gen_ai.request.model": safe_model,
             "gen_ai.usage.input_tokens": span.input_tokens,
             "gen_ai.usage.output_tokens": span.output_tokens,
-            "makefast.gen_ai.estimated_cost_usd": span.estimated_cost_usd,
             "makefast.security.quarantine_nonce": safe_nonce,
             "makefast.security.injection_attempts_stripped": span.injection_attempts_stripped,
             "makefast.security.pii_redacted_count": span.pii_redacted_count,
@@ -2037,8 +2011,6 @@ fn build_otel_genai_span(
         .sum();
 
     let clean_model = scrub_telemetry_string(model.trim());
-    let estimated_cost_usd =
-        estimate_model_cost_usd(provider, &clean_model, input_tokens, output_tokens);
 
     OtelGenAiSpan {
         trace_id: hex::encode(trace_bytes),
@@ -2047,7 +2019,6 @@ fn build_otel_genai_span(
         request_model: clean_model,
         input_tokens,
         output_tokens,
-        estimated_cost_usd,
         quarantine_nonce,
         injection_attempts_stripped,
         pii_redacted_count,

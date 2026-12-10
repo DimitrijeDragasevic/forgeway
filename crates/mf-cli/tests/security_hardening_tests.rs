@@ -715,7 +715,6 @@ async fn live_council_consults_release_feedback_and_records_all_checks_ran() {
             },
             destructive_resources: Vec::new(),
             iam_or_network_changes: Vec::new(),
-            estimated_monthly_delta_usd: 0.0,
             risk_floor: RiskLevel::Low,
             passed_policy: true,
         }),

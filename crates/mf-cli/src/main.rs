@@ -64,10 +64,9 @@ use mf_replay::{
     replay_corpus_repeatedly, run_trifork_proof_measured, save_corpus, start_recording_proxy,
 };
 use mf_rollout::{
-    evaluate_canary_slo, execute_impacted_tests_and_record_flakes, ingest_focus_1_2_csv,
-    select_impacted_tests, start_flagd_ofrep_server, start_slo_webhook_server,
-    CanaryTelemetryWindow, FlagEvaluator, FlakyTestStore, ReleaseFeedbackStore,
-    SpeculativeMergeQueue, TiaTestCommand,
+    evaluate_canary_slo, execute_impacted_tests_and_record_flakes, select_impacted_tests,
+    start_flagd_ofrep_server, start_slo_webhook_server, CanaryTelemetryWindow, FlagEvaluator,
+    FlakyTestStore, ReleaseFeedbackStore, SpeculativeMergeQueue, TiaTestCommand,
 };
 use mf_runner::{
     detect_preferred_local_runtime, execute_workflow_job, parse_workflow_str,
@@ -482,7 +481,7 @@ enum Commands {
         action: Box<WasmCommands>,
     },
 
-    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, Flaky Quarantine, and FOCUS FinOps.
+    /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, Flaky Quarantine, and `flagd` evaluation.
     Rollout {
         #[command(subcommand)]
         action: Box<RolloutCommands>,
@@ -593,7 +592,7 @@ enum Commands {
         action: Box<AuditCommands>,
     },
 
-    /// Hardware-aware build/HTTP workload profiler, target-sandbox emulation, and AWS vs. Vercel cost comparison.
+    /// Hardware-aware build/HTTP workload profiler, target-sandbox emulation, and machine-capacity sizing.
     Profile {
         #[command(subcommand)]
         action: ProfileCommands,
@@ -963,8 +962,6 @@ enum RolloutCommands {
         #[command(subcommand)]
         action: FlakyCommands,
     },
-    /// Reconcile AWS, GCP, and Azure FinOps FOCUS 1.2 CSV billing exports.
-    FocusCost { csv_path: PathBuf },
     /// Enqueue or list items in the forge-agnostic Speculative Merge Queue.
     MergeQueue {
         #[command(subcommand)]
@@ -1518,9 +1515,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 print!("{}", summary.render_text());
                 if let Some(ref br) = blast_radius {
                     println!(
-                        "Blast Radius: risk={:?} | est. monthly delta={:+.2} USD/mo | destructive={} | iam/network={} | policy_passed={}",
+                        "Blast Radius: risk={:?} | destructive={} | iam/network={} | policy_passed={}",
                         br.risk_floor,
-                        br.estimated_monthly_delta_usd,
                         br.destructive_resources.len(),
                         br.iam_or_network_changes.len(),
                         br.passed_policy,
@@ -1742,6 +1738,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut measured_md: Option<String> = None;
             if let Some(corpus_path) = corpus {
                 let loaded_corpus = load_corpus(&corpus_path)?;
+                let _ = mf_cli::persist_replay_corpus_in_state_dir(
+                    engine.state_dir(),
+                    &loaded_corpus,
+                );
                 let ba =
                     base_a.ok_or_else(|| anyhow::anyhow!("--base-a is required with --corpus"))?;
                 let bb =
@@ -2058,6 +2058,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let corpus = handle.snapshot_corpus(&corpus_id);
             handle.shutdown();
             save_corpus(&corpus_out, &corpus)?;
+            if cli.root.join(".makefast").is_dir() {
+                let _ = mf_cli::persist_replay_corpus_in_state_dir(
+                    &cli.root.join(".makefast"),
+                    &corpus,
+                );
+            }
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&corpus)?);
             } else {
@@ -2077,6 +2083,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             fixed_clock,
         } => {
             let loaded = load_corpus(&corpus)?;
+            if cli.root.join(".makefast").is_dir() {
+                let _ = mf_cli::persist_replay_corpus_in_state_dir(
+                    &cli.root.join(".makefast"),
+                    &loaded,
+                );
+            }
             let report =
                 replay_corpus_repeatedly(&loaded, &target, runs, fixed_clock.as_deref()).await?;
             if cli.json {
@@ -3340,21 +3352,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     }
                 }
             }
-            RolloutCommands::FocusCost { csv_path } => {
-                let raw_csv = fs::read_to_string(csv_path)?;
-                let summary = ingest_focus_1_2_csv(&raw_csv)?;
-                if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&summary)?);
-                } else {
-                    println!(
-                        "FOCUS 1.2 Cost Summary ({} records): billed=${:.2}, effective=${:.2}",
-                        summary.records_ingested,
-                        summary.total_billed_usd,
-                        summary.total_effective_usd
-                    );
-                }
-                Ok(ExitCode::SUCCESS)
-            }
             RolloutCommands::MergeQueue { action } => {
                 let engine = MakefastEngine::open_or_default(&cli.root)?;
                 let mq = SpeculativeMergeQueue::open(engine.state_dir().join("merge-queue.db"))?;
@@ -3601,12 +3598,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                                 &base,
                                 &format!("Makefast up: {:?} cluster and delivery ({})", provider, raw_name),
                                 &format!(
-                                    "Generated {} {} + GitOps files for `{}` in `{}` (est. base ${:.2}/mo).",
+                                    "Generated {} {} + GitOps files for `{}` in `{}`.",
                                     written.len(),
                                     iac_engine,
                                     raw_name,
                                     plan.region,
-                                    plan.estimated_base_monthly_usd
                                 ),
                             )
                             .await?;
@@ -3627,12 +3623,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 );
             } else {
                 println!(
-                    "Generated {} {} / GitOps files for {:?} ({}) — est. base ${:.2}/mo:",
+                    "Generated {} {} / GitOps files for {:?} ({}):",
                     written.len(),
                     iac_engine,
                     plan.provider,
                     plan.region,
-                    plan.estimated_base_monthly_usd
                 );
                 for p in &written {
                     println!("  {}", p.display());

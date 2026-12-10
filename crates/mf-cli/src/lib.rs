@@ -13,7 +13,7 @@
 //! - `mf-agent` (live Seatbelt/Bubblewrap OS sandbox, autonomous remediation loop, `GitInject` & BYOK OTel GenAI)
 //! - `mf-worker` (Outbound-only VPC cluster daemon verifying Ed25519 `SignedJobEnvelope`s)
 //! - `mf-drift` (AWS/GCP/Azure drift detector, `0-diff` OpenTofu importer, stack catalogue, CEL & Wasm check VM)
-//! - `mf-rollout` (Canary SLO `provider.web`, Merge Queue, cross-language TIA, Flaky Quarantine & FOCUS 1.2 FinOps)
+//! - `mf-rollout` (Canary SLO `provider.web`, Merge Queue, cross-language TIA, Flaky Quarantine & Release Feedback)
 //! - `mf-telemetry` (OTLP Telemetry Gateway, Prometheus scraper, Perses dashboards, SLO alarms & AWS emulator)
 
 pub mod detect;
@@ -42,14 +42,15 @@ use mf_incident::IncidentStore;
 use mf_protocol::{
     now_utc_rfc3339, sha256_hex, DashboardSnapshot, ExternalCheckSignal, ForkHandle, ForkSpec,
     GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig, MakefastOperations,
-    ProofBundleInput, ProofRunSummary, ProtocolError, RiskLevel, SignedAuditReceipt,
+    ProofBundleInput, ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel, SignedAuditReceipt,
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
-    build_aws_live_overview_with_cached_edge, compute_feature_portfolio_aggregate,
-    evaluate_promql_instant, evaluate_promql_range, format_cli_alarm_banner,
-    generate_service_observability, list_prometheus_labels, load_emulator_status_file,
-    load_live_aws_edge_file, ActiveAlarm, AlarmEngine, AlarmStore, TelemetryStore,
+    build_aws_live_overview_with_cached_edge, build_fork_topology_graph,
+    compute_feature_portfolio_aggregate, evaluate_promql_instant, evaluate_promql_range,
+    format_cli_alarm_banner, generate_service_observability, list_prometheus_labels,
+    load_emulator_status_file, load_live_aws_edge_file, load_replay_sessions_for_console,
+    ActiveAlarm, AlarmEngine, AlarmStore, TelemetryStore,
 };
 use mf_ui::{
     AckAlarmRequest, ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest,
@@ -881,6 +882,20 @@ impl InteractiveConsoleHandler for MakefastEngine {
             cached_aws_edge,
         );
         let feature_aggregate = compute_feature_portfolio_aggregate(&feature_profiles);
+        let fork_topology = build_fork_topology_graph(
+            &self.config,
+            &snapshot.active_forks,
+            &telemetry_summary,
+            aws_emulator.as_ref(),
+            aws_live.as_ref(),
+        );
+        let replay_sessions = load_replay_sessions_for_console(
+            Some(&self.state_dir),
+            &self.config,
+            &snapshot.active_forks,
+            &snapshot.recent_runs,
+            Some(&self.telemetry_store),
+        );
         Ok(ConsoleExtendedSnapshot {
             snapshot,
             active_alarms,
@@ -895,6 +910,8 @@ impl InteractiveConsoleHandler for MakefastEngine {
             aws_emulator,
             aws_live,
             feature_aggregate,
+            fork_topology,
+            replay_sessions,
         })
     }
 
@@ -1131,6 +1148,37 @@ fn project_name_of(root_dir: &Path) -> String {
         .and_then(|s| s.to_str())
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| "makefast-service".to_string())
+}
+
+/// Persists a [`ReplayCorpus`] JSON file under `<state_dir>/replays/<safe_corpus_id>.json`
+/// so the interactive Web Console (`makefast ui`) can expose recorded request/SQL/egress
+/// hops in its timeline scrubber.
+pub fn persist_replay_corpus_in_state_dir(
+    state_dir: &Path,
+    corpus: &ReplayCorpus,
+) -> std::io::Result<PathBuf> {
+    let replays_dir = state_dir.join("replays");
+    fs::create_dir_all(&replays_dir)?;
+    let raw_id = corpus.corpus_id.trim();
+    let mut safe_id: String = raw_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    if safe_id.is_empty() {
+        safe_id = "corpus".to_string();
+    }
+    let target_path = replays_dir.join(format!("{safe_id}.json"));
+    let json_bytes = serde_json::to_vec_pretty(corpus)
+        .map_err(|e| std::io::Error::other(format!("serialize ReplayCorpus: {e}")))?;
+    fs::write(&target_path, json_bytes)?;
+    Ok(target_path)
 }
 
 #[cfg(test)]

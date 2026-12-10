@@ -1,13 +1,13 @@
 //! Cumulative E2E Integration Test #7 (`Subsystems 1..7` / ALL 17 Crates / ALL 11 Slices).
 //!
 //! Exercises the complete Makefast v1.0 E2E platform operating together in one scenario:
-//! - **Subsystem 7 (`mf-cloud` Azure + Autoscaling, `mf-drift` Azure + Wasm VM + OCI, `mf-gate` Azure IaC, `mf-rollout` Flaky Store + Azure FOCUS 1.2, `.github/workflows/ci.yml` dogfood)**:
+//! - **Subsystem 7 (`mf-cloud` Azure + Autoscaling, `mf-drift` Azure + Wasm VM + OCI, `mf-gate` Azure IaC, `mf-rollout` Flaky Store, `.github/workflows/ci.yml` dogfood)**:
 //!   1. Runs `makefast up --cloud azure --region eastus2 --k8s --flux` & `makefast init` auto-detecting `azurerm_` (`CloudProvider::Azure`).
 //!   2. Renders cross-cloud Kubernetes node autoscaling manifests across AWS, GCP, and Azure via `makefast autoscale`.
 //!   3. Runs Azure ARM brownfield drift detection + `0-diff` OpenTofu `import` codification via `makefast drift --cloud azure`.
 //!   4. Packages a real WebAssembly 1.0 `.wasm` policy check into an OCI Image Layout v1.0 bundle (`makefast wasm-check package-oci`) and executes it under instruction fuel metering (`makefast wasm-check exec`).
 //!   5. Auto-quarantines a same-commit flaky test in `FlakyTestStore` (`makefast rollout flaky observe`) and partitions TIA-selected tests (`makefast rollout tia --exclude-quarantined`).
-//!   6. Reconciles tri-cloud AWS + GCP + Azure FOCUS 1.2 billing CSV (`makefast rollout focus-cost`) and scores an Azure OpenTofu `plan.json` (`azurerm_linux_virtual_machine_scale_set` + `azurerm_mssql_server`).
+//!   6. Scores an Azure OpenTofu `plan.json` (`azurerm_linux_virtual_machine_scale_set` + `azurerm_mssql_server`) for blast-radius governance.
 //!   7. Dogfoods Makefast's own `.github/workflows/ci.yml` through `mf_runner::parse_workflow_str` and executes its `stack --audit` gate via `makefast stack --audit`!
 //! - **Subsystems 1..6 (`mf-telemetry`, `mf-fork`, `mf-replay`, `mf-browser`, `mf-agent`, `mf-runner`, `mf-ui`, `mf-forge-mcp`, `mf-control`, `mf-worker`, `mf-gate`)**:
 //!   8. Boots `AwsEmulatorServer` + `TelemetryGatewayServer` + `AlarmEngine` -> triggers firing SLO alarm -> renders `[ALARM FIRING]` TUI banner -> CoW-forks & masks SQLite WAL DB -> runs live Seatbelt `(deny network*)` sandbox patch -> proves SQLite migrations + live Tri-Fork replay + stock Headless Chrome `0`-pixel diff -> acknowledges alarm & approves PR #707 via Interactive Web Console -> invokes Azure `drift_detect` over the 16-tool Bearer-protected MCP server -> dispatches webhook job to outbound `ClusterAgentWorker` -> evaluates AI Review Council + Azure IaC blast radius -> squash-merges PR #707 on mock GitHub REST API -> verifies OIDC `EdDSA` JWT `/api/v1/audit` and all Ed25519 receipts, changelogs, and audit entries!
@@ -42,12 +42,11 @@ use mf_forge_mcp::{
 use mf_fork::{mask_sqlite_file, ShadowMasker};
 use mf_gate::{lint_sql_migrations, ReceiptSigner};
 use mf_protocol::{
-    sha256_hex, BrowserPolicyConfig, CloudProvider, FocusCostSummary, ForkSpec, GateAction,
-    HttpMessage, MakefastOperations, ProofBundleInput, RecordedExchange, ReplayCorpus,
-    StorageBackendPreference,
+    sha256_hex, BrowserPolicyConfig, CloudProvider, ForkSpec, GateAction, HttpMessage,
+    MakefastOperations, ProofBundleInput, RecordedExchange, ReplayCorpus, StorageBackendPreference,
 };
 use mf_replay::{prove_sqlite_migrations_under_replay, run_trifork_proof_live};
-use mf_rollout::{provider_spend_usd, FilteredTestPlan};
+use mf_rollout::FilteredTestPlan;
 use mf_runner::parse_workflow_str;
 use mf_telemetry::{
     generate_service_observability, AlarmEngine, AlarmState, AwsEmulatorServer,
@@ -452,31 +451,6 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
         vec!["tests/clock_flake.rs".to_string()]
     );
 
-    let focus_csv_path = temp.path().join("focus_tricloud.csv");
-    fs::write(
-        &focus_csv_path,
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\n\
-         Microsoft,Virtual Machines Standard_L8s_v3,455.52,390.00,/subscriptions/s1/vmss/fork,eastus2\n\
-         AWS,Amazon EC2,250.39,210.00,arn:aws:ec2:us-east-1:1:instance/i-1,us-east-1\n\
-         GCP,Compute Engine,188.34,160.00,projects/p1/instances/f1,us-central1\n",
-    )
-    .unwrap();
-    let focus_out = Command::new(bin)
-        .args([
-            "--root",
-            repo_root.to_str().unwrap(),
-            "--json",
-            "rollout",
-            "focus-cost",
-            focus_csv_path.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
-    assert!(focus_out.status.success());
-    let focus_summary: FocusCostSummary = serde_json::from_slice(&focus_out.stdout).unwrap();
-    assert_eq!(focus_summary.records_ingested, 3);
-    assert!((provider_spend_usd(&focus_summary, CloudProvider::Azure) - 390.00).abs() < 1e-6);
-
     // =========================================================================
     // 5. S7 Dogfood: Parse Makefast's real `.github/workflows/ci.yml` + execute `stack --audit`
     // =========================================================================
@@ -835,7 +809,8 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
     let azure_iac_report = engine
         .plan_score(&azure_plan_json)
         .expect("score Azure plan.json");
-    assert!(azure_iac_report.estimated_monthly_delta_usd > 400.0);
+    assert_eq!(azure_iac_report.actions.create, 1);
+    assert!(azure_iac_report.passed_policy);
 
     // Control Plane (`EdDSA` OIDC + Webhook + Outbound VPC Worker + `/api/v1/audit`)
     let idp_signer = ReceiptSigner::from_seed_bytes([0x77; 32]);

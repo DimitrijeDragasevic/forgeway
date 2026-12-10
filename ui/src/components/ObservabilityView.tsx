@@ -23,7 +23,7 @@ import type {
   TelemetryConsoleSummary,
 } from '../types';
 import { PromqlTimeSeriesChart } from './charts/PromqlTimeSeriesChart';
-import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { StageHeader } from './StageHeader';
 
 interface ObservabilityViewProps {
   dashboards: PersesDashboardSpec[];
@@ -311,12 +311,9 @@ export function ObservabilityView({
 
   return (
     <section aria-label="Observability and Dashboards">
-      <ProtossRelicDeck
-        archetype="observability"
-        imageSrc="/holo/protoss-argus-astrolabe.jpg"
-        eyebrow="OPERATIONS · TELEMETRY & PROMQL"
+      <StageHeader
+        tag="OPS · METRICS"
         title="Service Golden Signals & Live PromQL"
-        subtitle="OTLP spans, metrics, logs, and interactive PromQL range & instant query explorer"
         metrics={[
           {
             label: 'OTLP Spans',

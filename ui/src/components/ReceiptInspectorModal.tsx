@@ -7,7 +7,6 @@ import {
 import { buildProfileGraphLineage, buildRunsGraphLineage } from '../prLineage';
 import type { ConsoleExtendedSnapshot } from '../types';
 import { GraphContextStrip } from './GraphContextStrip';
-import { useDesignSkin } from './ProtossRelicDeck';
 
 interface ReceiptInspectorModalProps {
   receiptId: string | null;
@@ -27,7 +26,6 @@ export function ReceiptInspectorModal({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
-  const skin = useDesignSkin();
 
   useEffect(() => {
     if (!receiptId) return;
@@ -98,46 +96,28 @@ export function ReceiptInspectorModal({
       <div className="receipt-modal" onClick={(e) => e.stopPropagation()}>
         <div className="panel-card-header">
           <div className="receipt-header-brand" style={{ minWidth: 0 }}>
-            {skin === 'protoss' ? (
-              <div
-                className={`crystal-seal-holo ${
-                  receipt || profile?.receipt_verified
-                    ? 'crystal-seal-verified'
-                    : 'crystal-seal-unverified'
-                }`}
-                aria-hidden="true"
-              >
-                <img
-                  src="/holo/protoss-sovereign-seal.jpg"
-                  alt=""
-                  className="crystal-seal-img"
-                  decoding="async"
-                />
-              </div>
-            ) : (
-              <svg
-                viewBox="0 0 24 24"
-                width="28"
-                height="28"
-                aria-hidden="true"
-                style={{ flex: '0 0 auto', color: 'var(--accent-emerald)' }}
-              >
-                <path
-                  d="M12 2.5 19.5 5.6v5.7c0 4.8-3.2 8.4-7.5 9.9-4.3-1.5-7.5-5.1-7.5-9.9V5.6L12 2.5Z"
-                  fill="rgba(48, 209, 88, 0.14)"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                />
-                <path
-                  d="m8.7 12.2 2.2 2.2 4.6-4.7"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            )}
+            <svg
+              viewBox="0 0 24 24"
+              width="28"
+              height="28"
+              aria-hidden="true"
+              style={{ flex: '0 0 auto', color: 'var(--accent-emerald)' }}
+            >
+              <path
+                d="M12 2.5 19.5 5.6v5.7c0 4.8-3.2 8.4-7.5 9.9-4.3-1.5-7.5-5.1-7.5-9.9V5.6L12 2.5Z"
+                fill="rgba(48, 209, 88, 0.14)"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              />
+              <path
+                d="m8.7 12.2 2.2 2.2 4.6-4.7"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
             <div style={{ minWidth: 0 }}>
               <span className="eyebrow-tag">
                 {sourceLabel

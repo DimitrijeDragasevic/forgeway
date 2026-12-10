@@ -1,10 +1,7 @@
 use std::path::Path;
 
-use mf_protocol::{CloudProvider, FlakeVerdict};
-use mf_rollout::{
-    canonical_cloud_provider_from_focus, ingest_focus_1_2_csv, provider_spend_usd,
-    select_impacted_tests, FlakyTestStore, TestQuarantineStatus,
-};
+use mf_protocol::FlakeVerdict;
+use mf_rollout::{select_impacted_tests, FlakyTestStore, TestQuarantineStatus};
 
 fn write_file(root: &Path, rel: &str, content: &str) {
     let full = root.join(rel);
@@ -130,33 +127,4 @@ fn flaky_test_store_quarantines_same_commit_flakes_and_filters_tia_selected_test
             "web/clock_timer.test.ts".to_string(),
         ]
     );
-}
-
-#[test]
-fn azure_focus_1_2_csv_reconciles_microsoft_and_azure_alongside_aws_and_gcp() {
-    let focus_csv = "\u{feff}\
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\n\
-Microsoft,\"Virtual Machines, Standard_L8s_v3\",455.52,380.00,\"/subscriptions/sub-1/resourceGroups/fork-rg/providers/Microsoft.Compute/virtualMachineScaleSets/fork-vmss\",eastus2\n\
-Azure,Azure Kubernetes Service,73.00,73.00,\"/subscriptions/sub-1/resourceGroups/fork-rg/providers/Microsoft.ContainerService/managedClusters/main-aks\",eastus2\n\
-AWS,Amazon EC2,250.39,210.00,\"arn:aws:ec2:us-east-1:111122223333:instance/i-abc\",us-east-1\n\
-GCP,Compute Engine,188.34,160.00,\"projects/p1/zones/us-central1-a/instances/fork-1\",us-central1\n";
-
-    let summary = ingest_focus_1_2_csv(focus_csv).expect("ingest tri-cloud focus 1.2 csv");
-    assert_eq!(summary.records_ingested, 4);
-    assert!((summary.total_billed_usd - 967.25).abs() < 1e-6);
-    assert!((summary.total_effective_usd - 823.00).abs() < 1e-6);
-    assert!((summary.by_provider_usd["Microsoft"] - 380.00).abs() < 1e-6);
-    assert!((summary.by_provider_usd["Azure"] - 73.00).abs() < 1e-6);
-
-    assert_eq!(
-        canonical_cloud_provider_from_focus("Microsoft"),
-        Some(CloudProvider::Azure)
-    );
-    assert_eq!(
-        canonical_cloud_provider_from_focus("Azure"),
-        Some(CloudProvider::Azure)
-    );
-    assert!((provider_spend_usd(&summary, CloudProvider::Azure) - 453.00).abs() < 1e-6);
-    assert!((provider_spend_usd(&summary, CloudProvider::Aws) - 210.00).abs() < 1e-6);
-    assert!((provider_spend_usd(&summary, CloudProvider::Gcp) - 160.00).abs() < 1e-6);
 }

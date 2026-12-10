@@ -1,5 +1,5 @@
 //! Hardware-Aware Performance Profiler, Build Speed Benchmarker, HTTP Workload
-//! Benchmarker, AWS Traffic-Tier Machine Sizing & Cloud Cost Recommendation Engine,
+//! Benchmarker, Traffic-Tier Machine Sizing Recommendation Engine,
 //! and Feature A/B Comparison Delta Evaluator.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1707,7 +1707,7 @@ fn summarize_response_diff(base: &EndpointResponseSample, cand: &EndpointRespons
 }
 
 // ---------------------------------------------------------------------------
-// 3b. Target-Machine Sandbox Emulation (Cheapest AWS / Vercel Resource Caps)
+// 3b. Target-Machine Sandbox Emulation (Constrained Compute & Memory Caps)
 // ---------------------------------------------------------------------------
 
 /// Concrete OS-constrained execution plan produced by [`build_constrained_command`].
@@ -1723,9 +1723,9 @@ pub struct ConstrainedCommandPlan {
     pub enforced: bool,
 }
 
-/// Parses a named target preset (`aws-fargate-nano`, `vercel-fn-512`, `aws-t4g-nano`,
-/// `aws-t4g-micro`, `aws-t4g-small`) or custom `"<vcpus>:<ram_mb>"` specification into
-/// `(canonical_preset_name, target_vcpus, target_ram_mb)`.
+/// Parses a named target preset (`serverless-fn-512`, `aws-fargate-nano`, `vercel-fn-512`,
+/// `aws-t4g-nano`, `aws-t4g-micro`, `aws-t4g-small`, `aws-t4g-medium`) or custom
+/// `"<vcpus>:<ram_mb>"` specification into `(canonical_preset_name, target_vcpus, target_ram_mb)`.
 pub fn parse_emulated_target_preset(spec: &str) -> Result<(String, f64, u64), TelemetryError> {
     let trimmed = spec.trim();
     if trimmed.is_empty() {
@@ -1735,11 +1735,13 @@ pub fn parse_emulated_target_preset(spec: &str) -> Result<(String, f64, u64), Te
     }
 
     match trimmed.to_ascii_lowercase().as_str() {
+        "serverless-fn-512" => Ok(("serverless-fn-512".to_string(), 0.5, 512)),
         "aws-fargate-nano" => Ok(("aws-fargate-nano".to_string(), 0.5, 512)),
         "vercel-fn-512" => Ok(("vercel-fn-512".to_string(), 0.5, 512)),
         "aws-t4g-nano" => Ok(("aws-t4g-nano".to_string(), 0.5, 512)),
         "aws-t4g-micro" => Ok(("aws-t4g-micro".to_string(), 1.0, 1024)),
         "aws-t4g-small" => Ok(("aws-t4g-small".to_string(), 2.0, 2048)),
+        "aws-t4g-medium" => Ok(("aws-t4g-medium".to_string(), 2.0, 4096)),
         "aws-lambda-arm64-512" => Ok(("aws-lambda-arm64-512".to_string(), 0.5, 512)),
         "aws-lambda-arm64-1024" => Ok(("aws-lambda-arm64-1024".to_string(), 1.0, 1024)),
         _ => {
@@ -1770,9 +1772,9 @@ pub fn parse_emulated_target_preset(spec: &str) -> Result<(String, f64, u64), Te
                 Ok((canonical, round2(vcpus), ram_mb))
             } else {
                 Err(TelemetryError::InvalidInput(format!(
-                    "unknown emulated target `{trimmed}`; expected one of: aws-fargate-nano, \
-                     vercel-fn-512, aws-t4g-nano, aws-t4g-micro, aws-t4g-small, \
-                     aws-lambda-arm64-512, aws-lambda-arm64-1024, or <vcpus>:<ram_mb>"
+                    "unknown emulated target `{trimmed}`; expected one of: serverless-fn-512, \
+                     aws-fargate-nano, vercel-fn-512, aws-t4g-nano, aws-t4g-micro, aws-t4g-small, \
+                     aws-t4g-medium, aws-lambda-arm64-512, aws-lambda-arm64-1024, or <vcpus>:<ram_mb>"
                 )))
             }
         }
@@ -1860,7 +1862,7 @@ fn has_systemd_run_on_host() -> bool {
 }
 
 /// Builds a resource-constrained wrapper command for executing `command_argv` inside the
-/// requested cheap-AWS / Vercel target resource envelope.
+/// requested target CPU and memory resource envelope.
 ///
 /// - When `lima_vm` is supplied: wraps with `limactl shell <vm> -- systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>` (`enforced = true`).
 /// - On Linux with `systemd-run`: wraps with `systemd-run --user --scope --quiet -p CPUQuota=<pct>% -p MemoryMax=<ram>M -- <cmd...>` (`enforced = true`).
@@ -1978,7 +1980,7 @@ pub(crate) fn build_constrained_command_for_platform(
 }
 
 // ---------------------------------------------------------------------------
-// 4. AWS Traffic-Tier Machine Sizing, Cost Engine & A/B Comparison Delta
+// 4. Traffic-Tier Machine Sizing & A/B Comparison Delta
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
@@ -1986,75 +1988,63 @@ struct ComputeSku {
     name: &'static str,
     vcpus: u32,
     ram_gib: f64,
-    monthly_usd: f64,
     base_rps_cap: f64,
 }
 
-/// Cheapest real AWS `eu-central-1` serverless (Lambda ARM64 / OpenNext) and Graviton Spot
-/// monthly pricing (730 h/mo), benchmarked honestly against published Vercel Pro ($20/seat)
-/// + Neon ($0 Free / $19 Launch / $69 Scale) pricing.
+/// ARM64 serverless and Graviton compute SKUs ordered by ascending vCPU and RAM capacity.
 const COMPUTE_SKUS: &[ComputeSku] = &[
     ComputeSku {
         name: "lambda-arm64-512m",
         vcpus: 1,
         ram_gib: 0.5,
-        monthly_usd: 0.35,
         base_rps_cap: 180.0,
     },
     ComputeSku {
         name: "t4g.nano-spot",
         vcpus: 2,
         ram_gib: 0.5,
-        monthly_usd: 1.15,
         base_rps_cap: 260.0,
     },
     ComputeSku {
         name: "t4g.micro-spot",
         vcpus: 2,
         ram_gib: 1.0,
-        monthly_usd: 2.30,
         base_rps_cap: 420.0,
     },
     ComputeSku {
         name: "t4g.small-spot",
         vcpus: 2,
         ram_gib: 2.0,
-        monthly_usd: 4.60,
         base_rps_cap: 620.0,
     },
     ComputeSku {
         name: "t4g.medium-spot",
         vcpus: 2,
         ram_gib: 4.0,
-        monthly_usd: 9.20,
         base_rps_cap: 820.0,
     },
     ComputeSku {
         name: "c7g.large-spot",
         vcpus: 2,
         ram_gib: 4.0,
-        monthly_usd: 19.20,
         base_rps_cap: 1200.0,
     },
     ComputeSku {
         name: "m7g.large-spot",
         vcpus: 2,
         ram_gib: 8.0,
-        monthly_usd: 22.40,
         base_rps_cap: 1150.0,
     },
     ComputeSku {
         name: "c7g.xlarge-spot",
         vcpus: 4,
         ram_gib: 8.0,
-        monthly_usd: 38.40,
         base_rps_cap: 2200.0,
     },
     ComputeSku {
         name: "m7g.xlarge-spot",
         vcpus: 4,
         ram_gib: 16.0,
-        monthly_usd: 44.80,
         base_rps_cap: 2100.0,
     },
 ];
@@ -2062,36 +2052,27 @@ const COMPUTE_SKUS: &[ComputeSku] = &[
 #[derive(Debug, Clone, Copy)]
 struct DatabaseSku {
     name: &'static str,
-    monthly_usd: f64,
 }
 
-/// Real cheapest AWS `eu-central-1` PostgreSQL options: co-located EBS gp3 PG for Dev/Preview,
-/// dedicated Graviton Spot PG + S3 WAL PITR for Staging, and 1-yr Reserved RDS Graviton tiers
-/// for Production & Peak.
+/// PostgreSQL storage and Graviton instance classes across ascending traffic tiers.
 const DATABASE_SKUS: &[DatabaseSku] = &[
     DatabaseSku {
         name: "pg-nano-ebs",
-        monthly_usd: 1.80,
     },
     DatabaseSku {
         name: "pg-micro-ebs",
-        monthly_usd: 4.10,
     },
     DatabaseSku {
         name: "db.t4g.micro-ri",
-        monthly_usd: 9.60,
     },
     DatabaseSku {
         name: "db.t4g.small-ri",
-        monthly_usd: 19.20,
     },
     DatabaseSku {
         name: "db.t4g.medium-ri",
-        monthly_usd: 38.40,
     },
     DatabaseSku {
         name: "db.m7g.large-ri",
-        monthly_usd: 89.00,
     },
 ];
 
@@ -2099,29 +2080,24 @@ const DATABASE_SKUS: &[DatabaseSku] = &[
 struct CiRunnerSku {
     name: &'static str,
     power_index: f64,
-    usd_per_min: f64,
 }
 
 const CI_RUNNER_SKUS: &[CiRunnerSku] = &[
     CiRunnerSku {
         name: "arm64-2vcpu",
         power_index: 0.50,
-        usd_per_min: 0.004,
     },
     CiRunnerSku {
         name: "arm64-4vcpu",
         power_index: 1.00,
-        usd_per_min: 0.008,
     },
     CiRunnerSku {
         name: "arm64-8vcpu",
         power_index: 1.90,
-        usd_per_min: 0.016,
     },
     CiRunnerSku {
         name: "arm64-16vcpu",
         power_index: 3.50,
-        usd_per_min: 0.032,
     },
 ];
 
@@ -2133,18 +2109,6 @@ struct TrafficTierSpec {
     min_compute_idx: usize,
     min_db_idx: usize,
     min_ci_idx: usize,
-    monthly_ci_runs: f64,
-    base_storage_egress_usd: f64,
-    /// Monthly Vercel Pro seat fee baseline for this tier.
-    vercel_seats_usd: f64,
-    /// Monthly Neon / Vercel Postgres managed tier floor.
-    vercel_min_db_usd: f64,
-    /// Minimum monthly Vercel Fluid Compute / serverless usage floor before scaling markup.
-    vercel_min_compute_usd: f64,
-    /// PaaS compute markup multiplier relative to raw AWS compute.
-    vercel_compute_markup: f64,
-    /// Managed DB wrapper markup multiplier relative to raw AWS Postgres.
-    vercel_db_markup: f64,
 }
 
 const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
@@ -2152,16 +2116,9 @@ const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
         name: "Dev / Preview",
         target_rpm: 300,
         min_replicas: 1,
-        min_compute_idx: 0, // lambda-arm64-512m (Always Free tier)
+        min_compute_idx: 0, // lambda-arm64-512m
         min_db_idx: 0,      // pg-nano-ebs
         min_ci_idx: 0,      // arm64-2vcpu
-        monthly_ci_runs: 24.0,
-        base_storage_egress_usd: 0.25, // S3 + CloudFront 1 TB Always Free
-        vercel_seats_usd: 20.00,       // Real Vercel Pro: 1 seat ($20/mo)
-        vercel_min_db_usd: 0.00,       // Neon Free ($0)
-        vercel_min_compute_usd: 0.00,  // Included in Vercel Pro
-        vercel_compute_markup: 1.50,
-        vercel_db_markup: 1.35,
     },
     TrafficTierSpec {
         name: "Staging",
@@ -2170,43 +2127,22 @@ const TRAFFIC_TIERS: &[TrafficTierSpec] = &[
         min_compute_idx: 1, // t4g.nano-spot
         min_db_idx: 1,      // pg-micro-ebs
         min_ci_idx: 1,      // arm64-4vcpu
-        monthly_ci_runs: 80.0,
-        base_storage_egress_usd: 0.55, // S3 + Route53 + CloudFront 1 TB Free
-        vercel_seats_usd: 20.00,       // Real Vercel Pro: 1 seat ($20/mo)
-        vercel_min_db_usd: 19.00,      // Real Neon Launch ($19/mo)
-        vercel_min_compute_usd: 0.00,  // Baseline Fluid Compute included in Pro
-        vercel_compute_markup: 1.85,
-        vercel_db_markup: 1.50,
     },
     TrafficTierSpec {
         name: "Production 1x",
         target_rpm: 6_000,
         min_replicas: 2,
-        min_compute_idx: 2, // t4g.micro-spot (2x HA = $4.60/mo)
-        min_db_idx: 2,      // db.t4g.micro-ri ($9.60/mo)
+        min_compute_idx: 2, // t4g.micro-spot (2x HA)
+        min_db_idx: 2,      // db.t4g.micro-ri
         min_ci_idx: 1,      // arm64-4vcpu
-        monthly_ci_runs: 140.0,
-        base_storage_egress_usd: 1.10, // Route53 $0.50 + S3/Logs $0.60, CF 1 TB Free
-        vercel_seats_usd: 20.00,       // Real Vercel Pro: 1 seat ($20/mo)
-        vercel_min_db_usd: 19.00,      // Real Neon Launch ($19/mo)
-        vercel_min_compute_usd: 9.00,  // Real Fluid Compute + ISR/Image opt over base
-        vercel_compute_markup: 2.00,
-        vercel_db_markup: 1.65,
     },
     TrafficTierSpec {
         name: "Peak 5x",
         target_rpm: 30_000,
         min_replicas: 3,
-        min_compute_idx: 3, // t4g.small-spot (3x HA = $13.80/mo)
-        min_db_idx: 3,      // db.t4g.small-ri ($19.20/mo)
+        min_compute_idx: 3, // t4g.small-spot (3x HA)
+        min_db_idx: 3,      // db.t4g.small-ri
         min_ci_idx: 2,      // arm64-8vcpu
-        monthly_ci_runs: 200.0,
-        base_storage_egress_usd: 3.50, // S3 + Logs + Route53 + CF over-1TB transfer
-        vercel_seats_usd: 40.00,       // Real Vercel Pro: 2 team seats ($40/mo)
-        vercel_min_db_usd: 69.00,      // Real Neon Scale ($69/mo)
-        vercel_min_compute_usd: 36.00, // Real Fluid Compute + Edge/Transfer overages
-        vercel_compute_markup: 2.25,
-        vercel_db_markup: 1.85,
     },
 ];
 
@@ -2218,14 +2154,6 @@ struct SizedTier {
     ci_idx: usize,
     projected_ci_build_secs: f64,
     projected_p99_ms: f64,
-    monthly_compute_usd: f64,
-    monthly_database_usd: f64,
-    monthly_ci_usd: f64,
-    monthly_storage_egress_usd: f64,
-    monthly_total_usd: f64,
-    vercel_equivalent_monthly_usd: f64,
-    aws_savings_vs_vercel_usd: f64,
-    aws_savings_vs_vercel_pct: f64,
     headroom_pct: f64,
 }
 
@@ -2275,14 +2203,7 @@ fn size_all_tiers_for_workload(
         0usize
     };
 
-    let avg_resp_bytes: f64 = if wl.endpoints.is_empty() {
-        4096.0
-    } else {
-        let sum: u64 = wl.endpoints.iter().map(|e| e.avg_bytes).sum();
-        ((sum as f64) / (wl.endpoints.len() as f64)).clamp(512.0, 10_000_000.0)
-    };
-
-    // Local build duration normalized to a 1.0-power AWS arm64-4vcpu runner.
+    // Local build duration normalized to a 1.0-power arm64-4vcpu CI runner.
     let local_build_secs = build
         .map(|b| (b.duration_ms as f64) / 1000.0)
         .filter(|s| s.is_finite() && *s > 0.0)
@@ -2340,7 +2261,6 @@ fn size_all_tiers_for_workload(
         let db_idx = (tier.min_db_idx + db_bump)
             .max(prev_db_idx)
             .min(DATABASE_SKUS.len() - 1);
-        let db_sku = DATABASE_SKUS[db_idx];
 
         let prev_ci_idx = out.last().map(|p| p.ci_idx).unwrap_or(0);
         let ci_idx = (tier.min_ci_idx + build_bump)
@@ -2363,80 +2283,6 @@ fn size_all_tiers_for_workload(
         let projected_p99_ms =
             round2((base_p99 * hw_lat_ratio * queue_factor).clamp(0.5, 60_000.0));
 
-        let mut monthly_compute_usd = round2(sku.monthly_usd * (replicas as f64));
-        let mut monthly_database_usd = round2(db_sku.monthly_usd);
-        let mut monthly_ci_usd =
-            round2((projected_ci_build_secs / 60.0) * tier.monthly_ci_runs * ci_sku.usd_per_min);
-
-        // Diurnal web duty factor (peak RPM is ~6.7x monthly average) + Brotli/gzip compression
-        // (~0.35 wire ratio). AWS CloudFront includes 1,024 GiB (1 TB) transfer out Always Free
-        // every month; only egress above 1 TB is billed at $0.085/GiB.
-        let monthly_wire_gib = ((tier.target_rpm as f64) * 43_200.0 * 0.15 * avg_resp_bytes * 0.35)
-            / (1024.0 * 1024.0 * 1024.0);
-        let billable_egress_gib = (monthly_wire_gib - 1024.0).max(0.0);
-        let mut monthly_storage_egress_usd =
-            round2(tier.base_storage_egress_usd + (billable_egress_gib * 0.085).min(2_500.0));
-
-        // Strictly preserve monotonicity across ascending traffic tiers.
-        if let Some(prev) = out.last() {
-            monthly_compute_usd = monthly_compute_usd.max(prev.monthly_compute_usd);
-            monthly_database_usd = monthly_database_usd.max(prev.monthly_database_usd);
-            monthly_ci_usd = monthly_ci_usd.max(prev.monthly_ci_usd);
-            monthly_storage_egress_usd =
-                monthly_storage_egress_usd.max(prev.monthly_storage_egress_usd);
-        }
-
-        let monthly_total_usd = round2(
-            monthly_compute_usd
-                + monthly_database_usd
-                + monthly_ci_usd
-                + monthly_storage_egress_usd,
-        );
-
-        // Equivalent real-world Vercel Pro ($20/seat) + Neon Postgres (Free $0 / Launch $19 /
-        // Scale $69) monthly cost for the exact same workload/tier.
-        let vercel_compute_usd = if tier.target_rpm <= 1_500 {
-            // Dev/Staging: baseline Fluid Compute is included in the $20 Vercel Pro seat;
-            // only charge overage if the workload forces larger compute beyond entry SKUs.
-            (monthly_compute_usd - COMPUTE_SKUS[tier.min_compute_idx].monthly_usd).max(0.0)
-                * tier.vercel_compute_markup
-        } else {
-            (monthly_compute_usd * tier.vercel_compute_markup).max(tier.vercel_min_compute_usd)
-        };
-        let vercel_db_usd = if tier.target_rpm <= 300 && db_idx == 0 {
-            0.0 // Neon Free tier covers single-node preview DB
-        } else {
-            (monthly_database_usd * tier.vercel_db_markup).max(tier.vercel_min_db_usd)
-        };
-        let vercel_ci_usd = if tier.target_rpm <= 1_500 {
-            0.0 // Included in Vercel Pro build minutes
-        } else {
-            monthly_ci_usd * 1.25
-        };
-        let vercel_egress_usd = if monthly_wire_gib <= 1024.0 {
-            0.0 // Included in Vercel Pro 1 TB Fast Data Transfer
-        } else {
-            ((monthly_wire_gib - 1024.0) * 0.15).min(5_000.0)
-        };
-        let raw_vercel_total = tier.vercel_seats_usd
-            + vercel_compute_usd
-            + vercel_db_usd
-            + vercel_ci_usd
-            + vercel_egress_usd;
-        let prev_vercel_total = out
-            .last()
-            .map(|p| p.vercel_equivalent_monthly_usd)
-            .unwrap_or(0.0);
-        // Preserve non-decreasing Vercel cost across ascending traffic tiers using only published
-        // Vercel Pro + Neon math, without artificially inflating Vercel to force AWS to win.
-        let vercel_equivalent_monthly_usd = round2(raw_vercel_total.max(prev_vercel_total));
-        let aws_savings_vs_vercel_usd = round2(vercel_equivalent_monthly_usd - monthly_total_usd);
-        let aws_savings_vs_vercel_pct = if vercel_equivalent_monthly_usd > 1e-9 {
-            round2((aws_savings_vs_vercel_usd / vercel_equivalent_monthly_usd) * 100.0)
-        } else {
-            0.0
-        };
-
         out.push(SizedTier {
             compute_idx,
             replicas,
@@ -2444,14 +2290,6 @@ fn size_all_tiers_for_workload(
             ci_idx,
             projected_ci_build_secs,
             projected_p99_ms,
-            monthly_compute_usd,
-            monthly_database_usd,
-            monthly_ci_usd,
-            monthly_storage_egress_usd,
-            monthly_total_usd,
-            vercel_equivalent_monthly_usd,
-            aws_savings_vs_vercel_usd,
-            aws_savings_vs_vercel_pct,
             headroom_pct: round2(headroom_pct),
         });
     }
@@ -2460,16 +2298,13 @@ fn size_all_tiers_for_workload(
 }
 
 /// Computes the exact baseline-vs-candidate [`FeatureComparisonDelta`] and 4 hardware-normalized
-/// AWS `eu-central-1` [`TrafficTierRecommendation`] tiers (`Dev / Preview`, `Staging`,
-/// `Production 1x`, `Peak 5x`), each benchmarked against equivalent Vercel + Neon pricing.
+/// [`TrafficTierRecommendation`] machine-sizing tiers (`Dev / Preview`, `Staging`,
+/// `Production 1x`, `Peak 5x`).
 ///
 /// Guarantees:
 /// - All numeric fields are strictly finite (zero `NaN` or `Inf`).
-/// - Tier compute capacity (`compute_vcpus * replicas`), `monthly_total_usd`, and
-///   `vercel_equivalent_monthly_usd` are monotonically non-decreasing across ascending tiers.
-/// - `aws_savings_vs_vercel_usd` and `aws_savings_vs_vercel_pct` reflect the unrigged
-///   difference between published Vercel Pro + Neon pricing and AWS pricing (positive when
-///   AWS is cheaper, zero or negative when Vercel is cheaper).
+/// - Tier target RPM (`target_rpm`) is strictly increasing and total compute capacity
+///   (`compute_vcpus * replicas`) is monotonically non-decreasing across ascending tiers.
 pub fn compute_feature_comparison_and_recommendations(
     hw: &HostHardwareProfile,
     baseline_build: Option<&BuildTimingReport>,
@@ -2479,53 +2314,33 @@ pub fn compute_feature_comparison_and_recommendations(
     ci_steps: &[CiStepReport],
     fork_latency_ms: Option<u64>,
 ) -> (FeatureComparisonDelta, Vec<TrafficTierRecommendation>) {
-    let base_tiers = size_all_tiers_for_workload(hw, baseline_build, baseline_wl);
     let cand_tiers = size_all_tiers_for_workload(hw, candidate_build, candidate_wl);
 
     let mut recommendations = Vec::with_capacity(TRAFFIC_TIERS.len());
     for (idx, spec) in TRAFFIC_TIERS.iter().enumerate() {
         let c = &cand_tiers[idx];
-        let b = &base_tiers[idx];
         let sku = COMPUTE_SKUS[c.compute_idx];
         let db_sku = DATABASE_SKUS[c.db_idx];
         let ci_sku = CI_RUNNER_SKUS[c.ci_idx];
-        let delta_usd = round2(c.monthly_total_usd - b.monthly_total_usd);
 
         let ram_label = if (sku.ram_gib.fract()).abs() < 1e-6 {
             format!("{:.0} GiB", sku.ram_gib)
         } else {
             format!("{:.1} GiB", sku.ram_gib)
         };
-        let vercel_clause = if c.aws_savings_vs_vercel_usd > 0.0 {
-            format!(
-                "saves ${:.2}/mo ({:.0}%) vs Vercel (${:.2}/mo)",
-                c.aws_savings_vs_vercel_usd,
-                c.aws_savings_vs_vercel_pct,
-                c.vercel_equivalent_monthly_usd,
-            )
-        } else if c.aws_savings_vs_vercel_usd < 0.0 {
-            format!(
-                "costs ${:.2}/mo ({:.0}%) more than Vercel (${:.2}/mo)",
-                -c.aws_savings_vs_vercel_usd,
-                -c.aws_savings_vs_vercel_pct,
-                c.vercel_equivalent_monthly_usd,
-            )
-        } else {
-            format!(
-                "matches Vercel (${:.2}/mo)",
-                c.vercel_equivalent_monthly_usd
-            )
-        };
+        let total_vcpus = sku.vcpus.saturating_mul(c.replicas);
         let rationale = format!(
-            "{}x {} ({} vCPU, {}) + {} sized for {} RPM from runtime RSS {:.0} MB ({:.1} ms p99) — {vercel_clause}.",
+            "{}x {} ({} vCPU total, {} RAM/replica) + {} sized for {} RPM from runtime RSS {:.0} MB ({:.1} ms measured p99, {:.1} ms projected p99, {:.0}% headroom).",
             c.replicas,
             sku.name,
-            sku.vcpus,
+            total_vcpus,
             ram_label,
             db_sku.name,
             spec.target_rpm,
             sanitize_nonneg(candidate_wl.peak_rss_mb),
             sanitize_nonneg(candidate_wl.p99_ms),
+            c.projected_p99_ms,
+            c.headroom_pct,
         );
 
         recommendations.push(TrafficTierRecommendation {
@@ -2539,16 +2354,6 @@ pub fn compute_feature_comparison_and_recommendations(
             ci_runner_class: ci_sku.name.to_string(),
             projected_ci_build_secs: c.projected_ci_build_secs,
             projected_p99_ms: c.projected_p99_ms,
-            monthly_compute_usd: c.monthly_compute_usd,
-            monthly_database_usd: c.monthly_database_usd,
-            monthly_ci_usd: c.monthly_ci_usd,
-            monthly_storage_egress_usd: c.monthly_storage_egress_usd,
-            monthly_total_usd: c.monthly_total_usd,
-            baseline_monthly_total_usd: b.monthly_total_usd,
-            monthly_delta_usd: delta_usd,
-            vercel_equivalent_monthly_usd: c.vercel_equivalent_monthly_usd,
-            aws_savings_vs_vercel_usd: c.aws_savings_vs_vercel_usd,
-            aws_savings_vs_vercel_pct: c.aws_savings_vs_vercel_pct,
             headroom_pct: c.headroom_pct,
             rationale,
         });
@@ -2642,12 +2447,6 @@ pub fn compute_feature_comparison_and_recommendations(
         }
     }
 
-    let prod_monthly_cost_delta_usd = recommendations
-        .iter()
-        .find(|r| r.tier_name == "Production 1x")
-        .map(|r| r.monthly_delta_usd)
-        .unwrap_or(0.0);
-
     let build_failed = candidate_build.is_some_and(|b| !b.succeeded);
     let ci_failed = ci_steps
         .iter()
@@ -2663,7 +2462,6 @@ pub fn compute_feature_comparison_and_recommendations(
     } else if (p99_delta_pct > 15.0 && p99_delta_ms > 5.0)
         || (build_duration_delta_pct > 25.0 && build_duration_delta_ms > 500)
         || peak_rss_delta_mb > 64.0
-        || prod_monthly_cost_delta_usd > 50.0
         || error_rate_delta > 0.001
     {
         "review_perf".to_string()
@@ -2671,17 +2469,30 @@ pub fn compute_feature_comparison_and_recommendations(
         "ship_ready".to_string()
     };
 
+    let prod_sizing_note = recommendations
+        .iter()
+        .find(|r| r.tier_name == "Production 1x")
+        .map(|r| {
+            format!(
+                ", Prod 1x {}x {} ({} vCPU, {} DB, {:.0}% headroom)",
+                r.replicas,
+                r.compute_instance,
+                r.compute_vcpus.saturating_mul(r.replicas),
+                r.database_instance,
+                r.headroom_pct,
+            )
+        })
+        .unwrap_or_default();
     let fork_note = fork_latency_ms
         .map(|ms| format!(", CoW fork {ms}ms"))
         .unwrap_or_default();
     let summary = format!(
-        "Verdict `{verdict}`: p99 {:+.2}ms ({:+.1}%), RPS {:+.1}%, err {:+.2}pp, RSS {:+.1}MB, Prod 1x cost {:+.2} USD/mo{fork_note}.",
+        "Verdict `{verdict}`: p99 {:+.2}ms ({:+.1}%), RPS {:+.1}%, err {:+.2}pp, RSS {:+.1}MB{prod_sizing_note}{fork_note}.",
         p99_delta_ms,
         p99_delta_pct,
         rps_delta_pct,
         error_rate_delta * 100.0,
         peak_rss_delta_mb,
-        prod_monthly_cost_delta_usd,
     );
 
     let delta = FeatureComparisonDelta {
@@ -2698,7 +2509,6 @@ pub fn compute_feature_comparison_and_recommendations(
         endpoints_added,
         endpoints_changed,
         endpoints_regressed,
-        prod_monthly_cost_delta_usd,
         verdict,
         summary,
     };
@@ -3177,18 +2987,12 @@ pub fn compute_feature_portfolio_aggregate(
     let mut v_build_ms = Vec::with_capacity(total_features);
     let mut v_build_delta_ms = Vec::with_capacity(total_features);
     let mut v_fork_ms = Vec::with_capacity(total_features);
-    let mut v_prod_aws = Vec::with_capacity(total_features);
-    let mut v_prod_vercel = Vec::with_capacity(total_features);
-    let mut v_prod_savings = Vec::with_capacity(total_features);
-    let mut v_prod_cost_delta = Vec::with_capacity(total_features);
 
     // Per-tier accumulators keyed by canonical tier order
     struct TierAcc {
         tier_name: String,
         target_rpm: u64,
-        aws: Vec<f64>,
-        vercel: Vec<f64>,
-        savings_usd: Vec<f64>,
+        total_vcpus: Vec<f64>,
         p99: Vec<f64>,
         headroom: Vec<f64>,
     }
@@ -3278,33 +3082,6 @@ pub fn compute_feature_portfolio_aggregate(
         let cand_err_pct =
             round2(sanitize_nonneg(p.candidate_workload.error_rate).clamp(0.0, 1.0) * 100.0);
 
-        let prod_tier = p
-            .recommendations
-            .iter()
-            .find(|r| r.tier_name == "Production 1x")
-            .or_else(|| p.recommendations.first());
-        let prod_aws = round2(
-            prod_tier
-                .map(|t| sanitize_nonneg(t.monthly_total_usd))
-                .unwrap_or(0.0),
-        );
-        let prod_vercel = round2(
-            prod_tier
-                .map(|t| sanitize_nonneg(t.vercel_equivalent_monthly_usd))
-                .unwrap_or(0.0),
-        );
-        let prod_savings = round2(prod_vercel - prod_aws);
-        let prod_savings_pct = if prod_vercel > 1e-9 {
-            round2((prod_savings / prod_vercel) * 100.0)
-        } else {
-            0.0
-        };
-        let prod_cost_delta = round2(
-            prod_tier
-                .map(|t| sanitize_finite(t.monthly_delta_usd))
-                .unwrap_or(0.0),
-        );
-
         v_p50_delta.push(p50_delta);
         v_p95_delta.push(p95_delta);
         v_p99_delta.push(p99_delta);
@@ -3323,12 +3100,6 @@ pub fn compute_feature_portfolio_aggregate(
         if let Some(fms) = p.fork_latency_ms {
             v_fork_ms.push(fms as f64);
         }
-        if prod_tier.is_some() {
-            v_prod_aws.push(prod_aws);
-            v_prod_vercel.push(prod_vercel);
-            v_prod_savings.push(prod_savings);
-            v_prod_cost_delta.push(prod_cost_delta);
-        }
 
         for (t_idx, rec) in p.recommendations.iter().enumerate() {
             let order_key = TRAFFIC_TIERS
@@ -3338,17 +3109,12 @@ pub fn compute_feature_portfolio_aggregate(
             let acc = tier_accs.entry(order_key).or_insert_with(|| TierAcc {
                 tier_name: rec.tier_name.clone(),
                 target_rpm: rec.target_rpm,
-                aws: Vec::new(),
-                vercel: Vec::new(),
-                savings_usd: Vec::new(),
+                total_vcpus: Vec::new(),
                 p99: Vec::new(),
                 headroom: Vec::new(),
             });
-            let aws_v = round2(sanitize_nonneg(rec.monthly_total_usd));
-            let ver_v = round2(sanitize_nonneg(rec.vercel_equivalent_monthly_usd));
-            acc.aws.push(aws_v);
-            acc.vercel.push(ver_v);
-            acc.savings_usd.push(round2(ver_v - aws_v));
+            let total_vcpus = (rec.compute_vcpus.saturating_mul(rec.replicas)) as f64;
+            acc.total_vcpus.push(total_vcpus);
             acc.p99.push(sanitize_nonneg(rec.projected_p99_ms));
             acc.headroom.push(sanitize_nonneg(rec.headroom_pct));
         }
@@ -3426,11 +3192,6 @@ pub fn compute_feature_portfolio_aggregate(
             build_duration_delta_ms: build_delta_ms,
             fork_latency_ms: p.fork_latency_ms,
             candidate_error_rate_pct: cand_err_pct,
-            prod_aws_monthly_usd: prod_aws,
-            prod_vercel_monthly_usd: prod_vercel,
-            prod_savings_usd: prod_savings,
-            prod_savings_pct,
-            prod_cost_delta_usd: prod_cost_delta,
             endpoints_added: p.delta.endpoints_added,
             endpoints_changed: p.delta.endpoints_changed,
             endpoints_regressed: p.delta.endpoints_regressed,
@@ -3451,30 +3212,18 @@ pub fn compute_feature_portfolio_aggregate(
     let tiers: Vec<TierAggregateSummary> = tier_accs
         .into_values()
         .map(|acc| {
-            let aws_stats = compute_distribution_stats(&acc.aws, 2);
-            let vercel_stats = compute_distribution_stats(&acc.vercel, 2);
+            let mean_total_vcpus = if acc.total_vcpus.is_empty() {
+                0.0
+            } else {
+                round2(acc.total_vcpus.iter().copied().sum::<f64>() / (acc.total_vcpus.len() as f64))
+            };
             let p99_stats = compute_distribution_stats(&acc.p99, 2);
             let headroom_stats = compute_distribution_stats(&acc.headroom, 2);
-            let mean_aws = aws_stats.mean;
-            let mean_vercel = vercel_stats.mean;
-            let mean_savings = round2(mean_vercel - mean_aws);
-            let mean_savings_pct = if mean_vercel > 1e-9 {
-                round2((mean_savings / mean_vercel) * 100.0)
-            } else {
-                0.0
-            };
-            let annual_savings_usd = round2(mean_savings * 12.0);
             TierAggregateSummary {
                 tier_name: acc.tier_name,
                 target_rpm: acc.target_rpm,
-                feature_count: acc.aws.len(),
-                mean_aws_monthly_usd: mean_aws,
-                min_aws_monthly_usd: aws_stats.min,
-                max_aws_monthly_usd: aws_stats.max,
-                mean_vercel_monthly_usd: mean_vercel,
-                mean_savings_usd: mean_savings,
-                mean_savings_pct,
-                annual_savings_usd,
+                feature_count: acc.total_vcpus.len(),
+                mean_total_vcpus,
                 mean_projected_p99_ms: p99_stats.mean,
                 mean_headroom_pct: headroom_stats.mean,
             }
@@ -3539,10 +3288,6 @@ pub fn compute_feature_portfolio_aggregate(
         .iter()
         .max_by(|a, b| a.p99_delta_ms.total_cmp(&b.p99_delta_ms))
         .map(|r| r.profile_id.clone());
-    let lowest_cost_feature_id = features
-        .iter()
-        .min_by(|a, b| a.prod_aws_monthly_usd.total_cmp(&b.prod_aws_monthly_usd))
-        .map(|r| r.profile_id.clone());
 
     let mut aggregate = FeaturePortfolioAggregate {
         app_name,
@@ -3574,16 +3319,11 @@ pub fn compute_feature_portfolio_aggregate(
         build_duration_ms: compute_distribution_stats(&v_build_ms, 2),
         build_duration_delta_ms: compute_distribution_stats(&v_build_delta_ms, 2),
         fork_latency_ms: compute_distribution_stats(&v_fork_ms, 2),
-        prod_aws_monthly_usd: compute_distribution_stats(&v_prod_aws, 2),
-        prod_vercel_monthly_usd: compute_distribution_stats(&v_prod_vercel, 2),
-        prod_savings_usd: compute_distribution_stats(&v_prod_savings, 2),
-        prod_cost_delta_usd: compute_distribution_stats(&v_prod_cost_delta, 2),
         tiers,
         endpoints,
         features,
         fastest_feature_id,
         heaviest_regression_id,
-        lowest_cost_feature_id,
         precision_verified: false,
         invariants_checked: 0,
     };
@@ -3651,10 +3391,6 @@ pub fn verify_aggregate_precision(agg: &FeaturePortfolioAggregate) -> (bool, usi
         &agg.build_duration_ms,
         &agg.build_duration_delta_ms,
         &agg.fork_latency_ms,
-        &agg.prod_aws_monthly_usd,
-        &agg.prod_vercel_monthly_usd,
-        &agg.prod_savings_usd,
-        &agg.prod_cost_delta_usd,
     ];
     let dists_ok = all_dists.iter().all(|d| {
         let vals = [d.min, d.p50, d.mean, d.p95, d.max, d.std_dev, d.sum];
@@ -3663,34 +3399,54 @@ pub fn verify_aggregate_precision(agg: &FeaturePortfolioAggregate) -> (bool, usi
             && (d.count == 0 || (d.min <= d.p50 && d.p50 <= d.p95 && d.p95 <= d.max))
     });
     check(dists_ok);
-    // 8. Every feature row p99_delta_ms equals exact candidate - baseline
+    // 8. Every feature row latency delta equals exact candidate - baseline
     check(agg.features.iter().all(|r| {
         (r.p99_delta_ms - round3(r.candidate_p99_ms - r.baseline_p99_ms)).abs() <= 0.002
             && (r.p50_delta_ms - round3(r.candidate_p50_ms - r.baseline_p50_ms)).abs() <= 0.002
             && (r.p95_delta_ms - round3(r.candidate_p95_ms - r.baseline_p95_ms)).abs() <= 0.002
     }));
-    // 9. Every feature row penny savings reconciliation
-    check(agg.features.iter().all(|r| {
-        let expected_sav = round2(r.prod_vercel_monthly_usd - r.prod_aws_monthly_usd);
-        (r.prod_savings_usd - expected_sav).abs() <= 0.01
-    }));
-    // 10. Every tier annual savings equals 12x monthly savings to the penny
-    check(agg.tiers.iter().all(|t| {
-        (t.annual_savings_usd - round2(t.mean_savings_usd * 12.0)).abs() <= 0.01
-            && t.min_aws_monthly_usd <= t.mean_aws_monthly_usd + 0.01
-            && t.mean_aws_monthly_usd <= t.max_aws_monthly_usd + 0.01
-    }));
-    // 11. Tier AWS monthly costs are monotonically non-decreasing across ascending traffic tiers
+    // 9. Endpoint delta counts match exact sum across feature rows
+    let sum_added: u32 = agg
+        .features
+        .iter()
+        .fold(0u32, |acc, r| acc.saturating_add(r.endpoints_added));
+    let sum_changed: u32 = agg
+        .features
+        .iter()
+        .fold(0u32, |acc, r| acc.saturating_add(r.endpoints_changed));
+    let sum_regressed: u32 = agg
+        .features
+        .iter()
+        .fold(0u32, |acc, r| acc.saturating_add(r.endpoints_regressed));
     check(
-        agg.tiers
-            .windows(2)
-            .all(|w| w[0].mean_aws_monthly_usd <= w[1].mean_aws_monthly_usd + 0.01),
+        agg.total_endpoints_added == sum_added
+            && agg.total_endpoints_changed == sum_changed
+            && agg.total_endpoints_regressed == sum_regressed,
     );
+    // 10. Every tier summary has valid positive capacity, latency, and headroom bounds
+    check(agg.tiers.iter().all(|t| {
+        t.feature_count <= agg.total_features
+            && t.mean_total_vcpus.is_finite()
+            && (t.feature_count == 0 || t.mean_total_vcpus >= 1.0)
+            && t.mean_projected_p99_ms.is_finite()
+            && t.mean_projected_p99_ms >= 0.0
+            && t.mean_headroom_pct.is_finite()
+            && (0.0..=100.0).contains(&t.mean_headroom_pct)
+    }));
+    // 11. Tier target RPM is strictly increasing and mean_total_vcpus is monotonically non-decreasing
+    check(agg.tiers.windows(2).all(|w| {
+        w[0].target_rpm < w[1].target_rpm
+            && w[0].mean_total_vcpus <= w[1].mean_total_vcpus + 0.01
+    }));
     // 12. Zero non-finite values across all rows and endpoint rollups
     let all_finite = agg.features.iter().all(|r| {
         [
             r.baseline_p50_ms,
             r.candidate_p50_ms,
+            r.p50_delta_ms,
+            r.baseline_p95_ms,
+            r.candidate_p95_ms,
+            r.p95_delta_ms,
             r.baseline_p99_ms,
             r.candidate_p99_ms,
             r.p99_delta_ms,
@@ -3701,10 +3457,7 @@ pub fn verify_aggregate_precision(agg: &FeaturePortfolioAggregate) -> (bool, usi
             r.baseline_rss_mb,
             r.candidate_rss_mb,
             r.peak_rss_delta_mb,
-            r.prod_aws_monthly_usd,
-            r.prod_vercel_monthly_usd,
-            r.prod_savings_usd,
-            r.prod_savings_pct,
+            r.candidate_error_rate_pct,
         ]
         .iter()
         .all(|v| v.is_finite())
@@ -3818,6 +3571,10 @@ core id\t\t: 1
     #[test]
     fn parses_emulated_target_presets_and_custom_specs() {
         assert_eq!(
+            parse_emulated_target_preset("serverless-fn-512").unwrap(),
+            ("serverless-fn-512".to_string(), 0.5, 512)
+        );
+        assert_eq!(
             parse_emulated_target_preset("aws-fargate-nano").unwrap(),
             ("aws-fargate-nano".to_string(), 0.5, 512)
         );
@@ -3836,6 +3593,10 @@ core id\t\t: 1
         assert_eq!(
             parse_emulated_target_preset("aws-t4g-small").unwrap(),
             ("aws-t4g-small".to_string(), 2.0, 2048)
+        );
+        assert_eq!(
+            parse_emulated_target_preset("aws-t4g-medium").unwrap(),
+            ("aws-t4g-medium".to_string(), 2.0, 4096)
         );
         let (name, vcpus, ram) = parse_emulated_target_preset("0.5:512").unwrap();
         assert_eq!(name, "custom-0.50vcpu-512mb");

@@ -9,7 +9,7 @@ import {
 import { buildIncidentsGraphLineage } from '../prLineage';
 import type { ActiveAlarm, AlarmState, ForkHandle, IncidentReport, RiskLevel } from '../types';
 import { GraphContextStrip } from './GraphContextStrip';
-import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { StageHeader } from './StageHeader';
 
 interface AlarmsViewProps {
   alarms: ActiveAlarm[];
@@ -165,16 +165,13 @@ export function AlarmsView({
 
   return (
     <section aria-label="Alarms and On-Call">
-      <ProtossRelicDeck
-        archetype="alarms"
-        imageSrc="/holo/protoss-psionic-shield.jpg"
-        eyebrow="OPERATIONS · SLO ALARMS & AUTO-REPRO"
+      <StageHeader
+        tag="OPS · ALARMS"
         title={
           stateCounts.firing > 0
             ? `${stateCounts.firing} Firing SLO ${stateCounts.firing === 1 ? 'Alarm' : 'Alarms'}`
             : 'All Service SLOs Healthy'
         }
-        subtitle="Real-time burn-rate alerts with automatic pre-incident CoW fork crash reproduction"
         alertMode={stateCounts.firing > 0}
         metrics={[
           {

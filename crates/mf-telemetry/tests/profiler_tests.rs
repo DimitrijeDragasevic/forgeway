@@ -1,6 +1,6 @@
-//! Unit, integration, SQLite persistence, and `proptest` property tests for
+//! Unit, integration, SQLite persistence, replay timeline, and `proptest` property tests for
 //! Makefast's hardware-aware profiler, build benchmarker, HTTP workload benchmarker,
-//! and AWS traffic-tier sizing & cost recommendation engine.
+//! traffic-tier machine-sizing engine, and replay data-flow session builders.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -15,14 +15,17 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use mf_protocol::{
-    BuildTimingReport, CiStepReport, EndpointLatencyStats, HostHardwareProfile, WorkloadProfile,
+    BuildTimingReport, CiStepReport, EndpointLatencyStats, HostHardwareProfile, HttpMessage,
+    OutboundCall, RecordedExchange, ReplayCorpus, WorkloadProfile,
 };
 use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
-    build_feature_comparison_profile, compute_feature_comparison_and_recommendations,
-    compute_host_power_index, compute_latency_percentiles, detect_host_hardware_profile,
-    measure_command_profile, measure_http_workload, measure_http_workload_with_warmup_and_pid,
-    sample_process_rss_mb, HttpBenchmarkTarget, TelemetryStore,
+    build_feature_comparison_profile, build_otel_replay_sessions,
+    compute_feature_comparison_and_recommendations, compute_host_power_index,
+    compute_latency_percentiles, corpus_to_replay_session, detect_host_hardware_profile,
+    ingest_workload_telemetry, measure_command_profile, measure_http_workload,
+    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset,
+    sample_process_rss_mb, HttpBenchmarkTarget, SpanRecord, TelemetryStore,
 };
 use proptest::prelude::*;
 use tokio::net::TcpListener;
@@ -190,11 +193,21 @@ async fn live_http_workload_ab_comparison_detects_diffs_regression_and_persists_
 
     assert_eq!(profile.delta.verdict, "blocked_regression");
     assert!(profile.delta.endpoints_regressed >= 1);
+    assert!(!profile.delta.summary.contains("USD"));
+    assert!(!profile.delta.summary.contains('$'));
+    assert!(!profile.delta.summary.to_ascii_lowercase().contains("vercel"));
+
     assert_eq!(profile.recommendations.len(), 4);
     assert_eq!(profile.recommendations[0].tier_name, "Dev / Preview");
     assert_eq!(profile.recommendations[1].tier_name, "Staging");
     assert_eq!(profile.recommendations[2].tier_name, "Production 1x");
     assert_eq!(profile.recommendations[3].tier_name, "Peak 5x");
+
+    for rec in &profile.recommendations {
+        assert!(!rec.rationale.contains("USD"));
+        assert!(!rec.rationale.contains('$'));
+        assert!(!rec.rationale.to_ascii_lowercase().contains("vercel"));
+    }
 
     // Persist and reload from TelemetryStore SQLite WAL
     let store = TelemetryStore::open_in_memory().expect("open telemetry store");
@@ -230,7 +243,7 @@ fn measure_command_profile_captures_nonzero_exit_code() {
 }
 
 #[test]
-fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
+fn right_sized_machine_model_isolates_ci_build_rss_from_runtime_server_sizing() {
     // Realistic Next.js app: `next build` peaks at 1,640 MiB, while the runtime Node server
     // consumes only 197 MiB RSS and sustains 487 RPS on an Apple M4 Max workstation.
     let hw = HostHardwareProfile {
@@ -255,7 +268,7 @@ fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
         label: "candidate".to_string(),
         command: "npm run build".to_string(),
         duration_ms: 18_500,
-        peak_rss_mb: 1_640.0, // Huge CI build RSS must NOT inflate production server sizing!
+        peak_rss_mb: 1_640.0, // Large CI build RSS must NOT inflate runtime server sizing
         cpu_user_ms: 35_000,
         cpu_sys_ms: 3_200,
         exit_code: 0,
@@ -299,7 +312,7 @@ fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
         aws_edge_metrics: None,
     };
 
-    let (_delta, recs) = compute_feature_comparison_and_recommendations(
+    let (delta, recs) = compute_feature_comparison_and_recommendations(
         &hw,
         Some(&build),
         Some(&build),
@@ -309,6 +322,10 @@ fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
         Some(10),
     );
 
+    assert!(!delta.summary.contains("USD"));
+    assert!(!delta.summary.contains('$'));
+    assert!(!delta.summary.to_ascii_lowercase().contains("vercel"));
+
     assert_eq!(recs.len(), 4);
     let dev = &recs[0];
     let staging = &recs[1];
@@ -317,54 +334,50 @@ fn right_sized_aws_model_isolates_ci_build_rss_and_beats_vercel_on_all_tiers() {
 
     assert_eq!(dev.compute_instance, "lambda-arm64-512m");
     assert_eq!(dev.database_instance, "pg-nano-ebs");
-    assert!(
-        (2.0..=4.5).contains(&dev.monthly_total_usd),
-        "Dev / Preview should be ~$2.50-$4/mo on AWS, got ${:.2}",
-        dev.monthly_total_usd
-    );
+    assert_eq!(dev.replicas, 1);
 
     assert_eq!(staging.compute_instance, "t4g.nano-spot");
     assert_eq!(staging.database_instance, "pg-micro-ebs");
-    assert!(
-        (5.5..=9.0).contains(&staging.monthly_total_usd),
-        "Staging should be ~$6-$8/mo on AWS, got ${:.2}",
-        staging.monthly_total_usd
-    );
 
     assert_eq!(prod.compute_instance, "t4g.micro-spot");
     assert_eq!(prod.database_instance, "db.t4g.micro-ri");
-    assert!(
-        (14.0..=19.99).contains(&prod.monthly_total_usd),
-        "Production 1x should beat even a single $20 Vercel Pro seat (~$15-$19/mo on AWS), got ${:.2}",
-        prod.monthly_total_usd
-    );
-    assert!(
-        prod.aws_savings_vs_vercel_pct >= 60.0,
-        "Production 1x should save >=60% vs real Vercel Pro + Neon, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
-        prod.aws_savings_vs_vercel_pct,
-        prod.monthly_total_usd,
-        prod.vercel_equivalent_monthly_usd
-    );
+    assert!(prod.replicas >= 2);
 
     assert_eq!(peak.compute_instance, "t4g.small-spot");
     assert_eq!(peak.database_instance, "db.t4g.small-ri");
-    assert!(
-        (34.0..=48.0).contains(&peak.monthly_total_usd),
-        "Peak 5x should be ~$36-$45/mo on AWS, got ${:.2}",
-        peak.monthly_total_usd
-    );
-    assert!(
-        peak.aws_savings_vs_vercel_pct >= 65.0,
-        "Peak 5x should save >=65% vs real Vercel Pro + Neon Scale, got {:.1}% (AWS ${:.2} vs Vercel ${:.2})",
-        peak.aws_savings_vs_vercel_pct,
-        peak.monthly_total_usd,
-        peak.vercel_equivalent_monthly_usd
-    );
+    assert!(peak.replicas >= 3);
 
+    for pair in recs.windows(2) {
+        assert!(pair[1].target_rpm > pair[0].target_rpm);
+        assert!(
+            pair[1].compute_vcpus * pair[1].replicas >= pair[0].compute_vcpus * pair[0].replicas
+        );
+    }
     for rec in &recs {
-        assert!(rec.monthly_total_usd < rec.vercel_equivalent_monthly_usd);
-        assert!(rec.aws_savings_vs_vercel_usd > 0.0);
-        assert!(rec.aws_savings_vs_vercel_pct > 0.0);
+        assert!(!rec.rationale.contains("USD"));
+        assert!(!rec.rationale.contains('$'));
+        assert!(!rec.rationale.to_ascii_lowercase().contains("vercel"));
+    }
+
+    // High runtime RSS (3,000 MiB) must scale compute SKU RAM upward (>= 4 GiB).
+    let mut heavy_ram_wl = wl.clone();
+    heavy_ram_wl.peak_rss_mb = 3_000.0;
+    let (_heavy_delta, heavy_recs) = compute_feature_comparison_and_recommendations(
+        &hw,
+        Some(&build),
+        Some(&build),
+        &wl,
+        &heavy_ram_wl,
+        &[],
+        None,
+    );
+    for rec in &heavy_recs {
+        assert!(
+            rec.compute_ram_gib >= 4.0,
+            "3,000 MiB runtime RSS must select >= 4 GiB SKU, got {} ({} GiB)",
+            rec.compute_instance,
+            rec.compute_ram_gib
+        );
     }
 }
 
@@ -523,7 +536,8 @@ proptest! {
         prop_assert!(delta.error_rate_delta.is_finite());
         prop_assert!(delta.build_duration_delta_pct.is_finite());
         prop_assert!(delta.peak_rss_delta_mb.is_finite());
-        prop_assert!(delta.prod_monthly_cost_delta_usd.is_finite());
+        prop_assert!(!delta.summary.contains("USD") && !delta.summary.contains('$'));
+        prop_assert!(!delta.summary.to_ascii_lowercase().contains("vercel"));
         prop_assert!(matches!(
             delta.verdict.as_str(),
             "ship_ready" | "review_perf" | "blocked_regression"
@@ -535,22 +549,9 @@ proptest! {
             prop_assert!(rec.compute_ram_gib.is_finite() && rec.compute_ram_gib > 0.0);
             prop_assert!(rec.projected_ci_build_secs.is_finite() && rec.projected_ci_build_secs >= 0.0);
             prop_assert!(rec.projected_p99_ms.is_finite() && rec.projected_p99_ms >= 0.0);
-            prop_assert!(rec.monthly_compute_usd.is_finite() && rec.monthly_compute_usd >= 0.0);
-            prop_assert!(rec.monthly_database_usd.is_finite() && rec.monthly_database_usd >= 0.0);
-            prop_assert!(rec.monthly_ci_usd.is_finite() && rec.monthly_ci_usd >= 0.0);
-            prop_assert!(rec.monthly_storage_egress_usd.is_finite() && rec.monthly_storage_egress_usd >= 0.0);
-            prop_assert!(rec.monthly_total_usd.is_finite() && rec.monthly_total_usd >= 0.0);
-            prop_assert!(rec.baseline_monthly_total_usd.is_finite() && rec.baseline_monthly_total_usd >= 0.0);
-            prop_assert!(rec.monthly_delta_usd.is_finite());
-            prop_assert!(rec.vercel_equivalent_monthly_usd.is_finite() && rec.vercel_equivalent_monthly_usd >= 0.0);
-            let expected_savings =
-                ((rec.vercel_equivalent_monthly_usd - rec.monthly_total_usd) * 100.0).round() / 100.0;
-            prop_assert!(
-                rec.aws_savings_vs_vercel_usd.is_finite()
-                    && (rec.aws_savings_vs_vercel_usd - expected_savings).abs() <= 0.01
-            );
-            prop_assert!(rec.aws_savings_vs_vercel_pct.is_finite() && rec.aws_savings_vs_vercel_pct < 100.0);
             prop_assert!(rec.headroom_pct.is_finite() && rec.headroom_pct >= 0.0);
+            prop_assert!(!rec.rationale.contains("USD") && !rec.rationale.contains('$'));
+            prop_assert!(!rec.rationale.to_ascii_lowercase().contains("vercel"));
         }
 
         // Strict monotonicity across ascending traffic tiers
@@ -559,12 +560,6 @@ proptest! {
             let next = &pair[1];
             prop_assert!(next.target_rpm > prev.target_rpm);
             prop_assert!(next.compute_vcpus * next.replicas >= prev.compute_vcpus * prev.replicas);
-            prop_assert!(next.monthly_compute_usd >= prev.monthly_compute_usd);
-            prop_assert!(next.monthly_database_usd >= prev.monthly_database_usd);
-            prop_assert!(next.monthly_ci_usd >= prev.monthly_ci_usd);
-            prop_assert!(next.monthly_storage_egress_usd >= prev.monthly_storage_egress_usd);
-            prop_assert!(next.monthly_total_usd >= prev.monthly_total_usd);
-            prop_assert!(next.vercel_equivalent_monthly_usd >= prev.vercel_equivalent_monthly_usd);
         }
     }
 }
@@ -663,6 +658,10 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
     assert_eq!(agg.review_perf_pct, 15.0);
     assert_eq!(agg.blocked_regression_pct, 15.0);
     assert_eq!(agg.tiers.len(), 4);
+    for pair in agg.tiers.windows(2) {
+        assert!(pair[1].target_rpm > pair[0].target_rpm);
+        assert!(pair[1].mean_total_vcpus >= pair[0].mean_total_vcpus);
+    }
     assert!(
         agg.precision_verified,
         "all 12 mathematical invariants must pass"
@@ -671,125 +670,27 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
 }
 
 #[test]
-fn vercel_cost_model_is_unrigged_and_allows_negative_savings_when_vercel_is_cheaper() {
-    let hw = HostHardwareProfile {
-        hostname: "m4-max.local".to_string(),
-        os: "macos".to_string(),
-        arch: "aarch64".to_string(),
-        cpu_model: "Apple M4 Max".to_string(),
-        physical_cores: 16,
-        logical_cores: 16,
-        total_ram_gib: 64.0,
-        available_ram_gib: 40.0,
-        disk_total_gib: 1000.0,
-        disk_free_gib: 500.0,
-        load_avg_1m: 1.0,
-        load_avg_5m: 1.0,
-        load_avg_15m: 1.0,
-        compute_power_index: compute_host_power_index("aarch64", "Apple M4 Max", 16, 16, 64.0),
-        machine_tier: "workstation".to_string(),
-    };
-
-    // Case 1: Heavy build duration on Dev / Preview pushes AWS CI runner cost above Vercel
-    // Pro's $20/mo seat (which includes Dev/Staging build minutes). Vercel MUST remain $20.00
-    // with zero artificial `+25% + $5` markup floor, yielding honest negative AWS savings.
-    let heavy_build = BuildTimingReport {
-        label: "candidate".to_string(),
-        command: "cargo build --release".to_string(),
-        duration_ms: 1_200_000, // 20-minute build on a high-power workstation
-        peak_rss_mb: 1_024.0,
-        cpu_user_ms: 8_000_000,
-        cpu_sys_ms: 400_000,
-        exit_code: 0,
-        succeeded: true,
-        artifact_size_bytes: None,
-    };
-
-    let light_wl = WorkloadProfile {
-        label: "candidate".to_string(),
-        origin: "http://127.0.0.1:3000".to_string(),
-        total_requests: 500,
-        total_errors: 0,
-        error_rate: 0.0,
-        p50_ms: 4.0,
-        p95_ms: 8.0,
-        p99_ms: 12.0,
-        max_ms: 20.0,
-        throughput_rps: 500.0,
-        peak_rss_mb: 160.0,
-        estimated_cpu_cores_used: 0.5,
-        sql_queries_total: 500,
-        endpoints: vec![],
-        aws_edge_metrics: None,
-    };
-
-    let (_delta, heavy_recs) = compute_feature_comparison_and_recommendations(
-        &hw,
-        Some(&heavy_build),
-        Some(&heavy_build),
-        &light_wl,
-        &light_wl,
-        &[],
-        None,
+fn sandbox_enforcement_flags_and_presets_support_serverless_and_aws_targets() {
+    assert_eq!(
+        parse_emulated_target_preset("serverless-fn-512").unwrap(),
+        ("serverless-fn-512".to_string(), 0.5, 512)
     );
-    let dev = &heavy_recs[0];
-    assert_eq!(dev.tier_name, "Dev / Preview");
-    assert!(
-        (dev.vercel_equivalent_monthly_usd - 20.0).abs() < 0.01,
-        "Dev / Preview Vercel cost must equal exact published $20.00 seat (no artificial floor), got ${:.2}",
-        dev.vercel_equivalent_monthly_usd
+    assert_eq!(
+        parse_emulated_target_preset("vercel-fn-512").unwrap(),
+        ("vercel-fn-512".to_string(), 0.5, 512)
     );
-    assert!(
-        dev.monthly_total_usd > dev.vercel_equivalent_monthly_usd,
-        "Expected heavy CI AWS cost (${:.2}) to exceed Vercel Pro seat (${:.2})",
-        dev.monthly_total_usd,
-        dev.vercel_equivalent_monthly_usd
+    assert_eq!(
+        parse_emulated_target_preset("aws-fargate-nano").unwrap(),
+        ("aws-fargate-nano".to_string(), 0.5, 512)
     );
-    assert!(
-        dev.aws_savings_vs_vercel_usd < 0.0,
-        "Expected negative savings when Vercel is cheaper, got ${:.2}",
-        dev.aws_savings_vs_vercel_usd
-    );
-    assert!(
-        dev.aws_savings_vs_vercel_pct < 0.0,
-        "Expected negative savings pct when Vercel is cheaper, got {:.2}%",
-        dev.aws_savings_vs_vercel_pct
-    );
-    assert!(
-        dev.rationale.contains("more than Vercel"),
-        "Rationale should honestly state AWS costs more than Vercel, got: {}",
-        dev.rationale
+    assert_eq!(
+        parse_emulated_target_preset("aws-t4g-small").unwrap(),
+        ("aws-t4g-small".to_string(), 2.0, 2048)
     );
 
-    // Case 2: Minimal workload matches exact published Vercel Pro + Neon baseline ($20 Dev, $39 Staging).
-    let tiny_build = BuildTimingReport {
-        label: "candidate".to_string(),
-        command: "true".to_string(),
-        duration_ms: 1_000,
-        peak_rss_mb: 32.0,
-        cpu_user_ms: 100,
-        cpu_sys_ms: 10,
-        exit_code: 0,
-        succeeded: true,
-        artifact_size_bytes: None,
-    };
-    let (_delta2, tiny_recs) = compute_feature_comparison_and_recommendations(
-        &hw,
-        Some(&tiny_build),
-        Some(&tiny_build),
-        &light_wl,
-        &light_wl,
-        &[],
-        None,
-    );
-    assert!((tiny_recs[0].vercel_equivalent_monthly_usd - 20.0).abs() < 0.01);
-    assert!((tiny_recs[1].vercel_equivalent_monthly_usd - 39.0).abs() < 0.01);
-}
-
-#[test]
-fn sandbox_enforcement_flags_only_true_for_kernel_cgroup_v2_modes() {
-    let linux = build_emulated_target_spec("aws-fargate-nano", Some("linux-cgroup-v2"), 128.0)
+    let linux = build_emulated_target_spec("serverless-fn-512", Some("linux-cgroup-v2"), 128.0)
         .expect("linux cgroup spec");
+    assert_eq!(linux.preset_name, "serverless-fn-512");
     assert!(linux.enforced, "linux-cgroup-v2 must report enforced=true");
 
     let lima = build_emulated_target_spec("aws-t4g-micro", Some("lima-vm-cgroup-v2"), 256.0)
@@ -813,7 +714,7 @@ fn sandbox_enforcement_flags_only_true_for_kernel_cgroup_v2_modes() {
     assert!(!unconstrained.enforced);
 
     let cmd = vec!["node".to_string(), "server.js".to_string()];
-    let lima_plan = build_constrained_command("aws-fargate-nano", &cmd, Some("makefast-vm"))
+    let lima_plan = build_constrained_command("serverless-fn-512", &cmd, Some("makefast-vm"))
         .expect("lima plan");
     assert_eq!(lima_plan.enforcement_mode, "lima-vm-cgroup-v2");
     assert!(lima_plan.enforced);
@@ -886,4 +787,305 @@ async fn sample_process_rss_mb_and_pid_workload_capture_live_process_metrics() {
 
     let _ = stop_tx.send(());
     let _ = task.await;
+}
+
+#[test]
+fn corpus_to_replay_session_handles_real_timestamps_sql_egress_and_preview_truncation() {
+    // 1. Stateless corpus without SQL or db_label omits `database` node
+    let stateless_corpus = ReplayCorpus {
+        corpus_id: "stateless-1".to_string(),
+        created_at_utc: "2026-06-01T12:00:00.000Z".to_string(),
+        pii_scrubbed: false,
+        exchanges: vec![RecordedExchange {
+            exchange_id: "ex-a".to_string(),
+            recorded_at_utc: "not-a-timestamp".to_string(),
+            inbound_request: HttpMessage {
+                method: Some("GET".to_string()),
+                path: Some("/healthz".to_string()),
+                status: None,
+                headers: BTreeMap::new(),
+                body_utf8: String::new(),
+            },
+            recorded_response: HttpMessage {
+                method: None,
+                path: None,
+                status: Some(200),
+                headers: BTreeMap::new(),
+                body_utf8: "{\"healthy\":true}".to_string(),
+            },
+            outbound_calls: vec![],
+            sql_query_count: None,
+        }],
+    };
+    let stateless_session =
+        corpus_to_replay_session(&stateless_corpus, "edge-gateway", None, None, None);
+    let stateless_node_ids: Vec<&str> = stateless_session
+        .nodes
+        .iter()
+        .map(|n| n.node_id.as_str())
+        .collect();
+    assert_eq!(stateless_node_ids, vec!["client", "service"]);
+    assert_eq!(stateless_session.hops.len(), 2);
+    assert_eq!(stateless_session.hops[0].method, "GET");
+    assert_eq!(stateless_session.hops[1].method, "RESP");
+
+    // 2. Full multi-exchange corpus with staggered RFC3339 timestamps, SQL, and multiple egress hosts
+    let big_body = format!("{{\"items\":\"{}\"}}", "a".repeat(500));
+    let full_corpus = ReplayCorpus {
+        corpus_id: "checkout-flow".to_string(),
+        created_at_utc: "2026-06-01T12:00:00.000Z".to_string(),
+        pii_scrubbed: true,
+        exchanges: vec![
+            RecordedExchange {
+                exchange_id: "ex-1".to_string(),
+                recorded_at_utc: "2026-06-01T12:00:00.000Z".to_string(),
+                inbound_request: HttpMessage {
+                    method: Some("POST".to_string()),
+                    path: Some("/api/pay".to_string()),
+                    status: None,
+                    headers: BTreeMap::new(),
+                    body_utf8: big_body.clone(),
+                },
+                recorded_response: HttpMessage {
+                    method: None,
+                    path: None,
+                    status: Some(201),
+                    headers: BTreeMap::new(),
+                    body_utf8: big_body.clone(),
+                },
+                outbound_calls: vec![
+                    OutboundCall {
+                        target_origin: "https://api.stripe.com".to_string(),
+                        method: "POST".to_string(),
+                        path_and_query: "/v1/charges".to_string(),
+                        request_body_sha256: "deadbeef".to_string(),
+                        status: 200,
+                        response_headers: BTreeMap::new(),
+                        response_body_utf8: big_body.clone(),
+                    },
+                    OutboundCall {
+                        target_origin: "https://api.resend.com".to_string(),
+                        method: "POST".to_string(),
+                        path_and_query: "/emails".to_string(),
+                        request_body_sha256: "cafebabe".to_string(),
+                        status: 202,
+                        response_headers: BTreeMap::new(),
+                        response_body_utf8: "{\"id\":\"em_1\"}".to_string(),
+                    },
+                ],
+                sql_query_count: Some(4),
+            },
+            RecordedExchange {
+                exchange_id: "ex-2".to_string(),
+                recorded_at_utc: "2026-06-01T12:00:00.150Z".to_string(), // +150ms real offset
+                inbound_request: HttpMessage {
+                    method: Some("GET".to_string()),
+                    path: Some("/api/receipt/1".to_string()),
+                    status: None,
+                    headers: BTreeMap::new(),
+                    body_utf8: String::new(),
+                },
+                recorded_response: HttpMessage {
+                    method: None,
+                    path: None,
+                    status: Some(200),
+                    headers: BTreeMap::new(),
+                    body_utf8: "{\"paid\":true}".to_string(),
+                },
+                outbound_calls: vec![OutboundCall {
+                    target_origin: "https://api.stripe.com/".to_string(), // Deduplicates with egress:api.stripe.com
+                    method: "GET".to_string(),
+                    path_and_query: "/v1/charges/ch_1".to_string(),
+                    request_body_sha256: String::new(),
+                    status: 200,
+                    response_headers: BTreeMap::new(),
+                    response_body_utf8: "{\"captured\":true}".to_string(),
+                }],
+                sql_query_count: Some(1),
+            },
+        ],
+    };
+
+    let session = corpus_to_replay_session(
+        &full_corpus,
+        "payments-api",
+        Some("Aurora PG Branch"),
+        Some("run-77".to_string()),
+        Some("fork-cow-1".to_string()),
+    );
+
+    assert_eq!(session.source, "replay_corpus");
+    assert!(session.pii_scrubbed);
+    assert_eq!(session.linked_run_id.as_deref(), Some("run-77"));
+    assert_eq!(session.linked_fork_id.as_deref(), Some("fork-cow-1"));
+
+    let node_ids: Vec<&str> = session.nodes.iter().map(|n| n.node_id.as_str()).collect();
+    assert_eq!(
+        node_ids,
+        vec![
+            "client",
+            "service",
+            "database",
+            "egress:api.stripe.com",
+            "egress:api.resend.com",
+        ]
+    );
+    let db_node = session
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "database")
+        .unwrap();
+    assert_eq!(db_node.label, "Aurora PG Branch");
+
+    // ex-1: HTTP + SQL + 2 EGRESS + RESP = 5 hops; ex-2: HTTP + SQL + 1 EGRESS + RESP = 4 hops => 9 hops
+    assert_eq!(session.hops.len(), 9);
+    // Second exchange starts at real +150.0ms offset
+    assert!((session.hops[5].offset_ms - 150.0).abs() < 1e-6);
+
+    for (i, hop) in session.hops.iter().enumerate() {
+        assert_eq!(hop.seq, i + 1);
+        assert!(hop.offset_ms >= 0.0 && hop.offset_ms <= session.total_duration_ms);
+        assert!(hop.duration_ms > 0.0);
+        assert!(node_ids.contains(&hop.from_node.as_str()));
+        assert!(node_ids.contains(&hop.to_node.as_str()));
+        if let Some(ref req_p) = hop.request_preview {
+            assert!(req_p.chars().count() <= 240);
+        }
+        if let Some(ref resp_p) = hop.response_preview {
+            assert!(resp_p.chars().count() <= 240);
+        }
+    }
+    for pair in session.hops.windows(2) {
+        assert!(pair[1].offset_ms > pair[0].offset_ms);
+    }
+}
+
+#[tokio::test]
+async fn build_otel_replay_sessions_groups_distributed_traces_and_workload_benchmark_bursts() {
+    let store = TelemetryStore::open_in_memory().expect("open store");
+    assert!(
+        build_otel_replay_sessions(&store, 10)
+            .expect("empty sessions")
+            .is_empty()
+    );
+
+    // 1. Live HTTP workload benchmark ingested via `ingest_workload_telemetry` (60 requests -> chunked <= 40 spans/session)
+    let (addr, stop_tx, server_task) = spawn_mock_http_service(false).await;
+    let targets = vec![
+        HttpBenchmarkTarget::get("/health"),
+        HttpBenchmarkTarget::get("/api/checkout"),
+    ];
+    let measured = measure_http_workload("bench", &format!("http://{addr}"), &targets, 30, 4)
+        .await
+        .expect("measure http workload");
+    let written =
+        ingest_workload_telemetry(&store, "checkout-svc", &measured.workload).expect("ingest");
+    assert!(written > 0);
+
+    let probe_sessions = build_otel_replay_sessions(&store, 10).expect("build probe sessions");
+    assert!(
+        probe_sessions.len() >= 2,
+        "60 spans should split into 2 sessions of <= 40 spans, got {}",
+        probe_sessions.len()
+    );
+    for sess in &probe_sessions {
+        assert_eq!(sess.source, "workload_probe");
+        assert!(sess.hops.len() <= 40 && !sess.hops.is_empty());
+        let node_ids: Vec<&str> = sess.nodes.iter().map(|n| n.node_id.as_str()).collect();
+        assert!(node_ids.contains(&"client"));
+        assert!(node_ids.contains(&"service:checkout-svc"));
+        for pair in sess.hops.windows(2) {
+            assert!(pair[1].offset_ms > pair[0].offset_ms);
+        }
+    }
+
+    // 2. Single-span distinct-trace_id probes for the same service coalesce into a burst session,
+    //    plus a multi-service distributed OTLP trace sharing one `trace_id`.
+    let store2 = TelemetryStore::open_in_memory().expect("open store2");
+    let mut single_spans = Vec::new();
+    for idx in 0..12usize {
+        single_spans.push(SpanRecord {
+            trace_id: format!("single-trace-{idx:04}"),
+            span_id: format!("span-{idx:04}"),
+            service_name: "catalog-api".to_string(),
+            operation_name: "GET /api/items".to_string(),
+            http_route: Some("/api/items".to_string()),
+            status_code: 200,
+            duration_ms: 4.5 + (idx as f64) * 0.2,
+            is_error: false,
+            attributes: BTreeMap::new(),
+            recorded_at_utc: format!("2026-06-01T14:00:00.{:03}Z", idx * 20),
+        });
+    }
+    store2.insert_spans(&single_spans).expect("insert single spans");
+
+    let dist_spans = vec![
+        SpanRecord {
+            trace_id: "dist-trace-abc123".to_string(),
+            span_id: "root-span-1".to_string(),
+            service_name: "api-gateway".to_string(),
+            operation_name: "POST /orders".to_string(),
+            http_route: Some("/orders".to_string()),
+            status_code: 201,
+            duration_ms: 32.4,
+            is_error: false,
+            attributes: BTreeMap::new(),
+            recorded_at_utc: "2026-06-01T14:05:00.000Z".to_string(),
+        },
+        SpanRecord {
+            trace_id: "dist-trace-abc123".to_string(),
+            span_id: "child-span-2".to_string(),
+            service_name: "orders-db-writer".to_string(),
+            operation_name: "INSERT orders".to_string(),
+            http_route: None,
+            status_code: 200,
+            duration_ms: 8.7,
+            is_error: false,
+            attributes: BTreeMap::from([
+                ("parent_span_id".to_string(), "root-span-1".to_string()),
+                ("db.system".to_string(), "postgresql".to_string()),
+                (
+                    "db.statement".to_string(),
+                    "INSERT INTO orders (id) VALUES ($1)".to_string(),
+                ),
+            ]),
+            recorded_at_utc: "2026-06-01T14:05:00.010Z".to_string(),
+        },
+    ];
+    store2.insert_spans(&dist_spans).expect("insert dist spans");
+
+    let sessions2 = build_otel_replay_sessions(&store2, 5).expect("build sessions2");
+    assert_eq!(sessions2.len(), 2);
+
+    // Most recent session first: distributed trace at 14:05
+    let dist_sess = &sessions2[0];
+    assert_eq!(dist_sess.source, "otel_trace");
+    assert_eq!(dist_sess.hops.len(), 2);
+    let dist_nodes: Vec<&str> = dist_sess.nodes.iter().map(|n| n.node_id.as_str()).collect();
+    assert_eq!(
+        dist_nodes,
+        vec!["client", "service:api-gateway", "service:orders-db-writer"]
+    );
+    assert_eq!(dist_sess.hops[0].from_node, "client");
+    assert_eq!(dist_sess.hops[0].to_node, "service:api-gateway");
+    assert_eq!(dist_sess.hops[0].duration_ms, 32.4);
+    assert_eq!(dist_sess.hops[1].from_node, "service:api-gateway");
+    assert_eq!(dist_sess.hops[1].to_node, "service:orders-db-writer");
+    assert_eq!(dist_sess.hops[1].offset_ms, 10.0);
+    assert_eq!(dist_sess.hops[1].protocol, "SQL");
+
+    // Second session: coalesced 12-span burst for `catalog-api`
+    let burst_sess = &sessions2[1];
+    assert_eq!(burst_sess.source, "workload_probe");
+    assert_eq!(burst_sess.hops.len(), 12);
+    assert_eq!(burst_sess.hops[0].offset_ms, 0.0);
+    assert_eq!(burst_sess.hops[1].offset_ms, 20.0);
+
+    // Respects `max_sessions` limit
+    let capped = build_otel_replay_sessions(&store2, 1).expect("capped");
+    assert_eq!(capped.len(), 1);
+    assert_eq!(capped[0].session_id, dist_sess.session_id);
+
+    let _ = stop_tx.send(());
+    let _ = server_task.await;
 }

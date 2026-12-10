@@ -17,7 +17,7 @@ import {
 import { buildFleetGraphLineage } from '../prLineage';
 import type { ConsoleExtendedSnapshot, SignedAuditReceipt } from '../types';
 import { GraphContextStrip } from './GraphContextStrip';
-import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { StageHeader } from './StageHeader';
 import { PrTestMatrix } from './PrTestMatrix';
 
 interface OverviewViewProps {
@@ -105,12 +105,9 @@ export function OverviewView({
 
   return (
     <section aria-label="Fleet Overview">
-      <ProtossRelicDeck
-        archetype="overview"
-        imageSrc="/holo/protoss-fleet-holosphere.jpg"
-        eyebrow="OPERATIONS · FLEET OVERVIEW"
+      <StageHeader
+        tag="OPS · OVERVIEW"
         title={`${snapshot.project_name} — Fleet Summary`}
-        subtitle="Live Copy-on-Write twins, deterministic proof runs, SLO posture, and VPC worker queue"
         alertMode={firingCount > 0}
         metrics={[
           {
@@ -180,12 +177,12 @@ export function OverviewView({
                   navigator.navigate({
                     tab: 'profiles',
                     profileId: latestProfile.profile_id,
-                    focusSection: 'cost',
-                    reason: 'Fleet Overview → AWS Cost Studio',
+                    focusSection: 'tests',
+                    reason: 'Overview → Measure',
                   })
                 }
               >
-                AWS Cost Studio →
+                Inspect Tests →
               </button>
             )}
           </div>

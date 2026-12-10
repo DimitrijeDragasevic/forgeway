@@ -37,11 +37,11 @@ fn sec_c10_empty_proof_bundle_fails_closed() {
 }
 
 #[test]
-fn new_13_iac_rejects_nan_and_inf_cost_and_covers_expanded_resources() {
-    // 1. NaN / Infinity cost overrides must be rejected/ignored so they can NEVER produce
-    //    a non-finite delta that bypasses cost-based risk elevation!
-    for bad_cost in ["NaN", "inf", "-inf"] {
-        let plan = json!({
+fn new_13_iac_ignores_non_finite_attributes_and_covers_expanded_resources() {
+    // 1. Arbitrary non-finite string attributes inside resource blocks must never break
+    //    plan parsing or corrupt blast-radius action counting / risk floor resolution.
+    for attr_val in ["NaN", "inf", "-inf"] {
+        let create_plan = json!({
             "resource_changes": [{
                 "address": "aws_instance.huge",
                 "type": "aws_instance",
@@ -49,20 +49,35 @@ fn new_13_iac_rejects_nan_and_inf_cost_and_covers_expanded_resources() {
                     "actions": ["create"],
                     "after": {
                         "instance_type": "m5.24xlarge",
-                        "monthly_cost_usd": bad_cost
+                        "custom_metric": attr_val
                     }
                 }
             }]
         });
-        let rep = score_plan_json(&plan.to_string(), None).expect("score plan");
-        assert!(
-            rep.estimated_monthly_delta_usd.is_finite(),
-            "estimated_monthly_delta_usd must stay finite for {bad_cost}"
-        );
-        assert!(
-            rep.estimated_monthly_delta_usd > 500.0 && rep.risk_floor >= RiskLevel::Medium,
-            "non-finite `{bad_cost}` override must NOT bypass cost risk floor: {rep:?}"
-        );
+        let create_rep = score_plan_json(&create_plan.to_string(), None).expect("score plan");
+        assert_eq!(create_rep.actions.create, 1);
+        assert_eq!(create_rep.risk_floor, RiskLevel::Low);
+        assert!(create_rep.passed_policy);
+
+        let update_plan = json!({
+            "resource_changes": [{
+                "address": "aws_instance.huge",
+                "type": "aws_instance",
+                "change": {
+                    "actions": ["update"],
+                    "before": { "instance_type": "m5.large" },
+                    "after": {
+                        "instance_type": "m5.24xlarge",
+                        "custom_metric": attr_val
+                    }
+                }
+            }]
+        });
+        let update_rep =
+            score_plan_json(&update_plan.to_string(), None).expect("score update plan");
+        assert_eq!(update_rep.actions.update, 1);
+        assert_eq!(update_rep.risk_floor, RiskLevel::Medium);
+        assert!(update_rep.passed_policy);
     }
 
     // 2. Expanded IAM/network + stateful resources + deletion_protection on delete + forget action

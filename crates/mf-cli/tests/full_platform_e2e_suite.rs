@@ -1535,7 +1535,7 @@ async fn e2e_4_telemetry_alarms_incident_repro_and_aws_emulator_persistence() {
 
 // =============================================================================
 // E2E 5: rollout (canary-eval, feedback-record, merge-queue, tia-run + flaky
-//        list/release, flagd-eval, focus-cost) + migration-gov + stack --audit
+//        list/release, flagd-eval) + migration-gov + stack --audit
 //        + run-workflow -> replay-workflow offline parity + browser replay/export
 // =============================================================================
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1782,31 +1782,6 @@ async fn e2e_5_rollout_merge_queue_tia_flaky_flagd_focus_migration_workflow_and_
     let flag_json = parse_json(&flag_out, "flagd-eval json");
     assert_eq!(flag_json["value"], true);
     assert_eq!(flag_json["variant"], "on");
-
-    // 6. `rollout focus-cost` (AWS + GCP + Azure CSV)
-    let focus_csv = temp.path().join("focus-tricloud.csv");
-    fs::write(
-        &focus_csv,
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\n\
-         AWS,Amazon EC2,150.00,120.00,arn:aws:ec2:us-east-1:1:instance/i-1,us-east-1\n\
-         GCP,Compute Engine,200.00,175.50,projects/p1/instances/g1,us-central1\n\
-         Microsoft,Virtual Machines,300.00,254.50,/subscriptions/s1/vm/v1,eastus2\n",
-    )
-    .unwrap();
-    let focus_out = run_mf(
-        &repo,
-        &[
-            "--json",
-            "rollout",
-            "focus-cost",
-            focus_csv.to_str().unwrap(),
-        ],
-    );
-    assert_ok(&focus_out, "focus-cost");
-    let focus_json = parse_json(&focus_out, "focus-cost json");
-    assert_eq!(focus_json["records_ingested"], 3);
-    assert!((focus_json["total_billed_usd"].as_f64().unwrap() - 650.0).abs() < 1e-6);
-    assert!((focus_json["total_effective_usd"].as_f64().unwrap() - 550.0).abs() < 1e-6);
 
     // 7. `migration-gov` & `stack --audit`
     let safe_sql = temp.path().join("001_safe.sql");

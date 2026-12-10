@@ -34,7 +34,6 @@ fn azure_minimal_plan_generates_validated_opentofu_nvme_vmss_oidc_and_zero_inbou
     assert_eq!(plan.region, "eastus2");
     assert!(!plan.include_managed_k8s);
     assert!(!plan.include_flux_gitops);
-    assert!(plan.estimated_base_monthly_usd > 450.0);
 
     let paths: Vec<&str> = plan
         .files
@@ -155,7 +154,7 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
     full_opts.include_flux_gitops = true;
     let full_plan = generator::generate_cloud_plan(&full_opts).expect("azure full plan");
 
-    assert!(full_plan.estimated_base_monthly_usd > min_plan.estimated_base_monthly_usd);
+    assert!(full_plan.files.len() > min_plan.files.len());
 
     let paths: Vec<&str> = full_plan
         .files
@@ -212,11 +211,17 @@ fn azure_full_plan_includes_aks_cilium_workload_identity_nap_and_flux_oci_sync()
     assert!(flux_yaml.contains("serviceAccountName: ledger-core-tenant-reconciler"));
     assert!(flux_yaml.contains("name: ledger-core-base-stack"));
 
-    // Custom larger Azure L-series SKU scales monthly USD estimate upward
+    // Custom larger Azure L-series SKU propagates into variables.tf
     let mut larger_opts = full_opts.clone();
     larger_opts.fork_instance_type = Some("Standard_L16s_v3".to_string());
     let larger_plan = generator::generate_cloud_plan(&larger_opts).expect("Standard_L16s_v3 plan");
-    assert!(larger_plan.estimated_base_monthly_usd > full_plan.estimated_base_monthly_usd);
+    let larger_vars = &larger_plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/azure/variables.tf")
+        .unwrap()
+        .content;
+    assert!(larger_vars.contains(r#"default     = "Standard_L16s_v3""#));
 
     // Safe filesystem write verification
     let dir = tempdir().unwrap();

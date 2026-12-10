@@ -1,6 +1,6 @@
 //! Differential CLI test suite verifying:
 //! 1. `--json` vs. human text mode exit codes and key semantic outcomes across
-//!    `init`, `prove`, `rollout canary-eval`, `rollout focus-cost`, `drift`,
+//!    `init`, `prove`, `rollout canary-eval`, `rollout flagd-eval`, `drift`,
 //!    `stack --audit`, `audit list`, and `changelog list`.
 //! 2. `makefast --json up --engine opentofu` vs. `makefast --json up --engine terraform`
 //!    across AWS, GCP, and Azure.
@@ -227,50 +227,55 @@ fn diff_rollout_canary_eval_json_vs_text_across_all_verdicts() {
 }
 
 #[test]
-fn diff_rollout_focus_cost_json_vs_text() {
+fn diff_rollout_flagd_eval_json_vs_text() {
     let temp = tempfile::tempdir().unwrap();
-    let repo = temp.path().join("focus-diff");
+    let repo = temp.path().join("flagd-diff");
     fs::create_dir_all(&repo).unwrap();
 
-    let csv_path = temp.path().join("focus.csv");
+    let flags_path = temp.path().join("flags.json");
     fs::write(
-        &csv_path,
-        "ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\n\
-         AWS,Amazon EC2,120.50,100.25,arn:aws:ec2:us-east-1:1:instance/i-1,us-east-1\n\
-         GCP,Compute Engine,80.00,70.75,projects/p1/instances/v1,us-central1\n\
-         Microsoft,Virtual Machines,200.00,179.00,/subscriptions/s1/vm/v1,eastus2\n",
+        &flags_path,
+        r#"{
+          "flags": {
+            "fast-checkout": {
+              "state": "ENABLED",
+              "variants": { "on": true, "off": false },
+              "defaultVariant": "on"
+            }
+          }
+        }"#,
     )
     .unwrap();
 
     let out_j = run_cli(
         &repo,
         true,
-        &["rollout", "focus-cost", csv_path.to_str().unwrap()],
+        &[
+            "rollout",
+            "flagd-eval",
+            flags_path.to_str().unwrap(),
+            "--flag",
+            "fast-checkout",
+        ],
     );
     let out_t = run_cli(
         &repo,
         false,
-        &["rollout", "focus-cost", csv_path.to_str().unwrap()],
+        &[
+            "rollout",
+            "flagd-eval",
+            flags_path.to_str().unwrap(),
+            "--flag",
+            "fast-checkout",
+        ],
     );
     assert_eq!(out_j.status.code(), Some(0));
     assert_eq!(out_j.status.code(), out_t.status.code());
 
-    let j = parse_stdout_json(&out_j, "focus-cost json");
+    let j = parse_stdout_json(&out_j, "flagd-eval json");
     let t = String::from_utf8_lossy(&out_t.stdout);
-    let expected_billed = format!("billed=${:.2}", j["total_billed_usd"].as_f64().unwrap());
-    let expected_effective = format!(
-        "effective=${:.2}",
-        j["total_effective_usd"].as_f64().unwrap()
-    );
-    assert!(t.contains("3 records"), "text missing record count: {t}");
-    assert!(
-        t.contains(&expected_billed),
-        "text `{t}` missing `{expected_billed}`"
-    );
-    assert!(
-        t.contains(&expected_effective),
-        "text `{t}` missing `{expected_effective}`"
-    );
+    assert_eq!(j["variant"], "on");
+    assert!(t.contains("fast-checkout"), "text missing flag key: {t}");
 }
 
 #[test]
@@ -506,10 +511,6 @@ fn diff_up_opentofu_vs_terraform_across_all_three_clouds() {
         assert_eq!(fj["iac_engine"], "terraform");
         assert_eq!(tj["plan"]["provider"], fj["plan"]["provider"]);
         assert_eq!(tj["plan"]["region"], fj["plan"]["region"]);
-        assert_eq!(
-            tj["plan"]["estimated_base_monthly_usd"],
-            fj["plan"]["estimated_base_monthly_usd"]
-        );
 
         // Relative file set must match 1-to-1 between OpenTofu and Terraform
         let rel_paths = |root: &Path, val: &Value| -> BTreeSet<String> {

@@ -47,7 +47,6 @@ fn aws_minimal_fork_pool_plan_enforces_encryption_zero_ingress_imdsv2_and_oidc()
     assert_eq!(plan.region, "us-east-1");
     assert!(!plan.include_managed_k8s);
     assert!(!plan.include_flux_gitops);
-    assert!(plan.estimated_base_monthly_usd > 200.0);
 
     let paths: Vec<&str> = plan
         .files
@@ -153,7 +152,7 @@ fn aws_full_plan_includes_eks_karpenter_bottlerocket_soci_and_flux_oci() {
     full_opts.include_flux_gitops = true;
     let full_plan = generator::generate_cloud_plan(&full_opts).expect("aws full plan");
 
-    assert!(full_plan.estimated_base_monthly_usd > min_plan.estimated_base_monthly_usd);
+    assert!(full_plan.files.len() > min_plan.files.len());
 
     let paths: Vec<&str> = full_plan
         .files
@@ -216,11 +215,17 @@ fn aws_full_plan_includes_eks_karpenter_bottlerocket_soci_and_flux_oci() {
     assert!(flux_yaml.contains("kind: Kustomization"));
     assert!(flux_yaml.contains("serviceAccountName: checkout-core-tenant-reconciler"));
 
-    // Larger SKU raises estimated monthly cost
+    // Custom larger SKU propagates into variables.tf
     let mut bigger_opts = full_opts.clone();
     bigger_opts.fork_instance_type = Some("i4i.2xlarge".to_string());
     let bigger_plan = generator::generate_cloud_plan(&bigger_opts).unwrap();
-    assert!(bigger_plan.estimated_base_monthly_usd > full_plan.estimated_base_monthly_usd);
+    let bigger_vars = &bigger_plan
+        .files
+        .iter()
+        .find(|f| f.relative_path == "infra/aws/variables.tf")
+        .unwrap()
+        .content;
+    assert!(bigger_vars.contains(r#"default     = "i4i.2xlarge""#));
 }
 
 #[test]
@@ -307,7 +312,7 @@ fn gcp_minimal_and_full_plans_enforce_shielded_vm_local_ssd_nat_wif_and_dataplan
     full_opts.include_managed_k8s = true;
     full_opts.include_flux_gitops = true;
     let full_plan = generator::generate_cloud_plan(&full_opts).expect("gcp full plan");
-    assert!(full_plan.estimated_base_monthly_usd > min_plan.estimated_base_monthly_usd);
+    assert!(full_plan.files.len() > min_plan.files.len());
 
     let gke_tf = &full_plan
         .files
@@ -343,10 +348,6 @@ fn deterministic_reproducibility_across_repeated_runs() {
     let plan_a = generator::generate_cloud_plan(&opts).unwrap();
     let plan_b = generator::generate_cloud_plan(&opts).unwrap();
 
-    assert_eq!(
-        plan_a.estimated_base_monthly_usd,
-        plan_b.estimated_base_monthly_usd
-    );
     assert_eq!(plan_a.files.len(), plan_b.files.len());
     for (fa, fb) in plan_a.files.iter().zip(plan_b.files.iter()) {
         assert_eq!(fa.relative_path, fb.relative_path);
@@ -589,7 +590,6 @@ fn write_cloud_plan_enforces_overwrite_guard_and_rejects_traversal_and_symlinks(
             region: "us-east-1".to_string(),
             include_managed_k8s: false,
             include_flux_gitops: false,
-            estimated_base_monthly_usd: 100.0,
             files: vec![GeneratedFile {
                 relative_path: bad_rel.to_string(),
                 content: "# test\n".to_string(),

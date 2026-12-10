@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Stage S12 — Hardware-Aware Performance Profiler, Feature A/B Comparison & Cost Sizing,
-# and "Makefast Tests Makefast" Self-Hosting UI / SSE / CSRF Gate.
+# Stage S12 — Hardware-Aware Performance Profiler, Feature A/B Comparison & Capacity Sizing,
+# and "Makefast Tests Makefast" Self-Hosting UI / Replays / SSE / CSRF Gate.
 #
 # CHECK: S12-01 new — makefast profile hardware reports real host CPU model, positive cores, positive RAM GiB, and finite positive compute_power_index
-# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands with PID RSS/CPU sampling and emulated target, signs verified Ed25519 DSSE receipt, emits 4 strictly monotonic AWS tiers with honest unrigged Vercel math, and persists to profile list
-# CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
+# CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands with PID RSS/CPU sampling and emulated target, signs verified Ed25519 DSSE receipt, emits 4 monotonic machine-capacity tiers, and persists to profile list
+# CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles, replay sessions, and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
 # CHECK: S12-04 new — makefast profile sandbox-run injects cheapest-AWS target env caps and reports enforced=false for advisory process-heap-and-thread-cap vs enforced=true for Linux/Lima cgroup v2 modes
 
 set -euo pipefail
@@ -155,13 +155,10 @@ if [ "$S12_COMPARE_RC" -eq 0 ] && [ "$S12_LIST_RC" -eq 0 ] && [ -n "$PROFILE_ID"
      (.recommendations[0].target_rpm < .recommendations[1].target_rpm) and
      (.recommendations[1].target_rpm < .recommendations[2].target_rpm) and
      (.recommendations[2].target_rpm < .recommendations[3].target_rpm) and
-     (.recommendations[0].monthly_total_usd < .recommendations[1].monthly_total_usd) and
-     (.recommendations[1].monthly_total_usd < .recommendations[2].monthly_total_usd) and
-     (.recommendations[2].monthly_total_usd < .recommendations[3].monthly_total_usd) and
-     (.recommendations[0].vercel_equivalent_monthly_usd <= .recommendations[1].vercel_equivalent_monthly_usd) and
-     (.recommendations[1].vercel_equivalent_monthly_usd <= .recommendations[2].vercel_equivalent_monthly_usd) and
-     (.recommendations[2].vercel_equivalent_monthly_usd <= .recommendations[3].vercel_equivalent_monthly_usd) and
-     all(.recommendations[]; (((.vercel_equivalent_monthly_usd - .monthly_total_usd) - .aws_savings_vs_vercel_usd) | fabs) <= 0.01) and
+     ((.recommendations[0].compute_vcpus * .recommendations[0].replicas) <= (.recommendations[1].compute_vcpus * .recommendations[1].replicas)) and
+     ((.recommendations[1].compute_vcpus * .recommendations[1].replicas) <= (.recommendations[2].compute_vcpus * .recommendations[2].replicas)) and
+     ((.recommendations[2].compute_vcpus * .recommendations[2].replicas) <= (.recommendations[3].compute_vcpus * .recommendations[3].replicas)) and
+     all(.recommendations[]; .compute_vcpus >= 1 and .replicas >= 1 and .compute_ram_gib > 0 and .headroom_pct >= 0 and .headroom_pct <= 100) and
      (.emulated_target.preset_name == "aws-fargate-nano") and
      (.emulated_target.target_ram_mb == 512) and
      (.emulated_target.target_vcpus == 0.5) and
@@ -172,7 +169,7 @@ if [ "$S12_COMPARE_RC" -eq 0 ] && [ "$S12_LIST_RC" -eq 0 ] && [ -n "$PROFILE_ID"
 fi
 
 if [ "$compare_ok" -eq 1 ]; then
-  pass_check "S12-02" "profile compare produced verified Ed25519 receipt, detected Feature X endpoint/body diffs, emitted 4 strictly monotonic AWS tiers, and persisted ${PROFILE_ID}"
+  pass_check "S12-02" "profile compare produced verified Ed25519 receipt, detected Feature X endpoint/body diffs, emitted 4 monotonic machine-sizing tiers, and persisted ${PROFILE_ID}"
 else
   fail_check "S12-02" "profile compare/list failed (cmp_rc=$S12_COMPARE_RC list_rc=$S12_LIST_RC pid=$PROFILE_ID out=${S12_COMPARE_OUT:0:220})"
 fi
@@ -211,6 +208,10 @@ unauth_code="$(curl -sS -o "$S12_DIR/unauth.json" -w '%{http_code}' \
 auth_prof_code="$(curl -sS -o "$S12_DIR/profiles.json" -w '%{http_code}' \
   -H "Authorization: Bearer ${UI_TOK}" \
   "http://127.0.0.1:${UI_PORT}/api/v1/profiles" || true)"
+
+auth_replays_code="$(curl -sS -o "$S12_DIR/replays.json" -w '%{http_code}' \
+  -H "Authorization: Bearer ${UI_TOK}" \
+  "http://127.0.0.1:${UI_PORT}/api/v1/replays" || true)"
 
 auth_snap_code="$(curl -sS -o "$S12_DIR/snapshot.json" -w '%{http_code}' \
   -H "Authorization: Bearer ${UI_TOK}" \
@@ -260,8 +261,9 @@ if [ "$auth_prof_code" = "200" ] && [ -n "$PROFILE_ID" ] && \
 fi
 
 snap_ok=0
-if [ "$auth_snap_code" = "200" ] && [ -n "$PROFILE_ID" ] && \
-   jq -e --arg pid "$PROFILE_ID" 'any(.feature_profiles[]; .profile_id == $pid) and (.telemetry_summary.total_spans > 0)' "$S12_DIR/snapshot.json" >/dev/null 2>&1; then
+if [ "$auth_snap_code" = "200" ] && [ "$auth_replays_code" = "200" ] && [ -n "$PROFILE_ID" ] && \
+   jq -e '(.sessions | type == "array" and length >= 1)' "$S12_DIR/replays.json" >/dev/null 2>&1 && \
+   jq -e --arg pid "$PROFILE_ID" 'any(.feature_profiles[]; .profile_id == $pid) and (.telemetry_summary.total_spans > 0) and (.replay_sessions | length >= 1)' "$S12_DIR/snapshot.json" >/dev/null 2>&1; then
   snap_ok=1
 fi
 

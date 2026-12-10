@@ -2,8 +2,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use mf_cloud::{
-    estimate_aws_spot_monthly_usd, estimate_base_monthly_usd, generate_aws_serverless_stack,
-    generate_aws_serverless_stack_for_engine, generate_cloud_plan,
+    generate_aws_serverless_stack, generate_aws_serverless_stack_for_engine, generate_cloud_plan,
     generate_cloud_plan_for_architecture, render_node_autoscaling_manifest,
     validate_cloudformation_yaml, validate_hcl_with_context, validate_yaml_manifest,
     write_cloud_plan, AwsArchitecture, CloudUpOptions, NodeAutoscalingSpec,
@@ -69,11 +68,6 @@ fn aws_serverless_web_stack_emits_production_hardened_hcl_and_cloudformation() {
 
     assert_eq!(plan.provider, CloudProvider::Aws);
     assert_eq!(plan.project_name, "reassistant");
-    assert!(
-        (2.0..=4.0).contains(&plan.estimated_base_monthly_usd),
-        "serverless web stack should cost ~$2-$4/mo, got ${}",
-        plan.estimated_base_monthly_usd
-    );
 
     let paths: Vec<&str> = plan
         .files
@@ -208,46 +202,6 @@ fn aws_fork_pool_supports_graviton_ami_scale_to_zero_and_dual_github_oidc() {
 }
 
 #[test]
-fn aws_cost_estimator_prices_graviton_serverless_and_eks_system_node_accurately() {
-    // Serverless ARM64 Lambda ~$2.68/mo with zero NAT Gateway
-    assert!(
-        (estimate_base_monthly_usd(CloudProvider::Aws, "lambda-arm64-512m", false) - 2.68).abs()
-            < 0.01
-    );
-
-    // Graviton SKUs do NOT fall through to $250.39 + $32.85 NAT = $283.24
-    let t4g_nano = estimate_base_monthly_usd(CloudProvider::Aws, "t4g.nano", false);
-    assert!(
-        (t4g_nano - (3.40 + 32.85)).abs() < 0.01,
-        "t4g.nano + NAT: {t4g_nano}"
-    );
-    assert!((estimate_aws_spot_monthly_usd("t4g.nano") - 1.15).abs() < 0.01);
-
-    let t4g_micro = estimate_base_monthly_usd(CloudProvider::Aws, "t4g.micro", false);
-    let t4g_small = estimate_base_monthly_usd(CloudProvider::Aws, "t4g.small", false);
-    let t4g_medium = estimate_base_monthly_usd(CloudProvider::Aws, "t4g.medium", false);
-    assert!(t4g_nano < t4g_micro && t4g_micro < t4g_small && t4g_small < t4g_medium);
-
-    let c7g_med = estimate_base_monthly_usd(CloudProvider::Aws, "c7g.medium", false);
-    let c7g_lg = estimate_base_monthly_usd(CloudProvider::Aws, "c7g.large", false);
-    let c7g_xl = estimate_base_monthly_usd(CloudProvider::Aws, "c7g.xlarge", false);
-    assert!(c7g_med < c7g_lg && c7g_lg < c7g_xl);
-
-    let m7g_lg = estimate_base_monthly_usd(CloudProvider::Aws, "m7g.large", false);
-    let m7g_xl = estimate_base_monthly_usd(CloudProvider::Aws, "m7g.xlarge", false);
-    assert!(m7g_lg < m7g_xl && m7g_lg < 100.0);
-
-    // EKS adds $73.00 control plane + $70.08 m6i.large system node = $143.08
-    let without_k8s = estimate_base_monthly_usd(CloudProvider::Aws, "i4i.xlarge", false);
-    let with_k8s = estimate_base_monthly_usd(CloudProvider::Aws, "i4i.xlarge", true);
-    assert!(
-        ((with_k8s - without_k8s) - 143.08).abs() < 0.01,
-        "AWS EKS delta must include m6i.large system node ($143.08), got {}",
-        with_k8s - without_k8s
-    );
-}
-
-#[test]
 fn karpenter_autoscaling_emits_graviton_families_for_arm64_only_specs() {
     let arm_general = NodeAutoscalingSpec {
         pool_name: "web-arm".to_string(),
@@ -370,7 +324,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     #[test]
-    fn prop_serverless_stack_is_deterministic_valid_and_low_cost(
+    fn prop_serverless_stack_is_deterministic_and_valid(
         project_name in "[a-z0-9][a-z0-9-]{0,18}[a-z0-9]",
         use_terraform in any::<bool>(),
     ) {
@@ -386,32 +340,10 @@ proptest! {
             .expect("serverless plan b");
 
         prop_assert_eq!(plan_a.files.len(), plan_b.files.len());
-        prop_assert!((2.0..=4.0).contains(&plan_a.estimated_base_monthly_usd));
         for (fa, fb) in plan_a.files.iter().zip(plan_b.files.iter()) {
             prop_assert_eq!(&fa.relative_path, &fb.relative_path);
             prop_assert_eq!(&fa.sha256, &fb.sha256);
             prop_assert_eq!(&fa.content, &fb.content);
         }
-    }
-
-    #[test]
-    fn prop_aws_spot_is_strictly_cheaper_than_on_demand_for_graviton_skus(
-        sku in prop_oneof![
-            Just("t4g.nano"),
-            Just("t4g.micro"),
-            Just("t4g.small"),
-            Just("t4g.medium"),
-            Just("c7g.medium"),
-            Just("c7g.large"),
-            Just("c7g.xlarge"),
-            Just("m7g.large"),
-            Just("m7g.xlarge"),
-        ]
-    ) {
-        let spot = estimate_aws_spot_monthly_usd(sku);
-        let on_demand_plus_nat = estimate_base_monthly_usd(CloudProvider::Aws, sku, false);
-        let on_demand = on_demand_plus_nat - 32.85;
-        prop_assert!(spot > 0.0);
-        prop_assert!(spot < on_demand, "spot ({spot}) must be cheaper than on-demand ({on_demand}) for {sku}");
     }
 }

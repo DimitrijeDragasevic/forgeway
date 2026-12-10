@@ -3,8 +3,8 @@
 use mf_protocol::ProtocolError;
 
 /// Errors returned by canary SLO evaluation/webhooks, the speculative bisecting
-/// merge queue, cross-language TIA, release feedback attribution, and FOCUS 1.2
-/// FinOps CSV ingestion.
+/// merge queue, cross-language TIA, OpenFeature `flagd` evaluation, and release
+/// feedback attribution.
 #[derive(Debug, thiserror::Error)]
 pub enum RolloutError {
     #[error("sqlite error: {0}")]
@@ -21,9 +21,6 @@ pub enum RolloutError {
 
     #[error("http server error: {0}")]
     Http(String),
-
-    #[error("focus 1.2 csv parse error: {0}")]
-    CsvParse(String),
 
     #[error("invalid input: {0}")]
     InvalidInput(String),

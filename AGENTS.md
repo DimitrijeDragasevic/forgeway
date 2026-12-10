@@ -13,11 +13,11 @@
 
 ## Reporting & Performance Profile Standards
 - Every performance and CI report should support baseline vs. modified (with/without feature) comparison.
-- Performance profiles must capture hardware context (CPU, RAM, machine specs/power), build and test speeds, and concrete machine-sizing and cost recommendations.
+- Performance profiles must capture hardware context (CPU, RAM, machine specs/power), build and test speeds, and concrete machine-sizing recommendations.
 
 ## UI & UX Standards (`ui/`)
 - Treat the web dashboard as a flagship enterprise product: maintain a cohesive design system (tokens, typography, spacing, states, and component consistency).
-- Prioritize fluid, intuitive UX and clear, scannable visualization of performance profiles, diffs, CI reports, and hardware/cost recommendations.
+- Prioritize fluid, intuitive UX and clear, scannable visualization of performance profiles, diffs, CI reports, and hardware/topology metrics.
 
 ## Git & Commit Hygiene
 - Work in cohesive increments: commit and push after each logical part is fully implemented and passes all relevant tests and harness checks.

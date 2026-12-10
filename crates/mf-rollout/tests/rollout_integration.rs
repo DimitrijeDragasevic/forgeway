@@ -14,7 +14,7 @@ use mf_protocol::{CanaryDecisionKind, MergeQueueEntryStatus, ProtocolError, Risk
 use mf_rollout::canary::{
     evaluate_canary_slo, start_slo_webhook_server, CanaryTelemetryWindow, SloQueryResponse,
 };
-use mf_rollout::finops_feedback::{ingest_focus_1_2_csv, ReleaseFeedbackStore};
+use mf_rollout::feedback::ReleaseFeedbackStore;
 use mf_rollout::merge_queue::SpeculativeMergeQueue;
 use mf_rollout::tia::select_impacted_tests;
 use mf_rollout::RolloutError;
@@ -465,7 +465,7 @@ fn tia_selects_impacted_tests_across_rust_ts_python_go_and_cargo_toml_fallback()
 }
 
 // ---------------------------------------------------------------------------
-// 4. Release Feedback Hotspot Attribution & FOCUS 1.2 Cost Layer Tests
+// 4. Release Feedback Hotspot Attribution Tests
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -510,29 +510,12 @@ fn release_feedback_hotspot_escalates_risk_floor_across_prior_incidents() {
         .expect("2 incidents");
     assert_eq!(two_hit_risk, RiskLevel::High);
     assert_eq!(two_hit_prs, vec![104, 119]);
-}
-
-#[test]
-fn finops_focus_1_2_csv_reconciles_aws_and_gcp_with_quoted_fields() {
-    let csv_data = "\
-ProviderName,ServiceName,BilledCost,EffectiveCost,ResourceId,RegionId\r\n\
-AWS,\"Amazon Elastic Compute Cloud, Compute\",120.50,95.25,\"arn:aws:ec2:us-east-1:123456789012:instance/i-01\",us-east-1\r\n\
-AWS,Amazon Relational Database Service,80.00,72.00,\"arn:aws:rds:us-east-1:123456789012:db:orders\",us-east-1\r\n\
-GCP,\"Compute Engine, \"\"N2\"\" Series\",64.25,51.75,\"projects/acme/zones/us-central1-a/instances/runner-1\",us-central1\r\n\
-GCP,Cloud Spanner,35.25,31.00,\"projects/acme/instances/prod-spanner\",us-central1\r\n";
-
-    let summary = ingest_focus_1_2_csv(csv_data).expect("ingest focus 1.2 csv");
-    assert_eq!(summary.records_ingested, 4);
-    assert!((summary.total_billed_usd - 300.00).abs() < 1e-9);
-    assert!((summary.total_effective_usd - 250.00).abs() < 1e-9);
-    assert!((summary.by_provider_usd["AWS"] - 167.25).abs() < 1e-9);
-    assert!((summary.by_provider_usd["GCP"] - 82.75).abs() < 1e-9);
-    assert!((summary.by_service_usd["Amazon Elastic Compute Cloud, Compute"] - 95.25).abs() < 1e-9);
-    assert!((summary.by_service_usd["Compute Engine, \"N2\" Series"] - 51.75).abs() < 1e-9);
 
     // Verify RolloutError -> ProtocolError conversion
-    let err = ingest_focus_1_2_csv("ProviderName,ServiceName\nAWS,EC2\n").unwrap_err();
-    assert!(matches!(err, RolloutError::CsvParse(_)));
+    let err = store
+        .record_release_incident(0, "abc", "INC-0", &[])
+        .unwrap_err();
+    assert!(matches!(err, RolloutError::InvalidInput(_)));
     let proto_err: ProtocolError = err.into();
-    assert!(proto_err.to_string().contains("FOCUS 1.2"));
+    assert!(proto_err.to_string().contains("pr_number"));
 }
