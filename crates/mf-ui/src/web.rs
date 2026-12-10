@@ -2766,8 +2766,13 @@ mod design_system_tests {
                             "embedded CSS {file_path} must include Kinetic Tri-Fork animations"
                         );
                         assert!(
+                            text.contains("apple-stage-header")
+                                && text.contains("pipeline-overview-strip"),
+                            "embedded CSS {file_path} must include Apple Precision Design System & 3-step pipeline tokens"
+                        );
+                        assert!(
                             lower.contains("#f5c518"),
-                            "embedded CSS {file_path} must include Noir & Gold accent #f5c518"
+                            "embedded CSS {file_path} must include signature accent #f5c518"
                         );
                     }
                 }

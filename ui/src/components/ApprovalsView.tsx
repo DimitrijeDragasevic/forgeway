@@ -151,14 +151,14 @@ export function ApprovalsView({
       <ProtossRelicDeck
         archetype="approvals"
         imageSrc="/holo/protoss-council-tribunal.jpg"
-        eyebrow="HIGH COUNCIL TRIBUNAL // 3-PILLAR GOVERNANCE"
-        title="Security • Reliability • FinOps Judgment Seal"
-        subtitle="Three-role AI Review Council consensus paired with human Ed25519 cryptographic PR sign-off"
+        eyebrow="2 · REPLAY · RELEASE GATE & DSSE AUDIT"
+        title="Release Gate & Signed Change Ledger"
+        subtitle="3-role AI Review Council consensus paired with distinct human Ed25519 PR sign-off"
         metrics={[
           {
             label: 'Signed Ledger',
             value: String(changelog.length),
-            sub: 'ED25519 DSSE',
+            sub: 'Ed25519 DSSE',
             tone: 'gold',
           },
           {
@@ -168,9 +168,9 @@ export function ApprovalsView({
             tone: 'cyan',
           },
           {
-            label: 'Executor',
+            label: 'Operator',
             value: actor || 'operator',
-            sub: 'AUTHORIZED',
+            sub: 'authenticated',
             tone: 'gold',
           },
         ]}

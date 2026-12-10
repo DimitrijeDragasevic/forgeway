@@ -123,9 +123,9 @@ export function ProofRunsView({
       <ProtossRelicDeck
         archetype="runs"
         imageSrc="/holo/protoss-replay-conduit.jpg"
-        eyebrow="CHRONO-REPLAY CONDUIT // SEALED DETERMINISTIC GATE"
+        eyebrow="2 · REPLAY · DETERMINISTIC TRAFFIC PROOF"
         title={`${runs.length} Sealed Tri-Fork Proof Runs`}
-        subtitle="L7 HTTP 599 deterministic traffic replay, noise-subtracted p99 differential proof, and Ed25519 DSSE seals"
+        subtitle="Recorded L7 HTTP & headless browser replay with noise-subtracted p99 differential verification"
         alertMode={regCount > 0}
         metrics={[
           {
@@ -137,7 +137,7 @@ export function ProofRunsView({
           {
             label: 'Regressions',
             value: String(regCount),
-            sub: regCount > 0 ? 'GATE BLOCKED' : 'ZERO DRIFT',
+            sub: regCount > 0 ? 'gate blocked' : 'zero drift',
             tone: regCount > 0 ? 'crimson' : 'gold',
           },
           {

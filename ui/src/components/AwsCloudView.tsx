@@ -196,22 +196,22 @@ export function AwsCloudView({
       <ProtossRelicDeck
         archetype="aws"
         imageSrc="/holo/protoss-aws-warp-relay.jpg"
-        eyebrow="ORBITAL WARP-RELAY // 9-CRYSTAL EMULATOR NEXUS"
+        eyebrow="1 · FORK · CLOUD & LOCAL AWS EMULATOR"
         title={
           awsLive
             ? `${awsLive.architecture} — ${awsLive.region}`
-            : 'AWS CloudFront Edge & 9-Service Warp Relay'
+            : 'AWS CloudFront Edge & 9-Service Local Emulator'
         }
-        subtitle="Live CloudFront POP edge telemetry, ARM64 Lambda compute, and 9 local AWS emulator crystal sockets"
+        subtitle="Live CloudFront POP edge telemetry, ARM64 Graviton Lambda compute, and 9 local Copy-on-Write AWS service emulators"
         metrics={[
           {
-            label: 'Relay Region',
-            value: awsLive?.region ?? 'eu-central-1',
-            sub: awsLive ? 'LIVE STACK' : 'LOCAL RELAY',
+            label: 'AWS Region',
+            value: awsLive?.region ?? awsEmulator?.region ?? 'eu-central-1',
+            sub: awsLive ? 'live stack' : 'local sandbox',
             tone: 'gold',
           },
           {
-            label: 'Emulator Pods',
+            label: 'Emulator Services',
             value: `${activePodCount}/9`,
             sub: `${formatNumber(totalEmulatorReqs)} calls`,
             tone: 'cyan',
@@ -219,7 +219,7 @@ export function AwsCloudView({
           {
             label: 'Local Endpoint',
             value: awsEmulator?.endpoint ?? '127.0.0.1:4566',
-            sub: awsEmulator?.running ? 'SEALED READY' : 'STANDBY',
+            sub: awsEmulator?.running ? 'running' : 'standby',
             tone: 'cyan',
           },
         ]}

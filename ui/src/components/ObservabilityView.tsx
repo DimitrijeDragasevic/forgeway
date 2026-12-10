@@ -280,9 +280,9 @@ export function ObservabilityView({
       <ProtossRelicDeck
         archetype="observability"
         imageSrc="/holo/protoss-argus-astrolabe.jpg"
-        eyebrow="ARGUS TELEMETRY LENS // KHALA WAVE PROMQL"
-        title={`${defaultService || 'Fleet'} — OTLP & PromQL Astrolabe`}
-        subtitle="Real-time OpenTelemetry spans, RED quantile presets, and Khala force dotted-line time-series matrix"
+        eyebrow="OPERATIONS · TELEMETRY & PROMQL"
+        title="Service Golden Signals & Live PromQL"
+        subtitle="OTLP spans, metrics, logs, and interactive PromQL range & instant query explorer"
         metrics={[
           {
             label: 'OTLP Spans',
@@ -293,13 +293,13 @@ export function ObservabilityView({
           {
             label: 'Services',
             value: String(services.length),
-            sub: 'SLO TRACKED',
+            sub: 'SLO tracked',
             tone: 'gold',
           },
           {
             label: 'Dashboards',
             value: String(dashboards.length),
-            sub: 'PERSES SPECS',
+            sub: 'Perses specs',
             tone: 'cyan',
           },
         ]}

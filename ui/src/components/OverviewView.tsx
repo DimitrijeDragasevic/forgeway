@@ -103,26 +103,26 @@ export function OverviewView({
       <ProtossRelicDeck
         archetype="overview"
         imageSrc="/holo/protoss-fleet-holosphere.jpg"
-        eyebrow="SPEAR OF ADUN // STRATEGIC COMMAND HOLOSPHERE"
-        title={`${snapshot.project_name} — Fleet Command Matrix`}
-        subtitle="Real-time Copy-on-Write twin forks, sealed deterministic proof runs, SLO shield integrity, and VPC worker queue"
+        eyebrow="OPERATIONS · FLEET OVERVIEW"
+        title={`${snapshot.project_name} — Fleet Summary`}
+        subtitle="Live Copy-on-Write twins, deterministic proof runs, SLO posture, and VPC worker queue"
         alertMode={firingCount > 0}
         metrics={[
           {
             label: 'CoW Forks',
             value: String(snapshot.active_forks.length),
-            sub: 'PHASE-SEALED',
+            sub: 'network-sealed',
             tone: 'cyan',
           },
           {
             label: 'Proof Runs',
             value: `${passedRuns}/${snapshot.recent_runs.length}`,
-            sub: blockedRuns > 0 ? `${blockedRuns} blocked` : 'ALL VERIFIED',
+            sub: blockedRuns > 0 ? `${blockedRuns} blocked` : 'all verified',
             tone: blockedRuns > 0 ? 'crimson' : 'gold',
           },
           {
-            label: 'SLO Shield',
-            value: firingCount > 0 ? `${firingCount} BREACH` : 'NOMINAL',
+            label: 'SLO Posture',
+            value: firingCount > 0 ? `${firingCount} firing` : 'healthy',
             sub: `${active_alarms.length} tracked`,
             tone: firingCount > 0 ? 'crimson' : 'cyan',
           },

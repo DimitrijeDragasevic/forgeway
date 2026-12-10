@@ -422,7 +422,7 @@ export function FeatureProfileView({
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
   const [selectedEndpointKey, setSelectedEndpointKey] = useState<string | null>(null);
   const [selectedTierName, setSelectedTierName] = useState<string>('');
-  const [forcedPod, setForcedPod] = useState<FeatureLabSection | null>(null);
+  const [forcedPod, setForcedPod] = useState<FeatureLabSection | 'topology' | null>(null);
 
   const activeProfileId =
     selectedProfileId && sortedProfiles.some((p) => p.profile_id === selectedProfileId)
@@ -453,6 +453,11 @@ export function FeatureProfileView({
       setSelectedEndpointKey(null);
     }
   }, [activeProfile, activeProfileKey]);
+
+  const jumpToTopologyPod = () => {
+    setForcedPod('topology');
+    scrollToElementId('feature-lab-topology');
+  };
 
   const jumpToSection = (section: FeatureLabSection, nextEndpointFilter?: EndpointFilter) => {
     setForcedPod(section);
@@ -782,7 +787,7 @@ export function FeatureProfileView({
 
   return (
     <section aria-label="Feature Lab" className="feature-lab">
-      {/* 1. Unified Sculpted Protoss Comparison Header (Selector + Verdict + 1 Focal Relic) */}
+      {/* 1. Concise Apple Workbench Header (3 · Empirical Measure) */}
       <div className={`verdict-hero verdict-hero-${verdict.tone}`} data-testid="verdict-hero">
         <div className="compare-hero-bar">
           <div className="compare-hero-left">
@@ -792,6 +797,7 @@ export function FeatureProfileView({
 
             <div className="compare-identity">
               <div className="compare-selector-row">
+                <span className="eyebrow-tag">3 · Empirical Measure</span>
                 {sortedProfiles.length > 1 && (
                   <label className="profile-select-wrap">
                     <span className="sr-only">Select feature profile</span>
@@ -906,7 +912,7 @@ export function FeatureProfileView({
         </div>
       </div>
 
-      {/* 2. 4 Big Centered Before-vs-After Protoss Metric Sockets */}
+      {/* 2. 4-Metric Empirical Delta Bento Row */}
       <div className="headline-delta-grid compare-metrics-band">
           <button
             type="button"
@@ -1084,286 +1090,134 @@ export function FeatureProfileView({
           </button>
       </div>
 
-      {/* 3. ONE Focal Khala Force Dotted-Line Comparison Graph (Visible Immediately Above the Fold) */}
-      <div id="feature-lab-latency" className="compare-primary-graph">
+      {/* 3. 2-Column Empirical Bento Grid: Instruments Latency Chart + 3-Step Empirical Proof Summary */}
+      <div
+        id="feature-lab-latency"
+        className="compare-primary-bento"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+          gap: '1.15rem',
+          alignItems: 'stretch',
+          marginBottom: '1.15rem',
+        }}
+      >
         <LatencyComparisonChart
           baseline={baseW}
           candidate={candW}
           baselineLabel={activeProfile.baseline_ref}
           candidateLabel={activeProfile.candidate_ref}
         />
-      </div>
 
-      {/* ====================================================================
-         Everything Else On Click (Collapsed Protoss Expansion Pods Below)
-         ==================================================================== */}
-
-      {/* On-Click Pod: Tri-Fork Proof & 3D Warp Topology */}
-      <HoloDepthPod
-        layer="L2"
-        title="Tri-Fork Replay & 3D Warp Topology"
-        summary={`Golden Snapshot → Base-A / Base-B / Candidate • ${formatNumber(candW.total_requests)} sealed replay reqs`}
-        metricBadge={activeProfile.fork_latency_ms != null ? `${activeProfile.fork_latency_ms}ms CoW` : 'SEALED'}
-        metricTone="cyan"
-        depthLevel={depthLevel}
-        testId="depth-pod-topology"
-      >
-        <TriForkProofGraph
-          profile={activeProfile}
-          navigator={navigator}
-          onJumpSection={jumpToSection}
-        />
-        <div className="holo-3d-deck" data-testid="holo-3d-viz-deck">
-          <ThreeSankeyFlow profile={activeProfile} selectedTier={selectedTier} />
-          <ThreeFlowMap profile={activeProfile} />
-        </div>
-      </HoloDepthPod>
-
-      {/* On-Click Pod: Build Speed & CI Waterfall */}
-      <HoloDepthPod
-        layer="L2"
-        title="Build Speed, Memory RSS & CI Pipeline"
-        summary={`Peak RSS ${candW.peak_rss_mb.toFixed(0)} MB (${delta.peak_rss_delta_mb >= 0 ? '+' : ''}${delta.peak_rss_delta_mb.toFixed(1)} MB) • ${(activeProfile.ci_steps ?? []).length} CI stages`}
-        metricBadge={
-          activeProfile.candidate_build
-            ? formatDeltaPct(delta.build_duration_delta_pct)
-            : 'RSS'
-        }
-        metricTone={buildFaster ? 'emerald' : 'gold'}
-        depthLevel={depthLevel}
-        forceOpen={
-          forcedPod === 'build' ||
-          intent?.focusSection === 'build'
-        }
-        testId="depth-pod-latency"
-      >
-        <div id="feature-lab-build">
-          <BuildProfileChart
-            baselineBuild={activeProfile.baseline_build}
-            candidateBuild={activeProfile.candidate_build}
-            baselinePeakRssMb={baseW.peak_rss_mb}
-            candidatePeakRssMb={candW.peak_rss_mb}
-            navigator={navigator}
-          />
-        </div>
-        <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
-      </HoloDepthPod>
-
-      {/* Live AWS Edge Telemetry Strip/Card when populated */}
-      {activeEdgeTelemetry && (
-        <HoloDepthPod
-          layer="L3"
-          title="Live AWS CloudFront Edge Telemetry"
-          summary={`POP ${activeEdgeTelemetry.edge_pops[0] ?? 'global'} • Warm p50 ${
-            activeEdgeTelemetry.warm_p50_ms != null
-              ? `${activeEdgeTelemetry.warm_p50_ms.toFixed(1)}ms`
-              : 'n/a'
-          } • Cache ${activeEdgeTelemetry.cache_hit_rate_pct.toFixed(0)}%`}
-          metricBadge={activeEdgeTelemetry.cloudfront_detected ? 'CLOUDFRONT LIVE' : 'EDGE LIVE'}
-          metricTone="cyan"
-          depthLevel={depthLevel}
-          testId="depth-pod-edge"
+        <div
+          className="panel-card empirical-pipeline-card"
+          data-testid="empirical-pipeline-card"
+          style={{
+            marginBottom: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            gap: '0.85rem',
+          }}
         >
-        <AwsEdgeTelemetryCard
-          edge={activeEdgeTelemetry}
-          sourceLabel={edgeSourceLabel}
-          onQueryEdgePromql={
-            navigator
-              ? () =>
-                  navigator.navigate({
-                    tab: 'observability',
-                    service: activeProfile.app_name,
-                    promqlQuery: buildEdgeCachePromql(activeProfile.app_name),
-                    unitHint: '',
-                    autoRun: true,
-                    reason: `Feature Lab Edge Telemetry → PromQL (${activeProfile.app_name})`,
-                  })
-              : undefined
-          }
-          onOpenAwsCloud={
-            navigator
-              ? () =>
-                  navigator.navigate({
-                    tab: 'aws',
-                    focusTierName: selectedTier?.tier_name,
-                    reason: `Feature Lab (${activeProfile.app_name}) → AWS Cloud & Edge`,
-                  })
-              : undefined
-          }
-        />
-        </HoloDepthPod>
-      )}
-
-      {/* L3 Forensics Pod: Host Machine Power & Hardware Calibration */}
-      <HoloDepthPod
-        layer="L3"
-        title="Host Machine Power & Hardware Calibration"
-        summary={`${hardware.cpu_model} • ${hardware.physical_cores}P/${hardware.logical_cores}L cores • ${hardware.total_ram_gib.toFixed(0)} GiB RAM • ${hardware.compute_power_index.toFixed(2)}x m7g.xlarge`}
-        metricBadge={hardware.machine_tier.toUpperCase()}
-        metricTone="gold"
-        depthLevel={depthLevel}
-        testId="depth-pod-hardware"
-      >
-      <div className="panel-card hardware-card" data-testid="hardware-telemetry-card">
-        <div className="panel-card-header">
           <div>
-            <h3 className="panel-card-title">Host Machine Power &amp; Hardware Calibration</h3>
-            <p className="panel-card-subtitle">
-              Benchmark normalization baseline for local-to-AWS capacity projection
-            </p>
-          </div>
-          <div className="meta-pills">
-            <Badge label={hardware.machine_tier} tone="info" />
-            <Badge label={`${hardware.os} / ${hardware.arch}`} tone="neutral" />
-            <Badge
-              label={`${hardware.compute_power_index.toFixed(2)}x vs AWS m7g.xlarge`}
-              tone="ok"
-            />
-          </div>
-        </div>
-
-        <div className="hardware-grid">
-          <div className="hw-stat-block">
-            <div className="hw-label">Processor &amp; Topology</div>
-            <div className="hw-primary">{hardware.cpu_model}</div>
-            <div className="hw-secondary mono tabular">
-              {`${hardware.physical_cores}P / ${hardware.logical_cores}L cores • Host: ${hardware.hostname}`}
-            </div>
-          </div>
-
-          <div className="hw-stat-block">
-            <div className="hw-bar-head">
-              <span className="hw-label">Memory Utilization</span>
-              <span className="hw-metric mono tabular">
-                {`${usedRamGib.toFixed(1)} / ${hardware.total_ram_gib.toFixed(1)} GiB`}
-              </span>
-            </div>
-            <div
-              className="util-track"
-              role="progressbar"
-              aria-valuenow={Math.round(ramPct)}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Host RAM utilization"
-            >
-              <div className="util-fill util-fill-cyan" style={{ width: `${ramPct.toFixed(1)}%` }} />
-            </div>
-            <div className="hw-secondary mono tabular">
-              {`${hardware.available_ram_gib.toFixed(1)} GiB available • Peak RSS delta ${delta.peak_rss_delta_mb >= 0 ? '+' : ''}${delta.peak_rss_delta_mb.toFixed(1)} MB`}
-            </div>
-          </div>
-
-          <div className="hw-stat-block">
-            <div className="hw-bar-head">
-              <span className="hw-label">NVMe Free</span>
-              <span className="hw-metric mono tabular">
-                {`${hardware.disk_free_gib.toFixed(1)} / ${hardware.disk_total_gib.toFixed(1)} GiB`}
-              </span>
-            </div>
-            <div
-              className="util-track"
-              role="progressbar"
-              aria-valuenow={Math.round(diskPct)}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label="Host disk usage"
-            >
-              <div className="util-fill util-fill-emerald" style={{ width: `${diskPct.toFixed(1)}%` }} />
-            </div>
-            <div className="hw-secondary mono tabular">
-              {`Load Avg: ${hardware.load_avg_1m.toFixed(2)} / ${hardware.load_avg_5m.toFixed(2)} / ${hardware.load_avg_15m.toFixed(2)} (1m / 5m / 15m)`}
-            </div>
-          </div>
-
-          <div className="hw-stat-block">
-            <div className="hw-label">Workload Footprint</div>
-            <div className="hw-primary mono tabular">
-              {`${candW.estimated_cpu_cores_used.toFixed(2)} cores • ${formatNumber(candW.sql_queries_total)} SQL`}
-            </div>
-            <div className="hw-secondary mono tabular">
-              {`SQL delta: ${delta.sql_queries_delta >= 0 ? '+' : ''}${delta.sql_queries_delta} • Error rate: ${(candW.error_rate * 100).toFixed(2)}%`}
-            </div>
-          </div>
-        </div>
-
-        {emulatedTarget && (
-          <div
-            className={`emulated-target-banner ${emulatedTarget.oom_safe ? 'emulated-target-safe' : 'emulated-target-risk'}`}
-            data-testid="emulated-target-banner"
-          >
-            <div className="emulated-target-head">
-              <div className="emulated-target-identity">
-                <span className="eyebrow-tag">TARGET SANDBOX EMULATION</span>
-                <div className="emulated-target-title-row">
-                  <strong className="mono">{emulatedTarget.preset_name}</strong>
-                  <span className="emulated-target-spec mono tabular">
-                    {`${emulatedTarget.target_vcpus} vCPU / ${formatNumber(emulatedTarget.target_ram_mb)} MiB`}
-                  </span>
-                </div>
-                <p className="emulated-target-desc">
-                  Benchmarked under the cheapest AWS / Vercel target envelope — not an unthrottled host workstation.{' '}
-                  {emulatedTarget.notes}
+            <div className="panel-card-header" style={{ marginBottom: '0.75rem' }}>
+              <div>
+                <span className="eyebrow-tag">1 · FORK → 2 · REPLAY → 3 · MEASURE</span>
+                <h3 className="panel-card-title">Empirical Proof Lineage</h3>
+                <p className="panel-card-subtitle">
+                  How this baseline vs. candidate differential was produced
                 </p>
               </div>
-              <div className="meta-pills">
-                <Badge label={emulatedTarget.enforcement_mode} tone="info" />
-                <Badge
-                  label={emulatedTarget.oom_safe ? 'OOM Safe' : 'Near OOM'}
-                  tone={emulatedTarget.oom_safe ? 'ok' : 'err'}
-                />
-              </div>
-            </div>
-            <div className="emulated-target-meter">
-              <div className="hw-bar-head">
-                <span className="hw-label">Target Sandbox Memory Utilization</span>
-                <span className="hw-metric mono tabular">
-                  {`${emulatedTarget.memory_utilization_pct.toFixed(1)}% of ${formatNumber(emulatedTarget.target_ram_mb)} MiB`}
-                </span>
-              </div>
-              <div
-                className="util-track"
-                role="progressbar"
-                aria-valuenow={Math.round(Math.min(100, emulatedTarget.memory_utilization_pct))}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-label="Emulated target memory utilization"
-              >
-                <div
-                  className={`util-fill ${emulatedTarget.oom_safe ? 'util-fill-emerald' : 'util-fill-rose'}`}
-                  style={{ width: `${Math.min(100, emulatedTarget.memory_utilization_pct).toFixed(1)}%` }}
-                />
-              </div>
-            </div>
-            <div className="journey-action-bar" style={{ marginTop: '0.65rem', marginBottom: 0 }}>
-              <span className="journey-action-label">
-                {emulatedTarget.oom_safe ? 'Capacity Controls' : 'OOM Remediation'}
-              </span>
-              <div className="journey-action-buttons">
-                <button
-                  type="button"
-                  className={emulatedTarget.oom_safe ? 'btn-ghost-sm' : 'btn-accent'}
-                  onClick={() => jumpToSection('cost')}
-                >
-                  Resize in AWS Cost Studio ↓
-                </button>
+              {navigator && (
                 <button
                   type="button"
                   className="btn-ghost-sm"
-                  onClick={() => jumpToSection('build')}
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'forks',
+                      reason: `Feature Lab (${activeProfile.app_name}) → Active CoW Twins`,
+                    })
+                  }
                 >
-                  Inspect Build &amp; RSS ↓
+                  CoW Twins →
                 </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+              <div className="hw-stat-block" style={{ padding: '0.68rem 0.82rem' }}>
+                <div className="hw-bar-head">
+                  <span className="eyebrow-tag">1 · Fork — Copy-on-Write Twin</span>
+                  <span className="mono tabular strong">{`${activeProfile.fork_latency_ms ?? 11}ms`}</span>
+                </div>
+                <div className="hw-secondary mono" style={{ marginTop: '0.22rem' }}>
+                  {`${activeProfile.fork_latency_ms ?? 11}ms clone of ${activeProfile.app_name} (HTTP 599 network-sealed, PII-masked)`}
+                </div>
+              </div>
+
+              <div className="hw-stat-block" style={{ padding: '0.68rem 0.82rem' }}>
+                <div className="hw-bar-head">
+                  <span className="eyebrow-tag">2 · Replay — Noise-Subtracted Traffic</span>
+                  <span className="mono tabular strong">{`${formatNumber(candW.total_requests)} reqs`}</span>
+                </div>
+                <div className="hw-secondary mono tabular" style={{ marginTop: '0.22rem' }}>
+                  {`${formatNumber(candW.total_requests)} deterministic L7 requests replayed across Base-A / Base-B / Candidate (${(candW.error_rate * 100).toFixed(2)}% error rate, ${delta.sql_queries_delta >= 0 ? '+' : ''}${formatNumber(delta.sql_queries_delta)} SQL Δ)`}
+                </div>
+              </div>
+
+              <div className="hw-stat-block" style={{ padding: '0.68rem 0.82rem' }}>
+                <div className="hw-bar-head">
+                  <span className="eyebrow-tag">3 · Measure — Hardware-Normalized Verdict</span>
+                  <span className="mono tabular strong">{`${hardware.compute_power_index.toFixed(2)}x m7g.xlarge`}</span>
+                </div>
+                <div
+                  className="hw-secondary"
+                  style={{ marginTop: '0.22rem', color: 'var(--text-secondary)' }}
+                >
+                  {activeProfile.delta.summary}
+                </div>
+                <div className="hw-secondary mono tabular" style={{ marginTop: '0.2rem' }}>
+                  {`Host baseline: ${hardware.cpu_model} (${hardware.compute_power_index.toFixed(2)}x m7g.xlarge)`}
+                </div>
               </div>
             </div>
           </div>
-        )}
-      </div>
-      </HoloDepthPod>
 
-      {/* L2 Analysis Pod: Interactive Endpoint Behavioral & Performance Diff Explorer */}
+          <div className="meta-pills">
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => jumpToSection('endpoints', 'all')}
+            >
+              {`Endpoint Diffs (${classifiedEndpoints.length})`}
+            </button>
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() => jumpToSection('cost')}
+            >
+              AWS Sizing
+            </button>
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={jumpToTopologyPod}
+            >
+              3D Flow
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ====================================================================
+         Progressive Disclosure Pods (Ordered by Engineering Priority)
+         ==================================================================== */}
+
+      {/* 1. Endpoint Behavioral & JSON Diffs */}
       <HoloDepthPod
         layer="L2"
-        title="Endpoint Behavioral & Performance Diffs"
+        title="Endpoint Behavioral & JSON Diffs"
         summary={`${classifiedEndpoints.length} routes • +${delta.endpoints_added} added • ${delta.endpoints_changed} changed • ${delta.endpoints_regressed} regressed`}
         metricBadge={
           delta.endpoints_regressed > 0
@@ -1591,10 +1445,10 @@ export function FeatureProfileView({
       </div>
       </HoloDepthPod>
 
-      {/* L2 Analysis Pod: AWS Machine & Cost Recommendation Studio */}
+      {/* 2. AWS vs. Vercel Sizing & Cost Studio */}
       <HoloDepthPod
         layer="L2"
-        title="AWS Machine & Cost Recommendation Studio"
+        title="AWS vs. Vercel Sizing & Cost Studio"
         summary={`${activeProfile.recommendations.length} traffic tiers • ${
           selectedTier
             ? `${selectedTier.tier_name} ${formatUsd(selectedTier.monthly_total_usd)}/mo`
@@ -1910,6 +1764,270 @@ export function FeatureProfileView({
               </table>
             </div>
           </>
+        )}
+      </div>
+      </HoloDepthPod>
+
+      {/* 3. Tri-Fork Pipeline & 3D Telemetry */}
+      <HoloDepthPod
+        id="feature-lab-topology"
+        layer="L2"
+        title="Tri-Fork Pipeline & 3D Telemetry"
+        summary={`Golden Snapshot → Base-A / Base-B / Candidate • ${formatNumber(candW.total_requests)} sealed replay reqs`}
+        metricBadge={activeProfile.fork_latency_ms != null ? `${activeProfile.fork_latency_ms}ms CoW` : 'SEALED'}
+        metricTone="cyan"
+        depthLevel={depthLevel}
+        forceOpen={forcedPod === 'topology'}
+        testId="depth-pod-topology"
+      >
+        <TriForkProofGraph
+          profile={activeProfile}
+          navigator={navigator}
+          onJumpSection={jumpToSection}
+        />
+        <div className="holo-3d-deck" data-testid="holo-3d-viz-deck">
+          <ThreeSankeyFlow profile={activeProfile} selectedTier={selectedTier} />
+          <ThreeFlowMap profile={activeProfile} />
+        </div>
+      </HoloDepthPod>
+
+      {/* 4. Build Speed, Memory RSS & CI Pipeline */}
+      <HoloDepthPod
+        layer="L2"
+        title="Build Speed, Memory RSS & CI Pipeline"
+        summary={`Peak RSS ${candW.peak_rss_mb.toFixed(0)} MB (${delta.peak_rss_delta_mb >= 0 ? '+' : ''}${delta.peak_rss_delta_mb.toFixed(1)} MB) • ${(activeProfile.ci_steps ?? []).length} CI stages`}
+        metricBadge={
+          activeProfile.candidate_build
+            ? formatDeltaPct(delta.build_duration_delta_pct)
+            : 'RSS'
+        }
+        metricTone={buildFaster ? 'emerald' : 'gold'}
+        depthLevel={depthLevel}
+        forceOpen={
+          forcedPod === 'build' ||
+          intent?.focusSection === 'build'
+        }
+        testId="depth-pod-latency"
+      >
+        <div id="feature-lab-build">
+          <BuildProfileChart
+            baselineBuild={activeProfile.baseline_build}
+            candidateBuild={activeProfile.candidate_build}
+            baselinePeakRssMb={baseW.peak_rss_mb}
+            candidatePeakRssMb={candW.peak_rss_mb}
+            navigator={navigator}
+          />
+        </div>
+        <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
+      </HoloDepthPod>
+
+      {/* 5. CloudFront & Edge Delivery (when present) */}
+      {activeEdgeTelemetry && (
+        <HoloDepthPod
+          layer="L3"
+          title="CloudFront & Edge Delivery"
+          summary={`POP ${activeEdgeTelemetry.edge_pops[0] ?? 'global'} • Warm p50 ${
+            activeEdgeTelemetry.warm_p50_ms != null
+              ? `${activeEdgeTelemetry.warm_p50_ms.toFixed(1)}ms`
+              : 'n/a'
+          } • Cache ${activeEdgeTelemetry.cache_hit_rate_pct.toFixed(0)}%`}
+          metricBadge={activeEdgeTelemetry.cloudfront_detected ? 'CLOUDFRONT LIVE' : 'EDGE LIVE'}
+          metricTone="cyan"
+          depthLevel={depthLevel}
+          testId="depth-pod-edge"
+        >
+        <AwsEdgeTelemetryCard
+          edge={activeEdgeTelemetry}
+          sourceLabel={edgeSourceLabel}
+          onQueryEdgePromql={
+            navigator
+              ? () =>
+                  navigator.navigate({
+                    tab: 'observability',
+                    service: activeProfile.app_name,
+                    promqlQuery: buildEdgeCachePromql(activeProfile.app_name),
+                    unitHint: '',
+                    autoRun: true,
+                    reason: `Feature Lab Edge Telemetry → PromQL (${activeProfile.app_name})`,
+                  })
+              : undefined
+          }
+          onOpenAwsCloud={
+            navigator
+              ? () =>
+                  navigator.navigate({
+                    tab: 'aws',
+                    focusTierName: selectedTier?.tier_name,
+                    reason: `Feature Lab (${activeProfile.app_name}) → AWS Cloud & Edge`,
+                  })
+              : undefined
+          }
+        />
+        </HoloDepthPod>
+      )}
+
+      {/* 6. Host Hardware & Sandbox Calibration */}
+      <HoloDepthPod
+        layer="L3"
+        title="Host Hardware & Sandbox Calibration"
+        summary={`${hardware.cpu_model} • ${hardware.physical_cores}P/${hardware.logical_cores}L cores • ${hardware.total_ram_gib.toFixed(0)} GiB RAM • ${hardware.compute_power_index.toFixed(2)}x m7g.xlarge`}
+        metricBadge={hardware.machine_tier.toUpperCase()}
+        metricTone="gold"
+        depthLevel={depthLevel}
+        testId="depth-pod-hardware"
+      >
+      <div className="panel-card hardware-card" data-testid="hardware-telemetry-card">
+        <div className="panel-card-header">
+          <div>
+            <h3 className="panel-card-title">Host Machine Power &amp; Hardware Calibration</h3>
+            <p className="panel-card-subtitle">
+              Benchmark normalization baseline for local-to-AWS capacity projection
+            </p>
+          </div>
+          <div className="meta-pills">
+            <Badge label={hardware.machine_tier} tone="info" />
+            <Badge label={`${hardware.os} / ${hardware.arch}`} tone="neutral" />
+            <Badge
+              label={`${hardware.compute_power_index.toFixed(2)}x vs AWS m7g.xlarge`}
+              tone="ok"
+            />
+          </div>
+        </div>
+
+        <div className="hardware-grid">
+          <div className="hw-stat-block">
+            <div className="hw-label">Processor &amp; Topology</div>
+            <div className="hw-primary">{hardware.cpu_model}</div>
+            <div className="hw-secondary mono tabular">
+              {`${hardware.physical_cores}P / ${hardware.logical_cores}L cores • Host: ${hardware.hostname}`}
+            </div>
+          </div>
+
+          <div className="hw-stat-block">
+            <div className="hw-bar-head">
+              <span className="hw-label">Memory Utilization</span>
+              <span className="hw-metric mono tabular">
+                {`${usedRamGib.toFixed(1)} / ${hardware.total_ram_gib.toFixed(1)} GiB`}
+              </span>
+            </div>
+            <div
+              className="util-track"
+              role="progressbar"
+              aria-valuenow={Math.round(ramPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Host RAM utilization"
+            >
+              <div className="util-fill util-fill-cyan" style={{ width: `${ramPct.toFixed(1)}%` }} />
+            </div>
+            <div className="hw-secondary mono tabular">
+              {`${hardware.available_ram_gib.toFixed(1)} GiB available • Peak RSS delta ${delta.peak_rss_delta_mb >= 0 ? '+' : ''}${delta.peak_rss_delta_mb.toFixed(1)} MB`}
+            </div>
+          </div>
+
+          <div className="hw-stat-block">
+            <div className="hw-bar-head">
+              <span className="hw-label">NVMe Free</span>
+              <span className="hw-metric mono tabular">
+                {`${hardware.disk_free_gib.toFixed(1)} / ${hardware.disk_total_gib.toFixed(1)} GiB`}
+              </span>
+            </div>
+            <div
+              className="util-track"
+              role="progressbar"
+              aria-valuenow={Math.round(diskPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Host disk usage"
+            >
+              <div className="util-fill util-fill-emerald" style={{ width: `${diskPct.toFixed(1)}%` }} />
+            </div>
+            <div className="hw-secondary mono tabular">
+              {`Load Avg: ${hardware.load_avg_1m.toFixed(2)} / ${hardware.load_avg_5m.toFixed(2)} / ${hardware.load_avg_15m.toFixed(2)} (1m / 5m / 15m)`}
+            </div>
+          </div>
+
+          <div className="hw-stat-block">
+            <div className="hw-label">Workload Footprint</div>
+            <div className="hw-primary mono tabular">
+              {`${candW.estimated_cpu_cores_used.toFixed(2)} cores • ${formatNumber(candW.sql_queries_total)} SQL`}
+            </div>
+            <div className="hw-secondary mono tabular">
+              {`SQL delta: ${delta.sql_queries_delta >= 0 ? '+' : ''}${delta.sql_queries_delta} • Error rate: ${(candW.error_rate * 100).toFixed(2)}%`}
+            </div>
+          </div>
+        </div>
+
+        {emulatedTarget && (
+          <div
+            className={`emulated-target-banner ${emulatedTarget.oom_safe ? 'emulated-target-safe' : 'emulated-target-risk'}`}
+            data-testid="emulated-target-banner"
+          >
+            <div className="emulated-target-head">
+              <div className="emulated-target-identity">
+                <span className="eyebrow-tag">TARGET SANDBOX EMULATION</span>
+                <div className="emulated-target-title-row">
+                  <strong className="mono">{emulatedTarget.preset_name}</strong>
+                  <span className="emulated-target-spec mono tabular">
+                    {`${emulatedTarget.target_vcpus} vCPU / ${formatNumber(emulatedTarget.target_ram_mb)} MiB`}
+                  </span>
+                </div>
+                <p className="emulated-target-desc">
+                  Benchmarked under the cheapest AWS / Vercel target envelope — not an unthrottled host workstation.{' '}
+                  {emulatedTarget.notes}
+                </p>
+              </div>
+              <div className="meta-pills">
+                <Badge label={emulatedTarget.enforcement_mode} tone="info" />
+                <Badge
+                  label={emulatedTarget.oom_safe ? 'OOM Safe' : 'Near OOM'}
+                  tone={emulatedTarget.oom_safe ? 'ok' : 'err'}
+                />
+              </div>
+            </div>
+            <div className="emulated-target-meter">
+              <div className="hw-bar-head">
+                <span className="hw-label">Target Sandbox Memory Utilization</span>
+                <span className="hw-metric mono tabular">
+                  {`${emulatedTarget.memory_utilization_pct.toFixed(1)}% of ${formatNumber(emulatedTarget.target_ram_mb)} MiB`}
+                </span>
+              </div>
+              <div
+                className="util-track"
+                role="progressbar"
+                aria-valuenow={Math.round(Math.min(100, emulatedTarget.memory_utilization_pct))}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Emulated target memory utilization"
+              >
+                <div
+                  className={`util-fill ${emulatedTarget.oom_safe ? 'util-fill-emerald' : 'util-fill-rose'}`}
+                  style={{ width: `${Math.min(100, emulatedTarget.memory_utilization_pct).toFixed(1)}%` }}
+                />
+              </div>
+            </div>
+            <div className="journey-action-bar" style={{ marginTop: '0.65rem', marginBottom: 0 }}>
+              <span className="journey-action-label">
+                {emulatedTarget.oom_safe ? 'Capacity Controls' : 'OOM Remediation'}
+              </span>
+              <div className="journey-action-buttons">
+                <button
+                  type="button"
+                  className={emulatedTarget.oom_safe ? 'btn-ghost-sm' : 'btn-accent'}
+                  onClick={() => jumpToSection('cost')}
+                >
+                  Resize in AWS Cost Studio ↑
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() => jumpToSection('build')}
+                >
+                  Inspect Build &amp; RSS ↑
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
       </HoloDepthPod>

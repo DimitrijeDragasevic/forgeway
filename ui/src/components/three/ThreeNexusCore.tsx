@@ -1,22 +1,24 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import {
-  addProtossLighting,
-  createProtossMaterialSet,
+  APPLE_OPTICAL_PALETTE,
+  createAppleMaterialSet,
+  createAppleStudioLighting,
   isWebGLAvailable,
-  prefersReducedMotion,
-  PROTOSS_PALETTE,
+  prefersStaticMotion,
   type Disposable,
-} from './protossPrimitives';
+} from './appleOpticalPrimitives';
 
 interface ThreeNexusCoreProps {
   alertMode?: boolean;
 }
 
 /**
- * Interactive real-time 60fps Three.js 3D StarCraft Protoss Khaydarin Nexus Core
- * with textured brushed-gold armor gyroscope rings, faceted plasma crystal,
- * and Nano Banana Sovereign Seal aura. Hovering tilts and energizes the core.
+ * Compact 56x56 Apple Optical Lens & Precision Gimbal Jewel.
+ * An anodized-titanium outer precision bezel ring cradling an articulating
+ * brushed-aluminum gimbal and refractive MeshPhysicalMaterial rounded torus-prism
+ * core. Glows calm Optical Cyan / Empirical Emerald normally and shifts cleanly
+ * to Apple System Red when `alertMode` is active, with smooth hover parallax tilt.
  */
 export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -29,7 +31,7 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
       return;
     }
 
-    const reducedMotion = prefersReducedMotion();
+    const staticMotion = prefersStaticMotion();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
@@ -37,183 +39,220 @@ export function ThreeNexusCore({ alertMode = false }: ThreeNexusCoreProps) {
       return;
     }
 
-    const size = 112;
+    const measureSize = () => {
+      const w = host.clientWidth;
+      return w > 0 ? Math.min(112, Math.max(44, w)) : 56;
+    };
+    const initialSize = measureSize();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(size, size);
+    renderer.setSize(initialSize, initialSize);
     renderer.domElement.className = 'three-nexus-webgl';
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 40);
-    camera.position.set(0, 0, 5.4);
+    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 30);
+    camera.position.set(0, 0, 5.5);
 
-    addProtossLighting(scene);
+    createAppleStudioLighting(scene);
 
     const disposables: Disposable[] = [];
-    const materials = createProtossMaterialSet(disposables);
+    const materials = createAppleMaterialSet(disposables);
 
     const root = new THREE.Group();
     scene.add(root);
 
-    // Core Khaydarin Crystal (faceted diamond octahedron)
-    const coreGeom = new THREE.OctahedronGeometry(0.92, 0);
-    const coreMat = new THREE.MeshStandardMaterial({
-      color: PROTOSS_PALETTE.cyan,
-      emissive: 0x00b8d4,
-      emissiveIntensity: 0.95,
-      metalness: 0.22,
-      roughness: 0.1,
-      transparent: true,
-      opacity: 0.92,
-    });
-    const coreMesh = new THREE.Mesh(coreGeom, coreMat);
-    coreMesh.scale.set(0.82, 1.32, 0.82);
-    root.add(coreMesh);
+    // 1. Anodized-Titanium Outer Precision Bezel Ring + Brushed Aluminum Lip
+    const outerBezelGroup = new THREE.Group();
+    const bezelGeom = new THREE.TorusGeometry(1.66, 0.125, 22, 72);
+    const bezelMesh = new THREE.Mesh(bezelGeom, materials.anodizedTitanium);
+    outerBezelGroup.add(bezelMesh);
 
-    // Faceted outer holographic plasma cage
-    const cageGeom = new THREE.OctahedronGeometry(1.18, 0);
-    const cageMat = new THREE.MeshBasicMaterial({
-      color: PROTOSS_PALETTE.psionicIce,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.4,
-      blending: THREE.AdditiveBlending,
-    });
-    const cageMesh = new THREE.Mesh(cageGeom, cageMat);
-    cageMesh.scale.set(0.88, 1.38, 0.88);
-    root.add(cageMesh);
+    const retainingLipGeom = new THREE.TorusGeometry(1.52, 0.032, 14, 72);
+    const retainingLip = new THREE.Mesh(retainingLipGeom, materials.machinedAluminum);
+    outerBezelGroup.add(retainingLip);
 
-    // Sculpted Brushed-Gold Armor Gyroscope Rings (textured with Protoss filigree)
-    const ring1Geom = new THREE.TorusGeometry(1.52, 0.085, 12, 64);
-    const ring1 = new THREE.Mesh(ring1Geom, materials.goldArmor);
-    root.add(ring1);
-
-    const ring2Geom = new THREE.TorusGeometry(1.82, 0.042, 10, 72);
-    const ring2Mat = new THREE.MeshBasicMaterial({
-      color: PROTOSS_PALETTE.cyan,
-      transparent: true,
-      opacity: 0.72,
-      blending: THREE.AdditiveBlending,
-    });
-    const ring2 = new THREE.Mesh(ring2Geom, ring2Mat);
-    root.add(ring2);
-
-    const ring3Geom = new THREE.TorusGeometry(2.04, 0.048, 8, 6);
-    const ring3 = new THREE.Mesh(ring3Geom, materials.goldArmor);
-    root.add(ring3);
-
-    // Orbiting Quantum Spark Motes
-    const moteCount = 96;
-    const motePos = new Float32Array(moteCount * 3);
-    for (let i = 0; i < moteCount; i++) {
-      const phi = Math.acos(1 - (2 * (i + 0.5)) / moteCount);
-      const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-      const r = 1.45 + (i % 5) * 0.16;
-      motePos[i * 3] = Math.sin(phi) * Math.cos(theta) * r;
-      motePos[i * 3 + 1] = Math.cos(phi) * r;
-      motePos[i * 3 + 2] = Math.sin(phi) * Math.sin(theta) * r;
+    // 4 Cardinal Micro-Gimbal Pivot Pins
+    const pinGeom = new THREE.CylinderGeometry(0.038, 0.038, 0.22, 14);
+    for (let i = 0; i < 4; i++) {
+      const angle = (i * Math.PI) / 2;
+      const pin = new THREE.Mesh(pinGeom, materials.machinedAluminum);
+      pin.position.set(Math.cos(angle) * 1.42, Math.sin(angle) * 1.42, 0);
+      pin.rotation.z = angle + Math.PI / 2;
+      outerBezelGroup.add(pin);
     }
-    const moteGeom = new THREE.BufferGeometry();
-    moteGeom.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
-    const moteMat = new THREE.PointsMaterial({
-      color: PROTOSS_PALETTE.psionicIce,
-      size: 0.075,
+    outerBezelGroup.rotation.x = 0.22;
+    outerBezelGroup.rotation.y = -0.18;
+    root.add(outerBezelGroup);
+
+    // 2. Articulating Inner Brushed-Silver Precision Gimbal Ring
+    const gimbalGeom = new THREE.TorusGeometry(1.24, 0.042, 16, 64);
+    const gimbalRing = new THREE.Mesh(gimbalGeom, materials.machinedAluminum);
+    root.add(gimbalRing);
+
+    // 3. Refractive Rounded Torus-Prism Core + Biconvex Singlet Optical Lens
+    const prismGroup = new THREE.Group();
+    const torusPrismGeom = new THREE.TorusGeometry(0.72, 0.25, 28, 64);
+    const torusPrismMat = new THREE.MeshPhysicalMaterial({
+      color: APPLE_OPTICAL_PALETTE.opticalCyan,
+      emissive: APPLE_OPTICAL_PALETTE.empiricalEmerald,
+      emissiveIntensity: 0.34,
+      metalness: 0.05,
+      roughness: 0.06,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      reflectivity: 0.98,
+      ior: 1.54,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.78,
+    });
+    const torusPrism = new THREE.Mesh(torusPrismGeom, torusPrismMat);
+    prismGroup.add(torusPrism);
+
+    // Central Biconvex Optical Lens
+    const singletGeom = new THREE.SphereGeometry(0.46, 28, 22);
+    const singletLens = new THREE.Mesh(singletGeom, materials.opticalGlass);
+    singletLens.scale.set(1.0, 1.0, 0.46);
+    prismGroup.add(singletLens);
+
+    // Coherent Inner Optical Filament Ring & Core Jewel
+    const coreJewelGeom = new THREE.SphereGeometry(0.24, 24, 20);
+    const coreJewelMat = new THREE.MeshStandardMaterial({
+      color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
+      emissive: APPLE_OPTICAL_PALETTE.empiricalEmerald,
+      emissiveIntensity: 0.92,
+      metalness: 0.1,
+      roughness: 0.14,
+    });
+    const coreJewel = new THREE.Mesh(coreJewelGeom, coreJewelMat);
+    prismGroup.add(coreJewel);
+
+    const filamentRingGeom = new THREE.TorusGeometry(0.72, 0.036, 12, 64);
+    const filamentRingMat = new THREE.MeshBasicMaterial({
+      color: APPLE_OPTICAL_PALETTE.opticalCyan,
+      transparent: true,
+      opacity: 0.76,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    const motes = new THREE.Points(moteGeom, moteMat);
-    root.add(motes);
+    const filamentRing = new THREE.Mesh(filamentRingGeom, filamentRingMat);
+    prismGroup.add(filamentRing);
+
+    root.add(prismGroup);
 
     disposables.push(
-      coreGeom,
-      coreMat,
-      cageGeom,
-      cageMat,
-      ring1Geom,
-      ring2Geom,
-      ring2Mat,
-      ring3Geom,
-      moteGeom,
-      moteMat
+      bezelGeom,
+      retainingLipGeom,
+      pinGeom,
+      gimbalGeom,
+      torusPrismGeom,
+      torusPrismMat,
+      singletGeom,
+      coreJewelGeom,
+      coreJewelMat,
+      filamentRingGeom,
+      filamentRingMat
     );
 
-    let hoverBoost = 0;
     let tiltX = 0;
     let tiltY = 0;
+    let hoverEnergy = 0;
+
+    const applyPose = (t: number) => {
+      const isAlert = alertRef.current;
+      const primaryHex = isAlert
+        ? APPLE_OPTICAL_PALETTE.systemRed
+        : APPLE_OPTICAL_PALETTE.opticalCyan;
+      const coreHex = isAlert
+        ? APPLE_OPTICAL_PALETTE.systemRed
+        : APPLE_OPTICAL_PALETTE.empiricalEmerald;
+
+      torusPrismMat.color.setHex(primaryHex);
+      torusPrismMat.emissive.setHex(coreHex);
+      torusPrismMat.emissiveIntensity = (isAlert ? 0.52 : 0.32) + hoverEnergy * 0.16;
+
+      coreJewelMat.color.setHex(coreHex);
+      coreJewelMat.emissive.setHex(coreHex);
+      filamentRingMat.color.setHex(primaryHex);
+
+      const rate = isAlert ? 1.45 : 1.0;
+      gimbalRing.rotation.x = 0.58 + Math.sin(t * 0.75 * rate) * 0.34;
+      gimbalRing.rotation.y = t * 0.42 * rate;
+
+      prismGroup.rotation.x = -0.32 + Math.cos(t * 0.65 * rate) * 0.22;
+      prismGroup.rotation.y = t * 0.62 * rate;
+      outerBezelGroup.rotation.z = t * 0.14 * rate;
+
+      root.rotation.x += (tiltX - root.rotation.x) * 0.1;
+      root.rotation.y += (tiltY - root.rotation.y) * 0.1;
+    };
+
     const onMove = (e: PointerEvent) => {
       const rect = host.getBoundingClientRect();
-      tiltY = ((e.clientX - rect.left) / Math.max(rect.width, 1) - 0.5) * 0.9;
-      tiltX = ((e.clientY - rect.top) / Math.max(rect.height, 1) - 0.5) * 0.9;
-      hoverBoost = 1;
-    };
-    const onLeave = () => {
-      hoverBoost = 0;
-      tiltX = 0;
-      tiltY = 0;
-    };
-    host.addEventListener('pointermove', onMove);
-    host.addEventListener('pointerleave', onLeave);
-
-    let rafId = 0;
-    const start = performance.now();
-    const renderFrame = (now: number) => {
-      const t = (now - start) * 0.001;
-      const isAlert = alertRef.current;
-      const speed = (isAlert ? 2.1 : 1.0) + hoverBoost * 0.85;
-
-      const targetHex = isAlert ? PROTOSS_PALETTE.crimson : PROTOSS_PALETTE.cyan;
-      coreMat.color.setHex(targetHex);
-      coreMat.emissive.setHex(isAlert ? 0xc8102e : 0x00b8d4);
-      ring2Mat.color.setHex(targetHex);
-      moteMat.color.setHex(isAlert ? 0xff7b94 : PROTOSS_PALETTE.psionicIce);
-
-      coreMesh.rotation.y = t * 0.85 * speed;
-      coreMesh.rotation.x = Math.sin(t * 0.9) * 0.18;
-      cageMesh.rotation.y = -t * 0.55 * speed;
-
-      ring1.rotation.x = 0.72 + t * 0.52 * speed;
-      ring1.rotation.y = t * 0.35 * speed;
-      ring2.rotation.x = -0.65 - t * 0.68 * speed;
-      ring2.rotation.z = t * 0.45 * speed;
-      ring3.rotation.y = -t * 0.65 * speed;
-      ring3.rotation.x = 1.1 + Math.cos(t * 0.7) * 0.25;
-
-      motes.rotation.y = t * 0.42 * speed;
-      motes.rotation.x = t * 0.18;
-
-      root.rotation.x += (tiltX - root.rotation.x) * 0.08;
-      root.rotation.y += (tiltY - root.rotation.y) * 0.08;
-
-      renderer.render(scene, camera);
-      if (!reducedMotion) {
-        rafId = window.requestAnimationFrame(renderFrame);
+      tiltY = ((e.clientX - rect.left) / Math.max(rect.width, 1) - 0.5) * 0.72;
+      tiltX = ((e.clientY - rect.top) / Math.max(rect.height, 1) - 0.5) * 0.72;
+      hoverEnergy = 1;
+      if (staticMotion) {
+        root.rotation.x = tiltX;
+        root.rotation.y = tiltY;
+        applyPose(0.8);
+        renderer.render(scene, camera);
       }
     };
-    rafId = window.requestAnimationFrame(renderFrame);
+
+    const onLeave = () => {
+      tiltX = 0;
+      tiltY = 0;
+      hoverEnergy = 0;
+      if (staticMotion) {
+        root.rotation.x = 0;
+        root.rotation.y = 0;
+        applyPose(0.8);
+        renderer.render(scene, camera);
+      }
+    };
+
+    const onResize = () => {
+      const next = measureSize();
+      renderer.setSize(next, next);
+      if (staticMotion) {
+        renderer.render(scene, camera);
+      }
+    };
+
+    host.addEventListener('pointermove', onMove);
+    host.addEventListener('pointerleave', onLeave);
+    window.addEventListener('resize', onResize);
+
+    // Render deterministic initial keyframe immediately
+    applyPose(0.8);
+    renderer.render(scene, camera);
+
+    let rafId = 0;
+    if (!staticMotion) {
+      const start = performance.now();
+      const renderFrame = (now: number) => {
+        const t = 0.8 + (now - start) * 0.001;
+        applyPose(t);
+        renderer.render(scene, camera);
+        rafId = window.requestAnimationFrame(renderFrame);
+      };
+      rafId = window.requestAnimationFrame(renderFrame);
+    }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
       host.removeEventListener('pointermove', onMove);
       host.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('resize', onResize);
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [alertMode]);
 
-  return (
-    <div ref={hostRef} className="three-nexus-host" data-testid="three-nexus-core">
-      <img
-        src="/holo/protoss-sovereign-seal.jpg"
-        alt=""
-        className="three-nexus-aura"
-        aria-hidden="true"
-        decoding="async"
-      />
-    </div>
-  );
+  return <div ref={hostRef} className="three-nexus-host" data-testid="three-nexus-core" />;
 }

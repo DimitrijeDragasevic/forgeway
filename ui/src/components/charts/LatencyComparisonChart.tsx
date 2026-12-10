@@ -115,10 +115,12 @@ export function LatencyComparisonChart({
       ? `${candCurveD} L ${candPts[candPts.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${candPts[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
       : '';
 
-  const p99Regressed =
-    baseline.p99_ms > 0.0001 && (candidate.p99_ms - baseline.p99_ms) / baseline.p99_ms > 0.15;
-  const forceColor = p99Regressed ? '#ff3b5c' : '#00e5ff';
-  const forceBright = p99Regressed ? '#ffd1dc' : '#a5f9ff';
+  const p99DeltaPct =
+    baseline.p99_ms > 0.0001
+      ? ((candidate.p99_ms - baseline.p99_ms) / baseline.p99_ms) * 100
+      : 0;
+  const curveColor =
+    p99DeltaPct > 15 ? '#ff453a' : p99DeltaPct > 5 ? '#ffd60a' : '#30d158';
 
   const inspectedKey = hoveredKey ?? pinnedKey;
   const hoveredPair = pairs.find((p) => p.key === inspectedKey) ?? null;
@@ -132,10 +134,10 @@ export function LatencyComparisonChart({
     <div className="panel-card" data-testid="latency-comparison-chart">
       <div className="panel-card-header">
         <div>
-          <span className="eyebrow-tag">KHALA FORCE DOTTED TRAJECTORY</span>
+          <span className="eyebrow-tag">EMPIRICAL LATENCY PERCENTILES</span>
           <h3 className="panel-card-title">Latency Distribution Comparison</h3>
           <p className="panel-card-subtitle">
-            End-to-end HTTP percentile curve (hover or click any node for exact delta)
+            Baseline vs. candidate HTTP response distribution (click any percentile to pin)
           </p>
         </div>
         <div className="chart-legend" aria-label="Chart legend">
@@ -159,9 +161,9 @@ export function LatencyComparisonChart({
           onMouseLeave={() => setHoveredKey(null)}
         >
           <defs>
-            <linearGradient id={`khala-lat-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={forceColor} stopOpacity="0.22" />
-              <stop offset="100%" stopColor={forceColor} stopOpacity="0.0" />
+            <linearGradient id={`instruments-lat-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={curveColor} stopOpacity="0.16" />
+              <stop offset="100%" stopColor={curveColor} stopOpacity="0.0" />
             </linearGradient>
           </defs>
 
@@ -175,7 +177,8 @@ export function LatencyComparisonChart({
                   x2={svgWidth - padRight}
                   y2={y}
                   className={idx === 0 ? 'svg-axis-line' : 'svg-grid-line'}
-                  strokeDasharray={idx === 0 ? undefined : '2 6'}
+                  stroke={idx === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)'}
+                  strokeWidth={1}
                 />
                 <text
                   x={padLeft - 8}
@@ -189,42 +192,35 @@ export function LatencyComparisonChart({
             );
           })}
 
-          {/* Translucent Khala Force Under-Glow Field */}
-          {areaD && <path d={areaD} fill={`url(#khala-lat-area-${uid})`} />}
+          {/* Subtle Instruments Area Fill */}
+          {areaD && <path d={areaD} fill={`url(#instruments-lat-area-${uid})`} />}
 
-          {/* Baseline Khalai Gold Dotted Trajectory */}
+          {/* Baseline Machined-Silver Dashed Reference Curve */}
           <path
             d={baseCurveD}
             fill="none"
-            stroke="#f5c518"
-            strokeWidth={2}
-            strokeDasharray="3 6"
-            opacity={0.82}
+            stroke="#8e8e93"
+            strokeWidth={1.8}
+            strokeDasharray="4 4"
+            strokeLinecap="round"
+            opacity={0.9}
           />
 
-          {/* Candidate Khala Force Volumetric Aura + Marching Dotted Spine + Surge Beam */}
+          {/* Candidate Continuous Optical Precision Curve */}
           <path
             d={candCurveD}
             fill="none"
-            stroke={forceColor}
-            strokeWidth={7}
+            stroke={curveColor}
+            strokeWidth={2.3}
             strokeLinecap="round"
-            opacity={0.2}
           />
           <path
             d={candCurveD}
             fill="none"
-            stroke={forceColor}
-            strokeWidth={2.4}
-            strokeDasharray="2.5 5.5"
-            className="khala-dotted-march"
-          />
-          <path
-            d={candCurveD}
-            fill="none"
-            stroke={forceBright}
-            strokeWidth={2.8}
+            stroke={curveColor}
+            strokeWidth={2.6}
             strokeLinecap="round"
+            opacity={0.85}
             className="khala-force-surge-beam"
           />
 
@@ -241,7 +237,7 @@ export function LatencyComparisonChart({
                 ? ((pair.candVal - pair.baseVal) / pair.baseVal) * 100
                 : 0;
             const nodeColor =
-              deltaPct > 15 ? '#ff3b5c' : deltaPct > 5 ? '#f5c518' : '#00e5ff';
+              deltaPct > 15 ? '#ff453a' : deltaPct > 5 ? '#ffd60a' : '#30d158';
             const deltaClass =
               deltaPct > 15
                 ? 'svg-delta-err'
@@ -314,33 +310,25 @@ export function LatencyComparisonChart({
                   }
                 />
 
-                {/* Vertical dotted Khala guide & delta filament */}
-                <line
-                  x1={cx}
-                  y1={Math.min(yBase, yCand)}
-                  x2={cx}
-                  y2={padTop + plotH}
-                  stroke="rgba(245, 197, 24, 0.16)"
-                  strokeWidth={1}
-                  strokeDasharray="2 5"
-                />
+                {/* Subtle vertical delta connector between baseline and candidate */}
                 <line
                   x1={cx}
                   y1={yBase}
                   x2={cx}
                   y2={yCand}
-                  stroke={nodeColor}
-                  strokeWidth={1.8}
-                  strokeDasharray="2 3"
-                  opacity={0.75}
+                  stroke="rgba(161, 161, 170, 0.36)"
+                  strokeWidth={1.3}
+                  strokeDasharray="2 2"
                 />
 
-                {/* Baseline Khalai Gold Diamond Node */}
-                <polygon
-                  points={`${cx},${yBase - 4.8} ${cx + 4.8},${yBase} ${cx},${yBase + 4.8} ${cx - 4.8},${yBase}`}
-                  fill="#09080c"
-                  stroke="#f5c518"
-                  strokeWidth={2}
+                {/* Baseline Machined-Silver Ring Marker */}
+                <circle
+                  cx={cx}
+                  cy={yBase}
+                  r={4.2}
+                  fill="#111216"
+                  stroke="#a1a1aa"
+                  strokeWidth={1.8}
                 />
                 <text
                   x={baseLabelX}
@@ -351,12 +339,14 @@ export function LatencyComparisonChart({
                   {formatNodeLabel(pair.baseVal)}
                 </text>
 
-                {/* Candidate Khaydarin Crystal Diamond Node */}
-                <polygon
-                  points={`${cx},${yCand - 6} ${cx + 6},${yCand} ${cx},${yCand + 6} ${cx - 6},${yCand}`}
+                {/* Candidate White-Rimmed Precision Marker */}
+                <circle
+                  cx={cx}
+                  cy={yCand}
+                  r={5}
                   fill={nodeColor}
                   stroke="#ffffff"
-                  strokeWidth={1.3}
+                  strokeWidth={1.5}
                 />
                 <text
                   x={candLabelX}

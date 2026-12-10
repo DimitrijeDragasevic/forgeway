@@ -228,12 +228,12 @@ export function TriForkProofGraph({
     <div className="panel-card kinetic-graph-card" data-testid="trifork-kinetic-graph">
       <div className="panel-card-header">
         <div>
-          <span className="eyebrow-tag">KINETIC TRI-FORK EXECUTION GRAPH</span>
+          <span className="eyebrow-tag">DETERMINISTIC TRI-FORK PIPELINE</span>
           <h3 className="panel-card-title">
             {`${profile.app_name} — Start-to-End CoW Proof Pipeline`}
           </h3>
           <p className="panel-card-subtitle">
-            Animated dotted CoW flow lines from Golden Snapshot through Tri-Fork replay to Ed25519 DSSE Gate
+            1. CoW Snapshot Fork → 2. Sealed HTTP 599 Replay → 3. Base-A/Base-B Noise Subtraction → 4. Ed25519 DSSE Gate
           </p>
         </div>
         <div className="meta-pills">
@@ -287,15 +287,7 @@ export function TriForkProofGraph({
       </div>
 
       <div className="kinetic-svg-stage holo-graph-stage">
-        <img
-          src="/holo/protoss-warp-matrix.jpg"
-          alt=""
-          aria-hidden="true"
-          className="holo-warp-prism-underlay"
-          decoding="async"
-        />
         <ThreeWarpPrismCanvas />
-        <div className="holo-graph-scanline" aria-hidden="true" />
         <svg
           key={runSeq}
           viewBox="0 0 1136 340"
@@ -305,26 +297,13 @@ export function TriForkProofGraph({
         >
           <defs>
             <pattern
-              id={`tf-hex-grid-${runSeq}`}
-              width="36"
-              height="31.18"
+              id={`tf-dot-grid-${runSeq}`}
+              width="20"
+              height="20"
               patternUnits="userSpaceOnUse"
             >
-              <polygon
-                points="18,1 35,8.5 35,23.5 18,30.5 1,23.5 1,8.5"
-                fill="none"
-                stroke="rgba(0, 229, 255, 0.075)"
-                strokeWidth="0.7"
-              />
+              <circle cx="10" cy="10" r="0.85" fill="rgba(161, 161, 170, 0.16)" />
             </pattern>
-            <radialGradient id={`tf-halo-cyan-${runSeq}`} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#00e5ff" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#00e5ff" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id={`tf-halo-gold-${runSeq}`} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#f5c518" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#f5c518" stopOpacity="0" />
-            </radialGradient>
             <path id={`tf-snap-a-${runSeq}`} d="M 218 170 C 275 170, 290 62, 355 62" />
             <path id={`tf-snap-b-${runSeq}`} d="M 218 170 L 355 170" />
             <path id={`tf-snap-c-${runSeq}`} d="M 218 170 C 275 170, 290 278, 355 278" />
@@ -334,21 +313,8 @@ export function TriForkProofGraph({
             <path id={`tf-sub-gate-${runSeq}`} d="M 884 170 L 936 170" />
           </defs>
 
-          {/* Protoss Hex Power-Field + Orbital Node Reticles */}
-          <rect x="0" y="0" width="1136" height="340" fill={`url(#tf-hex-grid-${runSeq})`} />
-          <circle cx="118" cy="170" r="106" fill={`url(#tf-halo-gold-${runSeq})`} />
-          <circle cx="801" cy="170" r="96" fill={`url(#tf-halo-cyan-${runSeq})`} />
-          <circle cx="1027" cy="170" r="118" fill={`url(#tf-halo-cyan-${runSeq})`} />
-          <g transform="translate(118, 170)" className="holo-node-reticle">
-            <circle r="86" className="holo-reticle-ring holo-reticle-gold" />
-          </g>
-          <g transform="translate(801, 170)" className="holo-node-reticle">
-            <circle r="78" className="holo-reticle-ring holo-reticle-cyan" />
-          </g>
-          <g transform="translate(1027, 170)" className="holo-node-reticle">
-            <circle r="94" className="holo-reticle-ring holo-reticle-cyan" />
-            <circle r="76" className="holo-reticle-ring holo-reticle-gold-rev" />
-          </g>
+          {/* Hairline Dot-Matrix Schematic Background */}
+          <rect x="0" y="0" width="1136" height="340" fill={`url(#tf-dot-grid-${runSeq})`} />
 
           {/* Animated Dotted Flow Lines */}
           <use href={`#tf-snap-a-${runSeq}`} className="kinetic-edge-base" />
@@ -391,38 +357,38 @@ export function TriForkProofGraph({
             className={`kinetic-edge-beam ${stage >= 4 ? 'kinetic-edge-beam-firing' : ''}`}
           />
 
-          {/* Travelling Photon Packets Along Dotted Bezier Curves */}
-          <circle r="3.6" className="kinetic-packet-muted">
+          {/* Travelling Optical Flow Packets Along Schematic Curves */}
+          <circle r="3.2" className="kinetic-packet-muted">
             <animateMotion dur="2.1s" repeatCount="indefinite" begin="0s">
               <mpath href={`#tf-snap-a-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="3.6" className="kinetic-packet-muted">
+          <circle r="3.2" className="kinetic-packet-muted">
             <animateMotion dur="2.1s" repeatCount="indefinite" begin="0.35s">
               <mpath href={`#tf-snap-b-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="4.8" className="kinetic-packet kinetic-packet-psionic">
+          <circle r="4.2" fill="#64d2ff" className="kinetic-packet">
             <animateMotion dur="1.55s" repeatCount="indefinite" begin="0.1s">
               <mpath href={`#tf-snap-c-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="2.8" className="kinetic-packet kinetic-packet-psionic">
+          <circle r="2.6" fill="#64d2ff" className="kinetic-packet">
             <animateMotion dur="1.55s" repeatCount="indefinite" begin="0.88s">
               <mpath href={`#tf-snap-c-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="3.4" className="kinetic-packet-muted">
+          <circle r="3.2" className="kinetic-packet-muted">
             <animateMotion dur="2.0s" repeatCount="indefinite" begin="0.5s">
               <mpath href={`#tf-a-sub-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="4.8" className="kinetic-packet kinetic-packet-psionic">
+          <circle r="4.2" fill="#64d2ff" className="kinetic-packet">
             <animateMotion dur="1.45s" repeatCount="indefinite" begin="0.2s">
               <mpath href={`#tf-c-sub-${runSeq}`} />
             </animateMotion>
           </circle>
-          <circle r="4.5" className="kinetic-packet kinetic-packet-psionic">
+          <circle r="4.0" fill="#30d158" className="kinetic-packet">
             <animateMotion dur="1.1s" repeatCount="indefinite" begin="0s">
               <mpath href={`#tf-sub-gate-${runSeq}`} />
             </animateMotion>
@@ -443,8 +409,18 @@ export function TriForkProofGraph({
               }
             }}
           >
-            <rect x="18" y="114" width="200" height="112" rx="14" className="kinetic-sonar" />
-            <rect x="18" y="114" width="200" height="112" rx="14" className="kinetic-node-rect" />
+            <rect x="18" y="114" width="200" height="112" rx="12" className="kinetic-sonar" />
+            <rect
+              x="18"
+              y="114"
+              width="200"
+              height="112"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={selectedNode === 'root' ? '#64d2ff' : '#3f3f46'}
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="34" y="139" className="kinetic-node-accent-label">GOLDEN SNAPSHOT</text>
             <text x="34" y="165" className="kinetic-node-title">{profile.app_name.slice(0, 18)}</text>
             <text x="34" y="186" className="kinetic-node-sub">{profile.baseline_ref.slice(0, 22)}</text>
@@ -467,7 +443,17 @@ export function TriForkProofGraph({
             }}
           >
             <rect x="355" y="20" width="240" height="84" rx="12" className="kinetic-sonar" />
-            <rect x="355" y="20" width="240" height="84" rx="12" className="kinetic-node-rect" />
+            <rect
+              x="355"
+              y="20"
+              width="240"
+              height="84"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={selectedNode === 'base-a' ? '#64d2ff' : '#3f3f46'}
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="373" y="43" className="kinetic-node-label">FORK 01 // BASE-A (CONTROL)</text>
             <text x="373" y="67" className="kinetic-node-title">
               {`p99 ${formatDurationMs(baseP99)} • ${Math.round(baseRps)} RPS`}
@@ -493,7 +479,17 @@ export function TriForkProofGraph({
             }}
           >
             <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-sonar" />
-            <rect x="355" y="128" width="240" height="84" rx="12" className="kinetic-node-rect" />
+            <rect
+              x="355"
+              y="128"
+              width="240"
+              height="84"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={selectedNode === 'base-b' ? '#64d2ff' : '#3f3f46'}
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="373" y="151" className="kinetic-node-label">FORK 02 // BASE-B (CALIBRATION)</text>
             <text x="373" y="175" className="kinetic-node-title">
               {`p50 ${formatDurationMs(baseP50)} • p99 ${formatDurationMs(baseP99)}`}
@@ -519,7 +515,17 @@ export function TriForkProofGraph({
             }}
           >
             <rect x="355" y="236" width="240" height="84" rx="12" className="kinetic-sonar" />
-            <rect x="355" y="236" width="240" height="84" rx="12" className="kinetic-node-rect" />
+            <rect
+              x="355"
+              y="236"
+              width="240"
+              height="84"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={selectedNode === 'cand' ? '#64d2ff' : '#3f3f46'}
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="373" y="259" className="kinetic-node-accent-label">FORK 03 // CANDIDATE</text>
             <text x="373" y="283" className="kinetic-node-title">
               {`p99 ${formatDurationMs(candP99)} • ${Math.round(candRps)} RPS`}
@@ -545,7 +551,17 @@ export function TriForkProofGraph({
             }}
           >
             <rect x="718" y="119" width="166" height="102" rx="12" className="kinetic-sonar" />
-            <rect x="718" y="119" width="166" height="102" rx="12" className="kinetic-node-rect" />
+            <rect
+              x="718"
+              y="119"
+              width="166"
+              height="102"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={selectedNode === 'prover' ? '#64d2ff' : '#3f3f46'}
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="734" y="143" className="kinetic-node-label">TRI-FORK PROVER</text>
             <text x="734" y="167" className="kinetic-node-title">
               {`${formatNumber(totalReqs)} reqs`}
@@ -571,8 +587,24 @@ export function TriForkProofGraph({
               }
             }}
           >
-            <rect x="936" y="102" width="182" height="136" rx="14" className="kinetic-sonar" />
-            <rect x="936" y="102" width="182" height="136" rx="14" className="kinetic-node-rect" />
+            <rect x="936" y="102" width="182" height="136" rx="12" className="kinetic-sonar" />
+            <rect
+              x="936"
+              y="102"
+              width="182"
+              height="136"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={
+                selectedNode === 'gate'
+                  ? '#64d2ff'
+                  : stage >= 4 && verdict.tone === 'ok'
+                    ? '#30d158'
+                    : '#3f3f46'
+              }
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="952" y="128" className="kinetic-node-ok-label">ED25519 DSSE GATE</text>
             {stage < 4 ? (
               <text x="952" y="158" className="kinetic-node-title">RUNNING...</text>
@@ -655,10 +687,10 @@ export function LiveForkTopologyGraph({
     <div className="panel-card kinetic-graph-card" data-testid="live-fork-topology-graph">
       <div className="panel-card-header">
         <div>
-          <span className="eyebrow-tag">LIVE COW TOPOLOGY GRAPH</span>
+          <span className="eyebrow-tag">1 · FORK · LIVE COW TOPOLOGY</span>
           <h3 className="panel-card-title">Active Copy-on-Write Fork Branches</h3>
           <p className="panel-card-subtitle">
-            Real-time snapshot fan-out with animated dotted CoW flow lines and egress sealing state
+            Sub-second snapshot fan-out with physical delta footprint and HTTP 599 egress isolation
           </p>
         </div>
         <div className="meta-pills">
@@ -688,6 +720,14 @@ export function LiveForkTopologyGraph({
           aria-label="Animated Copy-on-Write active system forks topology graph"
         >
           <defs>
+            <pattern
+              id={`lf-dot-grid-${pulseSeq}`}
+              width="20"
+              height="20"
+              patternUnits="userSpaceOnUse"
+            >
+              <circle cx="10" cy="10" r="0.85" fill="rgba(161, 161, 170, 0.16)" />
+            </pattern>
             {visibleForks.map((fork, idx) => {
               const targetY = 54 + idx * rowHeight;
               return (
@@ -699,6 +739,8 @@ export function LiveForkTopologyGraph({
               );
             })}
           </defs>
+
+          <rect x="0" y="0" width="980" height={svgHeight} fill={`url(#lf-dot-grid-${pulseSeq})`} />
 
           {visibleForks.map((fork, idx) => {
             const targetY = 54 + idx * rowHeight;
@@ -743,7 +785,7 @@ export function LiveForkTopologyGraph({
                     y={targetY - 30}
                     width="540"
                     height="60"
-                    rx="11"
+                    rx="12"
                     className="kinetic-sonar"
                   />
                   <rect
@@ -751,7 +793,10 @@ export function LiveForkTopologyGraph({
                     y={targetY - 30}
                     width="540"
                     height="60"
-                    rx="11"
+                    rx="12"
+                    fill="rgba(20, 22, 28, 0.92)"
+                    stroke={!inspectingRoot && isSelected ? '#64d2ff' : fork.network_sealed ? '#30d158' : '#3f3f46'}
+                    strokeWidth="1"
                     className="kinetic-node-rect"
                   />
                   <text x="428" y={targetY - 7} className="kinetic-node-title">
@@ -788,8 +833,18 @@ export function LiveForkTopologyGraph({
               }
             }}
           >
-            <rect x="20" y={rootY - 48} width="210" height="96" rx="14" className="kinetic-sonar" />
-            <rect x="20" y={rootY - 48} width="210" height="96" rx="14" className="kinetic-node-rect" />
+            <rect x="20" y={rootY - 48} width="210" height="96" rx="12" className="kinetic-sonar" />
+            <rect
+              x="20"
+              y={rootY - 48}
+              width="210"
+              height="96"
+              rx="12"
+              fill="rgba(20, 22, 28, 0.92)"
+              stroke={inspectingRoot ? '#64d2ff' : '#3f3f46'}
+              strokeWidth="1"
+              className="kinetic-node-rect"
+            />
             <text x="38" y={rootY - 22} className="kinetic-node-accent-label">GOLDEN SNAPSHOT</text>
             <text x="38" y={rootY + 2} className="kinetic-node-title">Source Volume</text>
             <text x="38" y={rootY + 24} className="kinetic-node-sub">

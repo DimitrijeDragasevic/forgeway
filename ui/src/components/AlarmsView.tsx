@@ -162,19 +162,19 @@ export function AlarmsView({
       <ProtossRelicDeck
         archetype="alarms"
         imageSrc="/holo/protoss-psionic-shield.jpg"
-        eyebrow="PSIONIC SHIELD SENTINEL // SLO & AUTO-REPRO"
+        eyebrow="OPERATIONS · SLO ALARMS & AUTO-REPRO"
         title={
           stateCounts.firing > 0
-            ? `${stateCounts.firing} Active Shield Breach Detected`
-            : 'Psionic SLO Shield Integrity Nominal'
+            ? `${stateCounts.firing} Firing SLO ${stateCounts.firing === 1 ? 'Alarm' : 'Alarms'}`
+            : 'All Service SLOs Healthy'
         }
-        subtitle="Pre-incident CoW snapshot capture, deterministic incident reproduction forks, and Web Push escalation"
+        subtitle="Real-time burn-rate alerts with automatic pre-incident CoW fork crash reproduction"
         alertMode={stateCounts.firing > 0}
         metrics={[
           {
             label: 'Firing',
             value: String(stateCounts.firing),
-            sub: stateCounts.firing > 0 ? 'BREACH' : 'CLEAR',
+            sub: stateCounts.firing > 0 ? 'needs ack' : 'healthy',
             tone: stateCounts.firing > 0 ? 'crimson' : 'cyan',
           },
           {
@@ -186,7 +186,7 @@ export function AlarmsView({
           {
             label: 'Incidents',
             value: String(incidents.length),
-            sub: 'AUTO-REPRO',
+            sub: 'auto-repro',
             tone: 'cyan',
           },
         ]}

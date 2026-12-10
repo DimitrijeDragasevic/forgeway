@@ -112,9 +112,9 @@ export function ForksView({
       <ProtossRelicDeck
         archetype="forks"
         imageSrc="/holo/protoss-cow-stasis-cell.jpg"
-        eyebrow="CHRONO-STASIS BIFURCATION // COPY-ON-WRITE TWINS"
-        title={`${forks.length} Active CoW Stasis Chambers`}
-        subtitle="Sub-second APFS/Btrfs/ZFS & PostgreSQL twin bifurcation with ShadowMasker PII scrubbing and HTTP 599 egress seal"
+        eyebrow="1 · FORK · COPY-ON-WRITE STATE TWINS"
+        title={`${forks.length} Active Copy-on-Write Twins`}
+        subtitle="Sub-second APFS, Btrfs, ZFS & PostgreSQL clones with PII masking and HTTP 599 egress isolation"
         metrics={[
           {
             label: 'Active Twins',
@@ -129,7 +129,7 @@ export function ForksView({
             tone: 'gold',
           },
           {
-            label: 'Fastest Warp',
+            label: 'Fastest Clone',
             value: forks.length > 0 ? `${Math.min(...forks.map((f) => f.duration_ms))}ms` : '—',
             sub: 'clone latency',
             tone: 'cyan',
@@ -239,7 +239,7 @@ export function ForksView({
                       }
                     />
                     <text x={padLeft - 10} y={rowTop + 21} textAnchor="end" className="svg-route-label">
-                      {`COW // ${fork.fork_id.slice(0, 14)}`}
+                      {`↳ ${fork.fork_id.slice(0, 16)}`}
                     </text>
                     <rect x={padLeft} y={rowTop + 6} width={plotW} height={9} rx={3} className="svg-track-bg" />
                     <rect x={padLeft} y={rowTop + 6} width={savingsW} height={9} rx={3} className="svg-bar-ok">

@@ -3,17 +3,17 @@ import * as THREE from 'three';
 import { formatRps, formatUsd } from '../../formatters';
 import type { FeatureComparisonProfile, TrafficTierRecommendation } from '../../types';
 import {
-  addProtossLighting,
-  createKhalaConduit,
-  createProtossHolotable,
-  createProtossMaterialSet,
-  createProtossPylon,
+  APPLE_OPTICAL_PALETTE,
+  createAppleMaterialSet,
+  createApplePedestalNode,
+  createAppleStudioLighting,
+  createOpticalWaveguide,
+  createStudioCalibrationPlaten,
   isWebGLAvailable,
-  prefersReducedMotion,
-  PROTOSS_PALETTE,
+  prefersStaticMotion,
+  type ApplePedestalHandle,
   type Disposable,
-  type ProtossPylonHandle,
-} from './protossPrimitives';
+} from './appleOpticalPrimitives';
 
 interface ThreeSankeyFlowProps {
   profile: FeatureComparisonProfile;
@@ -38,10 +38,11 @@ interface SankeyLinkSpec {
 }
 
 /**
- * Interactive 60fps Three.js StarCraft Protoss 3D Khala Conduit Sankey.
- * Renders sculpted Khalai-gold & obsidian-bronze Protoss Pylon Obelisks mounted
- * on a Spear-of-Adun circular holographic astrolabe table, linked by faceted
- * Khala psionic energy ribbons with gilded anchor collars and streaming packets.
+ * 3D Empirical Traffic & Cloud Cost Ribbon Studio.
+ *
+ * Renders anodized machined-titanium squircle pedestals with floating clearcoat
+ * optical-glass metric caps atop a hairline calibration platen, connected by
+ * smooth fiber-optic waveguides with coherent photon pulses and drag-to-orbit inertia.
  */
 export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -57,7 +58,8 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
       const total = comp + db + ci;
       const vercel = Math.max(total, tier.vercel_equivalent_monthly_usd ?? total);
       const savings = Math.max(0, vercel - total);
-      const norm = (v: number) => Math.max(0.85, Math.min(2.75, 0.75 + (v / Math.max(vercel, 1)) * 2.4));
+      const norm = (v: number) =>
+        Math.max(0.85, Math.min(2.65, 0.75 + (v / Math.max(vercel, 1)) * 2.3));
 
       const n: SankeyNodeSpec[] = [
         {
@@ -66,8 +68,8 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
           valueLabel: formatUsd(vercel),
           col: 0,
           z: 0,
-          height: 2.7,
-          color: PROTOSS_PALETTE.gold,
+          height: 2.55,
+          color: APPLE_OPTICAL_PALETTE.brushedSilver,
         },
         {
           id: 'mid-aws',
@@ -76,16 +78,16 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
           col: 1,
           z: -1.55,
           height: norm(total),
-          color: PROTOSS_PALETTE.cyan,
+          color: APPLE_OPTICAL_PALETTE.opticalCyan,
         },
         {
           id: 'mid-save',
-          label: savings > 0 ? 'Khala Savings' : 'Parity Delta',
+          label: 'Net AWS Savings',
           valueLabel: formatUsd(savings),
           col: 1,
           z: 1.75,
           height: Math.max(0.95, norm(savings)),
-          color: PROTOSS_PALETTE.goldBright,
+          color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
         },
         {
           id: 'dst-comp',
@@ -94,7 +96,7 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
           col: 2,
           z: -2.25,
           height: norm(comp),
-          color: PROTOSS_PALETTE.cyan,
+          color: APPLE_OPTICAL_PALETTE.opticalCyan,
         },
         {
           id: 'dst-db',
@@ -103,7 +105,7 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
           col: 2,
           z: 0,
           height: norm(db),
-          color: PROTOSS_PALETTE.voidViolet,
+          color: APPLE_OPTICAL_PALETTE.indigo,
         },
         {
           id: 'dst-ci',
@@ -112,27 +114,47 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
           col: 2,
           z: 2.25,
           height: norm(ci),
-          color: PROTOSS_PALETTE.solarAmber,
+          color: APPLE_OPTICAL_PALETTE.systemAmber,
         },
       ];
 
       const l: SankeyLinkSpec[] = [
-        { from: 'src-vercel', to: 'mid-aws', weight: total / Math.max(vercel, 1), color: PROTOSS_PALETTE.cyan },
+        {
+          from: 'src-vercel',
+          to: 'mid-aws',
+          weight: total / Math.max(vercel, 1),
+          color: APPLE_OPTICAL_PALETTE.opticalCyan,
+        },
         {
           from: 'src-vercel',
           to: 'mid-save',
           weight: Math.max(0.18, savings / Math.max(vercel, 1)),
-          color: PROTOSS_PALETTE.gold,
+          color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
         },
-        { from: 'mid-aws', to: 'dst-comp', weight: comp / total, color: PROTOSS_PALETTE.cyan },
-        { from: 'mid-aws', to: 'dst-db', weight: db / total, color: PROTOSS_PALETTE.voidViolet },
-        { from: 'mid-aws', to: 'dst-ci', weight: ci / total, color: PROTOSS_PALETTE.solarAmber },
+        {
+          from: 'mid-aws',
+          to: 'dst-comp',
+          weight: comp / total,
+          color: APPLE_OPTICAL_PALETTE.opticalCyan,
+        },
+        {
+          from: 'mid-aws',
+          to: 'dst-db',
+          weight: db / total,
+          color: APPLE_OPTICAL_PALETTE.indigo,
+        },
+        {
+          from: 'mid-aws',
+          to: 'dst-ci',
+          weight: ci / total,
+          color: APPLE_OPTICAL_PALETTE.systemAmber,
+        },
       ];
 
       return {
         nodes: n,
         links: l,
-        headline: `${tier.tier_name} • ${formatUsd(total)}/mo AWS vs ${formatUsd(vercel)}/mo Vercel`,
+        headline: `${tier.tier_name} · ${formatUsd(total)}/mo AWS vs ${formatUsd(vercel)}/mo Vercel`,
       };
     }
 
@@ -140,35 +162,38 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
     const candRps = Math.max(1, profile.candidate_workload.throughput_rps);
     const endpoints = profile.candidate_workload.endpoints ?? [];
     const okRoutes = Math.max(1, endpoints.length - profile.delta.endpoints_regressed);
-    const changedRoutes = Math.max(0.4, profile.delta.endpoints_changed + profile.delta.endpoints_added);
+    const changedRoutes = Math.max(
+      0.4,
+      profile.delta.endpoints_changed + profile.delta.endpoints_added
+    );
 
     const n: SankeyNodeSpec[] = [
       {
         id: 'src-snap',
-        label: 'Golden Snapshot',
+        label: 'CoW Snapshot',
         valueLabel: `${profile.fork_latency_ms ?? 11}ms CoW`,
         col: 0,
         z: 0,
-        height: 2.6,
-        color: PROTOSS_PALETTE.gold,
+        height: 2.45,
+        color: APPLE_OPTICAL_PALETTE.frostedWhite,
       },
       {
         id: 'mid-base',
-        label: 'Control Forks',
+        label: 'Control Twins (A/B)',
         valueLabel: formatRps(baseRps),
         col: 1,
         z: -1.65,
-        height: 1.75,
-        color: PROTOSS_PALETTE.solarAmber,
+        height: 1.7,
+        color: APPLE_OPTICAL_PALETTE.brushedSilver,
       },
       {
         id: 'mid-cand',
-        label: 'Candidate Fork',
+        label: 'Candidate Twin',
         valueLabel: formatRps(candRps),
         col: 1,
         z: 1.65,
-        height: 2.25,
-        color: PROTOSS_PALETTE.cyan,
+        height: 2.2,
+        color: APPLE_OPTICAL_PALETTE.opticalCyan,
       },
       {
         id: 'dst-pass',
@@ -176,8 +201,8 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
         valueLabel: `${okRoutes} ok`,
         col: 2,
         z: -2.2,
-        height: 2.0,
-        color: PROTOSS_PALETTE.psionicIce,
+        height: 1.95,
+        color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
       },
       {
         id: 'dst-diff',
@@ -186,37 +211,62 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
         col: 2,
         z: 0,
         height: 1.45,
-        color: PROTOSS_PALETTE.cyan,
+        color: APPLE_OPTICAL_PALETTE.systemAmber,
       },
       {
         id: 'dst-dsse',
-        label: 'DSSE Seal',
+        label: 'DSSE Receipt',
         valueLabel: profile.receipt_verified ? 'VERIFIED' : 'READY',
         col: 2,
         z: 2.2,
         height: 1.85,
-        color: PROTOSS_PALETTE.gold,
+        color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
       },
     ];
 
     const l: SankeyLinkSpec[] = [
-      { from: 'src-snap', to: 'mid-base', weight: 0.45, color: PROTOSS_PALETTE.solarAmber },
-      { from: 'src-snap', to: 'mid-cand', weight: 0.78, color: PROTOSS_PALETTE.cyan },
-      { from: 'mid-base', to: 'dst-pass', weight: 0.42, color: PROTOSS_PALETTE.solarAmber },
-      { from: 'mid-cand', to: 'dst-pass', weight: 0.68, color: PROTOSS_PALETTE.psionicIce },
+      {
+        from: 'src-snap',
+        to: 'mid-base',
+        weight: 0.45,
+        color: APPLE_OPTICAL_PALETTE.brushedSilver,
+      },
+      {
+        from: 'src-snap',
+        to: 'mid-cand',
+        weight: 0.78,
+        color: APPLE_OPTICAL_PALETTE.opticalCyan,
+      },
+      {
+        from: 'mid-base',
+        to: 'dst-pass',
+        weight: 0.42,
+        color: APPLE_OPTICAL_PALETTE.brushedSilver,
+      },
+      {
+        from: 'mid-cand',
+        to: 'dst-pass',
+        weight: 0.68,
+        color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
+      },
       {
         from: 'mid-cand',
         to: 'dst-diff',
         weight: Math.min(0.8, 0.25 + changedRoutes * 0.12),
-        color: PROTOSS_PALETTE.cyan,
+        color: APPLE_OPTICAL_PALETTE.systemAmber,
       },
-      { from: 'mid-cand', to: 'dst-dsse', weight: 0.56, color: PROTOSS_PALETTE.gold },
+      {
+        from: 'mid-cand',
+        to: 'dst-dsse',
+        weight: 0.56,
+        color: APPLE_OPTICAL_PALETTE.empiricalEmerald,
+      },
     ];
 
     return {
       nodes: n,
       links: l,
-      headline: `${profile.app_name} • ${formatRps(candRps)} sealed replay → DSSE gate`,
+      headline: `${profile.app_name} · ${formatRps(candRps)} sealed replay → DSSE receipt`,
     };
   }, [mode, profile, tier]);
 
@@ -226,7 +276,7 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
       return;
     }
 
-    const reducedMotion = prefersReducedMotion();
+    const staticMotion = prefersStaticMotion();
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
@@ -242,51 +292,49 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
-    camera.position.set(0, 6.2, 11.4);
-    camera.lookAt(0, 0.6, 0);
+    const camera = new THREE.PerspectiveCamera(37, width / height, 0.1, 100);
+    camera.position.set(0, 6.1, 11.5);
+    camera.lookAt(0, 0.55, 0);
 
-    addProtossLighting(scene);
+    createAppleStudioLighting(scene);
 
     const sankeyGroup = new THREE.Group();
     scene.add(sankeyGroup);
 
     const disposables: Disposable[] = [];
-    const materials = createProtossMaterialSet(disposables);
+    const materials = createAppleMaterialSet(disposables);
 
-    // Spear-of-Adun Circular Tactical Holotable Base (textured with Nano Banana star-map)
-    const holotable = createProtossHolotable(6.2, materials, disposables);
-    holotable.group.position.y = -0.35;
-    sankeyGroup.add(holotable.group);
+    // Minimalist Frosted-Glass Apple Studio Calibration Platen
+    const platen = createStudioCalibrationPlaten(6.15, disposables, materials);
+    platen.group.position.y = -0.35;
+    sankeyGroup.add(platen.group);
 
-    // Sculpted 3D Protoss Pylon Monolith Nodes
+    // Machined-Titanium Squircle Pedestal Nodes
     const colX = [-4.2, 0, 4.2];
     const anchorPosMap = new Map<string, THREE.Vector3>();
-    const pylonHandles: ProtossPylonHandle[] = [];
+    const pedestalHandles: ApplePedestalHandle[] = [];
 
     nodes.forEach((node) => {
-      const pylon = createProtossPylon(
+      const pedestal = createApplePedestalNode(
         {
           height: node.height,
-          crystalColor: node.color,
+          accentColor: node.color,
           baseRadius: 0.44,
-          finCount: 3,
           materials,
         },
         disposables
       );
-      pylon.group.position.set(colX[node.col], -0.35, node.z);
-      sankeyGroup.add(pylon.group);
-      pylonHandles.push(pylon);
+      pedestal.group.position.set(colX[node.col], -0.35, node.z);
+      sankeyGroup.add(pedestal.group);
+      pedestalHandles.push(pedestal);
 
-      // Anchor Khala conduits cleanly into each Pylon's floating crystal core
       anchorPosMap.set(
         node.id,
-        new THREE.Vector3(colX[node.col], -0.35 + pylon.baseCrystalY, node.z)
+        new THREE.Vector3(colX[node.col], -0.35 + pedestal.anchorY, node.z)
       );
     });
 
-    // Build Faceted Protoss Khala Energy Conduits + Streaming Psionic Packets
+    // Smooth Optical Waveguides Connecting Pedestal Lenses
     const curves: Array<{ curve: THREE.CubicBezierCurve3; color: THREE.Color }> = [];
     links.forEach((link, idx) => {
       const p0 = anchorPosMap.get(link.from);
@@ -294,7 +342,7 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
       if (!p0 || !p3) return;
 
       const midX = (p0.x + p3.x) * 0.5;
-      const liftY = Math.max(p0.y, p3.y) + 0.55 + (idx % 2) * 0.35;
+      const liftY = Math.max(p0.y, p3.y) + 0.48 + (idx % 2) * 0.28;
       const curve = new THREE.CubicBezierCurve3(
         p0.clone(),
         new THREE.Vector3(midX, liftY, p0.z),
@@ -303,23 +351,31 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
       );
       curves.push({ curve, color: new THREE.Color(link.color) });
 
-      const radius = Math.max(0.055, Math.min(0.2, 0.06 + link.weight * 0.16));
-      const conduit = createKhalaConduit(curve, radius, link.color, materials, disposables);
-      sankeyGroup.add(conduit);
+      const radius = Math.max(0.048, Math.min(0.17, 0.05 + link.weight * 0.14));
+      const waveguide = createOpticalWaveguide(
+        curve,
+        radius,
+        link.color,
+        disposables,
+        materials
+      );
+      sankeyGroup.add(waveguide);
     });
 
-    // Streaming Psionic Photon Packets along every Khala Conduit
-    const perCurve = 26;
+    // Coherent Photon Pulses Streaming Deterministically Along Waveguides
+    const perCurve = 22;
     const totalPts = Math.max(1, curves.length * perCurve);
     const ptPositions = new Float32Array(totalPts * 3);
     const ptColors = new Float32Array(totalPts * 3);
     const ptOffsets = new Float32Array(totalPts);
 
     curves.forEach((c, cIdx) => {
+      const bright = c.color
+        .clone()
+        .lerp(new THREE.Color(APPLE_OPTICAL_PALETTE.frostedWhite), 0.45);
       for (let j = 0; j < perCurve; j++) {
         const idx = cIdx * perCurve + j;
         ptOffsets[idx] = j / perCurve;
-        const bright = c.color.clone().lerp(new THREE.Color(0xffffff), 0.45);
         ptColors[idx * 3] = bright.r;
         ptColors[idx * 3 + 1] = bright.g;
         ptColors[idx * 3 + 2] = bright.b;
@@ -330,10 +386,10 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
     ptGeom.setAttribute('position', new THREE.BufferAttribute(ptPositions, 3));
     ptGeom.setAttribute('color', new THREE.BufferAttribute(ptColors, 3));
     const ptMat = new THREE.PointsMaterial({
-      size: 0.2,
+      size: 0.15,
       vertexColors: true,
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.92,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -341,24 +397,68 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
     sankeyGroup.add(ptCloud);
     disposables.push(ptGeom, ptMat);
 
-    // Interactive Drag-to-Orbit in 3D
+    // Interactive Drag-to-Orbit with Smooth Rotational Inertia
     let dragging = false;
     let lastX = 0;
     let lastY = 0;
-    let targetRotY = -0.22;
-    let targetRotX = 0.08;
+    let targetRotY = -0.2;
+    let targetRotX = 0.07;
+    let velY = 0;
+    let velX = 0;
+
+    const tmp = new THREE.Vector3();
+    const applyFrame = (t: number) => {
+      if (!dragging) {
+        targetRotY += velY;
+        targetRotX = Math.max(-0.36, Math.min(0.42, targetRotX + velX));
+        velY *= 0.92;
+        velX *= 0.92;
+      }
+
+      const idleSway = dragging || staticMotion ? 0 : Math.sin(t * 0.34) * 0.08;
+      sankeyGroup.rotation.y += (targetRotY + idleSway - sankeyGroup.rotation.y) * 0.08;
+      sankeyGroup.rotation.x += (targetRotX - sankeyGroup.rotation.x) * 0.08;
+
+      platen.vernierGroup.rotation.y = t * 0.025;
+
+      pedestalHandles.forEach((p, idx) => {
+        p.glassCap.position.y = p.baseCapY + Math.sin(t * 1.6 + idx * 0.9) * 0.035;
+      });
+
+      const attr = ptGeom.getAttribute('position') as THREE.BufferAttribute;
+      curves.forEach((c, cIdx) => {
+        for (let j = 0; j < perCurve; j++) {
+          const idx = cIdx * perCurve + j;
+          const u = (ptOffsets[idx] + t * 0.24) % 1;
+          c.curve.getPoint(u, tmp);
+          attr.setXYZ(idx, tmp.x, tmp.y, tmp.z);
+        }
+      });
+      attr.needsUpdate = true;
+    };
 
     const onDown = (e: PointerEvent) => {
       dragging = true;
       lastX = e.clientX;
       lastY = e.clientY;
+      velX = 0;
+      velY = 0;
     };
     const onMove = (e: PointerEvent) => {
       if (!dragging) return;
-      targetRotY += (e.clientX - lastX) * 0.008;
-      targetRotX = Math.max(-0.4, Math.min(0.45, targetRotX + (e.clientY - lastY) * 0.005));
+      const dx = (e.clientX - lastX) * 0.008;
+      const dy = (e.clientY - lastY) * 0.005;
+      targetRotY += dx;
+      targetRotX = Math.max(-0.36, Math.min(0.42, targetRotX + dy));
+      velY = dx * 0.45;
+      velX = dy * 0.45;
       lastX = e.clientX;
       lastY = e.clientY;
+      if (staticMotion) {
+        sankeyGroup.rotation.y = targetRotY;
+        sankeyGroup.rotation.x = targetRotX;
+        renderer.render(scene, camera);
+      }
     };
     const onUp = () => {
       dragging = false;
@@ -374,46 +474,34 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (staticMotion) {
+        renderer.render(scene, camera);
+      }
     };
     window.addEventListener('resize', onResize);
 
+    // Deterministic initial keyframe
+    sankeyGroup.rotation.y = targetRotY;
+    sankeyGroup.rotation.x = targetRotX;
+    applyFrame(0.5);
+    renderer.render(scene, camera);
+
     let rafId = 0;
-    const start = performance.now();
-    const tmp = new THREE.Vector3();
-    const tick = (now: number) => {
-      const t = (now - start) * 0.001;
-      const idleSway = dragging ? 0 : Math.sin(t * 0.42) * 0.14;
-      sankeyGroup.rotation.y += (targetRotY + idleSway - sankeyGroup.rotation.y) * 0.06;
-      sankeyGroup.rotation.x += (targetRotX - sankeyGroup.rotation.x) * 0.06;
-
-      holotable.outerArcGroup.rotation.y = t * 0.12;
-      holotable.innerArcGroup.rotation.y = -t * 0.22;
-
-      pylonHandles.forEach((p, idx) => {
-        p.crystal.rotation.y = t * 0.9 + idx * 0.8;
-        p.crystal.position.y = p.baseCrystalY + Math.sin(t * 2.1 + idx) * 0.07;
-      });
-
-      const attr = ptGeom.getAttribute('position') as THREE.BufferAttribute;
-      curves.forEach((c, cIdx) => {
-        for (let j = 0; j < perCurve; j++) {
-          const idx = cIdx * perCurve + j;
-          const u = (ptOffsets[idx] + t * 0.3) % 1;
-          c.curve.getPoint(u, tmp);
-          attr.setXYZ(idx, tmp.x, tmp.y, tmp.z);
-        }
-      });
-      attr.needsUpdate = true;
-
-      renderer.render(scene, camera);
-      if (!reducedMotion) {
+    if (!staticMotion) {
+      const start = performance.now();
+      const tick = (now: number) => {
+        const t = 0.5 + (now - start) * 0.001;
+        applyFrame(t);
+        renderer.render(scene, camera);
         rafId = window.requestAnimationFrame(tick);
-      }
-    };
-    rafId = window.requestAnimationFrame(tick);
+      };
+      rafId = window.requestAnimationFrame(tick);
+    }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
       host.removeEventListener('pointerdown', onDown);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
@@ -430,7 +518,7 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
     <div className="holo-3d-card" data-testid="three-sankey-flow">
       <div className="holo-3d-card-header">
         <div>
-          <span className="eyebrow-tag">KHALA 3D PYLON SANKEY // DRAG TO ORBIT</span>
+          <span className="eyebrow-tag">3D TELEMETRY FLOW · DRAG TO ORBIT</span>
           <h4 className="panel-card-title">{headline}</h4>
         </div>
         <div className="holo-depth-dial" role="group" aria-label="3D Sankey Mode">
@@ -439,14 +527,14 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
             className={`holo-depth-dial-btn mono ${mode === 'cost' ? 'holo-depth-dial-btn-active' : ''}`}
             onClick={() => setMode('cost')}
           >
-            Cost Flow $
+            Cost Flow ($)
           </button>
           <button
             type="button"
             className={`holo-depth-dial-btn mono ${mode === 'traffic' ? 'holo-depth-dial-btn-active' : ''}`}
             onClick={() => setMode('traffic')}
           >
-            Fork Traffic
+            Replay Traffic
           </button>
         </div>
       </div>

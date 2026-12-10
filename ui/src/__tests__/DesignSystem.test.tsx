@@ -5,6 +5,14 @@ import { App } from '../App';
 import { ForksView } from '../components/ForksView';
 import { TriForkProofGraph } from '../components/TriForkGraph';
 import {
+  APPLE_OPTICAL_PALETTE,
+  createAppleMaterialSet,
+  createApplePedestalNode,
+  createMulberry32,
+  createOpticalWaveguide,
+  createStudioCalibrationPlaten,
+} from '../components/three/appleOpticalPrimitives';
+import {
   createKhalaConduit,
   createPhasePrismVessel,
   createProtossHolotable,
@@ -359,6 +367,18 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     const studioPath = pathMod.resolve(cwd, '../docs/design/warpgrid-design-system-studio.html');
     expect(fsMod.existsSync(studioPath)).toBe(true);
 
+    const appleStudioPath = pathMod.resolve(
+      cwd,
+      '../docs/design/apple-precision-design-system.html'
+    );
+    expect(fsMod.existsSync(appleStudioPath)).toBe(true);
+    const appleStudioText = await readUiTextFile('../docs/design/apple-precision-design-system.html');
+    expect(appleStudioText).not.toContain('https://');
+    expect(appleStudioText).not.toContain('http://');
+    for (const bad of LEGACY_BLUE_TOKENS) {
+      expect(appleStudioText.toLowerCase()).not.toContain(bad.toLowerCase());
+    }
+
     // Exercise real Three.js Protoss geometry & material builders and verify clean disposal
     const disposables: Disposable[] = [];
     const materials = createProtossMaterialSet(disposables);
@@ -384,5 +404,140 @@ describe('Makefast Kinetic Design System Enforcement', () => {
 
     expect(disposables.length).toBeGreaterThan(15);
     disposables.forEach((d) => d.dispose());
+  });
+
+  it('defaults to Apple Precision Design System with concise 1 · Fork → 2 · Replay → 3 · Measure pipeline, deterministic Apple Optical Three.js primitives, and switchable saved Protoss skin', async () => {
+    const mockSnapshot: ConsoleExtendedSnapshot = {
+      snapshot: {
+        project_name: 'apple-optical-service',
+        approval_mode: 'auto',
+        cloud: 'aws',
+        public_key_hex: '11223344'.repeat(8),
+        active_forks: [makeFork('fork-apfs-01')],
+        recent_runs: [
+          {
+            run_id: 'run-apple-01',
+            created_at_utc: '2026-12-10T10:00:00Z',
+            repo: 'acme/apple-optical',
+            pr_number: 42,
+            candidate_commit: 'e4f5a6b112233',
+            decision: {
+              effective_mode: 'auto',
+              computed_risk: 'low',
+              checks_passed: true,
+              distinct_approver_satisfied: true,
+              action: 'auto_merge_allowed',
+              reasons: ['Zero regressions'],
+            },
+            receipt_id: 'rcpt-kinetic-001',
+            tri_fork_p99_delta_ms: -9.3,
+            browser_diff_pixels: 0,
+          },
+        ],
+        recent_receipts: [],
+        recent_incidents: [],
+        queued_jobs: [],
+      },
+      active_alarms: [],
+      dashboards: [],
+      changelog: [],
+      push_subscriptions_count: 0,
+      feature_profiles: [makeProfile()],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify(mockSnapshot), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+
+    const { container } = render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pipeline-overview-strip')).toBeInTheDocument();
+    });
+
+    const shell = container.querySelector('.console-shell');
+    expect(shell).toHaveAttribute('data-skin', 'apple');
+    expect(screen.getByTestId('empirical-pipeline-card')).toHaveTextContent(
+      '1 · FORK → 2 · REPLAY → 3 · MEASURE'
+    );
+
+    // Default Apple skin loads zero decorative Protoss JPEGs
+    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBe(0);
+
+    // 1-click navigation across the 3-step pipeline ribbon: 1 · Fork -> 2 · Replay -> 3 · Measure
+    const strip = screen.getByTestId('pipeline-overview-strip');
+    const stripButtons = strip.querySelectorAll('button');
+    expect(stripButtons.length).toBe(3);
+
+    fireEvent.click(stripButtons[0]);
+    expect(screen.getByText('Active Copy-on-Write System Forks')).toBeInTheDocument();
+    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBe(0);
+
+    // Toggling Saved Protoss skin restores the archived Protoss Relic Deck
+    fireEvent.click(screen.getByRole('button', { name: 'Protoss (Saved)' }));
+    expect(shell).toHaveAttribute('data-skin', 'protoss');
+    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBeGreaterThan(0);
+
+    // Switching back to Apple Precision removes Protoss JPEGs immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Apple Precision' }));
+    expect(shell).toHaveAttribute('data-skin', 'apple');
+    expect(container.querySelectorAll('img[src*="/holo/protoss-"]').length).toBe(0);
+
+    fireEvent.click(stripButtons[1]);
+    expect(
+      screen.getByText('Tri-Fork Replay & Deterministic Browser Proof Runs')
+    ).toBeInTheDocument();
+
+    fireEvent.click(stripButtons[2]);
+    expect(screen.getByTestId('empirical-pipeline-card')).toBeInTheDocument();
+
+    // Verify deterministic Apple Optical Three.js primitives & clean GPU resource disposal
+    const prngA = createMulberry32(42);
+    const prngB = createMulberry32(42);
+    for (let i = 0; i < 16; i++) {
+      expect(prngA()).toBe(prngB());
+    }
+
+    const appleDisposables: Disposable[] = [];
+    const appleMats = createAppleMaterialSet(appleDisposables);
+    expect(appleMats.opticalGlass.clearcoat).toBe(1.0);
+
+    const pedestal = createApplePedestalNode(
+      {
+        height: 2.1,
+        accentColor: APPLE_OPTICAL_PALETTE.empiricalEmerald,
+        baseRadius: 0.42,
+        focused: true,
+        materials: appleMats,
+      },
+      appleDisposables
+    );
+    expect(pedestal.group.children.length).toBeGreaterThanOrEqual(4);
+
+    const platen = createStudioCalibrationPlaten(5.8, appleDisposables, appleMats);
+    expect(platen.group.children.length).toBeGreaterThanOrEqual(3);
+
+    const waveguideCurve = new THREE.CubicBezierCurve3(
+      new THREE.Vector3(-3, 0, 0),
+      new THREE.Vector3(-1, 1.5, 0),
+      new THREE.Vector3(1, 1.5, 0),
+      new THREE.Vector3(3, 0, 0)
+    );
+    const waveguide = createOpticalWaveguide(
+      waveguideCurve,
+      0.08,
+      APPLE_OPTICAL_PALETTE.opticalCyan,
+      appleDisposables,
+      appleMats
+    );
+    expect(waveguide.children.length).toBeGreaterThanOrEqual(2);
+    expect(appleDisposables.length).toBeGreaterThan(10);
+    appleDisposables.forEach((d) => d.dispose());
   });
 });
