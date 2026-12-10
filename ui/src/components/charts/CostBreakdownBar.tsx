@@ -1,12 +1,17 @@
 import { useId } from 'react';
 import { formatUsd } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
+import type { GraphLineageContext } from '../../prLineage';
 import type { TrafficTierRecommendation } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface CostBreakdownBarProps {
   tier: TrafficTierRecommendation;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
 }
 
-export function CostBreakdownBar({ tier }: CostBreakdownBarProps) {
+export function CostBreakdownBar({ tier, lineage, navigator }: CostBreakdownBarProps) {
   const uniqueClipId = useId();
   const clipId = `cost-clip-${uniqueClipId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
@@ -38,6 +43,29 @@ export function CostBreakdownBar({ tier }: CostBreakdownBarProps) {
           {formatUsd(tier.monthly_total_usd)} / mo
         </span>
       </div>
+
+      {lineage ? (
+        <GraphContextStrip lineage={lineage} navigator={navigator} compact />
+      ) : (
+        <div
+          className="graph-context-strip graph-context-strip-compact"
+          style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
+          aria-label="Tier Environment and Database Context"
+        >
+          <div className="graph-ctx-cell">
+            <span className="graph-ctx-tag graph-ctx-tag-env mono">ENV</span>
+            <span className="graph-ctx-val mono tabular">
+              {`${tier.compute_instance} ×${tier.replicas}`}
+            </span>
+          </div>
+          <div className="graph-ctx-cell">
+            <span className="graph-ctx-tag graph-ctx-tag-db mono">DB</span>
+            <span className="graph-ctx-val mono tabular">
+              {`RDS ${tier.database_instance}`}
+            </span>
+          </div>
+        </div>
+      )}
 
       <svg
         viewBox={`0 0 ${svgW} ${svgH}`}

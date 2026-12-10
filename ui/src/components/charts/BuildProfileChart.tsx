@@ -1,12 +1,15 @@
 import { Badge, formatBytes, formatDeltaPct, formatDurationMs } from '../../formatters';
 import type { ConsoleNavigator } from '../../navigation';
+import type { GraphLineageContext } from '../../prLineage';
 import type { BuildTimingReport } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface BuildProfileChartProps {
   baselineBuild?: BuildTimingReport | null;
   candidateBuild?: BuildTimingReport | null;
   baselinePeakRssMb: number;
   candidatePeakRssMb: number;
+  lineage?: GraphLineageContext;
   navigator?: ConsoleNavigator;
 }
 
@@ -24,6 +27,7 @@ export function BuildProfileChart({
   candidateBuild,
   baselinePeakRssMb,
   candidatePeakRssMb,
+  lineage,
   navigator,
 }: BuildProfileChartProps) {
   const hasBuilds = Boolean(baselineBuild || candidateBuild);
@@ -102,6 +106,8 @@ export function BuildProfileChart({
           />
         )}
       </div>
+
+      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
 
       {!hasBuilds && (
         <div className="inline-callout">

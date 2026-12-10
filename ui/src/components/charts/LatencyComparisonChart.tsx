@@ -1,12 +1,17 @@
 import { useId, useState } from 'react';
 import { formatDeltaMs, formatDeltaPct, formatDurationMs } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
+import type { GraphLineageContext } from '../../prLineage';
 import type { WorkloadProfile } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface LatencyComparisonChartProps {
   baseline: WorkloadProfile;
   candidate: WorkloadProfile;
   baselineLabel?: string;
   candidateLabel?: string;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
 }
 
 interface MetricPair {
@@ -71,6 +76,8 @@ export function LatencyComparisonChart({
   candidate,
   baselineLabel = 'Baseline',
   candidateLabel = 'Feature X',
+  lineage,
+  navigator,
 }: LatencyComparisonChartProps) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [pinnedKey, setPinnedKey] = useState<string | null>(null);
@@ -151,6 +158,8 @@ export function LatencyComparisonChart({
           </span>
         </div>
       </div>
+
+      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} />}
 
       <div className="svg-chart-wrap chart-interactive-host">
         <svg

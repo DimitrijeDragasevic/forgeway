@@ -1,9 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Badge, formatUsd, verdictDisplay } from '../../formatters';
-import type { FeatureAggregateRow } from '../../types';
+import { Badge, formatNumber, formatUsd, verdictDisplay } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
+import { buildPortfolioGraphLineage, type GraphLineageContext } from '../../prLineage';
+import type { FeatureAggregateRow, FeaturePortfolioAggregate } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface FeatureLatencyWaterfallChartProps {
   features: FeatureAggregateRow[];
+  aggregate?: FeaturePortfolioAggregate;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
   onSelectFeature?: (profileId: string) => void;
 }
 
@@ -79,8 +85,41 @@ function formatAxisTick(value: number, unit: WaterfallUnit): string {
     : `${sign}${value.toFixed(1)}ms`;
 }
 
+function buildStandaloneFeaturesLineage(
+  features: FeatureAggregateRow[],
+  hovered: FeatureAggregateRow | null
+): GraphLineageContext {
+  if (hovered) {
+    const forkMs = hovered.fork_latency_ms ?? 11;
+    return {
+      pr: `${featureTag(hovered.index)} (${hovered.candidate_ref} ← ${hovered.baseline_ref})`,
+      environment: 'AWS 4-Tier Sizing · Sealed HTTP 599 Replay',
+      fork: `Tri-Fork CoW (${forkMs}ms clone) · Base-A / Base-B / Candidate`,
+      database: `PostgreSQL CoW Twin + RDS Sizing (${formatNumber(safeNum(hovered.candidate_requests))} replay reqs)`,
+      profileId: hovered.profile_id,
+    };
+  }
+  const shipCount = features.filter((f) => f.verdict.toLowerCase() === 'ship_ready').length;
+  const blockedCount = features.filter(
+    (f) => f.verdict.toLowerCase() === 'blocked_regression'
+  ).length;
+  const totalReqs = features.reduce(
+    (acc, f) => acc + safeNum(f.baseline_requests) + safeNum(f.candidate_requests),
+    0
+  );
+  return {
+    pr: `${features.length} PR Branches Tested (${shipCount} pass · ${blockedCount} blocked)`,
+    environment: 'Hardware-Normalized Sandbox + AWS Sizing · Sealed HTTP 599',
+    fork: `${features.length} Tri-Fork CoW Suites (Base-A / Base-B / Candidate)`,
+    database: `Isolated PostgreSQL CoW Clones + RDS Sizing (${formatNumber(totalReqs)} total replay reqs)`,
+  };
+}
+
 export function FeatureLatencyWaterfallChart({
   features,
+  aggregate,
+  lineage,
+  navigator,
   onSelectFeature,
 }: FeatureLatencyWaterfallChartProps) {
   const [unit, setUnit] = useState<WaterfallUnit>('ms');
@@ -159,6 +198,11 @@ export function FeatureLatencyWaterfallChart({
 
   const hovered =
     sorted.find((row) => row.profile_id === hoveredProfileId) ?? null;
+  const portfolioLineage =
+    lineage ??
+    (aggregate
+      ? buildPortfolioGraphLineage(aggregate, hovered)
+      : buildStandaloneFeaturesLineage(features, hovered));
 
   return (
     <div
@@ -216,6 +260,8 @@ export function FeatureLatencyWaterfallChart({
           </div>
         </div>
       </div>
+
+      <GraphContextStrip lineage={portfolioLineage} navigator={navigator} compact />
 
       <div className="chart-legend portfolio-legend-strip">
         <span className="legend-item">
@@ -352,6 +398,9 @@ export function FeatureLatencyWaterfallChart({
           <div className="chart-tooltip-bar mono tabular" data-testid="waterfall-chart-tooltip">
             <span className="chart-tooltip-title">
               {`${featureTag(hovered.index)} ${hovered.feature_name}`}
+            </span>
+            <span>
+              Branch: <strong>{`${hovered.candidate_ref} ← ${hovered.baseline_ref}`}</strong>
             </span>
             <span>
               p99:{' '}

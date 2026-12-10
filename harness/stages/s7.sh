@@ -59,10 +59,12 @@ if jq -e '.theme_color == "#050506" and .background_color == "#050506"' <<<"$MAN
    grep -q 'kineticMarch' <<<"$SPA_CSS" && \
    grep -q 'apple-stage-header' <<<"$SPA_CSS" && \
    grep -q 'pipeline-overview-strip' <<<"$SPA_CSS" && \
+   grep -q 'graph-context-strip' <<<"$SPA_CSS" && \
    grep -qi '#f5c518' <<<"$SPA_CSS" && \
    [[ "$SPA_JS" == *"1 · Fork"* ]] && \
    [[ "$SPA_JS" == *"2 · Replay"* ]] && \
    [[ "$SPA_JS" == *"3 · Measure"* ]] && \
+   [[ "$SPA_JS" == *"Tested Pull Requests"* ]] && \
    ! grep -qiE '#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb' <<<"$DESIGN_BUNDLE"; then
   pass_check "S7-03" "embedded Web Console enforced Apple Precision Design System (1 · Fork → 2 · Replay → 3 · Measure pipeline, frosted glass, saved Protoss archive, zero legacy blue tokens)"
 else

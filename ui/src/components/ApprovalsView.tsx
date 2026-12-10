@@ -6,7 +6,15 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
-import type { ProofRunSummary, SignedChangeLogEntry } from '../types';
+import { buildRunsGraphLineage } from '../prLineage';
+import type {
+  AwsLiveDeploymentOverview,
+  FeatureComparisonProfile,
+  ForkHandle,
+  ProofRunSummary,
+  SignedChangeLogEntry,
+} from '../types';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 type ApprovalSubmitResult = { ok: boolean; error?: string } | boolean | void;
@@ -14,6 +22,9 @@ type ApprovalSubmitResult = { ok: boolean; error?: string } | boolean | void;
 interface ApprovalsViewProps {
   changelog: SignedChangeLogEntry[];
   recentRuns?: ProofRunSummary[];
+  activeForks?: ForkHandle[];
+  profiles?: FeatureComparisonProfile[];
+  awsLive?: AwsLiveDeploymentOverview | null;
   actor?: string;
   onSubmitApproval: (params: {
     repo: string;
@@ -30,6 +41,9 @@ type CouncilFilter = 'all' | 'pass' | 'block';
 export function ApprovalsView({
   changelog,
   recentRuns = [],
+  activeForks = [],
+  profiles = [],
+  awsLive,
   actor = 'console-operator',
   onSubmitApproval,
   navigator,
@@ -145,6 +159,17 @@ export function ApprovalsView({
   const linkedRun = activePrefill?.runId
     ? recentRuns.find((r) => r.run_id === activePrefill.runId) ?? null
     : null;
+  const governanceLineage = useMemo(
+    () =>
+      buildRunsGraphLineage(
+        recentRuns,
+        linkedRun ?? recentRuns[0] ?? null,
+        activeForks,
+        profiles,
+        awsLive
+      ),
+    [recentRuns, linkedRun, activeForks, profiles, awsLive]
+  );
 
   return (
     <section aria-label="Approvals and Change Log">
@@ -406,6 +431,8 @@ export function ApprovalsView({
               />
             </div>
           </div>
+
+          <GraphContextStrip lineage={governanceLineage} navigator={navigator} compact />
 
           <svg
             viewBox="0 0 640 22"

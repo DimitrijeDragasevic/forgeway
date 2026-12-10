@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchPromqlLabels, queryPromqlInstant, queryPromqlRange } from '../api';
 import { Badge, formatDurationMs, formatNumber } from '../formatters';
 import {
@@ -9,13 +9,17 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
+import { buildPromqlGraphLineage } from '../prLineage';
 import type {
   ActiveAlarm,
+  AwsLiveDeploymentOverview,
   FeatureComparisonProfile,
+  ForkHandle,
   PersesDashboardSpec,
   PersesQuerySpec,
   PromqlMatrixSeries,
   PromqlVectorSample,
+  ProofRunSummary,
   TelemetryConsoleSummary,
 } from '../types';
 import { PromqlTimeSeriesChart } from './charts/PromqlTimeSeriesChart';
@@ -28,6 +32,9 @@ interface ObservabilityViewProps {
   bearerToken?: string;
   alarms?: ActiveAlarm[];
   profiles?: FeatureComparisonProfile[];
+  activeForks?: ForkHandle[];
+  recentRuns?: ProofRunSummary[];
+  awsLive?: AwsLiveDeploymentOverview | null;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'observability' }> | null;
 }
@@ -125,6 +132,9 @@ export function ObservabilityView({
   bearerToken,
   alarms = [],
   profiles = [],
+  activeForks = [],
+  recentRuns = [],
+  awsLive,
   navigator,
   intent,
 }: ObservabilityViewProps) {
@@ -259,6 +269,30 @@ export function ObservabilityView({
   }, [bearerToken]);
 
   const services = telemetrySummary?.services ?? [];
+  const promqlLineage = useMemo(() => {
+    const raw = buildPromqlGraphLineage(
+      activeService,
+      profiles,
+      activeForks,
+      recentRuns,
+      awsLive
+    );
+    const matchedProfile =
+      profiles.find((p) => p.app_name.toLowerCase() === activeService.toLowerCase()) ??
+      profiles[0] ??
+      null;
+    if (matchedProfile && !raw.runId && raw.pr.includes(`· ${matchedProfile.app_name} (`)) {
+      const replacement =
+        matchedProfile.feature_name.toLowerCase() !== activeService.toLowerCase()
+          ? `· ${matchedProfile.feature_name} (`
+          : '(';
+      return {
+        ...raw,
+        pr: raw.pr.replace(`· ${matchedProfile.app_name} (`, replacement),
+      };
+    }
+    return raw;
+  }, [activeService, profiles, activeForks, recentRuns, awsLive]);
 
   const handleChartWindowChange = (nextWindow: string) => {
     setChartWindow(nextWindow);
@@ -556,6 +590,8 @@ export function ObservabilityView({
           loading={queryLoading}
           error={queryError}
           unitHint={unitHint}
+          lineage={promqlLineage}
+          navigator={navigator}
           onRetry={() => void executePromql(lastExecutedQuery || customQuery)}
           onResetPreset={handleResetToDefaultPreset}
         />

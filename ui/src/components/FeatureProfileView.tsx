@@ -21,11 +21,18 @@ import {
   type FeatureLabSection,
   type SequencedJourneyIntent,
 } from '../navigation';
+import {
+  buildProfileGraphLineage,
+  type GraphLineageContext,
+} from '../prLineage';
 import type {
   AwsEdgeTelemetry,
+  AwsEmulatorStatus,
+  AwsLiveDeploymentOverview,
   EndpointLatencyStats,
   FeatureComparisonProfile,
   FeaturePortfolioAggregate,
+  ForkHandle,
   ProofRunSummary,
   TrafficTierRecommendation,
 } from '../types';
@@ -39,6 +46,7 @@ import {
 } from './charts/EndpointLatencyDeltaChart';
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
 import { FeaturePortfolioView } from './FeaturePortfolioView';
+import { GraphContextStrip } from './GraphContextStrip';
 import { HoloDepthPod, type ConsoleDepthLevel } from './HoloDepthPod';
 import { ThreeFlowMap } from './three/ThreeFlowMap';
 import { ThreeNexusCore } from './three/ThreeNexusCore';
@@ -63,6 +71,9 @@ interface FeatureProfileViewProps {
   selectedProfileId?: string | null;
   onSelectProfile?: (profileId: string) => void;
   recentRuns?: ProofRunSummary[];
+  activeForks?: ForkHandle[];
+  awsLive?: AwsLiveDeploymentOverview | null;
+  awsEmulator?: AwsEmulatorStatus | null;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'profiles' }> | null;
   depthLevel?: ConsoleDepthLevel;
@@ -214,11 +225,15 @@ function resolveVercelComparison(tier: TrafficTierRecommendation | null | undefi
 export function AwsEdgeTelemetryCard({
   edge,
   sourceLabel,
+  lineage,
+  navigator,
   onQueryEdgePromql,
   onOpenAwsCloud,
 }: {
   edge: AwsEdgeTelemetry;
   sourceLabel?: string;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
   onQueryEdgePromql?: () => void;
   onOpenAwsCloud?: () => void;
 }) {
@@ -271,6 +286,8 @@ export function AwsEdgeTelemetryCard({
           )}
         </div>
       </div>
+
+      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
 
       <div className="edge-telemetry-grid">
         <div className="edge-metric-panel">
@@ -400,6 +417,9 @@ export function FeatureProfileView({
   selectedProfileId,
   onSelectProfile,
   recentRuns = [],
+  activeForks = [],
+  awsLive = null,
+  awsEmulator = null,
   navigator,
   intent,
   depthLevel = 1,
@@ -691,6 +711,7 @@ export function FeatureProfileView({
         <FeaturePortfolioView
           aggregate={featureAggregate}
           onInspectFeature={handleInspectFeatureFromPortfolio}
+          navigator={navigator}
         />
       </section>
     );
@@ -711,6 +732,13 @@ export function FeatureProfileView({
     null;
 
   const matchingRun = findMatchingRunForProfile(recentRuns, activeProfile);
+  const profileLineage = buildProfileGraphLineage(activeProfile, {
+    runs: recentRuns,
+    forks: activeForks,
+    awsLive,
+    awsEmulator,
+    selectedTier,
+  });
 
   const { hardware, delta, baseline_workload: baseW, candidate_workload: candW } = activeProfile;
   const usedRamGib = Math.max(0, hardware.total_ram_gib - hardware.available_ram_gib);
@@ -883,7 +911,7 @@ export function FeatureProfileView({
                 >
                   <span className="dsse-dot" aria-hidden="true" />
                   <span className="mono" aria-hidden="true">
-                    {activeProfile.receipt_verified ? 'DSSE Seal ✓' : 'DSSE Seal'}
+                    {activeProfile.receipt_verified ? 'Signed Proof ✓' : 'Signed Proof'}
                   </span>
                   <span className="sr-only">
                     {activeProfile.receipt_verified
@@ -899,7 +927,7 @@ export function FeatureProfileView({
                 >
                   <span className="dsse-dot" aria-hidden="true" />
                   <span className="mono" aria-hidden="true">
-                    {activeProfile.receipt_verified ? 'DSSE Seal ✓' : 'DSSE Seal'}
+                    {activeProfile.receipt_verified ? 'Signed Proof ✓' : 'Signed Proof'}
                   </span>
                   <span className="sr-only">
                     {activeProfile.receipt_verified
@@ -1107,6 +1135,8 @@ export function FeatureProfileView({
           candidate={candW}
           baselineLabel={activeProfile.baseline_ref}
           candidateLabel={activeProfile.candidate_ref}
+          lineage={profileLineage}
+          navigator={navigator}
         />
 
         <div
@@ -1126,7 +1156,7 @@ export function FeatureProfileView({
                 <span className="eyebrow-tag">1 · FORK → 2 · REPLAY → 3 · MEASURE</span>
                 <h3 className="panel-card-title">Empirical Proof Lineage</h3>
                 <p className="panel-card-subtitle">
-                  How this baseline vs. candidate differential was produced
+                  {activeProfile.delta.summary}
                 </p>
               </div>
               {navigator && (
@@ -1136,6 +1166,7 @@ export function FeatureProfileView({
                   onClick={() =>
                     navigator.navigate({
                       tab: 'forks',
+                      focusForkId: profileLineage.forkId ?? undefined,
                       reason: `Feature Lab (${activeProfile.app_name}) → Active CoW Twins`,
                     })
                   }
@@ -1145,40 +1176,46 @@ export function FeatureProfileView({
               )}
             </div>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-              <div className="hw-stat-block" style={{ padding: '0.68rem 0.82rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.52rem' }}>
+              <div className="hw-stat-block" style={{ padding: '0.58rem 0.78rem' }}>
                 <div className="hw-bar-head">
-                  <span className="eyebrow-tag">1 · Fork — Copy-on-Write Twin</span>
-                  <span className="mono tabular strong">{`${activeProfile.fork_latency_ms ?? 11}ms`}</span>
+                  <span className="eyebrow-tag">PR TESTED</span>
+                  {profileLineage.prNumber != null && (
+                    <span className="mono tabular strong">{`PR #${profileLineage.prNumber}`}</span>
+                  )}
                 </div>
-                <div className="hw-secondary mono" style={{ marginTop: '0.22rem' }}>
-                  {`${activeProfile.fork_latency_ms ?? 11}ms clone of ${activeProfile.app_name} (HTTP 599 network-sealed, PII-masked)`}
+                <div className="hw-secondary mono tabular" style={{ marginTop: '0.18rem' }}>
+                  {profileLineage.pr}
                 </div>
               </div>
 
-              <div className="hw-stat-block" style={{ padding: '0.68rem 0.82rem' }}>
+              <div className="hw-stat-block" style={{ padding: '0.58rem 0.78rem' }}>
                 <div className="hw-bar-head">
-                  <span className="eyebrow-tag">2 · Replay — Noise-Subtracted Traffic</span>
-                  <span className="mono tabular strong">{`${formatNumber(candW.total_requests)} reqs`}</span>
-                </div>
-                <div className="hw-secondary mono tabular" style={{ marginTop: '0.22rem' }}>
-                  {`${formatNumber(candW.total_requests)} deterministic L7 requests replayed across Base-A / Base-B / Candidate (${(candW.error_rate * 100).toFixed(2)}% error rate, ${delta.sql_queries_delta >= 0 ? '+' : ''}${formatNumber(delta.sql_queries_delta)} SQL Δ)`}
-                </div>
-              </div>
-
-              <div className="hw-stat-block" style={{ padding: '0.68rem 0.82rem' }}>
-                <div className="hw-bar-head">
-                  <span className="eyebrow-tag">3 · Measure — Hardware-Normalized Verdict</span>
+                  <span className="eyebrow-tag">ENVIRONMENT</span>
                   <span className="mono tabular strong">{`${hardware.compute_power_index.toFixed(2)}x m7g.xlarge`}</span>
                 </div>
-                <div
-                  className="hw-secondary"
-                  style={{ marginTop: '0.22rem', color: 'var(--text-secondary)' }}
-                >
-                  {activeProfile.delta.summary}
+                <div className="hw-secondary mono tabular" style={{ marginTop: '0.18rem' }}>
+                  {profileLineage.environment}
                 </div>
-                <div className="hw-secondary mono tabular" style={{ marginTop: '0.2rem' }}>
-                  {`Host baseline: ${hardware.cpu_model} (${hardware.compute_power_index.toFixed(2)}x m7g.xlarge)`}
+              </div>
+
+              <div className="hw-stat-block" style={{ padding: '0.58rem 0.78rem' }}>
+                <div className="hw-bar-head">
+                  <span className="eyebrow-tag">SYSTEM FORK</span>
+                  <span className="mono tabular strong">{`${activeProfile.fork_latency_ms ?? 11}ms CoW`}</span>
+                </div>
+                <div className="hw-secondary mono tabular" style={{ marginTop: '0.18rem' }}>
+                  {profileLineage.fork}
+                </div>
+              </div>
+
+              <div className="hw-stat-block" style={{ padding: '0.58rem 0.78rem' }}>
+                <div className="hw-bar-head">
+                  <span className="eyebrow-tag">DATABASE</span>
+                  <span className="mono tabular strong">{`${formatNumber(candW.total_requests)} reqs`}</span>
+                </div>
+                <div className="hw-secondary mono tabular" style={{ marginTop: '0.18rem' }}>
+                  {profileLineage.database}
                 </div>
               </div>
             </div>
@@ -1258,6 +1295,8 @@ export function FeatureProfileView({
             candidateLabel={activeProfile.candidate_ref}
             selectedKey={selectedEndpointKey}
             onSelectEndpoint={handleSelectEndpointFromChart}
+            lineage={profileLineage}
+            navigator={navigator}
           />
         )}
 
@@ -1519,6 +1558,8 @@ export function FeatureProfileView({
               recommendations={activeProfile.recommendations}
               selectedTierName={selectedTier.tier_name}
               onSelectTier={setSelectedTierName}
+              lineage={profileLineage}
+              navigator={navigator}
             />
 
             {/* Selected Tier Deep-Dive Card */}
@@ -1627,7 +1668,11 @@ export function FeatureProfileView({
                   </div>
                 )}
 
-                <CostBreakdownBar tier={selectedTier} />
+                <CostBreakdownBar
+                  tier={selectedTier}
+                  lineage={profileLineage}
+                  navigator={navigator}
+                />
 
                 <div className="rationale-box">
                   <span className="rationale-label">Engineering Sizing Rationale</span>
@@ -1782,12 +1827,22 @@ export function FeatureProfileView({
       >
         <TriForkProofGraph
           profile={activeProfile}
+          lineage={profileLineage}
           navigator={navigator}
           onJumpSection={jumpToSection}
         />
         <div className="holo-3d-deck" data-testid="holo-3d-viz-deck">
-          <ThreeSankeyFlow profile={activeProfile} selectedTier={selectedTier} />
-          <ThreeFlowMap profile={activeProfile} />
+          <ThreeSankeyFlow
+            profile={activeProfile}
+            selectedTier={selectedTier}
+            lineage={profileLineage}
+            navigator={navigator}
+          />
+          <ThreeFlowMap
+            profile={activeProfile}
+            lineage={profileLineage}
+            navigator={navigator}
+          />
         </div>
       </HoloDepthPod>
 
@@ -1815,10 +1870,15 @@ export function FeatureProfileView({
             candidateBuild={activeProfile.candidate_build}
             baselinePeakRssMb={baseW.peak_rss_mb}
             candidatePeakRssMb={candW.peak_rss_mb}
+            lineage={profileLineage}
             navigator={navigator}
           />
         </div>
-        <CiWaterfallChart steps={activeProfile.ci_steps ?? []} navigator={navigator} />
+        <CiWaterfallChart
+          steps={activeProfile.ci_steps ?? []}
+          lineage={profileLineage}
+          navigator={navigator}
+        />
       </HoloDepthPod>
 
       {/* 5. CloudFront & Edge Delivery (when present) */}
@@ -1839,6 +1899,8 @@ export function FeatureProfileView({
         <AwsEdgeTelemetryCard
           edge={activeEdgeTelemetry}
           sourceLabel={edgeSourceLabel}
+          lineage={profileLineage}
+          navigator={navigator}
           onQueryEdgePromql={
             navigator
               ? () =>

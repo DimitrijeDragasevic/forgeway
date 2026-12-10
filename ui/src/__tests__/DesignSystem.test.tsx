@@ -540,4 +540,154 @@ describe('Makefast Kinetic Design System Enforcement', () => {
     expect(appleDisposables.length).toBeGreaterThan(10);
     appleDisposables.forEach((d) => d.dispose());
   });
+
+  it('embeds PR × Environment × System Fork × Database lineage in every graph and renders the Developer PR Test Matrix', async () => {
+    const profile = makeProfile();
+    profile.recommendations = [
+      {
+        tier_name: 'Production 1x',
+        target_rpm: 6000,
+        compute_instance: 't4g.small',
+        compute_vcpus: 2,
+        compute_ram_gib: 2,
+        replicas: 2,
+        database_instance: 'db.t4g.small',
+        ci_runner_class: 'arm64-4vcpu',
+        projected_ci_build_secs: 18,
+        projected_p99_ms: 29.1,
+        monthly_compute_usd: 27,
+        monthly_database_usd: 24,
+        monthly_ci_usd: 2,
+        monthly_storage_egress_usd: 10,
+        monthly_total_usd: 63,
+        baseline_monthly_total_usd: 81,
+        monthly_delta_usd: -18,
+        vercel_equivalent_monthly_usd: 192,
+        aws_savings_vs_vercel_usd: 129,
+        aws_savings_vs_vercel_pct: 67.2,
+        headroom_pct: 74,
+        rationale: 'Right-sized Graviton + RDS Postgres',
+      },
+    ];
+    profile.candidate_workload.endpoints = [
+      {
+        method: 'POST',
+        path: '/v1/ledger',
+        requests: 2800,
+        errors: 0,
+        min_ms: 1.4,
+        p50_ms: 7.2,
+        p90_ms: 15.1,
+        p95_ms: 18.4,
+        p99_ms: 26.5,
+        max_ms: 41.0,
+        rps: 590,
+        avg_bytes: 512,
+        baseline_status: 200,
+        candidate_status: 200,
+      },
+    ];
+
+    const mockSnapshot: ConsoleExtendedSnapshot = {
+      snapshot: {
+        project_name: 'checkout-service',
+        approval_mode: 'ask',
+        cloud: 'aws',
+        public_key_hex: '11223344'.repeat(8),
+        active_forks: [makeFork('fork-pr-108')],
+        recent_runs: [
+          {
+            run_id: 'run-108',
+            created_at_utc: '2026-12-10T10:00:00Z',
+            repo: 'acme/checkout-service',
+            pr_number: 108,
+            candidate_commit: 'e4f5a6b998877',
+            decision: {
+              effective_mode: 'ask',
+              computed_risk: 'low',
+              checks_passed: true,
+              distinct_approver_satisfied: true,
+              action: 'auto_merge_allowed',
+              reasons: ['Zero regressions'],
+            },
+            receipt_id: 'rcpt-kinetic-001',
+            tri_fork_p99_delta_ms: -9.3,
+            browser_diff_pixels: 0,
+          },
+        ],
+        recent_receipts: [],
+        recent_incidents: [],
+        queued_jobs: [],
+      },
+      active_alarms: [],
+      dashboards: [],
+      changelog: [],
+      push_subscriptions_count: 0,
+      feature_profiles: [profile],
+      aws_live: {
+        region: 'eu-central-1',
+        architecture: 'Graviton ECS + RDS',
+      },
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify(mockSnapshot), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('latency-comparison-chart')).toBeInTheDocument();
+    });
+
+    // Every single mounted graph in 3 · Measure embeds PR · ENV · FORK · DB context
+    const graphIdsOnMeasure = [
+      'latency-comparison-chart',
+      'endpoint-latency-delta-chart',
+      'aws-vs-vercel-tier-chart',
+      'trifork-kinetic-graph',
+      'three-sankey-flow',
+      'three-flow-map',
+      'build-profile-chart',
+      'ci-waterfall-chart',
+    ];
+    for (const gid of graphIdsOnMeasure) {
+      const card = screen.getByTestId(gid);
+      const strip = card.querySelector('[data-testid="graph-context-strip"]');
+      expect(strip, `${gid} must contain graph-context-strip`).not.toBeNull();
+      expect(strip?.textContent).toContain('PR #108');
+      expect(strip?.textContent).toContain('eu-central-1');
+      expect(strip?.textContent).toContain('fork-pr-108');
+      expect(strip?.textContent).toContain('PostgreSQL :15432');
+    }
+
+    // Navigate to Fleet Overview -> Developer PR Test Matrix joins PR #108, Env, Fork, and Postgres :15432
+    fireEvent.click(screen.getByRole('button', { name: 'Go to Fleet Overview' }));
+    const matrix = screen.getByTestId('pr-test-matrix');
+    expect(matrix).toHaveTextContent('PR #108');
+    expect(matrix).toHaveTextContent('AWS eu-central-1');
+    expect(matrix).toHaveTextContent('fork-pr-108');
+    expect(matrix).toHaveTextContent('PostgreSQL :15432');
+
+    // Proof Runs trend chart & Forks CoW savings chart also embed PR · ENV · FORK · DB
+    fireEvent.click(screen.getByRole('tab', { name: 'Proof Runs & Replays' }));
+    expect(
+      screen
+        .getByTestId('proof-runs-trend-chart')
+        .querySelector('[data-testid="graph-context-strip"]')?.textContent
+    ).toContain('PR #108');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'System Forks' }));
+    expect(
+      screen
+        .getByTestId('cow-savings-chart')
+        .querySelector('[data-testid="graph-context-strip"]')?.textContent
+    ).toContain('PostgreSQL :15432');
+  });
 });

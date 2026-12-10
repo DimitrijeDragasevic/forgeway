@@ -1,5 +1,8 @@
 import { useEffect, useId, useMemo, useState } from 'react';
+import type { ConsoleNavigator } from '../../navigation';
+import type { GraphLineageContext } from '../../prLineage';
 import type { PromqlMatrixSeries } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface PromqlTimeSeriesChartProps {
   series: PromqlMatrixSeries[];
@@ -7,6 +10,8 @@ interface PromqlTimeSeriesChartProps {
   loading?: boolean;
   error?: string | null;
   unitHint?: string;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
   onRetry?: () => void;
   onResetPreset?: () => void;
 }
@@ -57,6 +62,8 @@ export function PromqlTimeSeriesChart({
   loading = false,
   error = null,
   unitHint = '',
+  lineage,
+  navigator,
   onRetry,
   onResetPreset,
 }: PromqlTimeSeriesChartProps) {
@@ -136,7 +143,14 @@ export function PromqlTimeSeriesChart({
   if (!hasRawPoints) {
     return (
       <div className="prom-chart-empty" data-testid="promql-chart-empty">
-        No time-series samples returned for this query window yet. Trigger telemetry traffic or pick another preset.
+        {lineage && (
+          <div style={{ marginBottom: '0.65rem', textAlign: 'left' }}>
+            <GraphContextStrip lineage={lineage} navigator={navigator} compact />
+          </div>
+        )}
+        <div>
+          No time-series samples returned for this query window yet. Trigger telemetry traffic or pick another preset.
+        </div>
       </div>
     );
   }
@@ -172,6 +186,7 @@ export function PromqlTimeSeriesChart({
   if (allPoints.length === 0) {
     return (
       <div className="prom-chart-shell" data-testid="promql-timeseries-chart">
+        {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
         <div className="prom-chart-empty" data-testid="promql-all-hidden">
           <div>All series are currently hidden.</div>
           <div className="empty-actions" style={{ justifyContent: 'center', marginTop: '0.55rem' }}>
@@ -248,6 +263,7 @@ export function PromqlTimeSeriesChart({
 
   return (
     <div className="prom-chart-shell" data-testid="promql-timeseries-chart">
+      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
       <div className="svg-chart-wrap chart-interactive-host">
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
@@ -294,8 +310,8 @@ export function PromqlTimeSeriesChart({
         >
           <defs>
             <linearGradient id={`prom-area-${gradBaseId}`} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="var(--apple-cyan, var(--accent))" stopOpacity="0.20" />
+              <stop offset="100%" stopColor="var(--apple-cyan, var(--accent))" stopOpacity="0.01" />
             </linearGradient>
           </defs>
 
@@ -361,30 +377,23 @@ export function PromqlTimeSeriesChart({
                   d={linePath}
                   className={`prom-line-aura ${s.strokeCls}`}
                   fill="none"
-                  strokeWidth={6}
-                  opacity={0.18}
+                  strokeWidth={5}
+                  opacity={0.14}
                 />
                 <path
                   d={linePath}
-                  className={`prom-line khala-dotted-march ${s.strokeCls}`}
-                  strokeDasharray="2.8 5.5"
-                />
-                <path
-                  d={linePath}
-                  className={`prom-line khala-force-surge-beam ${s.strokeCls}`}
+                  className={`prom-line ${s.strokeCls}`}
                 />
                 {s.points.length <= 28 &&
-                  s.points.map((p, ptIdx) => {
-                    const cx = xPos(p.ts);
-                    const cy = yPos(p.val);
-                    return (
-                      <polygon
-                        key={ptIdx}
-                        points={`${cx},${cy - 3.6} ${cx + 3.6},${cy} ${cx},${cy + 3.6} ${cx - 3.6},${cy}`}
-                        className={`prom-dot ${s.strokeCls}`}
-                      />
-                    );
-                  })}
+                  s.points.map((p, ptIdx) => (
+                    <circle
+                      key={ptIdx}
+                      cx={xPos(p.ts)}
+                      cy={yPos(p.val)}
+                      r={3.4}
+                      className={`prom-dot ${s.strokeCls}`}
+                    />
+                  ))}
               </g>
             );
           })}

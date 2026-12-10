@@ -1,13 +1,16 @@
 import { Badge, formatDurationMs } from '../../formatters';
 import type { ConsoleNavigator } from '../../navigation';
+import type { GraphLineageContext } from '../../prLineage';
 import type { CiStepReport } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface CiWaterfallChartProps {
   steps: CiStepReport[];
+  lineage?: GraphLineageContext;
   navigator?: ConsoleNavigator;
 }
 
-export function CiWaterfallChart({ steps, navigator }: CiWaterfallChartProps) {
+export function CiWaterfallChart({ steps, lineage, navigator }: CiWaterfallChartProps) {
   const totalDuration = steps.reduce((acc, s) => acc + Math.max(0, s.duration_ms), 0);
   const safeTotal = Math.max(1, totalDuration);
   const passedCount = steps.filter((s) => s.status.toLowerCase() === 'passed').length;
@@ -35,6 +38,8 @@ export function CiWaterfallChart({ steps, navigator }: CiWaterfallChartProps) {
           <Badge label={`Total ${formatDurationMs(totalDuration)}`} tone="neutral" />
         </div>
       </div>
+
+      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
 
       {steps.length === 0 ? (
         <div className="empty-with-actions">

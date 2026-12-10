@@ -843,7 +843,7 @@ export function App() {
                     selectTab('forks');
                   }}
                 >
-                  {`CoW Twins (${snapshot.active_forks.length})`}
+                  {`Forks & DBs (${snapshot.active_forks.length})`}
                 </button>
                 <button
                   type="button"
@@ -858,7 +858,7 @@ export function App() {
                     selectTab('aws');
                   }}
                 >
-                  AWS Stack
+                  AWS Env
                 </button>
               </div>
             </div>
@@ -906,7 +906,7 @@ export function App() {
                     selectTab('runs');
                   }}
                 >
-                  {`Proof Replays (${snapshot.recent_runs.length})`}
+                  {`PR Test Runs (${snapshot.recent_runs.length})`}
                 </button>
                 <button
                   type="button"
@@ -921,7 +921,7 @@ export function App() {
                     selectTab('approvals');
                   }}
                 >
-                  {`Gate & DSSE (${data.changelog.length})`}
+                  {`PR Approvals (${data.changelog.length})`}
                 </button>
               </div>
             </div>
@@ -1258,6 +1258,9 @@ export function App() {
                 selectedProfileId={selectedProfileId}
                 onSelectProfile={(id) => setSelectedProfileId(id)}
                 recentRuns={snapshot.recent_runs}
+                activeForks={snapshot.active_forks}
+                awsLive={data.aws_live}
+                awsEmulator={data.aws_emulator}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
                 depthLevel={depthLevel}
@@ -1268,6 +1271,8 @@ export function App() {
                 awsLive={data.aws_live}
                 awsEmulator={data.aws_emulator}
                 latestProfile={activeProfileForAws}
+                activeForks={snapshot.active_forks}
+                recentRuns={snapshot.recent_runs}
                 onOpenFeatureLab={(profileId, tierName) => {
                   navigateWithIntent({
                     tab: 'profiles',
@@ -1313,6 +1318,9 @@ export function App() {
               <ForksView
                 forks={snapshot.active_forks}
                 incidents={snapshot.recent_incidents}
+                recentRuns={snapshot.recent_runs}
+                awsLive={data.aws_live}
+                awsEmulator={data.aws_emulator}
                 onDestroyFork={handleDestroyFork}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'forks' ? activeIntent : null}
@@ -1323,6 +1331,8 @@ export function App() {
                 runs={snapshot.recent_runs}
                 activeForks={snapshot.active_forks}
                 profiles={sortedProfiles}
+                awsLive={data.aws_live}
+                awsEmulator={data.aws_emulator}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'runs' ? activeIntent : null}
               />
@@ -1331,6 +1341,9 @@ export function App() {
               <ApprovalsView
                 changelog={data.changelog}
                 recentRuns={snapshot.recent_runs}
+                activeForks={snapshot.active_forks}
+                profiles={sortedProfiles}
+                awsLive={data.aws_live}
                 actor={actor}
                 onSubmitApproval={handleSubmitApproval}
                 navigator={consoleNavigator}
@@ -1345,6 +1358,9 @@ export function App() {
                 bearerToken={debouncedBearerToken}
                 alarms={data.active_alarms}
                 profiles={sortedProfiles}
+                activeForks={snapshot.active_forks}
+                recentRuns={snapshot.recent_runs}
+                awsLive={data.aws_live}
                 navigator={consoleNavigator}
                 intent={activeIntent?.tab === 'observability' ? activeIntent : null}
               />

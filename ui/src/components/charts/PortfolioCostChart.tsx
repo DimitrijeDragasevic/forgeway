@@ -1,10 +1,20 @@
 import { useState } from 'react';
 import { formatDeltaUsd, formatNumber, formatUsd } from '../../formatters';
-import type { FeatureAggregateRow, TierAggregateSummary } from '../../types';
+import type { ConsoleNavigator } from '../../navigation';
+import { buildPortfolioGraphLineage, type GraphLineageContext } from '../../prLineage';
+import type {
+  FeatureAggregateRow,
+  FeaturePortfolioAggregate,
+  TierAggregateSummary,
+} from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 interface PortfolioCostChartProps {
   features: FeatureAggregateRow[];
   tiers: TierAggregateSummary[];
+  aggregate?: FeaturePortfolioAggregate;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
   onSelectFeature?: (profileId: string) => void;
 }
 
@@ -42,9 +52,44 @@ function formatAxisUsd(val: number): string {
   return `$${Math.round(val)}`;
 }
 
+function buildStandaloneCostLineage(
+  features: FeatureAggregateRow[],
+  tierCount: number,
+  hovered: FeatureAggregateRow | null
+): GraphLineageContext {
+  const effectiveTiers = tierCount || 4;
+  if (hovered) {
+    const forkMs = hovered.fork_latency_ms ?? 11;
+    return {
+      pr: `${featureTag(hovered.index)} (${hovered.candidate_ref} ← ${hovered.baseline_ref})`,
+      environment: `AWS Sizing (${effectiveTiers} tiers) · Sealed HTTP 599 Replay`,
+      fork: `Tri-Fork CoW (${forkMs}ms clone) · Base-A / Base-B / Candidate`,
+      database: `PostgreSQL CoW Twin + RDS Sizing (${formatNumber(safeNum(hovered.candidate_requests))} replay reqs)`,
+      profileId: hovered.profile_id,
+    };
+  }
+  const shipCount = features.filter((f) => f.verdict.toLowerCase() === 'ship_ready').length;
+  const blockedCount = features.filter(
+    (f) => f.verdict.toLowerCase() === 'blocked_regression'
+  ).length;
+  const totalReqs = features.reduce(
+    (acc, f) => acc + safeNum(f.baseline_requests) + safeNum(f.candidate_requests),
+    0
+  );
+  return {
+    pr: `${features.length} PR Branches Tested (${shipCount} pass · ${blockedCount} blocked)`,
+    environment: `Hardware-Normalized Sandbox + ${effectiveTiers} AWS Traffic Tiers · Sealed HTTP 599`,
+    fork: `${features.length} Tri-Fork CoW Suites (Base-A / Base-B / Candidate)`,
+    database: `Isolated PostgreSQL CoW Clones + RDS Sizing (${formatNumber(totalReqs)} total replay reqs)`,
+  };
+}
+
 export function PortfolioCostChart({
   features,
   tiers,
+  aggregate,
+  lineage,
+  navigator,
   onSelectFeature,
 }: PortfolioCostChartProps) {
   const [hoveredProfileId, setHoveredProfileId] = useState<string | null>(null);
@@ -81,6 +126,11 @@ export function PortfolioCostChart({
 
   const hovered =
     ordered.find((row) => row.profile_id === hoveredProfileId) ?? null;
+  const portfolioLineage =
+    lineage ??
+    (aggregate
+      ? buildPortfolioGraphLineage(aggregate, hovered)
+      : buildStandaloneCostLineage(ordered, tiers.length, hovered));
 
   return (
     <div
@@ -108,6 +158,8 @@ export function PortfolioCostChart({
           </span>
         </div>
       </div>
+
+      <GraphContextStrip lineage={portfolioLineage} navigator={navigator} compact />
 
       {ordered.length > 0 && (
         <div className="svg-chart-wrap chart-interactive-host">
@@ -241,6 +293,9 @@ export function PortfolioCostChart({
             >
               <span className="chart-tooltip-title">
                 {`${featureTag(hovered.index)} ${hovered.feature_name}`}
+              </span>
+              <span>
+                Branch: <strong>{`${hovered.candidate_ref} ← ${hovered.baseline_ref}`}</strong>
               </span>
               <span>
                 AWS: <strong>{`${formatUsd(safeNum(hovered.prod_aws_monthly_usd))}/mo`}</strong>

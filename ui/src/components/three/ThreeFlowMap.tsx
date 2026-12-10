@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { formatDurationMs, formatRps } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
+import { buildProfileGraphLineage, type GraphLineageContext } from '../../prLineage';
 import type { FeatureComparisonProfile } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 import {
   APPLE_OPTICAL_PALETTE,
   createAppleMaterialSet,
@@ -17,6 +20,8 @@ import {
 
 interface ThreeFlowMapProps {
   profile: FeatureComparisonProfile;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
 }
 
 interface FlowNode {
@@ -36,9 +41,13 @@ interface FlowNode {
  * a frosted-glass Apple studio calibration platen, linked by parabolic optical
  * waveguides with coherent light pulses and interactive node focus highlighting.
  */
-export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
+export function ThreeFlowMap({ profile, lineage, navigator }: ThreeFlowMapProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const effectiveLineage = useMemo(
+    () => lineage ?? buildProfileGraphLineage(profile),
+    [lineage, profile]
+  );
 
   const flowNodes = useMemo<FlowNode[]>(() => {
     const endpoints = (profile.candidate_workload.endpoints ?? []).slice(0, 4);
@@ -422,6 +431,8 @@ export function ThreeFlowMap({ profile }: ThreeFlowMapProps) {
           {`${flowNodes.length} NODES`}
         </span>
       </div>
+
+      <GraphContextStrip lineage={effectiveLineage} navigator={navigator} compact />
 
       <div ref={hostRef} className="three-flowmap-stage" />
 

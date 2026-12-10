@@ -7,17 +7,23 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
+import { buildRunsGraphLineage } from '../prLineage';
 import type {
+  AwsEmulatorStatus,
+  AwsLiveDeploymentOverview,
   FeatureComparisonProfile,
   ForkHandle,
   ProofRunSummary,
 } from '../types';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface ProofRunsViewProps {
   runs: ProofRunSummary[];
   activeForks?: ForkHandle[];
   profiles?: FeatureComparisonProfile[];
+  awsLive?: AwsLiveDeploymentOverview | null;
+  awsEmulator?: AwsEmulatorStatus | null;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'runs' }> | null;
 }
@@ -26,6 +32,8 @@ export function ProofRunsView({
   runs,
   activeForks = [],
   profiles = [],
+  awsLive,
+  awsEmulator,
   navigator,
   intent,
 }: ProofRunsViewProps) {
@@ -104,6 +112,22 @@ export function ProofRunsView({
   const slotW = chartRuns.length > 0 ? plotW / chartRuns.length : plotW;
   const barW = Math.min(34, Math.max(8, slotW - 14));
   const hoveredRun = chartRuns.find((r) => r.run_id === hoveredRunId) ?? null;
+  const focusedRun = useMemo(
+    () => hoveredRun ?? runs.find((r) => r.run_id === selectedRunId) ?? null,
+    [hoveredRun, runs, selectedRunId]
+  );
+  const runsLineage = useMemo(
+    () =>
+      buildRunsGraphLineage(
+        runs,
+        focusedRun,
+        activeForks,
+        profiles,
+        awsLive,
+        awsEmulator
+      ),
+    [runs, focusedRun, activeForks, profiles, awsLive, awsEmulator]
+  );
 
   const focusRun = (runId: string) => {
     const isVisible = visibleRuns.some((r) => r.run_id === runId);
@@ -192,6 +216,8 @@ export function ProofRunsView({
               )}
             </div>
           </div>
+
+          <GraphContextStrip lineage={runsLineage} navigator={navigator} compact />
 
           <div className="svg-chart-wrap chart-interactive-host">
             <svg
@@ -428,6 +454,7 @@ export function ProofRunsView({
                 <th>Run ID &amp; Time</th>
                 <th>Repo / PR</th>
                 <th>Candidate Commit</th>
+                <th>Environment, Fork &amp; DB</th>
                 <th>Tri-Fork &amp; p99 Delta</th>
                 <th>Browser Pixel Diff</th>
                 <th>Risk</th>
@@ -452,6 +479,19 @@ export function ProofRunsView({
                 const isSelected = selectedRunId === run.run_id;
                 const matchingFork = findMatchingForkForRun(activeForks, run);
                 const matchingProfile = findMatchingProfileForRun(profiles, run);
+                const envSummary = awsLive?.region
+                  ? `AWS ${awsLive.region} · Sealed HTTP 599`
+                  : awsEmulator?.running
+                    ? `AWS Emulator (${awsEmulator.region}) · Sealed HTTP 599`
+                    : matchingProfile
+                      ? `${matchingProfile.hardware.os}/${matchingProfile.hardware.arch} · Sealed HTTP 599`
+                      : 'Sealed HTTP 599';
+                const forkSummary = matchingFork
+                  ? `Twin ${matchingFork.fork_id}`
+                  : 'Tri-Fork CoW';
+                const dbSummary = matchingFork?.db_port
+                  ? `PostgreSQL :${matchingFork.db_port}`
+                  : 'PostgreSQL CoW';
 
                 return (
                   <Fragment key={run.run_id}>
@@ -467,6 +507,14 @@ export function ProofRunsView({
                       </td>
                       <td className="mono">{repoPr}</td>
                       <td className="mono">{run.candidate_commit.slice(0, 12)}</td>
+                      <td>
+                        <div className="pr-matrix-cell">
+                          <span className="mono strong">{envSummary}</span>
+                          <span className="pr-matrix-sub mono tabular">
+                            {`${forkSummary} · ${dbSummary}`}
+                          </span>
+                        </div>
+                      </td>
                       <td>
                         <div className="meta-pills">
                           <Badge
@@ -547,7 +595,7 @@ export function ProofRunsView({
                     </tr>
                     {isExpanded && (
                       <tr className="diff-drawer-row">
-                        <td colSpan={9}>
+                        <td colSpan={10}>
                           <div className="diff-drawer" data-testid={`proof-run-drawer-${run.run_id}`}>
                             <span className="diff-drawer-label">Gate Decision &amp; Attestation Trail</span>
                             <div className="mono">

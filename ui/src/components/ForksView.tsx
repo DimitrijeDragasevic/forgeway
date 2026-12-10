@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { Badge, formatBackend, formatBytes } from '../formatters';
 import {
   extractPrNumberFromForkId,
@@ -6,13 +6,24 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
-import type { ForkHandle, IncidentReport } from '../types';
+import { buildForksGraphLineage } from '../prLineage';
+import type {
+  AwsEmulatorStatus,
+  AwsLiveDeploymentOverview,
+  ForkHandle,
+  IncidentReport,
+  ProofRunSummary,
+} from '../types';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 import { LiveForkTopologyGraph } from './TriForkGraph';
 
 interface ForksViewProps {
   forks: ForkHandle[];
   incidents?: IncidentReport[];
+  recentRuns?: ProofRunSummary[];
+  awsLive?: AwsLiveDeploymentOverview | null;
+  awsEmulator?: AwsEmulatorStatus | null;
   onDestroyFork: (forkId: string) => Promise<boolean | void> | void;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'forks' }> | null;
@@ -21,6 +32,9 @@ interface ForksViewProps {
 export function ForksView({
   forks,
   incidents = [],
+  recentRuns = [],
+  awsLive,
+  awsEmulator,
   onDestroyFork,
   navigator,
   intent,
@@ -98,6 +112,14 @@ export function ForksView({
   const plotW = svgW - padLeft - padRight;
   const svgH = Math.max(64, forks.length * rowH + 20);
   const hoveredFork = forks.find((f) => f.fork_id === hoveredForkId) ?? null;
+  const focusedFork = useMemo(
+    () => hoveredFork ?? forks.find((f) => f.fork_id === effectiveSelectedForkId) ?? null,
+    [hoveredFork, forks, effectiveSelectedForkId]
+  );
+  const forksLineage = useMemo(
+    () => buildForksGraphLineage(forks, focusedFork, recentRuns, awsLive, awsEmulator),
+    [forks, focusedFork, recentRuns, awsLive, awsEmulator]
+  );
 
   const focusForkRow = (forkId: string) => {
     setSelectedForkId(forkId);
@@ -183,6 +205,8 @@ export function ForksView({
               />
             </div>
           </div>
+
+          <GraphContextStrip lineage={forksLineage} navigator={navigator} compact />
 
           <div className="svg-chart-wrap chart-interactive-host">
             <svg
@@ -326,8 +350,8 @@ export function ForksView({
                 <th>CoW Backend</th>
                 <th>Clone Latency</th>
                 <th>Delta vs Logical</th>
-                <th>DB Port</th>
-                <th>Isolation &amp; Masking</th>
+                <th>Database</th>
+                <th>PR, Environment &amp; Masking</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -354,9 +378,12 @@ export function ForksView({
                       <td className="mono tabular">
                         {`${formatBytes(fork.physical_delta_bytes)} / ${formatBytes(fork.logical_bytes)}`}
                       </td>
-                      <td className="mono tabular">{fork.db_port ?? '-'}</td>
+                      <td className="mono tabular">
+                        {fork.db_port ? `PostgreSQL :${fork.db_port}` : '-'}
+                      </td>
                       <td>
                         <div className="meta-pills">
+                          {prNum !== null && <Badge label={`PR #${prNum}`} tone="info" />}
                           <Badge
                             label={fork.network_sealed ? 'Network Sealed' : 'Unsealed'}
                             tone={fork.network_sealed ? 'ok' : 'err'}

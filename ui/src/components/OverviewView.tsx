@@ -8,13 +8,17 @@ import {
   verdictDisplay,
 } from '../formatters';
 import {
+  findReceiptConnections,
   scrollToElementId,
   sortProfilesNewestFirst,
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
+import { buildFleetGraphLineage } from '../prLineage';
 import type { ConsoleExtendedSnapshot, SignedAuditReceipt } from '../types';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
+import { PrTestMatrix } from './PrTestMatrix';
 
 interface OverviewViewProps {
   data: ConsoleExtendedSnapshot;
@@ -65,6 +69,7 @@ export function OverviewView({
     () => sortProfilesNewestFirst(data.feature_profiles)[0] ?? null,
     [data.feature_profiles]
   );
+  const fleetLineage = useMemo(() => buildFleetGraphLineage(data), [data]);
 
   const passedRuns = snapshot.recent_runs.filter((r) => r.decision.checks_passed).length;
   const blockedRuns = snapshot.recent_runs.length - passedRuns;
@@ -133,6 +138,13 @@ export function OverviewView({
             tone: 'gold',
           },
         ]}
+      />
+
+      <PrTestMatrix
+        data={data}
+        navigator={navigator}
+        activeProfileId={latestProfile?.profile_id ?? null}
+        onSelectProfile={onOpenFeatureLab}
       />
 
       {latestProfile && (
@@ -278,7 +290,7 @@ export function OverviewView({
           onClick={() => scrollToElementId('overview-audit-receipts')}
         >
           <div className="kpi-head-row">
-            <div className="kpi-label">Signed Audit Receipts</div>
+            <div className="kpi-label">Verified Test Proofs</div>
             <span className="kpi-arrow" aria-hidden="true">↓</span>
           </div>
           <div className="kpi-value tabular">{snapshot.recent_receipts.length}</div>
@@ -297,6 +309,8 @@ export function OverviewView({
             <Badge label={`${firingCount} firing alarms`} tone={firingCount > 0 ? 'err' : 'ok'} />
           </div>
         </div>
+
+        <GraphContextStrip lineage={fleetLineage} navigator={navigator} compact />
 
         <div className="fleet-dist-grid">
           <div className="fleet-dist-item">
@@ -880,12 +894,17 @@ export function OverviewView({
       </div>
 
       <div id="overview-audit-receipts" className="section-header">
-        <h2 className="section-title">Signed DSSE Audit Receipts</h2>
+        <div>
+          <h2 className="section-title">Verified PR Test Certificates</h2>
+          <p className="panel-card-subtitle">
+            Tamper-proof cryptographic proofs automatically signed when a PR finishes fork &amp; traffic replay testing
+          </p>
+        </div>
       </div>
       <div className="table-wrap">
         {snapshot.recent_receipts.length === 0 ? (
           <div className="empty-with-actions">
-            <div className="empty">No signed DSSE audit receipts.</div>
+            <div className="empty">No verified PR test certificates recorded yet.</div>
             {navigator && (
               <div className="empty-actions">
                 <button
@@ -913,44 +932,57 @@ export function OverviewView({
           <table>
             <thead>
               <tr>
-                <th>Receipt ID</th>
-                <th>Statement SHA-256</th>
-                <th>Compliance Controls</th>
-                <th>Gate Verdict</th>
+                <th>Certificate ID</th>
+                <th>Tested PR / Service</th>
+                <th>Payload SHA-256</th>
+                <th>Compliance</th>
+                <th>Test Verdict</th>
                 <th>Created At</th>
-                <th>Inspect</th>
+                <th>Proof</th>
               </tr>
             </thead>
             <tbody>
-              {snapshot.recent_receipts.map((rcpt) => (
-                <tr key={rcpt.receipt_id}>
-                  <td className="mono">{rcpt.receipt_id}</td>
-                  <td className="mono">{rcpt.statement_sha256.slice(0, 24)}</td>
-                  <td>
-                    <div className="meta-pills">
-                      {rcpt.compliance_controls.map((ctrl) => (
-                        <Badge key={ctrl} label={ctrl} tone="ok" />
-                      ))}
-                    </div>
-                  </td>
-                  <td>
-                    <Badge
-                      label={rcpt.decision.action}
-                      tone={gateActionTone(rcpt.decision.action)}
-                    />
-                  </td>
-                  <td className="mono tabular">{rcpt.created_at_utc}</td>
-                  <td>
-                    <button
-                      type="button"
-                      className="btn-ghost-sm"
-                      onClick={() => openReceiptDetails(rcpt)}
-                    >
-                      Inspect DSSE
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {snapshot.recent_receipts.map((rcpt) => {
+                const conn = findReceiptConnections(data, rcpt.receipt_id);
+                const prOrService = conn.run
+                  ? `${conn.run.pr_number ? `PR #${conn.run.pr_number} · ` : ''}${conn.run.repo}`
+                  : conn.profile
+                    ? `${conn.profile.app_name} (${conn.profile.candidate_ref})`
+                    : conn.changelogEntry
+                      ? `${conn.changelogEntry.pr_number ? `PR #${conn.changelogEntry.pr_number} · ` : ''}${conn.changelogEntry.repo}`
+                      : snapshot.project_name;
+                return (
+                  <tr key={rcpt.receipt_id}>
+                    <td className="mono">{rcpt.receipt_id}</td>
+                    <td className="mono strong">{prOrService}</td>
+                    <td className="mono">{rcpt.statement_sha256.slice(0, 20)}</td>
+                    <td>
+                      <div className="meta-pills">
+                        {rcpt.compliance_controls.map((ctrl) => (
+                          <Badge key={ctrl} label={ctrl} tone="ok" />
+                        ))}
+                      </div>
+                    </td>
+                    <td>
+                      <Badge
+                        label={rcpt.decision.action}
+                        tone={gateActionTone(rcpt.decision.action)}
+                      />
+                    </td>
+                    <td className="mono tabular">{rcpt.created_at_utc}</td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        aria-label="Inspect DSSE"
+                        onClick={() => openReceiptDetails(rcpt)}
+                      >
+                        View Proof
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

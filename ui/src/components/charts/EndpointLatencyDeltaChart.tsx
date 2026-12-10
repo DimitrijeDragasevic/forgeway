@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { formatDeltaMs, formatDeltaPct, formatDurationMs } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
+import type { GraphLineageContext } from '../../prLineage';
 import type { EndpointLatencyStats } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 
 export interface EndpointComparisonDatum {
   key: string;
@@ -17,6 +20,8 @@ interface EndpointLatencyDeltaChartProps {
   candidateLabel?: string;
   selectedKey?: string | null;
   onSelectEndpoint?: (key: string) => void;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
 }
 
 function truncateRoute(method: string, path: string, maxLen = 28): string {
@@ -31,6 +36,8 @@ export function EndpointLatencyDeltaChart({
   candidateLabel = 'Candidate',
   selectedKey = null,
   onSelectEndpoint,
+  lineage,
+  navigator,
 }: EndpointLatencyDeltaChartProps) {
   const [percentile, setPercentile] = useState<'p99' | 'p50'>('p99');
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
@@ -110,6 +117,8 @@ export function EndpointLatencyDeltaChart({
           </div>
         </div>
       </div>
+
+      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
 
       <div className="svg-chart-wrap chart-interactive-host">
         <svg

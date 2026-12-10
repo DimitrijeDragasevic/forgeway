@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Badge, formatNumber, formatUsd } from '../formatters';
 import {
   buildEdgeCachePromql,
@@ -7,20 +7,26 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
+import { buildAwsGraphLineage } from '../prLineage';
 import type {
   AwsEdgeTelemetry,
   AwsEmulatorServiceStatus,
   AwsEmulatorStatus,
   AwsLiveDeploymentOverview,
   FeatureComparisonProfile,
+  ForkHandle,
+  ProofRunSummary,
 } from '../types';
 import { AwsEdgeTelemetryCard } from './FeatureProfileView';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface AwsCloudViewProps {
   awsLive?: AwsLiveDeploymentOverview | null;
   awsEmulator?: AwsEmulatorStatus | null;
   latestProfile?: FeatureComparisonProfile | null;
+  activeForks?: ForkHandle[];
+  recentRuns?: ProofRunSummary[];
   onOpenFeatureLab?: (profileId: string, tierName?: string) => void;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'aws' }> | null;
@@ -104,6 +110,8 @@ export function AwsCloudView({
   awsLive,
   awsEmulator,
   latestProfile,
+  activeForks = [],
+  recentRuns = [],
   onOpenFeatureLab,
   navigator,
   intent,
@@ -190,6 +198,10 @@ export function AwsCloudView({
 
   const activePodCount = mergedServices.filter((s) => s.active).length;
   const totalEmulatorReqs = mergedServices.reduce((acc, s) => acc + s.requests, 0);
+  const awsLineage = useMemo(
+    () => buildAwsGraphLineage(awsLive, awsEmulator, latestProfile, activeForks, recentRuns),
+    [awsLive, awsEmulator, latestProfile, activeForks, recentRuns]
+  );
 
   return (
     <section aria-label="AWS Cloud and Edge" className="aws-cloud-view">
@@ -647,6 +659,8 @@ export function AwsCloudView({
               </span>
             </div>
           </div>
+
+          <GraphContextStrip lineage={awsLineage} navigator={navigator} compact />
 
           <svg
             viewBox={`0 0 ${svgWidth} ${svgHeight}`}

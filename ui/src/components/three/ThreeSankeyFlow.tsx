@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { formatRps, formatUsd } from '../../formatters';
+import type { ConsoleNavigator } from '../../navigation';
+import { buildProfileGraphLineage, type GraphLineageContext } from '../../prLineage';
 import type { FeatureComparisonProfile, TrafficTierRecommendation } from '../../types';
+import { GraphContextStrip } from '../GraphContextStrip';
 import {
   APPLE_OPTICAL_PALETTE,
   createAppleMaterialSet,
@@ -18,6 +21,8 @@ import {
 interface ThreeSankeyFlowProps {
   profile: FeatureComparisonProfile;
   selectedTier?: TrafficTierRecommendation | null;
+  lineage?: GraphLineageContext;
+  navigator?: ConsoleNavigator;
 }
 
 interface SankeyNodeSpec {
@@ -44,11 +49,20 @@ interface SankeyLinkSpec {
  * optical-glass metric caps atop a hairline calibration platen, connected by
  * smooth fiber-optic waveguides with coherent photon pulses and drag-to-orbit inertia.
  */
-export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps) {
+export function ThreeSankeyFlow({
+  profile,
+  selectedTier,
+  lineage,
+  navigator,
+}: ThreeSankeyFlowProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [mode, setMode] = useState<'cost' | 'traffic'>('cost');
 
   const tier = selectedTier ?? profile.recommendations[2] ?? profile.recommendations[0] ?? null;
+  const effectiveLineage = useMemo(
+    () => lineage ?? buildProfileGraphLineage(profile, { selectedTier: tier }),
+    [lineage, profile, tier]
+  );
 
   const { nodes, links, headline } = useMemo(() => {
     if (mode === 'cost' && tier) {
@@ -538,6 +552,8 @@ export function ThreeSankeyFlow({ profile, selectedTier }: ThreeSankeyFlowProps)
           </button>
         </div>
       </div>
+
+      <GraphContextStrip lineage={effectiveLineage} navigator={navigator} compact />
 
       <div ref={hostRef} className="three-sankey-stage" />
 

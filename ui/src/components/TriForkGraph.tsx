@@ -16,12 +16,19 @@ import {
   type FeatureLabSection,
 } from '../navigation';
 import type { FeatureComparisonProfile, ForkHandle } from '../types';
+import {
+  buildForksGraphLineage,
+  buildProfileGraphLineage,
+  type GraphLineageContext,
+} from '../prLineage';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ThreeWarpPrismCanvas } from './three/ThreeWarpPrismCanvas';
 
 export type TriForkNodeId = 'root' | 'base-a' | 'base-b' | 'cand' | 'prover' | 'gate';
 
 interface TriForkProofGraphProps {
   profile: FeatureComparisonProfile;
+  lineage?: GraphLineageContext;
   navigator?: ConsoleNavigator;
   onJumpSection?: (section: FeatureLabSection, endpointFilter?: EndpointFilterKind) => void;
 }
@@ -39,6 +46,7 @@ function splitVerdictLines(label: string): string[] {
 
 export function TriForkProofGraph({
   profile,
+  lineage,
   navigator,
   onJumpSection,
 }: TriForkProofGraphProps) {
@@ -69,6 +77,7 @@ export function TriForkProofGraph({
   }, [profile.profile_id, startReplay, clearTimers]);
 
   const verdict = verdictDisplay(profile.delta.verdict);
+  const effectiveLineage = lineage ?? buildProfileGraphLineage(profile);
   const verdictLines = splitVerdictLines(verdict.label);
   const forkMs = profile.fork_latency_ms ?? 11;
   const baseP50 = profile.baseline_workload.p50_ms;
@@ -250,6 +259,8 @@ export function TriForkProofGraph({
           </button>
         </div>
       </div>
+
+      <GraphContextStrip lineage={effectiveLineage} navigator={navigator} compact />
 
       <div className="kinetic-stage-grid">
         <div className={stepClass(1)}>
@@ -646,6 +657,7 @@ interface LiveForkTopologyGraphProps {
   selectedForkId?: string | null;
   onSelectFork?: (forkId: string) => void;
   onFocusForkTable?: (forkId: string) => void;
+  lineage?: GraphLineageContext;
   navigator?: ConsoleNavigator;
 }
 
@@ -654,6 +666,7 @@ export function LiveForkTopologyGraph({
   selectedForkId,
   onSelectFork,
   onFocusForkTable,
+  lineage,
   navigator,
 }: LiveForkTopologyGraphProps) {
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(
@@ -682,6 +695,8 @@ export function LiveForkTopologyGraph({
   const svgHeight = Math.max(200, visibleForks.length * rowHeight + 44);
   const rootY = Math.round(svgHeight / 2);
   const prNum = selectedFork ? extractPrNumberFromForkId(selectedFork.fork_id) : null;
+  const inspectedFork = inspectingRoot ? (visibleForks[0] ?? null) : selectedFork;
+  const forkLineage = lineage ?? buildForksGraphLineage(forks, inspectedFork);
 
   return (
     <div className="panel-card kinetic-graph-card" data-testid="live-fork-topology-graph">
@@ -710,6 +725,8 @@ export function LiveForkTopologyGraph({
           </button>
         </div>
       </div>
+
+      <GraphContextStrip lineage={forkLineage} navigator={navigator} compact />
 
       <div className="kinetic-svg-stage">
         <svg

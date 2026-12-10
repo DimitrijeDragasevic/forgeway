@@ -5,6 +5,8 @@ import {
   formatUsd,
   verdictDisplay,
 } from '../formatters';
+import type { ConsoleNavigator } from '../navigation';
+import { buildPortfolioGraphLineage } from '../prLineage';
 import type {
   FeatureAggregateRow,
   FeaturePortfolioAggregate,
@@ -13,18 +15,21 @@ import type {
 import { FeatureLatencyWaterfallChart } from './charts/FeatureLatencyWaterfallChart';
 import { FeatureTradeoffScatterChart } from './charts/FeatureTradeoffScatterChart';
 import { PortfolioCostChart } from './charts/PortfolioCostChart';
+import { GraphContextStrip } from './GraphContextStrip';
 import { HoloDepthPod } from './HoloDepthPod';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface FeaturePortfolioViewProps {
   aggregate: FeaturePortfolioAggregate;
   onInspectFeature: (profileId: string) => void;
+  navigator?: ConsoleNavigator;
 }
 
 type VerdictFilter = 'all' | 'ship_ready' | 'review_perf' | 'blocked_regression';
 type LedgerSortKey =
   | 'index'
   | 'feature_name'
+  | 'fork_latency_ms'
   | 'verdict'
   | 'p50_delta_ms'
   | 'candidate_p99_ms'
@@ -102,6 +107,7 @@ function formatStatCell(
 export function FeaturePortfolioView({
   aggregate,
   onInspectFeature,
+  navigator,
 }: FeaturePortfolioViewProps) {
   const clipId = `portfolio-verdict-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   const [verdictFilter, setVerdictFilter] = useState<VerdictFilter>('all');
@@ -176,6 +182,9 @@ export function FeaturePortfolioView({
           break;
         case 'feature_name':
           cmp = a.feature_name.localeCompare(b.feature_name);
+          break;
+        case 'fork_latency_ms':
+          cmp = safeNum(a.fork_latency_ms) - safeNum(b.fork_latency_ms);
           break;
         case 'verdict':
           cmp = verdictRank(a.verdict) - verdictRank(b.verdict);
@@ -256,7 +265,8 @@ export function FeaturePortfolioView({
 
   const ledgerColumns: Array<{ key: LedgerSortKey; label: string }> = [
     { key: 'index', label: '#' },
-    { key: 'feature_name', label: 'Feature' },
+    { key: 'feature_name', label: 'PR / Branch (cand ← base)' },
+    { key: 'fork_latency_ms', label: 'CoW Fork / DB' },
     { key: 'verdict', label: 'Verdict' },
     { key: 'p50_delta_ms', label: 'p50 Δms' },
     { key: 'candidate_p99_ms', label: 'p99 Base→Cand' },
@@ -455,6 +465,11 @@ export function FeaturePortfolioView({
 
         {/* Verdict Distribution SVG Stacked Bar */}
         <div className="portfolio-verdict-dist" data-testid="verdict-distribution-bar">
+          <GraphContextStrip
+            lineage={buildPortfolioGraphLineage(aggregate)}
+            navigator={navigator}
+            compact
+          />
           <div className="hw-bar-head">
             <span className="hw-label">Verdict Distribution</span>
             <div className="portfolio-verdict-legend mono tabular">
@@ -598,17 +613,23 @@ export function FeaturePortfolioView({
       {/* 3 Air-Gapped 100%-Precision Interactive SVG Charts */}
       <FeatureLatencyWaterfallChart
         features={aggregate.features}
+        aggregate={aggregate}
+        navigator={navigator}
         onSelectFeature={onInspectFeature}
       />
 
       <FeatureTradeoffScatterChart
         features={aggregate.features}
+        aggregate={aggregate}
+        navigator={navigator}
         onSelectFeature={onInspectFeature}
       />
 
       <PortfolioCostChart
         features={aggregate.features}
         tiers={aggregate.tiers}
+        aggregate={aggregate}
+        navigator={navigator}
         onSelectFeature={onInspectFeature}
       />
 
@@ -801,7 +822,15 @@ export function FeaturePortfolioView({
                         <div className="ledger-feature-cell">
                           <span className="strong">{row.feature_name}</span>
                           <span className="muted-text mono ledger-refs">
-                            {`${row.baseline_ref} → ${row.candidate_ref}`}
+                            {`${row.candidate_ref} ← ${row.baseline_ref}`}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <div className="ledger-feature-cell mono tabular">
+                          <span>{`Tri-Fork CoW (${row.fork_latency_ms ?? 11}ms)`}</span>
+                          <span className="muted-text ledger-refs">
+                            {`PostgreSQL CoW · ${formatNumber(safeNum(row.candidate_requests))} reqs · HTTP 599`}
                           </span>
                         </div>
                       </td>

@@ -6,7 +6,9 @@ import {
   type ConsoleNavigator,
   type SequencedJourneyIntent,
 } from '../navigation';
+import { buildIncidentsGraphLineage } from '../prLineage';
 import type { ActiveAlarm, AlarmState, ForkHandle, IncidentReport, RiskLevel } from '../types';
+import { GraphContextStrip } from './GraphContextStrip';
 import { ProtossRelicDeck } from './ProtossRelicDeck';
 
 interface AlarmsViewProps {
@@ -151,6 +153,10 @@ export function AlarmsView({
   const incPlotW = incSvgW - incPadLeft - incPadRight;
   const incSvgH = Math.max(64, incidents.length * incRowH + 24);
   const hoveredIncident = incidents.find((i) => i.incident_id === hoveredIncidentId) ?? null;
+  const incidentsLineage = useMemo(
+    () => buildIncidentsGraphLineage(incidents, hoveredIncident, activeForks ?? [], alarms),
+    [incidents, hoveredIncident, activeForks, alarms]
+  );
 
   const focusIncident = (incidentId: string) => {
     setExpandedIncidents((prev) => ({ ...prev, [incidentId]: true }));
@@ -231,6 +237,7 @@ export function AlarmsView({
                   ))}
               </div>
             </div>
+            <GraphContextStrip lineage={incidentsLineage} navigator={navigator} compact />
             <svg
               viewBox="0 0 400 18"
               className="dist-bar-svg"
@@ -498,6 +505,8 @@ export function AlarmsView({
               </span>
             </div>
           </div>
+
+          <GraphContextStrip lineage={incidentsLineage} navigator={navigator} compact />
 
           <div className="svg-chart-wrap chart-interactive-host">
             <svg
