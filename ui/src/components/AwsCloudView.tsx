@@ -19,7 +19,6 @@ import type {
 } from '../types';
 import { AwsEdgeTelemetryCard } from './FeatureProfileView';
 import { GraphContextStrip } from './GraphContextStrip';
-import { StageHeader } from './StageHeader';
 
 interface AwsCloudViewProps {
   awsLive?: AwsLiveDeploymentOverview | null;
@@ -166,12 +165,12 @@ export function AwsCloudView({
   const maxRequests = Math.max(1, ...mergedServices.map((s) => s.requests));
   const maxResources = Math.max(1, ...mergedServices.map((s) => s.resources));
 
-  const svgWidth = 760;
-  const rowH = 34;
-  const padLeft = 136;
-  const padRight = 132;
-  const padTop = 12;
-  const padBottom = 16;
+  const svgWidth = 520;
+  const rowH = 24;
+  const padLeft = 128;
+  const padRight = 96;
+  const padTop = 8;
+  const padBottom = 10;
   const plotW = svgWidth - padLeft - padRight;
   const svgHeight = padTop + mergedServices.length * rowH + padBottom;
 
@@ -194,35 +193,28 @@ export function AwsCloudView({
   );
 
   return (
-    <section aria-label="AWS Cloud and Edge" className="aws-cloud-view">
-      <StageHeader
-        tag="OPS · CLOUD & EMULATOR"
-        title={
-          awsLive
-            ? `${awsLive.architecture} — ${awsLive.region}`
-            : 'AWS Edge & Local 9-Service Emulator'
-        }
-        metrics={[
-          {
-            label: 'AWS Region',
-            value: awsLive?.region ?? awsEmulator?.region ?? 'eu-central-1',
-            sub: awsLive ? 'live stack' : 'local sandbox',
-            tone: 'gold',
-          },
-          {
-            label: 'Emulator Services',
-            value: `${activePodCount}/9`,
-            sub: `${formatNumber(totalEmulatorReqs)} calls`,
-            tone: 'cyan',
-          },
-          {
-            label: 'Local Endpoint',
-            value: awsEmulator?.endpoint ?? '127.0.0.1:4566',
-            sub: awsEmulator?.running ? 'running' : 'standby',
-            tone: 'cyan',
-          },
-        ]}
-      />
+    <section aria-label="AWS Cloud and Edge" className="aws-cloud-view view-stack">
+      <div className="compact-view-bar">
+        <div className="compact-view-title-group">
+          <h2 className="compact-view-title">
+            {awsLive
+              ? `${awsLive.architecture} — ${awsLive.region}`
+              : 'AWS Edge & Local 9-Service Emulator'}
+          </h2>
+          <Badge
+            label={awsLive?.region ?? awsEmulator?.region ?? 'eu-central-1'}
+            tone="info"
+          />
+          <Badge
+            label={`${activePodCount}/9 services (${formatNumber(totalEmulatorReqs)} calls)`}
+            tone="ok"
+          />
+          <Badge
+            label={awsEmulator?.endpoint ?? '127.0.0.1:4566'}
+            tone={awsEmulator?.running ? 'ok' : 'neutral'}
+          />
+        </div>
+      </div>
 
       {/* 1. Live AWS Production Stack Card */}
       <div className="panel-card aws-live-card" data-testid="aws-live-stack-card">
@@ -545,7 +537,7 @@ export function AwsCloudView({
           </div>
         )}
 
-        <div className="kpi-grid">
+        <div className="kpi-grid measure-kpi-strip">
           <div className="card">
             <div className="spec-cell-head">
               <div className="kpi-label">Emulator Endpoint</div>
@@ -611,117 +603,186 @@ export function AwsCloudView({
           </button>
         </div>
 
-        {/* Horizontal SVG Activity Chart across all 9 services */}
-        <div className="svg-chart-wrap chart-interactive-host" data-testid="aws-emulator-activity-chart">
-          <div className="endpoint-delta-chart-head">
-            <span className="eyebrow-tag">REQUESTS &amp; RESOURCES PER EMULATED SERVICE (CLICK TO INSPECT)</span>
-            <div className="chart-legend">
-              <span className="legend-item">
-                <span className="legend-swatch swatch-candidate" aria-hidden="true" />
-                Requests
-              </span>
-              <span className="legend-item">
-                <span className="legend-swatch swatch-emerald" aria-hidden="true" />
-                Resources
-              </span>
+        {/* Compact Side-by-Side 2-Column Bento: 9-Service Activity Chart + 3x3 Service Tiles */}
+        <div className="charts-two-col aws-emulator-bento">
+          <div
+            className="svg-chart-wrap chart-interactive-host emulator-chart-pane"
+            data-testid="aws-emulator-activity-chart"
+          >
+            <div className="endpoint-delta-chart-head">
+              <span className="eyebrow-tag">REQUESTS &amp; RESOURCES PER SERVICE</span>
+              <div className="chart-legend">
+                <span className="legend-item">
+                  <span className="legend-swatch swatch-candidate" aria-hidden="true" />
+                  Requests
+                </span>
+                <span className="legend-item">
+                  <span className="legend-swatch swatch-emerald" aria-hidden="true" />
+                  Resources
+                </span>
+              </div>
+            </div>
+
+            <GraphContextStrip lineage={awsLineage} navigator={navigator} compact />
+
+            <svg
+              viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+              className="precision-svg emulator-compact-svg"
+              role="group"
+              aria-label="Local AWS emulator requests and provisioned resources across 9 services"
+              onMouseLeave={() => setHoveredSvcId(null)}
+            >
+              {mergedServices.map((svc, idx) => {
+                const rowTop = padTop + idx * rowH;
+                const reqW =
+                  svc.requests > 0 ? Math.max(4, (svc.requests / maxRequests) * plotW) : 2;
+                const resW =
+                  svc.resources > 0 ? Math.max(4, (svc.resources / maxResources) * plotW) : 2;
+                const isHovered = hoveredSvcId === svc.id;
+                const isSelected = selectedSvcId === svc.id;
+
+                return (
+                  <g
+                    key={svc.id}
+                    className="svg-interactive-group"
+                    tabIndex={0}
+                    role="button"
+                    aria-label={`${svc.label}: ${svc.requests} requests, ${svc.resources} resources`}
+                    aria-pressed={isSelected}
+                    onMouseEnter={() => setHoveredSvcId(svc.id)}
+                    onFocus={() => setHoveredSvcId(svc.id)}
+                    onBlur={() => setHoveredSvcId((prev) => (prev === svc.id ? null : prev))}
+                    onClick={() => setSelectedSvcId((prev) => (prev === svc.id ? null : svc.id))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedSvcId((prev) => (prev === svc.id ? null : svc.id));
+                      }
+                    }}
+                  >
+                    <rect
+                      x={2}
+                      y={rowTop + 1}
+                      width={svgWidth - 4}
+                      height={rowH - 2}
+                      rx={5}
+                      className={
+                        isSelected
+                          ? 'svg-hover-band svg-hover-band-selected'
+                          : isHovered
+                            ? 'svg-hover-band svg-hover-band-active'
+                            : 'svg-hover-band'
+                      }
+                    />
+                    <text
+                      x={padLeft - 8}
+                      y={rowTop + rowH / 2 + 3.5}
+                      textAnchor="end"
+                      className="svg-route-label"
+                    >
+                      {svc.label}
+                    </text>
+                    <rect
+                      x={padLeft}
+                      y={rowTop + 4}
+                      width={plotW}
+                      height={6.5}
+                      rx={2.5}
+                      className="svg-track-bg"
+                    />
+                    <rect
+                      x={padLeft}
+                      y={rowTop + 4}
+                      width={reqW}
+                      height={6.5}
+                      rx={2.5}
+                      className="svg-bar-candidate"
+                    >
+                      <title>{`${svc.label} Requests: ${svc.requests}`}</title>
+                    </rect>
+                    <rect
+                      x={padLeft}
+                      y={rowTop + 13}
+                      width={plotW}
+                      height={6.5}
+                      rx={2.5}
+                      className="svg-track-bg"
+                    />
+                    <rect
+                      x={padLeft}
+                      y={rowTop + 13}
+                      width={resW}
+                      height={6.5}
+                      rx={2.5}
+                      className="svg-bar-ok"
+                    >
+                      <title>{`${svc.label} Resources: ${svc.resources}`}</title>
+                    </rect>
+                    <text
+                      x={svgWidth - 6}
+                      y={rowTop + rowH / 2 + 3.5}
+                      textAnchor="end"
+                      className="svg-axis-label tabular"
+                      style={{ fontSize: '9.5px' }}
+                    >
+                      {`${formatNumber(svc.requests)}r · ${formatNumber(svc.resources)}c`}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+
+            <div className="chart-tooltip-slot">
+              {hoveredSvc ? (
+                <div className="chart-tooltip-bar mono tabular" data-testid="aws-emulator-tooltip">
+                  <span className="chart-tooltip-title">{hoveredSvc.label}</span>
+                  <span>
+                    Requests: <strong>{formatNumber(hoveredSvc.requests)}</strong>
+                  </span>
+                  <span>
+                    Resources: <strong>{formatNumber(hoveredSvc.resources)}</strong>
+                  </span>
+                  <span className="muted-text">{hoveredSvc.detail}</span>
+                </div>
+              ) : (
+                <div className="chart-tooltip-idle mono">
+                  Hover or click any service bar to inspect requests and resources
+                </div>
+              )}
             </div>
           </div>
 
-          <GraphContextStrip lineage={awsLineage} navigator={navigator} compact />
-
-          <svg
-            viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-            className="precision-svg"
-            role="group"
-            aria-label="Local AWS emulator requests and provisioned resources across 9 services"
-            onMouseLeave={() => setHoveredSvcId(null)}
+          {/* 3x3 Compact Service Tile Matrix */}
+          <div
+            className="emulator-service-grid emulator-service-grid-3x3"
+            data-testid="aws-emulator-service-grid"
           >
-            {mergedServices.map((svc, idx) => {
-              const rowTop = padTop + idx * rowH;
-              const reqW = svc.requests > 0 ? Math.max(4, (svc.requests / maxRequests) * plotW) : 2;
-              const resW = svc.resources > 0 ? Math.max(4, (svc.resources / maxResources) * plotW) : 2;
-              const isHovered = hoveredSvcId === svc.id;
+            {mergedServices.map((svc) => {
               const isSelected = selectedSvcId === svc.id;
-
               return (
-                <g
+                <button
                   key={svc.id}
-                  className="svg-interactive-group"
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`${svc.label}: ${svc.requests} requests, ${svc.resources} resources`}
+                  type="button"
+                  className={`emulator-service-card emulator-service-btn ${svc.active ? 'emulator-service-active' : ''} ${isSelected ? 'emulator-service-selected' : ''}`}
                   aria-pressed={isSelected}
-                  onMouseEnter={() => setHoveredSvcId(svc.id)}
-                  onFocus={() => setHoveredSvcId(svc.id)}
-                  onBlur={() => setHoveredSvcId((prev) => (prev === svc.id ? null : prev))}
                   onClick={() => setSelectedSvcId((prev) => (prev === svc.id ? null : svc.id))}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setSelectedSvcId((prev) => (prev === svc.id ? null : svc.id));
-                    }
-                  }}
                 >
-                  <rect
-                    x={2}
-                    y={rowTop + 1}
-                    width={svgWidth - 4}
-                    height={rowH - 2}
-                    rx={6}
-                    className={
-                      isSelected
-                        ? 'svg-hover-band svg-hover-band-selected'
-                        : isHovered
-                          ? 'svg-hover-band svg-hover-band-active'
-                          : 'svg-hover-band'
-                    }
-                  />
-                  <text
-                    x={padLeft - 10}
-                    y={rowTop + rowH / 2 + 4}
-                    textAnchor="end"
-                    className="svg-route-label"
-                  >
-                    {svc.label}
-                  </text>
-                  <rect x={padLeft} y={rowTop + 6} width={plotW} height={9} rx={3} className="svg-track-bg" />
-                  <rect x={padLeft} y={rowTop + 6} width={reqW} height={9} rx={3} className="svg-bar-candidate">
-                    <title>{`${svc.label} Requests: ${svc.requests}`}</title>
-                  </rect>
-                  <rect x={padLeft} y={rowTop + 18} width={plotW} height={9} rx={3} className="svg-track-bg" />
-                  <rect x={padLeft} y={rowTop + 18} width={resW} height={9} rx={3} className="svg-bar-ok">
-                    <title>{`${svc.label} Resources: ${svc.resources}`}</title>
-                  </rect>
-                  <text
-                    x={svgWidth - 8}
-                    y={rowTop + rowH / 2 + 4}
-                    textAnchor="end"
-                    className="svg-axis-label tabular"
-                  >
-                    {`${formatNumber(svc.requests)} req • ${formatNumber(svc.resources)} res`}
-                  </text>
-                </g>
+                  <div className="emulator-service-head">
+                    <span className="strong">{svc.label}</span>
+                    <Badge
+                      label={svc.active ? 'ACTIVE' : 'IDLE'}
+                      tone={svc.active ? 'ok' : 'neutral'}
+                    />
+                  </div>
+                  <div className="emulator-service-stats mono tabular">
+                    <span>{`${formatNumber(svc.resources)} res`}</span>
+                    <span>•</span>
+                    <span>{`${formatNumber(svc.requests)} req`}</span>
+                  </div>
+                  <div className="emulator-service-detail">{svc.detail}</div>
+                </button>
               );
             })}
-          </svg>
-
-          <div className="chart-tooltip-slot">
-            {hoveredSvc ? (
-              <div className="chart-tooltip-bar mono tabular" data-testid="aws-emulator-tooltip">
-                <span className="chart-tooltip-title">{hoveredSvc.label}</span>
-                <span>
-                  Requests: <strong>{formatNumber(hoveredSvc.requests)}</strong>
-                </span>
-                <span>
-                  Resources: <strong>{formatNumber(hoveredSvc.resources)}</strong>
-                </span>
-                <span className="muted-text">{hoveredSvc.detail}</span>
-              </div>
-            ) : (
-              <div className="chart-tooltip-idle mono">
-                Hover or click any emulated service bar to inspect requests and resources
-              </div>
-            )}
           </div>
         </div>
 
@@ -803,36 +864,6 @@ export function AwsCloudView({
             )}
           </div>
         )}
-
-        {/* 9-Service Interactive Card Grid */}
-        <div className="emulator-service-grid" data-testid="aws-emulator-service-grid">
-          {mergedServices.map((svc) => {
-            const isSelected = selectedSvcId === svc.id;
-            return (
-              <button
-                key={svc.id}
-                type="button"
-                className={`emulator-service-card emulator-service-btn ${svc.active ? 'emulator-service-active' : ''} ${isSelected ? 'emulator-service-selected' : ''}`}
-                aria-pressed={isSelected}
-                onClick={() => setSelectedSvcId((prev) => (prev === svc.id ? null : svc.id))}
-              >
-                <div className="emulator-service-head">
-                  <span className="strong">{svc.label}</span>
-                  <Badge
-                    label={svc.active ? 'ACTIVE' : 'IDLE'}
-                    tone={svc.active ? 'ok' : 'neutral'}
-                  />
-                </div>
-                <div className="emulator-service-stats mono tabular">
-                  <span>{`${formatNumber(svc.resources)} resources`}</span>
-                  <span>•</span>
-                  <span>{`${formatNumber(svc.requests)} reqs`}</span>
-                </div>
-                <div className="emulator-service-detail">{svc.detail}</div>
-              </button>
-            );
-          })}
-        </div>
       </div>
     </section>
   );

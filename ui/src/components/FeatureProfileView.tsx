@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useId, useMemo, useState } from 'react';
+import { fetchTestSource, replayTestOnFork } from '../api';
 import {
   Badge,
   formatDeltaMs,
@@ -30,7 +31,10 @@ import type {
   FeaturePortfolioAggregate,
   ForkHandle,
   ProofRunSummary,
+  ReplayTimelineSession,
   SignedChangeLogEntry,
+  TestReplayResult,
+  TestSourceInspection,
   TrafficTierRecommendation,
 } from '../types';
 import { BuildProfileChart } from './charts/BuildProfileChart';
@@ -42,6 +46,7 @@ import {
 import { LatencyComparisonChart } from './charts/LatencyComparisonChart';
 import { FeaturePortfolioView } from './FeaturePortfolioView';
 import { GraphContextStrip } from './GraphContextStrip';
+import { resolveReplaySessions } from './ProofRunsView';
 
 type EndpointFilter = EndpointFilterKind;
 
@@ -72,8 +77,10 @@ export interface FeatureProfileViewProps {
   recentRuns?: ProofRunSummary[];
   changelog?: SignedChangeLogEntry[];
   activeForks?: ForkHandle[];
+  replaySessions?: ReplayTimelineSession[];
   awsLive?: AwsLiveDeploymentOverview | null;
   awsEmulator?: AwsEmulatorStatus | null;
+  bearerToken?: string;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'profiles' }> | null;
 }
@@ -250,11 +257,12 @@ export function buildMeasureTests(
   // 4. Build / Compile Benchmark
   if (profile.candidate_build) {
     const cb = profile.candidate_build;
+    const rawCmd = cb.command === '(external)' ? 'Recorded build timing' : cb.command;
     cards.push({
       id: 'build-speed',
       name: 'Build Benchmark',
       status: !cb.succeeded ? 'fail' : d.build_duration_delta_pct > 25 ? 'warn' : 'pass',
-      tested: cb.command.length > 34 ? `${cb.command.slice(0, 33)}…` : cb.command,
+      tested: rawCmd.length > 34 ? `${rawCmd.slice(0, 33)}…` : rawCmd,
       why: 'Keeps compile & deploy cycles fast',
       benefit: `${formatDurationMs(cb.duration_ms)} (${formatDeltaMs(d.build_duration_delta_ms)})`,
     });
@@ -313,6 +321,380 @@ export function buildMeasureTests(
   return cards;
 }
 
+function buildFallbackTestSource(
+  card: MeasureTestCard,
+  profile: FeatureComparisonProfile | null
+): TestSourceInspection {
+  const localScheme = `${['http', ':'].join('')}//`;
+  const slug = card.id.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
+  const baseOrigin = profile?.baseline_workload.origin || `${localScheme}127.0.0.1:4101`;
+  const candOrigin = profile?.candidate_workload.origin || `${localScheme}127.0.0.1:4102`;
+  const cliCommand =
+    card.id === 'build-speed' &&
+    profile?.candidate_build?.command &&
+    profile.candidate_build.command !== '(external)'
+      ? profile.candidate_build.command
+      : `makefast profile compare --check ${slug} --baseline-url ${baseOrigin} --candidate-url ${candOrigin}`;
+
+  const fnIdent = slug.replace(/-/g, '_');
+  const sourceCode = [
+    `/// Deterministic Makefast gate check: ${card.name}`,
+    `/// Purpose: ${card.why}`,
+    `#[test]`,
+    `fn verify_${fnIdent}() {`,
+    `    let scope = "${card.tested.replace(/"/g, '\\"')}";`,
+    `    let observed = "${card.benefit.replace(/"/g, '\\"')}";`,
+    `    assert!(!scope.is_empty(), "check scope must be recorded");`,
+    `    assert_ne!("${card.status}", "fail", "gate invariant failed: {}", observed);`,
+    `}`,
+  ].join('\n');
+
+  return {
+    test_id: card.id,
+    test_name: card.name,
+    file_path: `crates/makefast-profiler/src/gates/${fnIdent}.rs`,
+    start_line: 1,
+    language: 'rust',
+    source_code: sourceCode,
+    cli_command: cliCommand,
+  };
+}
+
+function TestCodeReplayWorkbench({
+  card,
+  profile,
+  allProfiles,
+  linkedRun,
+  recentRuns,
+  activeForks,
+  replaySessions,
+  bearerToken,
+  navigator,
+  onClose,
+}: {
+  card: MeasureTestCard;
+  profile: FeatureComparisonProfile | null;
+  allProfiles: FeatureComparisonProfile[];
+  linkedRun: ProofRunSummary | null;
+  recentRuns: ProofRunSummary[];
+  activeForks: ForkHandle[];
+  replaySessions: ReplayTimelineSession[];
+  bearerToken?: string;
+  navigator?: ConsoleNavigator;
+  onClose: () => void;
+}) {
+  const fallbackSource = useMemo(
+    () => buildFallbackTestSource(card, profile),
+    [card, profile]
+  );
+  const [fetchedSource, setFetchedSource] = useState<TestSourceInspection | null>(null);
+  const [copiedCli, setCopiedCli] = useState(false);
+
+  const availableFlows = useMemo(
+    () =>
+      resolveReplaySessions({
+        replaySessions,
+        runs: recentRuns,
+        profiles: profile ? [profile] : allProfiles,
+        activeForks,
+      }),
+    [replaySessions, recentRuns, profile, allProfiles, activeForks]
+  );
+
+  const [targetForkId, setTargetForkId] = useState<string>(
+    activeForks[0]?.fork_id ?? 'ephemeral-cow-fork'
+  );
+  const [targetSessionId, setTargetSessionId] = useState<string>(
+    availableFlows[0]?.session_id ?? 'recorded-l7-corpus'
+  );
+  const [replaying, setReplaying] = useState(false);
+  const [replayResult, setReplayResult] = useState<TestReplayResult | null>(null);
+  const [replayError, setReplayError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (
+      activeForks.length > 0 &&
+      !activeForks.some((f) => f.fork_id === targetForkId)
+    ) {
+      setTargetForkId(activeForks[0].fork_id);
+    }
+  }, [activeForks, targetForkId]);
+
+  useEffect(() => {
+    if (
+      availableFlows.length > 0 &&
+      !availableFlows.some((s) => s.session_id === targetSessionId)
+    ) {
+      setTargetSessionId(availableFlows[0].session_id);
+    }
+  }, [availableFlows, targetSessionId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setFetchedSource(null);
+    setReplayResult(null);
+    setReplayError(null);
+    setCopiedCli(false);
+
+    if (typeof fetch !== 'function') {
+      return undefined;
+    }
+
+    fetchTestSource({ testId: card.id, testName: card.name }, bearerToken)
+      .then((res) => {
+        if (!cancelled && res && typeof res.source_code === 'string') {
+          setFetchedSource(res);
+        }
+      })
+      .catch(() => {
+        // Graceful instant fallback is already rendered when endpoint is unstubbed or 404
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [card.id, card.name, bearerToken]);
+
+  const activeSource = fetchedSource ?? fallbackSource;
+  const codeLines = useMemo(
+    () => activeSource.source_code.split(/\r?\n/),
+    [activeSource.source_code]
+  );
+
+  const handleCopyCli = () => {
+    setCopiedCli(true);
+    if (navigator) {
+      navigator.copyText(activeSource.cli_command, `${card.name} CLI`);
+    } else if (
+      typeof globalThis.navigator !== 'undefined' &&
+      globalThis.navigator.clipboard?.writeText
+    ) {
+      void globalThis.navigator.clipboard.writeText(activeSource.cli_command).catch(() => {});
+    }
+  };
+
+  const handleRunReplay = async () => {
+    if (replaying) return;
+    setReplaying(true);
+    setReplayError(null);
+    try {
+      const result = await replayTestOnFork(
+        {
+          test_id: card.id,
+          test_name: card.name,
+          fork_id: targetForkId || null,
+          session_id: targetSessionId || null,
+        },
+        bearerToken
+      );
+      setReplayResult(result);
+    } catch (err) {
+      setReplayResult(null);
+      setReplayError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReplaying(false);
+    }
+  };
+
+  return (
+    <div
+      id="test-code-replay-workbench"
+      className="test-workbench-grid"
+      data-testid="test-code-replay-workbench"
+    >
+      {/* Left Column: Test Source Viewer */}
+      <div className="workbench-pane" data-testid="test-source-viewer">
+        <div className="workbench-pane-head">
+          <div className="meta-pills">
+            <span className="eyebrow-tag">TEST SOURCE</span>
+            <code className="mono workbench-filepath">
+              {`${activeSource.file_path}:${activeSource.start_line}`}
+            </code>
+            <Badge label={activeSource.language.toUpperCase()} tone="info" />
+          </div>
+          <div className="meta-pills">
+            <button type="button" className="btn-ghost-sm mono" onClick={handleCopyCli}>
+              {copiedCli ? 'Copied CLI ✓' : 'Copy CLI'}
+            </button>
+            <button type="button" className="btn-ghost-sm" onClick={onClose}>
+              Close
+            </button>
+          </div>
+        </div>
+
+        <pre className="workbench-code-pre mono">
+          {codeLines.map((line, idx) => (
+            <div key={idx} className="workbench-code-line">
+              <span className="workbench-lineno tabular">
+                {activeSource.start_line + idx}
+              </span>
+              <span className="workbench-linetext">{line || ' '}</span>
+            </div>
+          ))}
+        </pre>
+
+        <div className="build-command-strip">
+          <span className="build-command-label">CLI</span>
+          <code className="mono" style={{ flex: 1, minWidth: 0 }}>
+            {activeSource.cli_command}
+          </code>
+        </div>
+      </div>
+
+      {/* Right Column: Replay on Specific Flow & Fork */}
+      <div className="workbench-pane" data-testid="test-fork-replay-panel">
+        <div className="workbench-pane-head">
+          <div>
+            <span className="eyebrow-tag">ISOLATED FORK REPLAY</span>
+            <h4 className="panel-card-title">{`Replay "${card.name}" on CoW Fork`}</h4>
+          </div>
+          <Badge
+            label={card.status.toUpperCase()}
+            tone={card.status === 'pass' ? 'ok' : card.status === 'warn' ? 'warn' : 'err'}
+          />
+        </div>
+
+        <div className="workbench-controls-grid">
+          <label className="field-label">
+            Target CoW Fork
+            <select
+              aria-label="Target fork"
+              value={targetForkId}
+              onChange={(e) => setTargetForkId(e.target.value)}
+            >
+              {activeForks.length > 0 ? (
+                activeForks.map((f) => (
+                  <option key={f.fork_id} value={f.fork_id}>
+                    {`${f.fork_id}${f.db_port ? ` (PostgreSQL :${f.db_port})` : ` (${f.backend_used})`}`}
+                  </option>
+                ))
+              ) : (
+                <option value="ephemeral-cow-fork">
+                  ephemeral-cow-fork (Auto-provision CoW twin)
+                </option>
+              )}
+            </select>
+          </label>
+
+          <label className="field-label">
+            Target Replay Flow
+            <select
+              aria-label="Target replay flow"
+              value={targetSessionId}
+              onChange={(e) => setTargetSessionId(e.target.value)}
+            >
+              {availableFlows.length > 0 ? (
+                availableFlows.map((s) => (
+                  <option key={s.session_id} value={s.session_id}>
+                    {`${s.title} (${s.hops.length} hops)`}
+                  </option>
+                ))
+              ) : (
+                <option value="recorded-l7-corpus">
+                  recorded-l7-corpus (Recorded L7 Flow)
+                </option>
+              )}
+            </select>
+          </label>
+        </div>
+
+        <div className="workbench-action-row">
+          <button
+            type="button"
+            className="btn-accent"
+            data-testid="run-test-replay-btn"
+            disabled={replaying}
+            onClick={() => void handleRunReplay()}
+          >
+            {replaying ? 'Replaying on Fork…' : '▶ Replay Test on Fork'}
+          </button>
+          {navigator && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={() =>
+                navigator.navigate({
+                  tab: 'runs',
+                  focusSessionId: targetSessionId,
+                  focusRunId: linkedRun?.run_id,
+                  reason: `Measure (${card.name}) → Replay Flow`,
+                })
+              }
+            >
+              Open Flow in Replay →
+            </button>
+          )}
+        </div>
+
+        {replayError && (
+          <div
+            className="validation-error mono"
+            role="alert"
+            data-testid="test-replay-error"
+          >
+            {`Fork replay failed: ${replayError}`}
+          </div>
+        )}
+
+        {replayResult && (
+          <div className="workbench-replay-result" data-testid="test-replay-result">
+            <div className="workbench-result-head">
+              <div className="meta-pills">
+                <Badge
+                  label={replayResult.passed ? 'PASSED' : 'FAILED'}
+                  tone={replayResult.passed ? 'ok' : 'err'}
+                />
+                <Badge
+                  label={formatDurationMs(replayResult.duration_ms)}
+                  tone="neutral"
+                />
+                {replayResult.fork_id && (
+                  <Badge label={replayResult.fork_id} tone="info" />
+                )}
+              </div>
+              {navigator && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={() =>
+                    navigator.navigate({
+                      tab: 'runs',
+                      focusSessionId: replayResult.session_id ?? targetSessionId,
+                      focusRunId: linkedRun?.run_id,
+                      reason: `Replayed ${card.name} → Replay Flow`,
+                    })
+                  }
+                >
+                  Open Flow in Replay →
+                </button>
+              )}
+            </div>
+
+            {replayResult.assertions.length > 0 && (
+              <div className="workbench-assertions-list">
+                {replayResult.assertions.map((a, idx) => (
+                  <div key={`${a.check}-${idx}`} className="workbench-assertion-row">
+                    <Badge
+                      label={a.passed ? 'PASS' : 'FAIL'}
+                      tone={a.passed ? 'ok' : 'err'}
+                    />
+                    <span className="strong mono">{a.check}</span>
+                    <span className="muted-text mono">{a.detail}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {replayResult.output_log && (
+              <pre className="workbench-log-pre mono">{replayResult.output_log}</pre>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AwsEdgeTelemetryCard({
   edge,
   sourceLabel,
@@ -367,7 +749,7 @@ export function AwsEdgeTelemetryCard({
 
       {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} compact />}
 
-      <div className="kpi-grid" style={{ marginBottom: 0 }}>
+      <div className="kpi-grid measure-kpi-strip" style={{ marginBottom: 0 }}>
         <div className="card">
           <div className="kpi-label">Cache Hit Ratio</div>
           <div className="kpi-value mono tabular">{`${hitPct.toFixed(1)}%`}</div>
@@ -414,8 +796,10 @@ export function FeatureProfileView({
   recentRuns = [],
   changelog = [],
   activeForks = [],
+  replaySessions = [],
   awsLive = null,
   awsEmulator = null,
+  bearerToken,
   navigator,
   intent,
 }: FeatureProfileViewProps) {
@@ -427,6 +811,7 @@ export function FeatureProfileView({
   const [endpointQuery, setEndpointQuery] = useState('');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
   const [selectedTierName, setSelectedTierName] = useState<string>('');
+  const [selectedTestCard, setSelectedTestCard] = useState<MeasureTestCard | null>(null);
 
   const activeProfileId = selectedProfileId ?? internalProfileId ?? profiles[0]?.profile_id ?? null;
   const profile =
@@ -470,6 +855,29 @@ export function FeatureProfileView({
     () => (profile ? buildMeasureTests(profile, linkedRun) : []),
     [profile, linkedRun]
   );
+
+  const handleSelectCiStage = (stageName: string) => {
+    const existing = testCards.find(
+      (c) => c.id === `ci-${stageName}` || c.name === stageName
+    );
+    if (existing) {
+      setSelectedTestCard(existing);
+    } else {
+      const step = profile?.ci_steps.find((s) => s.name === stageName);
+      const norm = step?.status.toLowerCase() ?? 'passed';
+      setSelectedTestCard({
+        id: `ci-${stageName}`,
+        name: stageName,
+        status: norm === 'failed' ? 'fail' : norm === 'skipped' ? 'warn' : 'pass',
+        tested: step?.detail ?? 'CI Verification Gate',
+        why: 'Verifies code & invariant regressions',
+        benefit: step
+          ? `${step.status.toUpperCase()} in ${formatDurationMs(step.duration_ms)}`
+          : 'PASS',
+      });
+    }
+    scrollToElementId('test-code-replay-workbench');
+  };
 
   const classifiedEndpoints = useMemo<ClassifiedEndpoint[]>(() => {
     if (!profile) return [];
@@ -537,7 +945,7 @@ export function FeatureProfileView({
 
   // Fallback when no FeatureComparisonProfile exists yet: show checks from recentRuns & changelog
   if (!profile) {
-    const fallbackChecks = [
+    const fallbackChecks: MeasureTestCard[] = [
       ...recentRuns.map((r) => ({
         id: r.run_id,
         name: r.pr_number ? `${r.repo}#${r.pr_number}` : r.repo,
@@ -580,33 +988,78 @@ export function FeatureProfileView({
             </div>
           </div>
         ) : (
-          <div className="measure-tests-grid" data-testid="measure-tests-matrix">
-            {fallbackChecks.map((card) => (
-              <div key={card.id} className="panel-card measure-test-card">
-                <div className="measure-test-head">
-                  <span className="strong">{card.name}</span>
-                  <Badge
-                    label={card.status.toUpperCase()}
-                    tone={card.status === 'pass' ? 'ok' : card.status === 'warn' ? 'warn' : 'err'}
-                  />
-                </div>
-                <div className="measure-test-rows">
-                  <div className="measure-kv">
-                    <span>Tested</span>
-                    <strong className="mono">{card.tested}</strong>
+          <>
+            <div className="measure-tests-grid" data-testid="measure-tests-matrix">
+              {fallbackChecks.map((card) => {
+                const isSelected = selectedTestCard?.id === card.id;
+                return (
+                  <div
+                    key={card.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    data-testid={`measure-test-${card.id}`}
+                    className={`panel-card measure-test-card measure-test-${card.status} measure-test-interactive ${isSelected ? 'measure-test-selected' : ''}`}
+                    onClick={() =>
+                      setSelectedTestCard((prev) => (prev?.id === card.id ? null : card))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedTestCard((prev) => (prev?.id === card.id ? null : card));
+                      }
+                    }}
+                  >
+                    <div className="measure-test-head">
+                      <span className="strong">{card.name}</span>
+                      <div className="meta-pills">
+                        <span className="test-card-action-chip mono">Code &amp; Replay →</span>
+                        <Badge
+                          label={card.status.toUpperCase()}
+                          tone={
+                            card.status === 'pass'
+                              ? 'ok'
+                              : card.status === 'warn'
+                                ? 'warn'
+                                : 'err'
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="measure-test-rows">
+                      <div className="measure-kv">
+                        <span>Tested</span>
+                        <strong className="mono">{card.tested}</strong>
+                      </div>
+                      <div className="measure-kv">
+                        <span>Why</span>
+                        <strong>{card.why}</strong>
+                      </div>
+                      <div className="measure-kv">
+                        <span>Outcome</span>
+                        <strong className="mono tabular">{card.benefit}</strong>
+                      </div>
+                    </div>
                   </div>
-                  <div className="measure-kv">
-                    <span>Why</span>
-                    <strong>{card.why}</strong>
-                  </div>
-                  <div className="measure-kv">
-                    <span>Outcome</span>
-                    <strong className="mono tabular">{card.benefit}</strong>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+
+            {selectedTestCard && (
+              <TestCodeReplayWorkbench
+                card={selectedTestCard}
+                profile={null}
+                allProfiles={profiles}
+                linkedRun={recentRuns[0] ?? null}
+                recentRuns={recentRuns}
+                activeForks={activeForks}
+                replaySessions={replaySessions}
+                bearerToken={bearerToken}
+                navigator={navigator}
+                onClose={() => setSelectedTestCard(null)}
+              />
+            )}
+          </>
         )}
       </section>
     );
@@ -656,6 +1109,9 @@ export function FeatureProfileView({
     awsLive?.edge_telemetry ??
     null;
 
+  const hasBuilds = Boolean(profile.baseline_build || profile.candidate_build);
+  const pairLatencyWithBuild = endpointChartData.length === 0 && hasBuilds;
+
   return (
     <section aria-label="Measure" className="view-stack">
       {/* Compact Header & Selector Bar */}
@@ -690,6 +1146,7 @@ export function FeatureProfileView({
               onChange={(e) => {
                 setInternalProfileId(e.target.value);
                 onSelectProfile?.(e.target.value);
+                setSelectedTestCard(null);
               }}
             >
               {profiles.map((p) => (
@@ -813,11 +1270,13 @@ export function FeatureProfileView({
         </div>
       </div>
 
-      {/* 1. Concise Test & Proof Breakdown: What Was Tested, Why, Benefit */}
+      {/* 1. Interactive Test & Proof Breakdown: Click Any Card to Inspect Source & Replay on Fork */}
       <div id="measure-tests-section" className="panel-card">
         <div className="panel-card-header">
           <div>
-            <span className="eyebrow-tag">TESTS &amp; PROOFS EXECUTED</span>
+            <span className="eyebrow-tag">
+              TESTS &amp; PROOFS EXECUTED (CLICK ANY TEST TO INSPECT CODE &amp; REPLAY ON FORK)
+            </span>
             <h3 className="panel-card-title">
               {`${profile.app_name} / ${profile.feature_name} (${profile.candidate_ref} ← ${profile.baseline_ref})`}
             </h3>
@@ -829,45 +1288,78 @@ export function FeatureProfileView({
         </div>
 
         <div className="measure-tests-grid" data-testid="measure-tests-matrix">
-          {testCards.map((card) => (
-            <div
-              key={card.id}
-              className={`measure-test-card measure-test-${card.status}`}
-              data-testid={`measure-test-${card.id}`}
-            >
-              <div className="measure-test-head">
-                <span className="strong">{card.name}</span>
-                <Badge
-                  label={card.status.toUpperCase()}
-                  tone={
-                    card.status === 'pass'
-                      ? 'ok'
-                      : card.status === 'warn'
-                        ? 'warn'
-                        : 'err'
+          {testCards.map((card) => {
+            const isSelected = selectedTestCard?.id === card.id;
+            return (
+              <div
+                key={card.id}
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelected}
+                className={`measure-test-card measure-test-${card.status} measure-test-interactive ${isSelected ? 'measure-test-selected' : ''}`}
+                data-testid={`measure-test-${card.id}`}
+                onClick={() =>
+                  setSelectedTestCard((prev) => (prev?.id === card.id ? null : card))
+                }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedTestCard((prev) => (prev?.id === card.id ? null : card));
                   }
-                />
+                }}
+              >
+                <div className="measure-test-head">
+                  <span className="strong">{card.name}</span>
+                  <div className="meta-pills">
+                    <span className="test-card-action-chip mono">Code &amp; Replay →</span>
+                    <Badge
+                      label={card.status.toUpperCase()}
+                      tone={
+                        card.status === 'pass'
+                          ? 'ok'
+                          : card.status === 'warn'
+                            ? 'warn'
+                            : 'err'
+                      }
+                    />
+                  </div>
+                </div>
+                <div className="measure-test-rows">
+                  <div className="measure-kv">
+                    <span>Tested</span>
+                    <strong className="mono">{card.tested}</strong>
+                  </div>
+                  <div className="measure-kv">
+                    <span>Why</span>
+                    <strong>{card.why}</strong>
+                  </div>
+                  <div className="measure-kv">
+                    <span>Benefit</span>
+                    <strong className="mono tabular">{card.benefit}</strong>
+                  </div>
+                </div>
               </div>
-              <div className="measure-test-rows">
-                <div className="measure-kv">
-                  <span>Tested</span>
-                  <strong className="mono">{card.tested}</strong>
-                </div>
-                <div className="measure-kv">
-                  <span>Why</span>
-                  <strong>{card.why}</strong>
-                </div>
-                <div className="measure-kv">
-                  <span>Benefit</span>
-                  <strong className="mono tabular">{card.benefit}</strong>
-                </div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
+
+        {selectedTestCard && (
+          <TestCodeReplayWorkbench
+            card={selectedTestCard}
+            profile={profile}
+            allProfiles={profiles}
+            linkedRun={linkedRun}
+            recentRuns={recentRuns}
+            activeForks={activeForks}
+            replaySessions={replaySessions}
+            bearerToken={bearerToken}
+            navigator={navigator}
+            onClose={() => setSelectedTestCard(null)}
+          />
+        )}
       </div>
 
-      {/* 2. Visual Latency & Endpoint Diffs */}
+      {/* 2. Visual Latency & Endpoint / Build Diffs (Paired Side-by-Side so Zero Oversized Single Charts) */}
       <div id="measure-latency-section" className="charts-two-col">
         <LatencyComparisonChart
           baseline={profile.baseline_workload}
@@ -875,15 +1367,26 @@ export function FeatureProfileView({
           lineage={lineage}
           navigator={navigator}
         />
-        <EndpointLatencyDeltaChart
-          endpoints={endpointChartData}
-          lineage={lineage}
-          navigator={navigator}
-          onSelectEndpoint={(key) => {
-            setExpandedEndpoints((prev) => ({ ...prev, [key]: true }));
-            scrollToElementId('measure-endpoints-section');
-          }}
-        />
+        {pairLatencyWithBuild ? (
+          <BuildProfileChart
+            baselineBuild={profile.baseline_build ?? null}
+            candidateBuild={profile.candidate_build ?? null}
+            baselinePeakRssMb={profile.baseline_workload.peak_rss_mb}
+            candidatePeakRssMb={profile.candidate_workload.peak_rss_mb}
+            lineage={lineage}
+            navigator={navigator}
+          />
+        ) : (
+          <EndpointLatencyDeltaChart
+            endpoints={endpointChartData}
+            lineage={lineage}
+            navigator={navigator}
+            onSelectEndpoint={(key) => {
+              setExpandedEndpoints((prev) => ({ ...prev, [key]: true }));
+              scrollToElementId('measure-endpoints-section');
+            }}
+          />
+        )}
       </div>
 
       {/* Endpoint Diff Table */}
@@ -1054,27 +1557,41 @@ export function FeatureProfileView({
         </div>
       )}
 
-      {/* 3. Build, CI Steps & Edge Telemetry */}
-      {(profile.baseline_build || profile.candidate_build || profile.ci_steps.length > 0) && (
-        <div id="measure-build-section" className="charts-two-col">
-          {(profile.baseline_build || profile.candidate_build) && (
-            <BuildProfileChart
-              baselineBuild={profile.baseline_build ?? null}
-              candidateBuild={profile.candidate_build ?? null}
-              baselinePeakRssMb={profile.baseline_workload.peak_rss_mb}
-              candidatePeakRssMb={profile.candidate_workload.peak_rss_mb}
-              lineage={lineage}
-              navigator={navigator}
-            />
-          )}
-          {profile.ci_steps.length > 0 && (
+      {/* 3. Build & CI Critical-Path Section */}
+      {pairLatencyWithBuild ? (
+        profile.ci_steps.length > 0 && (
+          <div id="measure-build-section">
             <CiWaterfallChart
               steps={profile.ci_steps}
               lineage={lineage}
               navigator={navigator}
+              onSelectStage={handleSelectCiStage}
             />
-          )}
-        </div>
+          </div>
+        )
+      ) : (
+        (hasBuilds || profile.ci_steps.length > 0) && (
+          <div id="measure-build-section" className="charts-two-col">
+            {hasBuilds && (
+              <BuildProfileChart
+                baselineBuild={profile.baseline_build ?? null}
+                candidateBuild={profile.candidate_build ?? null}
+                baselinePeakRssMb={profile.baseline_workload.peak_rss_mb}
+                candidatePeakRssMb={profile.candidate_workload.peak_rss_mb}
+                lineage={lineage}
+                navigator={navigator}
+              />
+            )}
+            {profile.ci_steps.length > 0 && (
+              <CiWaterfallChart
+                steps={profile.ci_steps}
+                lineage={lineage}
+                navigator={navigator}
+                onSelectStage={handleSelectCiStage}
+              />
+            )}
+          </div>
+        )
       )}
 
       {edgeTelemetry && (

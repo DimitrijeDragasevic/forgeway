@@ -14,6 +14,9 @@ import type {
   PushSubscribeResponse,
   PushSubscriptionRequest,
   SseConnectionState,
+  TestReplayRequest,
+  TestReplayResult,
+  TestSourceInspection,
   VapidPublicKeyResponse,
 } from './types';
 
@@ -68,6 +71,7 @@ export async function fetchExtendedSnapshot(token?: string): Promise<ConsoleExte
       active_alarms: [],
       dashboards: [],
       changelog: [],
+      pr_approvals: [],
       push_subscriptions_count: 0,
       feature_profiles: [],
     };
@@ -167,6 +171,34 @@ export async function destroyFork(
     body: JSON.stringify(req),
   });
   return parseJsonOrError<DestroyForkResponse>(res);
+}
+
+export async function fetchTestSource(
+  params: { testId: string; testName: string },
+  bearerToken?: string
+): Promise<TestSourceInspection> {
+  const qs = new URLSearchParams({
+    test_id: params.testId,
+    test_name: params.testName,
+  });
+  const res = await fetch(`/api/v1/tests/source?${qs.toString()}`, {
+    method: 'GET',
+    cache: 'no-store',
+    headers: buildHeaders(bearerToken),
+  });
+  return parseJsonOrError<TestSourceInspection>(res);
+}
+
+export async function replayTestOnFork(
+  req: TestReplayRequest,
+  bearerToken?: string
+): Promise<TestReplayResult> {
+  const res = await fetch('/api/v1/tests/replay', {
+    method: 'POST',
+    headers: buildHeaders(bearerToken, true),
+    body: JSON.stringify(req),
+  });
+  return parseJsonOrError<TestReplayResult>(res);
 }
 
 export async function fetchVapidPublicKey(token?: string): Promise<VapidPublicKeyResponse> {

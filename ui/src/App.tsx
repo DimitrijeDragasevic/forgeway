@@ -25,6 +25,7 @@ import { ProofRunsView } from './components/ProofRunsView';
 import { ReceiptInspectorModal } from './components/ReceiptInspectorModal';
 import { Badge } from './formatters';
 import {
+  extractPrNumberFromForkId,
   sortProfilesNewestFirst,
   tabLabel,
   type ConsoleJourneyIntent,
@@ -55,6 +56,7 @@ const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
   active_alarms: [],
   dashboards: [],
   changelog: [],
+  pr_approvals: [],
   push_subscriptions_count: 0,
   feature_profiles: [],
   fork_topology: null,
@@ -65,13 +67,13 @@ const PRIMARY_TABS: Array<{ id: ConsoleTabId; label: string }> = [
   { id: 'forks', label: 'Fork' },
   { id: 'runs', label: 'Replay' },
   { id: 'profiles', label: 'Measure' },
+  { id: 'approvals', label: 'Approvals' },
 ];
 
 const OPS_TABS: Array<{ id: ConsoleTabId; label: string; short: string }> = [
   { id: 'overview', label: 'Overview', short: 'Overview' },
   { id: 'aws', label: 'Cloud & Emulator', short: 'Cloud' },
   { id: 'alarms', label: 'Alarms', short: 'Alarms' },
-  { id: 'approvals', label: 'Approvals', short: 'Approvals' },
   { id: 'observability', label: 'Metrics', short: 'Metrics' },
 ];
 
@@ -671,6 +673,33 @@ export function App() {
   const measureCount =
     sortedProfiles.length > 0 ? sortedProfiles.length : snapshot.recent_runs.length;
 
+  const approvalsCount = useMemo(() => {
+    const prNums = new Set<number>();
+    for (const r of snapshot.recent_runs) {
+      if (r.pr_number !== null && r.pr_number > 0) prNums.add(r.pr_number);
+    }
+    for (const f of snapshot.active_forks) {
+      const pr = extractPrNumberFromForkId(f.fork_id);
+      if (pr !== null) prNums.add(pr);
+    }
+    for (const c of data.changelog) {
+      if (c.pr_number !== null && c.pr_number > 0) prNums.add(c.pr_number);
+    }
+    for (const a of data.pr_approvals ?? []) {
+      if (a.pr_number > 0) prNums.add(a.pr_number);
+    }
+    for (const j of snapshot.queued_jobs) {
+      if (j.pr_number !== null && j.pr_number > 0) prNums.add(j.pr_number);
+    }
+    return prNums.size > 0 ? prNums.size : data.changelog.length;
+  }, [
+    snapshot.recent_runs,
+    snapshot.active_forks,
+    snapshot.queued_jobs,
+    data.changelog,
+    data.pr_approvals,
+  ]);
+
   const tabCount = (id: ConsoleTabId): number | null => {
     switch (id) {
       case 'forks':
@@ -684,7 +713,7 @@ export function App() {
       case 'alarms':
         return firingCount > 0 ? firingCount : null;
       case 'approvals':
-        return data.changelog.length > 0 ? data.changelog.length : null;
+        return approvalsCount > 0 ? approvalsCount : null;
       default:
         return null;
     }
@@ -753,7 +782,7 @@ export function App() {
           </button>
         </div>
 
-        {/* Single flat primary navigation bar: Fork · Replay · Measure */}
+        {/* Unified centered navigation bar: Fork · Replay · Measure · Approvals · Ops ▾ */}
         <nav
           className="flat-primary-nav"
           role="tablist"
@@ -778,9 +807,9 @@ export function App() {
               </button>
             );
           })}
-        </nav>
 
-        <div className="controls">
+          <span className="flat-nav-sep" aria-hidden="true" />
+
           <div className="advanced-menu-wrap">
             <button
               type="button"
@@ -788,7 +817,7 @@ export function App() {
               aria-haspopup="menu"
               aria-label="Operations Views"
               data-testid="ops-nav-toggle"
-              className={`cmd-trigger ${activeOpsTab || opsOpen ? 'cmd-trigger-active' : ''}`}
+              className={`flat-nav-tab flat-nav-ops-trigger ${activeOpsTab || opsOpen ? 'flat-nav-tab-active' : ''}`}
               onClick={() => setOpsOpen((prev) => !prev)}
             >
               <span>{activeOpsTab ? `Ops · ${activeOpsTab.short}` : 'Ops'}</span>
@@ -804,7 +833,7 @@ export function App() {
               className={`advanced-dropdown-menu ${
                 opsOpen ? 'advanced-dropdown-open' : 'advanced-dropdown-collapsed'
               }`}
-              role="tablist"
+              role="group"
               aria-label="Operations Views"
             >
               {OPS_TABS.map((tab) => {
@@ -836,7 +865,9 @@ export function App() {
               })}
             </div>
           </div>
+        </nav>
 
+        <div className="controls">
           <button
             type="button"
             className="cmd-trigger"
@@ -1007,8 +1038,10 @@ export function App() {
               recentRuns={snapshot.recent_runs}
               changelog={data.changelog}
               activeForks={snapshot.active_forks}
+              replaySessions={data.replay_sessions ?? []}
               awsLive={data.aws_live}
               awsEmulator={data.aws_emulator}
+              bearerToken={debouncedBearerToken}
               navigator={consoleNavigator}
               intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
             />
@@ -1063,7 +1096,10 @@ export function App() {
           )}
           {activeTab === 'approvals' && (
             <ApprovalsView
+              projectName={snapshot.project_name}
               changelog={data.changelog}
+              prApprovals={data.pr_approvals ?? []}
+              queuedJobs={snapshot.queued_jobs}
               recentRuns={snapshot.recent_runs}
               activeForks={snapshot.active_forks}
               profiles={sortedProfiles}

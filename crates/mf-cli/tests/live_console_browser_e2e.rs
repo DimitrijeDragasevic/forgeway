@@ -488,15 +488,14 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         "Fork object visualizer must maintain equal card heights and zero hover layout shift at 1728x1117 @ 2x Retina: {layout_stability}"
     );
 
-    // 3. Click across primary flat tabs (Fork, Replay, Measure) and Ops views, asserting real DOM updates.
-    //    For Replay, also verify the interactive timeline scrubber and recorded hop flow render cleanly.
+    // 3. Click across primary flat tabs (Fork, Replay, Measure, Approvals) and Ops views, asserting real DOM updates.
     let tab_expectations: &[(&str, bool, &str)] = &[
         ("Replay", false, "Replay Flow"),
         ("Measure", false, "Measure"),
+        ("Approvals", false, "PR #404"),
         ("Fork", false, "Fork Topology"),
         ("Overview", true, "Queued VPC Control Plane Jobs"),
         ("Alarms", true, "Active SLO Alarms"),
-        ("Approvals", true, "Ed25519-Signed Change Log"),
         ("Metrics", true, "PromQL Query Builder Preview"),
         ("Cloud & Emulator", true, "Zero-Cloud-Spend Local AWS Sandbox Matrix"),
     ];
@@ -551,19 +550,71 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         .await;
 
         if tab_label == "Replay" {
-            let replay_has_editor = eval_js_value(
+            let replay_check = eval_js_value(
+                &cdp,
+                r#"(() => {
+                    const editor = document.querySelector('[data-testid="replay-timeline-editor"]');
+                    const diagramSvg = document.querySelector('[data-testid="replay-service-diagram"] svg');
+                    const text = document.querySelector('[role="tabpanel"]')?.innerText || '';
+                    if (!editor || !diagramSvg || !text.includes('/v1/checkout')) {
+                        return { ok: false, reason: 'missing replay editor/diagram' };
+                    }
+                    const svgH = diagramSvg.getBoundingClientRect().height;
+                    // Verify swimlane clips in each lane never overlap horizontally
+                    let overlapFound = false;
+                    for (const lane of Array.from(document.querySelectorAll('.replay-track-lane'))) {
+                        const rects = Array.from(lane.querySelectorAll('.replay-clip'))
+                            .map((el) => el.getBoundingClientRect())
+                            .sort((a, b) => a.left - b.left);
+                        for (let i = 1; i < rects.length; i += 1) {
+                            if (rects[i].left < rects[i - 1].right - 1.5) {
+                                overlapFound = true;
+                            }
+                        }
+                    }
+                    return { ok: svgH > 40 && svgH <= 240 && !overlapFound, svgH, overlapFound };
+                })()"#,
+            )
+            .await;
+            assert_eq!(
+                replay_check.get("ok").and_then(Value::as_bool),
+                Some(true),
+                "Replay diagram must be compact and non-overlapping: {replay_check}"
+            );
+        }
+
+        if tab_label == "Approvals" {
+            let approvals_check = eval_js_value(
                 &cdp,
                 r#"Boolean(
-                    document.querySelector('[data-testid="replay-timeline-editor"]') &&
-                    document.querySelector('[data-testid="replay-service-diagram"]') &&
-                    (document.querySelector('[role="tabpanel"]')?.innerText || '').includes('/v1/checkout')
+                    document.querySelector('[data-testid="project-pr-list"]') &&
+                    document.querySelector('[data-testid="selected-pr-inspector"]') &&
+                    !document.querySelector('input[aria-label="Repository"]')
                 )"#,
             )
             .await;
             assert_eq!(
-                replay_has_editor.as_bool(),
+                approvals_check.as_bool(),
                 Some(true),
-                "Replay view must render interactive timeline editor and service diagram with /v1/checkout hop"
+                "Approvals view must list project PRs without any org/repo Repository input"
+            );
+        }
+
+        if tab_label == "Cloud & Emulator" {
+            let emu_check = eval_js_value(
+                &cdp,
+                r#"(() => {
+                    const svg = document.querySelector('[data-testid="aws-emulator-activity-chart"] svg');
+                    if (!svg) return { ok: false };
+                    const h = svg.getBoundingClientRect().height;
+                    return { ok: h > 40 && h <= 270, h };
+                })()"#,
+            )
+            .await;
+            assert_eq!(
+                emu_check.get("ok").and_then(Value::as_bool),
+                Some(true),
+                "AWS Emulator 9-service chart must stay compact at 1728x1117: {emu_check}"
             );
         }
 

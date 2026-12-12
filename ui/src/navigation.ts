@@ -70,6 +70,7 @@ export type ConsoleJourneyIntent =
       prNumber?: number;
       repo?: string;
       focusRunId?: string;
+      focusSessionId?: string;
       reason?: string;
     }
   | {

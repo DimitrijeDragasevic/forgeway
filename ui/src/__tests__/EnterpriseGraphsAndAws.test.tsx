@@ -463,6 +463,10 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
     }
 
     const chart = screen.getByTestId('aws-emulator-activity-chart');
+    const emulatorSvg = chart.querySelector('svg')!;
+    expect(emulatorSvg.getAttribute('viewBox')).toBe('0 0 520 234');
+    expect(emulatorSvg.classList.contains('emulator-compact-svg')).toBe(true);
+    expect(chart.parentElement?.classList.contains('aws-emulator-bento')).toBe(true);
     fireEvent.mouseEnter(within(chart).getByRole('button', { name: /S3: 180 requests/i }));
     expect(screen.getByTestId('aws-emulator-tooltip')).toHaveTextContent('4 buckets, 92 objects');
   });
@@ -771,9 +775,10 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
         onSubmitApproval={submitSpy}
       />
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    expect(screen.queryByLabelText('Repository')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #42' }));
     expect(submitSpy).not.toHaveBeenCalled();
-    expect(screen.getByTestId('approval-validation-error')).toHaveTextContent('Repository');
+    expect(screen.getByTestId('approval-validation-error')).toHaveTextContent('Operator handle');
 
     const ovData: ConsoleExtendedSnapshot = {
       snapshot: {

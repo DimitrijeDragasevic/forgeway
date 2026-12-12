@@ -342,6 +342,7 @@ export function ProofRunsView({
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState<number>(0);
+  const [pinnedHopIdx, setPinnedHopIdx] = useState<number | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [speed, setSpeed] = useState<0.5 | 1 | 2>(1);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -370,6 +371,7 @@ export function ProofRunsView({
 
   useEffect(() => {
     setPlayheadMs(0);
+    setPinnedHopIdx(null);
     setIsPlaying(false);
   }, [activeSession?.session_id]);
 
@@ -385,6 +387,13 @@ export function ProofRunsView({
     }
     setPrFilter(intent.prNumber ?? null);
     setRepoFilter(intent.repo ?? null);
+
+    if (intent.focusSessionId) {
+      const hitSession = sessions.find((s) => s.session_id === intent.focusSessionId);
+      if (hitSession) {
+        setSelectedSessionId(hitSession.session_id);
+      }
+    }
 
     if (intent.focusRunId) {
       const target = runs.find((r) => r.run_id === intent.focusRunId);
@@ -426,15 +435,24 @@ export function ProofRunsView({
 
   const activeHopIndex = useMemo(() => {
     if (!activeSession || activeSession.hops.length === 0) return -1;
+    if (
+      pinnedHopIdx !== null &&
+      pinnedHopIdx >= 0 &&
+      pinnedHopIdx < activeSession.hops.length
+    ) {
+      return pinnedHopIdx;
+    }
     let bestIdx = 0;
+    let bestOffset = -Infinity;
     for (let i = 0; i < activeSession.hops.length; i += 1) {
       const h = activeSession.hops[i];
-      if (playheadMs >= h.offset_ms) {
+      if (playheadMs >= h.offset_ms && h.offset_ms >= bestOffset) {
+        bestOffset = h.offset_ms;
         bestIdx = i;
       }
     }
     return bestIdx;
-  }, [activeSession, playheadMs]);
+  }, [activeSession, playheadMs, pinnedHopIdx]);
 
   const activeHop =
     activeSession && activeHopIndex >= 0 ? activeSession.hops[activeHopIndex] : null;
@@ -450,28 +468,39 @@ export function ProofRunsView({
     const clamped = Math.max(0, Math.min(activeSession.hops.length - 1, idx));
     const hop = activeSession.hops[clamped];
     setIsPlaying(false);
+    setPinnedHopIdx(clamped);
     setPlayheadMs(Number((hop.offset_ms + hop.duration_ms * 0.5).toFixed(2)));
   };
 
   // Position nodes in the Replay Service Diagram cleanly left-to-right by role
   const diagramLayout = useMemo(() => {
-    const svgW = 860;
-    const svgH = 220;
+    const svgW = 1040;
+    const nodeW = 152;
+    const nodeH = 42;
+    const gap = 12;
+    const padY = 16;
     const pos = new Map<string, { x: number; y: number; w: number; h: number }>();
-    if (!activeSession) return { svgW, svgH, pos };
+    if (!activeSession) return { svgW, svgH: 132, pos };
 
     const clients = activeSession.nodes.filter((n) => n.role === 'client');
     const services = activeSession.nodes.filter((n) => n.role === 'service');
     const downstreams = activeSession.nodes.filter(
       (n) => n.role !== 'client' && n.role !== 'service'
     );
+    const maxColNodes = Math.max(
+      1,
+      clients.length || 1,
+      services.length,
+      downstreams.length
+    );
+    const svgH = Math.max(
+      132,
+      padY * 2 + maxColNodes * nodeH + Math.max(0, maxColNodes - 1) * gap
+    );
 
     const placeCol = (colNodes: ReplayDiagramNode[], x: number) => {
-      const nodeW = 196;
-      const nodeH = 62;
-      const gap = 18;
       const totalH = colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * gap;
-      const startY = Math.max(18, Math.round((svgH - totalH) / 2));
+      const startY = Math.max(padY, Math.round((svgH - totalH) / 2));
       colNodes.forEach((n, i) => {
         pos.set(n.node_id, {
           x,
@@ -482,10 +511,10 @@ export function ProofRunsView({
       });
     };
 
-    placeCol(clients.length > 0 ? clients : activeSession.nodes.slice(0, 1), 36);
-    placeCol(services, downstreams.length > 0 ? 332 : 560);
+    placeCol(clients.length > 0 ? clients : activeSession.nodes.slice(0, 1), 28);
+    placeCol(services, downstreams.length > 0 ? 444 : 760);
     if (downstreams.length > 0) {
-      placeCol(downstreams, 628);
+      placeCol(downstreams, 856);
     }
 
     return { svgW, svgH, pos };
@@ -597,8 +626,42 @@ export function ProofRunsView({
 
       {activeSession ? (
         <div className="panel-card replay-editor-shell" data-testid="replay-timeline-editor">
-          {/* Upper Canvas: Live Service Data-Flow Diagram at Time T */}
-          <div className="kinetic-svg-stage" data-testid="replay-service-diagram">
+          {/* Compact Non-Overlapping Active Hop Live Callout Strip */}
+          {activeHop && (
+            <div className="replay-active-callout-strip" data-testid="replay-active-callout">
+              <div className="replay-callout-left">
+                <span
+                  className="replay-hop-dot"
+                  style={{ backgroundColor: hopColor(activeHop.status, activeHop.protocol) }}
+                  aria-hidden="true"
+                />
+                <span className="mono strong">{`#${activeHop.seq}`}</span>
+                <span className="mono">{`${activeHop.from_node} → ${activeHop.to_node}`}</span>
+                <code className="mono replay-callout-route">{`${activeHop.method} ${activeHop.route}`}</code>
+              </div>
+              <div className="meta-pills">
+                <Badge
+                  label={`${activeHop.protocol} ${activeHop.status}`}
+                  tone={
+                    activeHop.status >= 500 && activeHop.status !== 599
+                      ? 'err'
+                      : activeHop.status === 599
+                        ? 'warn'
+                        : 'ok'
+                  }
+                />
+                <span className="muted-text mono tabular">
+                  {`+${activeHop.offset_ms.toFixed(1)}ms · ${activeHop.duration_ms.toFixed(1)}ms`}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Upper Canvas: Compact Live Service Data-Flow Diagram at Time T */}
+          <div
+            className="kinetic-svg-stage replay-diagram-stage"
+            data-testid="replay-service-diagram"
+          >
             <svg
               viewBox={`0 0 ${diagramLayout.svgW} ${diagramLayout.svgH}`}
               className="kinetic-svg"
@@ -642,7 +705,7 @@ export function ProofRunsView({
                 );
               })}
 
-              {/* Active Data Packet & Wire Highlight at Current Playhead */}
+              {/* Active Data Packet & Wire Highlight at Current Playhead (No Overlapping Text Boxes) */}
               {activeHop && (() => {
                 const fromBox = diagramLayout.pos.get(activeHop.from_node);
                 const toBox = diagramLayout.pos.get(activeHop.to_node);
@@ -654,46 +717,27 @@ export function ProofRunsView({
                 const y2 = toBox.y + toBox.h / 2;
                 const mx = (x1 + x2) / 2;
                 const t = hopProgress;
-                const pktX = x1 + (x2 - x1) * t;
+                const u = 1 - t;
+                const pktX =
+                  u * u * u * x1 + 3 * u * u * t * mx + 3 * u * t * t * mx + t * t * t * x2;
                 const pktY = y1 + (y2 - y1) * (t * t * (3 - 2 * t));
                 const color = hopColor(activeHop.status, activeHop.protocol);
-                const label = `${activeHop.method} ${activeHop.route} · ${activeHop.status}`;
 
                 return (
                   <g data-testid="replay-active-packet">
                     <path
                       d={`M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`}
                       stroke={color}
-                      strokeWidth="2.4"
+                      strokeWidth="2.2"
                       fill="none"
                     />
-                    <circle cx={pktX} cy={pktY} r="9" fill={color} opacity="0.22" />
-                    <circle cx={pktX} cy={pktY} r="4.8" fill={color} />
-                    <rect
-                      x={Math.max(12, Math.min(diagramLayout.svgW - 212, mx - 96))}
-                      y={Math.max(8, (y1 + y2) / 2 - 28)}
-                      width="192"
-                      height="20"
-                      rx="6"
-                      fill="rgba(10, 11, 14, 0.92)"
-                      stroke={color}
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={Math.max(108, Math.min(diagramLayout.svgW - 116, mx))}
-                      y={Math.max(22, (y1 + y2) / 2 - 14)}
-                      textAnchor="middle"
-                      fill={color}
-                      className="mono tabular"
-                      style={{ fontSize: '10px', fontWeight: 600 }}
-                    >
-                      {label.length > 27 ? `${label.slice(0, 26)}…` : label}
-                    </text>
+                    <circle cx={pktX} cy={pktY} r="7" fill={color} opacity="0.22" />
+                    <circle cx={pktX} cy={pktY} r="3.8" fill={color} />
                   </g>
                 );
               })()}
 
-              {/* Service Diagram Nodes */}
+              {/* Compact Service Diagram Nodes (152x42) */}
               {activeSession.nodes.map((node) => {
                 const box = diagramLayout.pos.get(node.node_id);
                 if (!box) return null;
@@ -705,6 +749,9 @@ export function ProofRunsView({
                   : isSender
                     ? '#f5c518'
                     : 'rgba(255, 255, 255, 0.15)';
+                const statChip = stats
+                  ? `${stats.hits} hit${stats.sql > 0 ? ` · ${stats.sql}q` : ''}${stats.errors > 0 ? ` · ${stats.errors}!` : ''}`
+                  : (node.detail ?? '');
 
                 return (
                   <g key={node.node_id} data-testid={`replay-node-${node.node_id}`}>
@@ -713,31 +760,36 @@ export function ProofRunsView({
                       y={box.y}
                       width={box.w}
                       height={box.h}
-                      rx="10"
+                      rx="8"
                       fill="rgba(20, 22, 28, 0.95)"
                       stroke={borderColor}
-                      strokeWidth={isSender || isReceiver ? '2' : '1'}
+                      strokeWidth={isSender || isReceiver ? '1.8' : '1'}
                     />
                     <text
-                      x={box.x + 12}
-                      y={box.y + 18}
+                      x={box.x + 10}
+                      y={box.y + 14}
                       className="mono"
                       fill="#a1a1aa"
-                      style={{ fontSize: '9.5px', fontWeight: 700, letterSpacing: '0.06em' }}
+                      style={{ fontSize: '8.5px', fontWeight: 700, letterSpacing: '0.05em' }}
                     >
                       {node.role.toUpperCase()}
                     </text>
-                    <text x={box.x + 12} y={box.y + 37} className="kinetic-node-title">
-                      {node.label.length > 20 ? `${node.label.slice(0, 19)}…` : node.label}
+                    <text
+                      x={box.x + box.w - 10}
+                      y={box.y + 14}
+                      textAnchor="end"
+                      className="kinetic-node-sub mono tabular"
+                      style={{ fontSize: '8.5px' }}
+                    >
+                      {statChip.length > 14 ? `${statChip.slice(0, 13)}…` : statChip}
                     </text>
                     <text
-                      x={box.x + 12}
-                      y={box.y + 52}
-                      className="kinetic-node-sub mono tabular"
+                      x={box.x + 10}
+                      y={box.y + 31}
+                      className="kinetic-node-title"
+                      style={{ fontSize: '11px' }}
                     >
-                      {stats
-                        ? `${stats.hits} recv${stats.sql > 0 ? ` · ${stats.sql} SQL` : ''}${stats.errors > 0 ? ` · ${stats.errors} err` : ''}`
-                        : (node.detail ?? '')}
+                      {node.label.length > 18 ? `${node.label.slice(0, 17)}…` : node.label}
                     </text>
                   </g>
                 );
@@ -754,6 +806,7 @@ export function ProofRunsView({
                 aria-label="Jump to start"
                 onClick={() => {
                   setIsPlaying(false);
+                  setPinnedHopIdx(0);
                   setPlayheadMs(0);
                 }}
               >
@@ -773,6 +826,7 @@ export function ProofRunsView({
                 className="btn-accent mono"
                 aria-label={isPlaying ? 'Pause replay' : 'Play replay'}
                 onClick={() => {
+                  setPinnedHopIdx(null);
                   if (!isPlaying && playheadMs >= totalDurationMs) {
                     setPlayheadMs(0);
                   }
@@ -816,6 +870,7 @@ export function ProofRunsView({
                 value={Math.min(playheadMs, totalDurationMs)}
                 onChange={(e) => {
                   setIsPlaying(false);
+                  setPinnedHopIdx(null);
                   setPlayheadMs(Number(e.target.value));
                 }}
               />
@@ -829,16 +884,58 @@ export function ProofRunsView({
             </div>
           </div>
 
-          {/* Multi-Track Swimlanes (Click any clip to scrub) */}
+          {/* Multi-Track Non-Overlapping Swimlanes (Click any clip to scrub) */}
           <div className="replay-tracks" data-testid="replay-swimlanes">
             {(['HTTP', 'SQL', 'EGRESS', 'TRACE'] as const)
               .filter((proto) => activeSession.hops.some((h) => h.protocol === proto))
               .map((proto) => {
-                const laneHops = activeSession.hops.filter((h) => h.protocol === proto);
+                const laneHops = activeSession.hops
+                  .filter((h) => h.protocol === proto)
+                  .slice()
+                  .sort((a, b) => a.offset_ms - b.offset_ms || a.seq - b.seq);
                 const playheadPct = Math.max(
                   0,
                   Math.min(100, (playheadMs / totalDurationMs) * 100)
                 );
+
+                // Strictly non-overlapping lane layout
+                const n = laneHops.length;
+                const slotCap = n > 1 ? 100 / n : 100;
+                const rawLefts = laneHops.map((h) =>
+                  Math.max(0, Math.min(98.8, (h.offset_ms / totalDurationMs) * 100))
+                );
+                let cursorEndPct = 0;
+                const laidOutClips = laneHops.map((h, laneIdx) => {
+                  const maxStartForRemaining = Math.max(
+                    0,
+                    100 - (n - laneIdx) * Math.min(1.15, slotCap)
+                  );
+                  const leftPct = Math.min(
+                    maxStartForRemaining,
+                    Math.max(cursorEndPct, rawLefts[laneIdx])
+                  );
+                  const nextHop = laneHops[laneIdx + 1];
+                  const nextLeftPct = nextHop
+                    ? Math.min(
+                        100 - (n - (laneIdx + 1)) * Math.min(1.15, slotCap),
+                        Math.max(leftPct + Math.min(1.15, slotCap), rawLefts[laneIdx + 1])
+                      )
+                    : 100;
+                  const gapPct = nextHop ? Math.min(0.35, slotCap * 0.2) : 0;
+                  const maxAvailWidth = Math.max(
+                    Math.min(0.8, slotCap - gapPct),
+                    nextLeftPct - leftPct - gapPct
+                  );
+                  const rawWidthPct = (h.duration_ms / totalDurationMs) * 100;
+                  const minClipWidth = Math.min(0.8, maxAvailWidth);
+                  const widthPct = Math.max(
+                    minClipWidth,
+                    Math.min(maxAvailWidth, rawWidthPct)
+                  );
+                  cursorEndPct = leftPct + widthPct + gapPct;
+                  return { h, leftPct, widthPct };
+                });
+
                 return (
                   <div key={proto} className="replay-track-row">
                     <span className="replay-track-label mono">{proto}</span>
@@ -848,34 +945,30 @@ export function ProofRunsView({
                         style={{ left: `${playheadPct}%` }}
                         aria-hidden="true"
                       />
-                      {laneHops.map((h) => {
+                      {laidOutClips.map(({ h, leftPct, widthPct }) => {
                         const idx = activeSession.hops.findIndex(
                           (item) => item.hop_id === h.hop_id
                         );
-                        const leftPct = Math.max(
-                          0,
-                          Math.min(96, (h.offset_ms / totalDurationMs) * 100)
-                        );
-                        const widthPct = Math.max(
-                          3,
-                          Math.min(100 - leftPct, (h.duration_ms / totalDurationMs) * 100)
-                        );
                         const isCurr = activeHop?.hop_id === h.hop_id;
+                        const showInlineLabel = widthPct >= 7;
                         return (
                           <button
                             key={h.hop_id}
                             type="button"
                             data-testid={`replay-clip-${h.hop_id}`}
-                            title={`${h.method} ${h.route} (${h.status}) @ +${h.offset_ms.toFixed(1)}ms`}
-                            className={`replay-clip ${isCurr ? 'replay-clip-active' : ''}`}
+                            aria-label={`Hop #${h.seq}: ${h.method} ${h.route} (${h.status})`}
+                            title={`#${h.seq} ${h.method} ${h.route} (${h.status}) @ +${h.offset_ms.toFixed(1)}ms (${h.duration_ms.toFixed(1)}ms)`}
+                            className={`replay-clip ${!showInlineLabel ? 'replay-clip-compact' : ''} ${isCurr ? 'replay-clip-active' : ''}`}
                             style={{
-                              left: `${leftPct}%`,
-                              width: `${widthPct}%`,
+                              left: `${leftPct.toFixed(3)}%`,
+                              width: `${widthPct.toFixed(3)}%`,
                               borderColor: hopColor(h.status, h.protocol),
                             }}
                             onClick={() => jumpToHop(idx)}
                           >
-                            <span className="mono">{`${h.method} ${h.route}`}</span>
+                            {showInlineLabel && (
+                              <span className="mono">{`${h.method} ${h.route}`}</span>
+                            )}
                           </button>
                         );
                       })}
@@ -885,47 +978,167 @@ export function ProofRunsView({
               })}
           </div>
 
-          {/* Active Frame Data Inspector */}
-          {activeHop && (
-            <div className="replay-frame-inspector" data-testid="replay-hop-inspector">
-              <div className="replay-frame-summary">
-                <Badge
-                  label={`${activeHop.protocol} ${activeHop.status}`}
-                  tone={
-                    activeHop.status >= 500 && activeHop.status !== 599
-                      ? 'err'
-                      : activeHop.status === 599
-                        ? 'warn'
-                        : 'ok'
-                  }
-                />
-                <span className="mono strong">
-                  {`${activeHop.from_node} → ${activeHop.to_node}`}
-                </span>
-                <code className="mono">{`${activeHop.method} ${activeHop.route}`}</code>
-                <span className="muted-text mono tabular">
-                  {`+${activeHop.offset_ms.toFixed(1)}ms (${activeHop.duration_ms.toFixed(1)}ms)`}
-                </span>
-                {activeHop.sql_queries > 0 && (
-                  <Badge label={`${activeHop.sql_queries} SQL`} tone="info" />
-                )}
-                {activeHop.diff_note && (
-                  <Badge label={activeHop.diff_note} tone="warn" />
-                )}
-              </div>
+          {/* Horizontal Scrollable 1-Click Hop Sequence Strip */}
+          <div
+            className="replay-hop-sequence-strip"
+            data-testid="replay-hop-sequence-strip"
+            role="list"
+            aria-label="Hop sequence selector"
+          >
+            {activeSession.hops.map((h, idx) => {
+              const isCurr = activeHop?.hop_id === h.hop_id;
+              const pillText =
+                h.protocol === 'SQL'
+                  ? `SQL ×${Math.max(1, h.sql_queries)}`
+                  : h.protocol === 'EGRESS'
+                    ? `EGRESS ${h.route}`
+                    : `${h.method} ${h.route}`;
+              return (
+                <button
+                  key={h.hop_id}
+                  type="button"
+                  role="listitem"
+                  data-testid={`replay-seq-pill-${h.hop_id}`}
+                  aria-pressed={isCurr}
+                  className={`replay-seq-pill mono ${isCurr ? 'replay-seq-pill-active' : ''}`}
+                  onClick={() => jumpToHop(idx)}
+                >
+                  <span
+                    className="replay-hop-dot"
+                    style={{ backgroundColor: hopColor(h.status, h.protocol) }}
+                    aria-hidden="true"
+                  />
+                  <span className="replay-seq-num tabular">{`#${h.seq}`}</span>
+                  <span className="replay-seq-route">{pillText}</span>
+                </button>
+              );
+            })}
+          </div>
 
-              <div className="replay-payload-grid">
-                <div className="replay-payload-box">
-                  <span className="replay-payload-label mono">REQUEST</span>
-                  <code className="mono">{activeHop.request_preview ?? '—'}</code>
+          {/* Active Frame Data Inspector (L7 + SQL + OTLP Spans + Egress Seal) */}
+          {activeHop && (() => {
+            const reqHeaderEntries = Object.entries(activeHop.request_headers ?? {});
+            const respHeaderEntries = Object.entries(activeHop.response_headers ?? {});
+            const hasHttpLayer = activeSession.hops.some((h) => h.protocol === 'HTTP');
+            const hasSqlLayer = activeSession.hops.some(
+              (h) => h.protocol === 'SQL' || h.sql_queries > 0 || Boolean(h.sql_statement)
+            );
+            const hasEgressLayer =
+              activeSession.hops.some((h) => h.protocol === 'EGRESS' || h.status === 599) ||
+              activeSession.nodes.some((n) => n.role === 'egress');
+            const hasTraceLayer = activeSession.hops.some(
+              (h) => h.protocol === 'TRACE' || Boolean(h.trace_id) || Boolean(h.span_id)
+            );
+
+            return (
+              <div className="replay-frame-inspector" data-testid="replay-hop-inspector">
+                <div className="replay-frame-summary">
+                  <div className="meta-pills">
+                    <Badge
+                      label={`${activeHop.protocol} ${activeHop.status}`}
+                      tone={
+                        activeHop.status >= 500 && activeHop.status !== 599
+                          ? 'err'
+                          : activeHop.status === 599
+                            ? 'warn'
+                            : 'ok'
+                      }
+                    />
+                    <span className="mono strong">
+                      {`${activeHop.from_node} → ${activeHop.to_node}`}
+                    </span>
+                    <code className="mono">{`${activeHop.method} ${activeHop.route}`}</code>
+                    <span className="muted-text mono tabular">
+                      {`+${activeHop.offset_ms.toFixed(1)}ms (${activeHop.duration_ms.toFixed(1)}ms)`}
+                    </span>
+                  </div>
+                  <div className="meta-pills">
+                    {activeHop.sql_queries > 0 && (
+                      <Badge label={`${activeHop.sql_queries} SQL`} tone="info" />
+                    )}
+                    {activeHop.trace_id && (
+                      <Badge
+                        label={`trace:${activeHop.trace_id.slice(0, 12)}`}
+                        tone="info"
+                      />
+                    )}
+                    {activeHop.span_id && (
+                      <Badge label={`span:${activeHop.span_id.slice(0, 10)}`} tone="neutral" />
+                    )}
+                    {activeHop.payload_sha256 && (
+                      <span title={`Payload SHA-256: ${activeHop.payload_sha256}`}>
+                        <Badge
+                          label={`sha256:${activeHop.payload_sha256.slice(0, 12)}…`}
+                          tone="ok"
+                        />
+                      </span>
+                    )}
+                    {activeHop.diff_note && <Badge label={activeHop.diff_note} tone="warn" />}
+                  </div>
                 </div>
-                <div className="replay-payload-box">
-                  <span className="replay-payload-label mono">RESPONSE</span>
-                  <code className="mono">{activeHop.response_preview ?? '—'}</code>
+
+                {(reqHeaderEntries.length > 0 || respHeaderEntries.length > 0) && (
+                  <div className="replay-headers-strip" data-testid="replay-headers-strip">
+                    {reqHeaderEntries.map(([k, v]) => (
+                      <span key={`req-${k}`} className="replay-header-chip mono">
+                        <span className="replay-header-dir">REQ</span>
+                        <strong>{k}:</strong>
+                        <span>{v}</span>
+                      </span>
+                    ))}
+                    {respHeaderEntries.map(([k, v]) => (
+                      <span key={`resp-${k}`} className="replay-header-chip mono">
+                        <span className="replay-header-dir replay-header-dir-resp">RESP</span>
+                        <strong>{k}:</strong>
+                        <span>{v}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {activeHop.sql_statement && (
+                  <div className="replay-payload-box replay-sql-box" data-testid="replay-sql-statement">
+                    <span className="replay-payload-label mono">SQL STATEMENT</span>
+                    <code className="mono">{activeHop.sql_statement}</code>
+                  </div>
+                )}
+
+                <div className="replay-payload-grid">
+                  <div className="replay-payload-box">
+                    <span className="replay-payload-label mono">REQUEST</span>
+                    <code className="mono">{activeHop.request_preview ?? '—'}</code>
+                  </div>
+                  <div className="replay-payload-box">
+                    <span className="replay-payload-label mono">RESPONSE</span>
+                    <code className="mono">{activeHop.response_preview ?? '—'}</code>
+                  </div>
+                </div>
+
+                <div className="replay-captured-layers" data-testid="replay-captured-layers">
+                  <span
+                    className={`replay-layer-pill mono ${hasHttpLayer ? 'replay-layer-pill-active' : ''}`}
+                  >
+                    HTTP L7 Headers &amp; Payloads
+                  </span>
+                  <span
+                    className={`replay-layer-pill mono ${hasSqlLayer ? 'replay-layer-pill-active' : ''}`}
+                  >
+                    SQL Statements &amp; Counts
+                  </span>
+                  <span
+                    className={`replay-layer-pill mono ${hasEgressLayer ? 'replay-layer-pill-active' : ''}`}
+                  >
+                    HTTP 599 Egress &amp; Cloud Stubs
+                  </span>
+                  <span
+                    className={`replay-layer-pill mono ${hasTraceLayer ? 'replay-layer-pill-active' : ''}`}
+                  >
+                    OTLP Distributed Spans
+                  </span>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       ) : (
         <div className="panel-card empty-state-card">

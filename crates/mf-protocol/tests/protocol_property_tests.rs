@@ -1117,6 +1117,7 @@ proptest! {
                 request_preview: None,
                 response_preview: Some("{\"ok\":true}".to_string()),
                 diff_note: None,
+                ..Default::default()
             }],
         };
         assert_json_roundtrip(&session);

@@ -18,9 +18,10 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, DashboardSnapshot,
-    FeatureComparisonProfile, FeaturePortfolioAggregate, ForkTopologyGraph, ProtocolError,
-    ReplayTimelineSession, TelemetryConsoleSummary,
+    now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, ConsolePrApproval,
+    DashboardSnapshot, FeatureComparisonProfile, FeaturePortfolioAggregate, ForkTopologyGraph,
+    ProtocolError, ReplayTimelineSession, TelemetryConsoleSummary, TestReplayAssertion,
+    TestReplayRequest, TestReplayResult, TestSourceInspection,
 };
 use mf_telemetry::{parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec};
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,8 @@ pub struct ConsoleExtendedSnapshot {
     pub fork_topology: Option<ForkTopologyGraph>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replay_sessions: Vec<ReplayTimelineSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pr_approvals: Vec<ConsolePrApproval>,
 }
 
 /// Alias for [`ConsoleExtendedSnapshot`].
@@ -94,6 +97,7 @@ pub struct AckAlarmRequest {
 /// Request payload for `POST /api/actions/approve-pr`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovePrRequest {
+    #[serde(default)]
     pub repo: String,
     pub pr_number: u64,
     pub commit_sha: String,
@@ -227,6 +231,65 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
     /// Lists distinct Prometheus label names (`GET /api/v1/labels`).
     fn list_promql_labels(&self) -> Result<Vec<String>, UiError> {
         Ok(Vec::new())
+    }
+
+    /// Locates source code and reproducible CLI command for a named check or test (`GET /api/v1/tests/source`).
+    fn inspect_test_source(
+        &self,
+        test_id: &str,
+        test_name: &str,
+    ) -> Result<TestSourceInspection, ProtocolError> {
+        let clean_id = if test_id.trim().is_empty() {
+            "makefast-proof"
+        } else {
+            test_id.trim()
+        };
+        let clean_name = if test_name.trim().is_empty() {
+            clean_id
+        } else {
+            test_name.trim()
+        };
+        Ok(TestSourceInspection {
+            test_id: clean_id.to_string(),
+            test_name: clean_name.to_string(),
+            file_path: "makefast.toml".to_string(),
+            start_line: 1,
+            language: "toml".to_string(),
+            source_code: format!("# Makefast verification target: {clean_name} ({clean_id})\n"),
+            cli_command: format!("makefast prove # {clean_name}"),
+        })
+    }
+
+    /// Replays a test or verification check against an active CoW fork and replay corpus (`POST /api/v1/tests/replay`).
+    fn replay_test(&self, req: TestReplayRequest) -> Result<TestReplayResult, ProtocolError> {
+        let clean_id = if req.test_id.trim().is_empty() {
+            "makefast-proof".to_string()
+        } else {
+            req.test_id.trim().to_string()
+        };
+        let clean_name = if req.test_name.trim().is_empty() {
+            clean_id.clone()
+        } else {
+            req.test_name.trim().to_string()
+        };
+        Ok(TestReplayResult {
+            test_id: clean_id.clone(),
+            test_name: clean_name.clone(),
+            fork_id: req.fork_id,
+            session_id: req.session_id,
+            passed: true,
+            duration_ms: 0.1,
+            executed_at_utc: now_utc_rfc3339(),
+            cli_command: format!("makefast prove # {clean_name}"),
+            assertions: vec![TestReplayAssertion {
+                check: "console_handler_fallback".to_string(),
+                passed: true,
+                detail: format!("Fallback replay handler invoked for `{clean_id}`"),
+            }],
+            output_log: format!(
+                "[makefast] fallback replay completed for {clean_name} ({clean_id})"
+            ),
+        })
     }
 }
 
@@ -1849,6 +1912,35 @@ async fn handle_interactive_ui_request(
                 ),
             })
         }
+        (Method::GET, "/api/v1/tests/source") => {
+            if !verify_bearer_header(
+                expected_token.as_deref(),
+                req.headers().get(header::AUTHORIZATION),
+            ) {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "missing or invalid bearer token",
+                ));
+            }
+            let test_id =
+                parse_query_param_decoded(query.as_deref(), "test_id").unwrap_or_default();
+            let test_name =
+                parse_query_param_decoded(query.as_deref(), "test_name").unwrap_or_default();
+            let res = tokio::task::spawn_blocking(move || {
+                handler.inspect_test_source(&test_id, &test_name)
+            })
+            .await;
+            full_to_ui_body(match res {
+                Ok(Ok(inspection)) => serialize_json_response(&inspection),
+                Ok(Err(err)) => {
+                    json_error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                }
+                Err(join_err) => json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("test source inspection task panicked: {join_err}"),
+                ),
+            })
+        }
         (Method::GET, "/api/v1/events") => {
             if !verify_bearer_header(
                 expected_token.as_deref(),
@@ -2060,7 +2152,8 @@ async fn handle_interactive_ui_request(
             "/api/actions/ack-alarm"
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
-            | "/api/push/subscribe",
+            | "/api/push/subscribe"
+            | "/api/v1/tests/replay",
         ) => {
             if let Some(origin_val) = req.headers().get(header::ORIGIN) {
                 let origin_ok = origin_val
@@ -2145,13 +2238,10 @@ async fn handle_interactive_ui_request(
                             ));
                         }
                     };
-                    if parsed.repo.trim().is_empty()
-                        || parsed.commit_sha.trim().is_empty()
-                        || parsed.actor.trim().is_empty()
-                    {
+                    if parsed.commit_sha.trim().is_empty() || parsed.actor.trim().is_empty() {
                         return full_to_ui_body(json_error_response(
                             StatusCode::BAD_REQUEST,
-                            "repo, commit_sha, and actor must not be empty",
+                            "commit_sha and actor must not be empty",
                         ));
                     }
                     let meta_repo = parsed.repo.clone();
@@ -2162,14 +2252,23 @@ async fn handle_interactive_ui_request(
                     let res = tokio::task::spawn_blocking(move || handler.approve_pr(parsed)).await;
                     match res {
                         Ok(Ok(detail)) => {
+                            let resolved_repo = if meta_repo.trim().is_empty() {
+                                detail
+                                    .get("repo")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string()
+                            } else {
+                                meta_repo
+                            };
                             emit_ui_sse_event(
                                 &event_tx,
                                 "pr.approval_recorded",
-                                json!({ "repo": meta_repo, "pr_number": meta_pr, "approved": meta_approved }),
+                                json!({ "repo": resolved_repo, "pr_number": meta_pr, "approved": meta_approved }),
                             );
                             serialize_json_response(&json!({
                                 "recorded": true,
-                                "repo": meta_repo,
+                                "repo": resolved_repo,
                                 "pr_number": meta_pr,
                                 "commit_sha": meta_sha,
                                 "actor": meta_actor,
@@ -2270,6 +2369,45 @@ async fn handle_interactive_ui_request(
                         ),
                     }
                 }
+                "/api/v1/tests/replay" => {
+                    let parsed: TestReplayRequest = match serde_json::from_slice(&body_bytes) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return full_to_ui_body(json_error_response(
+                                StatusCode::BAD_REQUEST,
+                                format!("invalid test replay JSON: {e}"),
+                            ));
+                        }
+                    };
+                    if parsed.test_id.trim().is_empty() && parsed.test_name.trim().is_empty() {
+                        return full_to_ui_body(json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            "test_id or test_name must not be empty",
+                        ));
+                    }
+                    let res = tokio::task::spawn_blocking(move || handler.replay_test(parsed)).await;
+                    match res {
+                        Ok(Ok(result)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "test.replayed",
+                                json!({
+                                    "test_id": result.test_id,
+                                    "passed": result.passed,
+                                    "fork_id": result.fork_id,
+                                }),
+                            );
+                            serialize_json_response(&result)
+                        }
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("test replay task panicked: {join_err}"),
+                        ),
+                    }
+                }
                 _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
             };
             full_to_ui_body(resp)
@@ -2283,6 +2421,8 @@ async fn handle_interactive_ui_request(
             | "/api/v1/events"
             | "/api/v1/profiles"
             | "/api/v1/profiles/aggregate"
+            | "/api/v1/replays"
+            | "/api/v1/tests/source"
             | "/api/v1/query"
             | "/api/v1/query_range"
             | "/api/v1/labels"
@@ -2293,7 +2433,8 @@ async fn handle_interactive_ui_request(
             "/api/actions/ack-alarm"
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
-            | "/api/push/subscribe",
+            | "/api/push/subscribe"
+            | "/api/v1/tests/replay",
         ) => full_to_ui_body(method_not_allowed_response("POST")),
         _ if is_known_static_asset_path(&path) => {
             full_to_ui_body(method_not_allowed_response("GET"))

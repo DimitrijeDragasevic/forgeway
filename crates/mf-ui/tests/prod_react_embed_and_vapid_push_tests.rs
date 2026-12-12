@@ -72,6 +72,7 @@ impl InteractiveConsoleHandler for MinimalConsoleHandler {
             feature_aggregate: None,
             fork_topology: None,
             replay_sessions: Vec::new(),
+            pr_approvals: Vec::new(),
         })
     }
 

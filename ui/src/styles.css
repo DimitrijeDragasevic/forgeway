@@ -1460,8 +1460,8 @@ button:disabled {
   position: absolute;
   top: 3px;
   bottom: 3px;
-  min-width: 10px;
-  padding: 0 6px;
+  min-width: 3px;
+  padding: 0 5px;
   border-radius: 4px;
   font-family: var(--font-mono);
   font-size: 10px;
@@ -1475,6 +1475,10 @@ button:disabled {
   background: rgba(100, 210, 255, 0.16);
   color: var(--text-primary);
   z-index: 2;
+}
+
+.replay-clip-compact {
+  padding: 0;
 }
 
 .replay-clip-ok {
@@ -5542,5 +5546,496 @@ tr:last-child td {
   .graph-context-strip,
   .pr-blueprint-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
+   Console Sizing, Interactive Code/Replay Workbench & PR Explorer Additions
+   ========================================================================== */
+
+.flat-nav-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.replay-diagram-stage .kinetic-svg {
+  max-height: 215px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.replay-active-callout-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.replay-callout-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.replay-callout-route {
+  color: var(--apple-cyan);
+  font-weight: 600;
+}
+
+.replay-hop-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.replay-hop-sequence-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 2px;
+}
+
+.replay-seq-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.replay-seq-pill-active {
+  background: var(--info-bg);
+  border-color: var(--accent);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.replay-seq-num {
+  color: var(--text-muted);
+}
+
+.replay-headers-strip,
+.replay-captured-layers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.replay-header-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.replay-header-dir {
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--apple-cyan);
+  letter-spacing: 0.04em;
+}
+
+.replay-header-dir-resp {
+  color: var(--accent-emerald);
+}
+
+.replay-sql-box {
+  min-height: 44px;
+  border-left: 2.5px solid var(--accent-emerald);
+}
+
+.replay-layer-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.replay-layer-pill-active {
+  color: var(--accent-emerald);
+  border-color: rgba(48, 209, 88, 0.28);
+  background: var(--ok-bg);
+}
+
+/* Compact Latency & Emulator Chart Caps */
+.latency-compact-svg {
+  max-height: 188px;
+  width: 100%;
+}
+
+.emulator-compact-svg {
+  max-height: 235px;
+  width: 100%;
+}
+
+.aws-emulator-bento {
+  margin-top: 10px;
+  align-items: stretch;
+}
+
+.emulator-chart-pane {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.emulator-service-grid-3x3 {
+  margin-top: 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-content: start;
+}
+
+.emulator-service-grid-3x3 .emulator-service-card {
+  padding: 8px 10px;
+  gap: 3px;
+}
+
+/* Build Rusage & Provenance */
+.build-rusage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+}
+
+.build-provenance-chip {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10px;
+  background: var(--neutral-bg);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* CI Critical-Path Bottleneck & Action Row */
+.waterfall-row {
+  grid-template-columns: minmax(210px, 1.45fr) minmax(130px, 1.4fr) auto;
+}
+
+.waterfall-row-bottleneck {
+  border-color: rgba(255, 214, 10, 0.34);
+}
+
+.waterfall-fill-bottleneck {
+  background: var(--accent-amber);
+}
+
+.waterfall-right-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.waterfall-code-btn {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
+/* Interactive Measure Test Cards & Code/Fork Replay Workbench */
+.measure-test-fail {
+  border-left: 3px solid var(--accent-rose);
+}
+
+.measure-test-interactive {
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.measure-test-interactive:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-3);
+}
+
+.measure-test-selected {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.test-card-action-chip {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--apple-cyan);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--info-bg);
+  white-space: nowrap;
+}
+
+.test-workbench-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.workbench-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.workbench-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workbench-filepath {
+  color: var(--apple-cyan);
+  font-weight: 600;
+}
+
+.workbench-code-pre,
+.workbench-log-pre {
+  margin: 0;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-0);
+  border: 1px solid var(--border-subtle);
+  max-height: 220px;
+  overflow: auto;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.workbench-code-line {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.workbench-lineno {
+  color: var(--text-muted);
+  text-align: right;
+  user-select: none;
+}
+
+.workbench-linetext {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-primary);
+}
+
+.workbench-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.workbench-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.workbench-replay-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+}
+
+.workbench-result-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workbench-assertions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.workbench-assertion-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 11.5px;
+}
+
+/* Project-Scoped PR Approvals 2-Column Workbench */
+.pr-approvals-workbench {
+  display: grid;
+  grid-template-columns: minmax(290px, 0.88fr) minmax(0, 1.35fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.pr-list-pane,
+.pr-inspector-pane {
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pr-list-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr-cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 440px;
+  overflow-y: auto;
+}
+
+.pr-explorer-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  color: inherit;
+}
+
+.pr-explorer-card-selected {
+  border-color: var(--accent);
+  background: var(--surface-3);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.pr-explorer-card-top,
+.pr-explorer-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pr-explorer-card-summary {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.pr-explorer-card-foot {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pr-inspector-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pr-inspector-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.pr-evidence-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pr-evidence-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+}
+
+.pr-evidence-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pr-evidence-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .test-workbench-grid,
+  .pr-approvals-workbench,
+  .pr-evidence-grid,
+  .workbench-controls-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .emulator-service-grid-3x3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

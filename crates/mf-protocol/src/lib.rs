@@ -2079,7 +2079,7 @@ pub struct ReplayDiagramNode {
 }
 
 /// Single timestamped data-flow hop across the service diagram for timeline scrubbing.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReplayFlowHop {
     pub hop_id: String,
     pub seq: usize,
@@ -2102,6 +2102,18 @@ pub struct ReplayFlowHop {
     pub response_preview: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_note: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub request_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub response_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_statement: Option<String>,
 }
 
 /// Scrubbable recorded traffic or distributed trace session surfaced in the Replay view.
@@ -2122,6 +2134,67 @@ pub struct ReplayTimelineSession {
     pub nodes: Vec<ReplayDiagramNode>,
     #[serde(default)]
     pub hops: Vec<ReplayFlowHop>,
+}
+
+/// Human PR approval or rejection record surfaced in the Web Console (`pr_approvals`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsolePrApproval {
+    pub repo: String,
+    pub pr_number: u64,
+    pub commit_sha: String,
+    pub actor_handle: String,
+    pub approved: bool,
+    pub source: String,
+    pub recorded_at_utc: String,
+}
+
+/// Source code snippet, detected language, and reproducible CLI command for a named check or test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestSourceInspection {
+    pub test_id: String,
+    pub test_name: String,
+    pub file_path: String,
+    pub start_line: usize,
+    pub language: String,
+    pub source_code: String,
+    pub cli_command: String,
+}
+
+/// Request payload for `POST /api/v1/tests/replay`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestReplayRequest {
+    pub test_id: String,
+    #[serde(default)]
+    pub test_name: String,
+    #[serde(default)]
+    pub fork_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Single verification assertion produced during a fork/corpus/SQL test replay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestReplayAssertion {
+    pub check: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// Result payload returned by `POST /api/v1/tests/replay`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TestReplayResult {
+    pub test_id: String,
+    pub test_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub passed: bool,
+    pub duration_ms: f64,
+    pub executed_at_utc: String,
+    pub cli_command: String,
+    pub assertions: Vec<TestReplayAssertion>,
+    pub output_log: String,
 }
 
 // ---------------------------------------------------------------------------

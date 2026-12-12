@@ -633,6 +633,58 @@ export interface ReplayFlowHop {
   request_preview?: string | null;
   response_preview?: string | null;
   diff_note?: string | null;
+  request_headers?: Record<string, string>;
+  response_headers?: Record<string, string>;
+  payload_sha256?: string | null;
+  trace_id?: string | null;
+  span_id?: string | null;
+  sql_statement?: string | null;
+}
+
+export interface ConsolePrApproval {
+  repo: string;
+  pr_number: number;
+  commit_sha: string;
+  actor_handle: string;
+  approved: boolean;
+  source: string;
+  recorded_at_utc: string;
+}
+
+export interface TestSourceInspection {
+  test_id: string;
+  test_name: string;
+  file_path: string;
+  start_line: number;
+  language: string;
+  source_code: string;
+  cli_command: string;
+}
+
+export interface TestReplayRequest {
+  test_id: string;
+  test_name: string;
+  fork_id?: string | null;
+  session_id?: string | null;
+}
+
+export interface TestReplayAssertion {
+  check: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface TestReplayResult {
+  test_id: string;
+  test_name: string;
+  fork_id?: string | null;
+  session_id?: string | null;
+  passed: boolean;
+  duration_ms: number;
+  executed_at_utc: string;
+  cli_command: string;
+  assertions: TestReplayAssertion[];
+  output_log: string;
 }
 
 export interface ReplayTimelineSession {
@@ -653,6 +705,7 @@ export interface ConsoleExtendedSnapshot {
   active_alarms: ActiveAlarm[];
   dashboards: PersesDashboardSpec[];
   changelog: SignedChangeLogEntry[];
+  pr_approvals?: ConsolePrApproval[];
   push_subscriptions_count: number;
   feature_profiles?: FeatureComparisonProfile[];
   feature_aggregate?: FeaturePortfolioAggregate | null;

@@ -23,8 +23,9 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_forge_mcp::{PrApprovalRecord, StateStore};
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, ApprovalMode, ControlEvent, ControlJob, DashboardSnapshot,
-    ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt, TelemetryConsoleSummary,
+    now_utc_rfc3339, sha256_hex, ApprovalMode, ConsolePrApproval, ControlEvent, ControlJob,
+    DashboardSnapshot, ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt,
+    TelemetryConsoleSummary, TestReplayRequest,
 };
 use mf_telemetry::{
     build_aws_live_overview_with_cached_edge, build_fork_topology_graph,
@@ -34,6 +35,7 @@ use mf_telemetry::{
     parse_prom_timestamp_ms, AlarmEngine, AlarmStore, TelemetryError, TelemetryStore,
 };
 use mf_ui::{
+    execute_workspace_test_replay, inspect_workspace_test_source,
     validate_push_subscription_request, AckAlarmRequest, ApprovePrRequest, ConsoleDistAssets,
     ConsoleExtendedSnapshot, DestroyForkRequest, PushSubscriptionRegistry, PushSubscriptionRequest,
     PushSubscriptionStore, VapidKeyPair, CONTENT_SECURITY_POLICY, ICON_SVG, INDEX_HTML,
@@ -860,6 +862,37 @@ async fn handle_http_request(
             console_json_response(StatusCode::OK, &json!({ "sessions": sessions }))
         }
 
+        (Method::GET, "/api/v1/tests/source") => {
+            if let Err(resp) = authorize_api_request(&server, &req).await {
+                return *resp;
+            }
+            let test_id =
+                parse_query_param_decoded(query.as_deref(), "test_id").unwrap_or_default();
+            let test_name =
+                parse_query_param_decoded(query.as_deref(), "test_name").unwrap_or_default();
+            let effective_cfg = server
+                .makefast_config
+                .clone()
+                .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+            let repo_root = server.repo_root.clone();
+            match tokio::task::spawn_blocking(move || {
+                inspect_workspace_test_source(
+                    repo_root.as_deref(),
+                    &effective_cfg,
+                    &test_id,
+                    &test_name,
+                )
+            })
+            .await
+            {
+                Ok(inspection) => console_json_response(StatusCode::OK, &inspection),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("test source inspection task panicked: {join_err}"),
+                ),
+            }
+        }
+
         (Method::GET, "/api/v1/query") => {
             if let Err(resp) = authorize_api_request(&server, &req).await {
                 return *resp;
@@ -920,7 +953,8 @@ async fn handle_http_request(
             "/api/actions/ack-alarm"
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
-            | "/api/push/subscribe",
+            | "/api/push/subscribe"
+            | "/api/v1/tests/replay",
         ) => handle_post_console_action(server, &path, req).await,
 
         (Method::GET, "/api/v1/events") => {
@@ -2123,11 +2157,18 @@ async fn handle_get_extended_snapshot(
         Err(err) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
     let store = Arc::clone(&server.state_store);
-    let changelog = tokio::task::spawn_blocking(move || store.list_changelog_entries(limit))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+    let (changelog, pr_approvals) = tokio::task::spawn_blocking(move || {
+        let cl = store.list_changelog_entries(limit).unwrap_or_default();
+        let approvals: Vec<ConsolePrApproval> = store
+            .list_pr_approvals(limit)
+            .unwrap_or_default()
+            .into_iter()
+            .map(ConsolePrApproval::from)
+            .collect();
+        (cl, approvals)
+    })
+    .await
+    .unwrap_or_default();
 
     let active_alarms = if let Some(alm_store) = server.alarm_store.as_ref() {
         let alm = Arc::clone(alm_store);
@@ -2228,6 +2269,7 @@ async fn handle_get_extended_snapshot(
         feature_aggregate,
         fork_topology,
         replay_sessions,
+        pr_approvals,
     };
     console_json_response(StatusCode::OK, &extended)
 }
@@ -2668,17 +2710,19 @@ async fn handle_post_console_action(
                     );
                 }
             };
-            if parsed.repo.trim().is_empty()
-                || parsed.commit_sha.trim().is_empty()
-                || parsed.actor.trim().is_empty()
-            {
+            if parsed.commit_sha.trim().is_empty() || parsed.actor.trim().is_empty() {
                 return console_error_response(
                     StatusCode::BAD_REQUEST,
-                    "repo, commit_sha, and actor must not be empty",
+                    "commit_sha and actor must not be empty",
                 );
             }
+            let resolved_repo = if parsed.repo.trim().is_empty() {
+                server.project_name.clone()
+            } else {
+                parsed.repo.trim().to_string()
+            };
             let record = PrApprovalRecord {
-                repo: parsed.repo.clone(),
+                repo: resolved_repo.clone(),
                 pr_number: parsed.pr_number,
                 commit_sha: parsed.commit_sha.clone(),
                 actor_handle: parsed.actor.clone(),
@@ -2731,7 +2775,7 @@ async fn handle_post_console_action(
                         StatusCode::OK,
                         &json!({
                             "recorded": true,
-                            "repo": parsed.repo,
+                            "repo": resolved_repo,
                             "pr_number": parsed.pr_number,
                             "commit_sha": parsed.commit_sha,
                             "actor": parsed.actor,
@@ -2849,6 +2893,82 @@ async fn handle_post_console_action(
                     "push_subscriptions_count": count,
                 }),
             )
+        }
+        "/api/v1/tests/replay" => {
+            let parsed: TestReplayRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return console_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid test replay JSON: {e}"),
+                    );
+                }
+            };
+            if parsed.test_id.trim().is_empty() && parsed.test_name.trim().is_empty() {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "test_id or test_name must not be empty",
+                );
+            }
+            let effective_cfg = server
+                .makefast_config
+                .clone()
+                .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+            let repo_root = server.repo_root.clone();
+            let state_dir = repo_root.as_ref().map(|r| r.join(".makefast"));
+            let store = Arc::clone(&server.state_store);
+            let tel_clone = server.telemetry_store.clone();
+            match tokio::task::spawn_blocking(move || {
+                let forks = store.list_forks().unwrap_or_default();
+                let runs = store.list_proof_runs(50).unwrap_or_default();
+                execute_workspace_test_replay(
+                    repo_root.as_deref(),
+                    state_dir.as_deref(),
+                    &effective_cfg,
+                    &forks,
+                    &runs,
+                    tel_clone.as_deref(),
+                    &parsed,
+                )
+            })
+            .await
+            {
+                Ok(result) => {
+                    server
+                        .record_audit(
+                            "console-operator",
+                            "test.replay",
+                            &result.test_id,
+                            result.passed,
+                            json!({
+                                "test_name": result.test_name,
+                                "fork_id": result.fork_id,
+                                "session_id": result.session_id,
+                                "passed": result.passed,
+                                "duration_ms": result.duration_ms,
+                                "assertions_count": result.assertions.len(),
+                            }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "test.replayed",
+                        format!(
+                            "Replayed test `{}` (passed={})",
+                            result.test_name, result.passed
+                        ),
+                        json!({
+                            "test_id": result.test_id,
+                            "passed": result.passed,
+                            "fork_id": result.fork_id,
+                        }),
+                    );
+                    console_json_response(StatusCode::OK, &result)
+                }
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("test replay task panicked: {join_err}"),
+                ),
+            }
         }
         _ => console_error_response(StatusCode::NOT_FOUND, "not found"),
     }

@@ -94,12 +94,12 @@ export function LatencyComparisonChart({
   const { scaleMax, decimals } = computeNiceUpperBound(rawMax);
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => scaleMax * t);
 
-  const svgWidth = 560;
-  const svgHeight = 266;
-  const padLeft = 60;
+  const svgWidth = 760;
+  const svgHeight = 172;
+  const padLeft = 56;
   const padRight = 24;
-  const padTop = 36;
-  const padBottom = 56;
+  const padTop = 18;
+  const padBottom = 38;
   const plotW = svgWidth - padLeft - padRight;
   const plotH = svgHeight - padTop - padBottom;
   const groupW = plotW / pairs.length;
@@ -164,7 +164,7 @@ export function LatencyComparisonChart({
       <div className="svg-chart-wrap chart-interactive-host">
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className="precision-svg"
+          className="precision-svg latency-compact-svg"
           role="group"
           aria-label={`Latency distribution comparison between ${baselineLabel} and ${candidateLabel}`}
           onMouseLeave={() => setHoveredKey(null)}
@@ -254,9 +254,9 @@ export function LatencyComparisonChart({
                   ? 'svg-delta-warn'
                   : 'svg-delta-ok';
 
-            // Guaranteed 2D collision-free label placement (even when nodes sit near bottom axis!)
+            // Guaranteed 2D collision-free label placement inside compact 172px height
             const vGap = Math.abs(yCand - yBase);
-            const bottomLimit = padTop + plotH - 5;
+            const bottomLimit = padTop + plotH - 4;
             let baseLabelX = cx;
             let candLabelX = cx;
             let baseAnchor: 'middle' | 'end' | 'start' = 'middle';
@@ -264,24 +264,22 @@ export function LatencyComparisonChart({
             let baseLabelY: number;
             let candLabelY: number;
 
-            if (vGap >= 24) {
-              // Plenty of vertical separation: place each label cleanly above its own diamond
-              baseLabelY = Math.max(15, yBase - 12);
-              candLabelY = Math.max(15, yCand - 13);
+            if (vGap >= 18) {
+              baseLabelY = Math.max(11, yBase - 8);
+              candLabelY = Math.max(11, yCand - 9);
             } else {
               const candHigherOnScreen = yCand <= yBase;
               const lowerY = Math.max(yBase, yCand);
-              if (lowerY + 21 <= bottomLimit) {
-                baseLabelY = candHigherOnScreen ? lowerY + 21 : Math.max(15, yBase - 12);
-                candLabelY = candHigherOnScreen ? Math.max(15, yCand - 13) : lowerY + 21;
+              if (lowerY + 16 <= bottomLimit) {
+                baseLabelY = candHigherOnScreen ? lowerY + 16 : Math.max(11, yBase - 8);
+                candLabelY = candHigherOnScreen ? Math.max(11, yCand - 9) : lowerY + 16;
               } else {
-                // Both points near bottom axis: split horizontally left/right above diamonds
-                baseLabelX = cx - 8;
-                candLabelX = cx + 8;
+                baseLabelX = cx - 7;
+                candLabelX = cx + 7;
                 baseAnchor = 'end';
                 candAnchor = 'start';
-                baseLabelY = Math.max(15, yBase - 11);
-                candLabelY = Math.max(15, yCand - 11);
+                baseLabelY = Math.max(11, yBase - 8);
+                candLabelY = Math.max(11, yCand - 8);
               }
             }
 
@@ -306,9 +304,9 @@ export function LatencyComparisonChart({
               >
                 <rect
                   x={groupLeft + 6}
-                  y={padTop - 12}
+                  y={Math.max(2, padTop - 10)}
                   width={groupW - 12}
-                  height={plotH + 50}
+                  height={plotH + 44}
                   rx={4}
                   className={
                     isPinned
@@ -326,7 +324,7 @@ export function LatencyComparisonChart({
                   x2={cx}
                   y2={yCand}
                   stroke="rgba(161, 161, 170, 0.36)"
-                  strokeWidth={1.3}
+                  strokeWidth={1.2}
                   strokeDasharray="2 2"
                 />
 
@@ -334,10 +332,10 @@ export function LatencyComparisonChart({
                 <circle
                   cx={cx}
                   cy={yBase}
-                  r={4.2}
+                  r={3.5}
                   fill="#111216"
                   stroke="#a1a1aa"
-                  strokeWidth={1.8}
+                  strokeWidth={1.6}
                 />
                 <text
                   x={baseLabelX}
@@ -352,10 +350,10 @@ export function LatencyComparisonChart({
                 <circle
                   cx={cx}
                   cy={yCand}
-                  r={5}
+                  r={4.2}
                   fill={nodeColor}
                   stroke="#ffffff"
-                  strokeWidth={1.5}
+                  strokeWidth={1.4}
                 />
                 <text
                   x={candLabelX}
@@ -368,7 +366,7 @@ export function LatencyComparisonChart({
 
                 <text
                   x={cx}
-                  y={padTop + plotH + 19}
+                  y={padTop + plotH + 15}
                   textAnchor="middle"
                   className="svg-group-label"
                 >
@@ -376,7 +374,7 @@ export function LatencyComparisonChart({
                 </text>
                 <text
                   x={cx}
-                  y={padTop + plotH + 35}
+                  y={padTop + plotH + 29}
                   textAnchor="middle"
                   className={`svg-delta-label tabular ${deltaClass}`}
                 >

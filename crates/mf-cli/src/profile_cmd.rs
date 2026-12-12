@@ -147,6 +147,26 @@ pub struct ProfileCompareArgs {
     #[arg(long)]
     pub candidate_build_ms: Option<u64>,
 
+    /// Explicit baseline build/compiler peak RSS in MB (distinct from service runtime `--baseline-rss-mb`).
+    #[arg(long)]
+    pub baseline_build_rss_mb: Option<f64>,
+
+    /// Explicit candidate build/compiler peak RSS in MB (distinct from service runtime `--candidate-rss-mb`).
+    #[arg(long)]
+    pub candidate_build_rss_mb: Option<f64>,
+
+    /// Optional baseline build artifact file path whose real byte size is recorded on `baseline_build`.
+    #[arg(long)]
+    pub baseline_artifact: Option<PathBuf>,
+
+    /// Optional candidate build artifact file path whose real byte size is recorded on `candidate_build`.
+    #[arg(long)]
+    pub candidate_artifact: Option<PathBuf>,
+
+    /// Descriptive label recorded on external build timing reports (defaults to `"recorded build timing"`).
+    #[arg(long)]
+    pub build_label: Option<String>,
+
     /// Explicit baseline service peak RSS in MB.
     #[arg(long)]
     pub baseline_rss_mb: Option<f64>,
@@ -434,14 +454,18 @@ async fn run_compare(
         "baseline",
         args.baseline_build_cmd.as_deref(),
         args.baseline_build_ms,
-        args.baseline_rss_mb,
+        args.baseline_build_rss_mb,
+        args.baseline_artifact.as_deref(),
+        args.build_label.as_deref(),
         engine.root_dir(),
     )?;
     let candidate_build = resolve_build_report(
         "candidate",
         args.candidate_build_cmd.as_deref(),
         args.candidate_build_ms,
-        args.candidate_rss_mb,
+        args.candidate_build_rss_mb,
+        args.candidate_artifact.as_deref(),
+        args.build_label.as_deref(),
         engine.root_dir(),
     )?;
 
@@ -653,11 +677,34 @@ async fn run_compare(
     Ok(ExitCode::SUCCESS)
 }
 
+fn measure_artifact_size_bytes(
+    artifact_path: Option<&std::path::Path>,
+    working_dir: &std::path::Path,
+) -> Option<u64> {
+    let raw = artifact_path?;
+    let resolved = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        let under_root = working_dir.join(raw);
+        if under_root.exists() {
+            under_root
+        } else {
+            raw.to_path_buf()
+        }
+    };
+    fs::metadata(&resolved)
+        .or_else(|_| fs::metadata(raw))
+        .ok()
+        .map(|m| m.len())
+}
+
 fn resolve_build_report(
     label: &str,
     cmd_str: Option<&str>,
     explicit_ms: Option<u64>,
-    explicit_rss_mb: Option<f64>,
+    explicit_build_rss_mb: Option<f64>,
+    artifact_path: Option<&std::path::Path>,
+    build_label: Option<&str>,
     working_dir: &std::path::Path,
 ) -> Result<Option<BuildTimingReport>> {
     if let Some(cmd) = cmd_str {
@@ -674,28 +721,36 @@ fn resolve_build_report(
         if let Some(ms) = explicit_ms {
             report.duration_ms = ms;
         }
-        if let Some(rss) = explicit_rss_mb {
-            if rss.is_finite() && rss >= 0.0 && report.peak_rss_mb <= 0.0 {
-                report.peak_rss_mb = rss;
-            }
+        if let Some(rss) = explicit_build_rss_mb.filter(|v| v.is_finite() && *v >= 0.0) {
+            report.peak_rss_mb = rss;
+        }
+        if let Some(bytes) = measure_artifact_size_bytes(artifact_path, working_dir) {
+            report.artifact_size_bytes = Some(bytes);
         }
         Ok(Some(report))
-    } else if let Some(ms) = explicit_ms {
-        Ok(Some(BuildTimingReport {
-            label: label.to_string(),
-            command: "(external)".to_string(),
-            duration_ms: ms,
-            peak_rss_mb: explicit_rss_mb
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .unwrap_or(0.0),
-            cpu_user_ms: 0,
-            cpu_sys_ms: 0,
-            exit_code: 0,
-            succeeded: true,
-            artifact_size_bytes: None,
-        }))
     } else {
-        Ok(None)
+        let artifact_size_bytes = measure_artifact_size_bytes(artifact_path, working_dir);
+        let clean_build_rss = explicit_build_rss_mb.filter(|v| v.is_finite() && *v >= 0.0);
+        if explicit_ms.is_some() || clean_build_rss.is_some() || artifact_size_bytes.is_some() {
+            let cmd_label = build_label
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("recorded build timing")
+                .to_string();
+            Ok(Some(BuildTimingReport {
+                label: label.to_string(),
+                command: cmd_label,
+                duration_ms: explicit_ms.unwrap_or(0),
+                peak_rss_mb: clean_build_rss.unwrap_or(0.0),
+                cpu_user_ms: 0,
+                cpu_sys_ms: 0,
+                exit_code: 0,
+                succeeded: true,
+                artifact_size_bytes,
+            }))
+        } else {
+            Ok(None)
+        }
     }
 }
 

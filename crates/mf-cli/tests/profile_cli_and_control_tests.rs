@@ -565,3 +565,538 @@ async fn extended_snapshot_and_replays_api_surface_fork_topology_and_replay_sess
 
     ui_srv.shutdown().await;
 }
+
+#[tokio::test]
+async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_across_ui_and_control()
+{
+    use std::collections::BTreeMap;
+    use mf_cli::{persist_replay_corpus_in_state_dir, MakefastEngine};
+    use mf_protocol::{
+        sha256_hex, ForkSpec, HttpMessage, MakefastOperations, OutboundCall, RecordedExchange,
+        ReplayCorpus, StorageBackendPreference, TestReplayRequest, TestReplayResult,
+        TestSourceInspection,
+    };
+    use mf_ui::{
+        start_interactive_ui_server_with_vapid, ApprovePrRequest, InteractiveConsoleHandler,
+        VapidKeyPair,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let src_dir = dir.path().join("golden");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(
+        src_dir.join("customers.json"),
+        r#"{"email":"alice@corp.test","api_key":"sk_live_1234567890abcdef"}"#,
+    )
+    .unwrap();
+
+    std::fs::write(
+        dir.path().join("makefast.toml"),
+        "[project]\nname = \"orders-core\"\n\n[fork]\nmask_pii = true\n\n[[app.services]]\nname = \"orders-api\"\ndockerfile = \"Dockerfile\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Dockerfile"),
+        "FROM rust:1.85-slim\nWORKDIR /app\nCMD [\"./orders-api\"]\n",
+    )
+    .unwrap();
+
+    let mig_dir = dir.path().join("migrations");
+    std::fs::create_dir_all(&mig_dir).unwrap();
+    std::fs::write(
+        mig_dir.join("001_orders_index.sql"),
+        "SET LOCAL lock_timeout = '1500ms';\nCREATE INDEX CONCURRENTLY idx_orders_sku ON orders (sku);\n",
+    )
+    .unwrap();
+
+    let tests_dir = dir.path().join("tests");
+    std::fs::create_dir_all(&tests_dir).unwrap();
+    let mut padding_lines = String::new();
+    for i in 1..=15 {
+        padding_lines.push_str(&format!("// header line {i}\n"));
+    }
+    padding_lines.push_str(
+        "#[test]\nfn verify_order_totals() {\n    let subtotal = 40;\n    let tax = 2;\n    assert_eq!(subtotal + tax, 42);\n}\n",
+    );
+    std::fs::write(tests_dir.join("checkout_replay_test.rs"), &padding_lines).unwrap();
+
+    let engine = Arc::new(MakefastEngine::open_or_default(dir.path()).unwrap());
+    let fork = engine
+        .fork_create(ForkSpec {
+            fork_id: "fork-pr-77".to_string(),
+            source_dir: src_dir.to_string_lossy().to_string(),
+            target_root: dir.path().join("forks").to_string_lossy().to_string(),
+            backend: StorageBackendPreference::Auto,
+            mask_pii: true,
+            mask_salt: "test-salt".to_string(),
+            virtual_time_offset_sec: 0,
+            db_port: Some(16432),
+            egress_stub_endpoint: Some("127.0.0.1:19599".to_string()),
+        })
+        .unwrap();
+    assert!(fork.network_sealed);
+
+    let req_body = r#"{"sku":"enterprise-annual","seats":25}"#;
+    let mut req_headers = BTreeMap::new();
+    req_headers.insert("content-type".to_string(), "application/json".to_string());
+    req_headers.insert("x-correlation-id".to_string(), "corr-77".to_string());
+    req_headers.insert("__mf_internal_marker".to_string(), "hidden".to_string());
+    req_headers.insert(
+        "x-sql-statement".to_string(),
+        "INSERT INTO orders (sku, seats) VALUES ($1, $2)".to_string(),
+    );
+
+    let mut resp_headers = BTreeMap::new();
+    resp_headers.insert("x-order-region".to_string(), "us-east-1".to_string());
+
+    let mut egress_resp_headers = BTreeMap::new();
+    egress_resp_headers.insert("stripe-request-id".to_string(), "req_stripe_77".to_string());
+
+    let corpus = ReplayCorpus {
+        corpus_id: "orders-e2e".to_string(),
+        created_at_utc: "2026-12-11T10:00:00Z".to_string(),
+        pii_scrubbed: true,
+        exchanges: vec![RecordedExchange {
+            exchange_id: "ex-77".to_string(),
+            recorded_at_utc: "2026-12-11T10:00:00.050Z".to_string(),
+            inbound_request: HttpMessage {
+                method: Some("POST".to_string()),
+                path: Some("/v1/orders".to_string()),
+                status: None,
+                headers: req_headers,
+                body_utf8: req_body.to_string(),
+            },
+            recorded_response: HttpMessage {
+                method: None,
+                path: None,
+                status: Some(201),
+                headers: resp_headers,
+                body_utf8: r#"{"order_id":"ord-77"}"#.to_string(),
+            },
+            outbound_calls: vec![OutboundCall {
+                target_origin: "https://api.stripe.test".to_string(),
+                method: "POST".to_string(),
+                path_and_query: "/v1/payment_intents".to_string(),
+                request_body_sha256: "f00dbabe12345678".to_string(),
+                status: 200,
+                response_headers: egress_resp_headers,
+                response_body_utf8: r#"{"status":"succeeded"}"#.to_string(),
+            }],
+            sql_query_count: Some(2),
+        }],
+    };
+    persist_replay_corpus_in_state_dir(engine.state_dir(), &corpus).unwrap();
+
+    // 1. Verify enriched ReplayFlowHop headers, __mf_ filtering, payload_sha256, and sql_statement
+    let snap0 = engine.extended_snapshot().unwrap();
+    assert_eq!(snap0.replay_sessions.len(), 1);
+    let sess = &snap0.replay_sessions[0];
+    let http_hop = &sess.hops[0];
+    assert_eq!(
+        http_hop.request_headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
+    assert_eq!(
+        http_hop
+            .request_headers
+            .get("x-correlation-id")
+            .map(String::as_str),
+        Some("corr-77")
+    );
+    assert!(!http_hop.request_headers.contains_key("__mf_internal_marker"));
+    assert_eq!(
+        http_hop
+            .response_headers
+            .get("x-order-region")
+            .map(String::as_str),
+        Some("us-east-1")
+    );
+    assert_eq!(
+        http_hop.payload_sha256.as_deref(),
+        Some(&sha256_hex(req_body.as_bytes())[..16])
+    );
+    let sql_hop = &sess.hops[1];
+    assert_eq!(sql_hop.protocol, "SQL");
+    assert_eq!(
+        sql_hop.sql_statement.as_deref(),
+        Some("INSERT INTO orders (sku, seats) VALUES ($1, $2)")
+    );
+    let egress_hop = &sess.hops[2];
+    assert_eq!(egress_hop.protocol, "EGRESS");
+    assert_eq!(egress_hop.payload_sha256.as_deref(), Some("f00dbabe12345678"));
+    assert_eq!(
+        egress_hop
+            .response_headers
+            .get("stripe-request-id")
+            .map(String::as_str),
+        Some("req_stripe_77")
+    );
+
+    // Spin up both mf-ui and mf-control to verify full endpoint parity
+    let tok = "tests-replay-token";
+    let ui_srv = start_interactive_ui_server_with_vapid(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&engine) as Arc<dyn InteractiveConsoleHandler>,
+        Some(tok.to_string()),
+        VapidKeyPair::generate(),
+    )
+    .await
+    .unwrap();
+    let ui_addr = ui_srv.local_addr();
+
+    let cp_srv = Arc::new(
+        ControlPlaneServer::new(
+            Arc::clone(engine.job_queue()),
+            engine.store_arc(),
+            Arc::new(engine.cluster_job_signer()),
+            ControlPlaneConfig {
+                webhook_secret: None,
+                agent_bearer_token: Some(tok.to_string()),
+            },
+        )
+        .with_allow_unauthenticated_loopback(false)
+        .with_makefast_config(engine.config().clone())
+        .with_repo_root(dir.path().to_path_buf())
+        .with_telemetry_store(Arc::clone(engine.telemetry_store())),
+    );
+    let cp_handle = cp_srv
+        .start_http_server("127.0.0.1:0".parse().unwrap())
+        .await
+        .unwrap();
+    let cp_addr = cp_handle.local_addr();
+
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+
+    for server_addr in [ui_addr, cp_addr] {
+        // Unauthorized GET /api/v1/tests/source must return 401
+        let unauth = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "http://{server_addr}/api/v1/tests/source?test_id=sql_lock_lint"
+                    ))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // 2a. SQL lock lint source lookup -> migrations/001_orders_index.sql
+        let sql_src_res = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "http://{server_addr}/api/v1/tests/source?test_id=sql_lock_lint&test_name=SQL+Lock+Lint"
+                    ))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sql_src_res.status(), StatusCode::OK);
+        let sql_src: TestSourceInspection = serde_json::from_slice(
+            &sql_src_res.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(sql_src.file_path, "migrations/001_orders_index.sql");
+        assert_eq!(sql_src.language, "sql");
+        assert_eq!(sql_src.start_line, 1);
+        assert!(sql_src.source_code.contains("CREATE INDEX CONCURRENTLY"));
+        assert!(sql_src.cli_command.starts_with("makefast sql-lint"));
+
+        // 2b. Named function lookup -> tests/checkout_replay_test.rs with exact 1-based start_line
+        let fn_src_res = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!(
+                        "http://{server_addr}/api/v1/tests/source?test_id=verify_order_totals&test_name=verify_order_totals"
+                    ))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fn_src_res.status(), StatusCode::OK);
+        let fn_src: TestSourceInspection = serde_json::from_slice(
+            &fn_src_res.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert_eq!(fn_src.file_path, "tests/checkout_replay_test.rs");
+        assert_eq!(fn_src.language, "rust");
+        assert!(fn_src.start_line >= 1);
+        assert!(fn_src.source_code.contains("fn verify_order_totals()"));
+        assert!(fn_src.cli_command.starts_with("makefast "));
+
+        // 2c. POST /api/v1/tests/replay with cross-origin Origin must be rejected (403 CSRF)
+        let csrf_res = client
+            .request(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{server_addr}/api/v1/tests/replay"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, "https://attacker.evil.example")
+                    .body(Full::new(Bytes::from_static(
+                        br#"{"test_id":"trifork_replay","test_name":"Tri-Fork Replay"}"#,
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(csrf_res.status(), StatusCode::FORBIDDEN);
+
+        // 2d. POST /api/v1/tests/replay against real fork + replay corpus + safe SQL migration -> PASS
+        let replay_payload = serde_json::to_vec(&TestReplayRequest {
+            test_id: "trifork_replay".to_string(),
+            test_name: "Tri-Fork Order Replay".to_string(),
+            fork_id: Some("fork-pr-77".to_string()),
+            session_id: Some("replay-orders-e2e".to_string()),
+        })
+        .unwrap();
+        let replay_res = client
+            .request(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("http://{server_addr}/api/v1/tests/replay"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ORIGIN, format!("http://{server_addr}"))
+                    .body(Full::new(Bytes::from(replay_payload)))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay_res.status(), StatusCode::OK);
+        let replay_out: TestReplayResult = serde_json::from_slice(
+            &replay_res.into_body().collect().await.unwrap().to_bytes(),
+        )
+        .unwrap();
+        assert!(
+            replay_out.passed,
+            "expected clean replay to pass: {}",
+            replay_out.output_log
+        );
+        assert_eq!(replay_out.fork_id.as_deref(), Some("fork-pr-77"));
+        assert_eq!(replay_out.session_id.as_deref(), Some("replay-orders-e2e"));
+        assert!(replay_out.duration_ms >= 0.0 && replay_out.duration_ms.is_finite());
+        assert!(replay_out
+            .assertions
+            .iter()
+            .any(|a| a.check == "cow_fork_filesystem" && a.passed));
+        assert!(replay_out
+            .assertions
+            .iter()
+            .any(|a| a.check == "egress_network_seal" && a.passed));
+        assert!(replay_out
+            .assertions
+            .iter()
+            .any(|a| a.check == "replay_sql_and_payload_sha256" && a.passed));
+        assert!(replay_out
+            .assertions
+            .iter()
+            .any(|a| a.check == "sql_migration_lock_lint" && a.passed && a.detail.contains("0 hazards")));
+    }
+
+    // Verify signed Console audit entry recorded for `test.replay`
+    let audit_entries = engine.audit_store().list_entries(20).unwrap();
+    let replay_audit = audit_entries
+        .iter()
+        .find(|e| e.action == "test.replay" && e.target == "trifork_replay")
+        .expect("test.replay audit entry must be recorded");
+    assert!(replay_audit.allowed);
+    assert!(engine
+        .audit_verify(replay_audit, &engine.public_key_hex())
+        .unwrap());
+
+    // 3. Introduce a lock-hazardous SQL migration into the fork's/root migrations dir and prove replay FAILS!
+    std::fs::write(
+        mig_dir.join("002_unsafe_blocking_index.sql"),
+        "CREATE INDEX idx_orders_blocking ON orders (customer_id);\n",
+    )
+    .unwrap();
+    let bad_replay = engine
+        .replay_test(TestReplayRequest {
+            test_id: "sql_lock_lint".to_string(),
+            test_name: "Zero-Downtime SQL Lint".to_string(),
+            fork_id: Some("fork-pr-77".to_string()),
+            session_id: None,
+        })
+        .unwrap();
+    assert!(!bad_replay.passed, "lock hazard must fail replay_test");
+    let sql_assertion = bad_replay
+        .assertions
+        .iter()
+        .find(|a| a.check == "sql_migration_lock_lint")
+        .expect("sql_migration_lock_lint assertion present");
+    assert!(!sql_assertion.passed);
+    assert!(
+        sql_assertion.detail.contains("MF-SQL-001"),
+        "expected MF-SQL-001 in detail: {}",
+        sql_assertion.detail
+    );
+
+    // 4. POST /api/actions/approve-pr with EMPTY repo -> defaults to project.name ("orders-core")
+    // and surfaces in extended_snapshot().pr_approvals on both mf-ui and mf-control!
+    let approve_body = serde_json::to_vec(&ApprovePrRequest {
+        repo: String::new(),
+        pr_number: 77,
+        commit_sha: "deadbeef77".to_string(),
+        actor: "principal-reviewer".to_string(),
+        approved: true,
+    })
+    .unwrap();
+    let approve_res = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{ui_addr}/api/actions/approve-pr"))
+                .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::ORIGIN, format!("http://{ui_addr}"))
+                .body(Full::new(Bytes::from(approve_body)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(approve_res.status(), StatusCode::OK);
+    let approve_json: Value = serde_json::from_slice(
+        &approve_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(approve_json["recorded"], true);
+    assert_eq!(approve_json["repo"], "orders-core");
+
+    for server_addr in [ui_addr, cp_addr] {
+        let ext_res = client
+            .request(
+                Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("http://{server_addr}/api/extended-snapshot"))
+                    .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+                    .body(Full::new(Bytes::new()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ext_res.status(), StatusCode::OK);
+        let ext_snap: ConsoleExtendedSnapshot =
+            serde_json::from_slice(&ext_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(ext_snap.pr_approvals.len(), 1);
+        assert_eq!(ext_snap.pr_approvals[0].repo, "orders-core");
+        assert_eq!(ext_snap.pr_approvals[0].pr_number, 77);
+        assert_eq!(ext_snap.pr_approvals[0].commit_sha, "deadbeef77");
+        assert_eq!(ext_snap.pr_approvals[0].actor_handle, "principal-reviewer");
+        assert!(ext_snap.pr_approvals[0].approved);
+    }
+
+    cp_handle.shutdown().await;
+    ui_srv.shutdown().await;
+}
+
+#[test]
+fn profile_compare_separates_build_rss_from_service_rss_and_measures_artifacts() {
+    let dir = tempfile::tempdir().unwrap();
+    let base_bin = dir.path().join("app-v1.bin");
+    let cand_bin = dir.path().join("app-v2.bin");
+    std::fs::write(&base_bin, vec![0xAAu8; 4096]).unwrap();
+    std::fs::write(&cand_bin, vec![0xBBu8; 3072]).unwrap();
+
+    // 1. External build timing mode: build RSS must NOT inherit service runtime RSS,
+    // artifact sizes must match disk metadata, and build_label must replace "(external)".
+    let out1 = Command::new(bin_path())
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "--json",
+            "profile",
+            "compare",
+            "--app",
+            "orders-core",
+            "--feature",
+            "lean-binary",
+            "--baseline-build-ms",
+            "1850",
+            "--candidate-build-ms",
+            "1420",
+            "--baseline-build-rss-mb",
+            "640.5",
+            "--candidate-build-rss-mb",
+            "512.25",
+            "--baseline-rss-mb",
+            "96.0",
+            "--candidate-rss-mb",
+            "84.0",
+            "--baseline-artifact",
+            base_bin.to_str().unwrap(),
+            "--candidate-artifact",
+            cand_bin.to_str().unwrap(),
+            "--build-label",
+            "cargo build --release",
+        ])
+        .output()
+        .expect("run profile compare with separated build rss");
+    assert!(
+        out1.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let prof1: FeatureComparisonProfile = serde_json::from_slice(&out1.stdout).unwrap();
+    let b_build = prof1.baseline_build.expect("baseline_build present");
+    let c_build = prof1.candidate_build.expect("candidate_build present");
+    assert_eq!(b_build.command, "cargo build --release");
+    assert_eq!(c_build.command, "cargo build --release");
+    assert_eq!(b_build.duration_ms, 1850);
+    assert_eq!(c_build.duration_ms, 1420);
+    assert!((b_build.peak_rss_mb - 640.5).abs() < 1e-6);
+    assert!((c_build.peak_rss_mb - 512.25).abs() < 1e-6);
+    assert_eq!(b_build.artifact_size_bytes, Some(4096));
+    assert_eq!(c_build.artifact_size_bytes, Some(3072));
+    assert!((prof1.baseline_workload.peak_rss_mb - 96.0).abs() < 1e-6);
+    assert!((prof1.candidate_workload.peak_rss_mb - 84.0).abs() < 1e-6);
+
+    // 2. Default build label ("recorded build timing") when --build-label is omitted,
+    // and build peak_rss_mb stays 0.0 even when service --baseline-rss-mb is 150 MB,
+    // plus artifact size attached when --candidate-build-cmd produces an artifact!
+    let built_cand = dir.path().join("built-cand.bin");
+    let out2 = Command::new(bin_path())
+        .args([
+            "--root",
+            dir.path().to_str().unwrap(),
+            "--json",
+            "profile",
+            "compare",
+            "--app",
+            "orders-core",
+            "--feature",
+            "default-build-label",
+            "--baseline-build-ms",
+            "900",
+            "--baseline-rss-mb",
+            "150.0",
+            "--candidate-build-cmd",
+            &format!("printf '0123456789abcdef' > {}", built_cand.display()),
+            "--candidate-artifact",
+            built_cand.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run profile compare default build label");
+    assert!(
+        out2.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let prof2: FeatureComparisonProfile = serde_json::from_slice(&out2.stdout).unwrap();
+    let b_build2 = prof2.baseline_build.expect("baseline_build2 present");
+    assert_eq!(b_build2.command, "recorded build timing");
+    assert!((b_build2.peak_rss_mb - 0.0).abs() < 1e-6);
+    assert!((prof2.baseline_workload.peak_rss_mb - 150.0).abs() < 1e-6);
+    let c_build2 = prof2.candidate_build.expect("candidate_build2 present");
+    assert_eq!(c_build2.artifact_size_bytes, Some(16));
+}

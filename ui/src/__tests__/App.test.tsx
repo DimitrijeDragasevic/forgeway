@@ -332,18 +332,19 @@ describe('Makefast Air-Gapped React Console', () => {
       expect(screen.getByText('payments-core')).toBeInTheDocument();
     });
 
-    // Submit PR approval
+    // Submit project-bound PR approval (no org/repo picker required!)
     fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
-    fireEvent.change(screen.getByLabelText('Repository'), {
-      target: { value: 'acme/checkout' },
-    });
+    expect(screen.queryByLabelText('Repository')).toBeNull();
+    expect(screen.getByTestId('project-pr-list')).toHaveTextContent('PR #108');
+
+    fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
     fireEvent.change(screen.getByLabelText('PR Number'), {
       target: { value: '77' },
     });
     fireEvent.change(screen.getByLabelText('Commit SHA'), {
       target: { value: 'deadbeef77' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #77' }));
 
     await waitFor(() => {
       expect(
@@ -352,7 +353,7 @@ describe('Makefast Air-Gapped React Console', () => {
     });
     const prCall = calls.find((c) => c.url === '/api/actions/approve-pr');
     expect(prCall?.body).toEqual({
-      repo: 'acme/checkout',
+      repo: 'acme/payments',
       pr_number: 77,
       commit_sha: 'deadbeef77',
       actor: 'console-operator',

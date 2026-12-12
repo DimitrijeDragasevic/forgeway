@@ -260,7 +260,22 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
       'Fork',
       'Replay',
       'Measure',
+      'Approvals',
+      'Overview',
+      'Cloud & Emulator',
+      'Alarms',
+      'Metrics',
     ]);
+    expect(within(primaryNav as HTMLElement).getByTestId('ops-nav-toggle')).toBeInTheDocument();
+
+    const rightControls = container.querySelector('.topbar > .controls')!;
+    expect(within(rightControls as HTMLElement).queryByTestId('ops-nav-toggle')).toBeNull();
+    expect(
+      within(rightControls as HTMLElement).getByRole('button', { name: 'Open Command Palette' })
+    ).toBeInTheDocument();
+    expect(
+      within(rightControls as HTMLElement).getByRole('button', { name: 'Toggle Settings' })
+    ).toBeInTheDocument();
 
     const shell = container.querySelector('.console-shell');
     expect(shell).toHaveAttribute('data-theme', 'dark');
@@ -330,7 +345,7 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
           hop_id: 'hop-1',
           seq: 1,
           offset_ms: 0,
-          duration_ms: 10,
+          duration_ms: 18,
           recorded_at_utc: '2026-12-10T12:00:00Z',
           from_node: 'client',
           to_node: 'checkout-api',
@@ -341,6 +356,11 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
           sql_queries: 0,
           request_preview: '{"amount":4200,"currency":"EUR"}',
           response_preview: null,
+          request_headers: { 'idempotency-key': 'idem-108', 'content-type': 'application/json' },
+          response_headers: { 'x-makefast-fork': 'fork-apfs-alpha' },
+          payload_sha256: 'deadbeefcafebabe00112233445566778899aabbccddeeff0011223344556677',
+          trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+          span_id: '00f067aa0ba902b7',
         },
         {
           hop_id: 'hop-2',
@@ -355,20 +375,63 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
           route: 'INSERT INTO charges',
           status: 200,
           sql_queries: 1,
+          sql_statement: 'INSERT INTO charges (id, amount_cents) VALUES ($1, $2) RETURNING id;',
           request_preview: 'INSERT INTO charges VALUES ($1, $2)',
           response_preview: '1 row inserted',
+        },
+        {
+          hop_id: 'hop-3',
+          seq: 3,
+          offset_ms: 4,
+          duration_ms: 20,
+          recorded_at_utc: '2026-12-10T12:00:00Z',
+          from_node: 'checkout-api',
+          to_node: 'client',
+          protocol: 'HTTP',
+          method: 'RESP',
+          route: '/v1/charges',
+          status: 200,
+          sql_queries: 0,
+          request_preview: null,
+          response_preview: '{"charge_id":"ch_108"}',
         },
       ],
     };
 
     render(<ProofRunsView runs={[]} replaySessions={[session]} />);
-    expect(screen.getByTestId('replay-service-diagram')).toBeInTheDocument();
+    const diagramStage = screen.getByTestId('replay-service-diagram');
+    expect(diagramStage).toBeInTheDocument();
+    const diagramSvg = diagramStage.querySelector('svg')!;
+    expect(diagramSvg.getAttribute('viewBox')).toBe('0 0 1040 132');
+    // Active packet renders clean dot without floating 192px callout box inside SVG
+    expect(screen.getByTestId('replay-active-packet').querySelector('rect')).toBeNull();
+    expect(screen.getByTestId('replay-active-callout')).toHaveTextContent('POST /v1/charges');
+
+    // Verify HTTP swimlane clips never overlap even when hop-1 (0..18ms) overlaps hop-3 (4..24ms)
+    const clip1 = screen.getByTestId('replay-clip-hop-1');
+    const clip3 = screen.getByTestId('replay-clip-hop-3');
+    const left1 = Number.parseFloat(clip1.style.left);
+    const width1 = Number.parseFloat(clip1.style.width);
+    const left3 = Number.parseFloat(clip3.style.left);
+    expect(left1 + width1).toBeLessThanOrEqual(left3);
+
+    // Rich L7 headers, SHA-256 digest, OTLP trace/span, and captured layer pills
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('POST /v1/charges');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('{"amount":4200');
+    expect(screen.getByTestId('replay-headers-strip')).toHaveTextContent('idempotency-key:');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('sha256:deadbeefcafe');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('trace:4bf92f3577b3');
+    expect(screen.getByTestId('replay-captured-layers')).toHaveTextContent(
+      'HTTP L7 Headers & Payloads'
+    );
+    expect(screen.getByTestId('replay-hop-sequence-strip')).toHaveTextContent('#2');
 
-    // Step forward to hop 2 via transport button
+    // Step forward to hop 2 via transport button -> inspects SQL statement
     fireEvent.click(screen.getByRole('button', { name: 'Next hop' }));
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('INSERT INTO charges');
+    expect(screen.getByTestId('replay-sql-statement')).toHaveTextContent(
+      'INSERT INTO charges (id, amount_cents) VALUES ($1, $2) RETURNING id;'
+    );
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('1 row inserted');
   });
 

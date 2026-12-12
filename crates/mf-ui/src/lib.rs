@@ -3,11 +3,13 @@
 //! and `ratatui` Terminal UI (`makefast tui`).
 
 pub mod error;
+pub mod test_runner;
 pub mod tui;
 pub mod web;
 pub mod web_push;
 
 pub use error::UiError;
+pub use test_runner::{execute_workspace_test_replay, inspect_workspace_test_source};
 pub use tui::{
     draw_dashboard, draw_dashboard_with_alarms, draw_dashboard_with_alarms_and_status,
     render_snapshot_headless, render_snapshot_with_alarms_headless, run_tui_interactive,

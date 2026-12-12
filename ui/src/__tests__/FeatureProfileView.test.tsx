@@ -642,11 +642,55 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(screen.getByText('No active CoW system forks.')).toBeInTheDocument();
   });
 
-  it('keeps ApprovalsView free of hardcoded fake PR defaults and makes ObservabilityView reactive to snapshot service updates', () => {
-    render(<ApprovalsView changelog={[]} onSubmitApproval={() => {}} />);
-    const repoInput = screen.getByLabelText('Repository') as HTMLInputElement;
-    expect(repoInput.value).toBe('');
-    expect(repoInput.placeholder).toBe('org/repo');
+  it('keeps ApprovalsView free of org/repo inputs, auto-discovers PRs from active CoW forks, and makes ObservabilityView reactive to snapshot service updates', () => {
+    render(
+      <ApprovalsView
+        projectName="orders-api"
+        changelog={[]}
+        activeForks={[
+          {
+            fork_id: 'fork-pr-142',
+            created_at_utc: '2026-12-10T12:00:00Z',
+            source_dir: '/golden/main',
+            fork_dir: '/forks/fork-pr-142',
+            backend_used: 'apfs_clone',
+            duration_ms: 9,
+            physical_delta_bytes: 16384,
+            logical_bytes: 536870912,
+            db_port: 15432,
+            virtual_time_offset_sec: 0,
+            network_sealed: true,
+            egress_stub_endpoint: null,
+            masking: null,
+          },
+          {
+            fork_id: 'fork-pr-143',
+            created_at_utc: '2026-12-10T12:01:00Z',
+            source_dir: '/golden/main',
+            fork_dir: '/forks/fork-pr-143',
+            backend_used: 'apfs_clone',
+            duration_ms: 10,
+            physical_delta_bytes: 16384,
+            logical_bytes: 536870912,
+            db_port: 15433,
+            virtual_time_offset_sec: 0,
+            network_sealed: true,
+            egress_stub_endpoint: null,
+            masking: null,
+          },
+        ]}
+        onSubmitApproval={() => {}}
+      />
+    );
+    expect(screen.queryByLabelText('Repository')).toBeNull();
+    expect(screen.getByTestId('project-pr-list')).toHaveTextContent('PR #142');
+    expect(screen.getByTestId('project-pr-list')).toHaveTextContent('PR #143');
+    expect(screen.getByTestId('selected-pr-inspector')).toHaveTextContent('Awaiting Sign-Off');
+
+    fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
+    expect(screen.queryByLabelText('Repository')).toBeNull();
+    expect((screen.getByLabelText('PR Number') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Commit SHA') as HTMLInputElement).value).toBe('');
 
     const { rerender } = render(
       <ObservabilityView dashboards={[]} defaultService="orders-api" />
@@ -655,5 +699,162 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
 
     rerender(<ObservabilityView dashboards={[]} defaultService="billing-api" />);
     expect(screen.getByTestId('promql-preview')).toHaveTextContent('service="billing-api"');
+  });
+
+  it('opens Test Source & Fork Replay Workbench on test card or CI stage click, replays on fork, and omits fake 0.00ms/external build rows', async () => {
+    const replayRequests: unknown[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.startsWith('/api/v1/tests/source?')) {
+          return new Response(
+            JSON.stringify({
+              test_id: 'http-latency',
+              test_name: 'HTTP Workload',
+              file_path: 'harness/suites/checkout_latency.rs',
+              start_line: 42,
+              language: 'rust',
+              source_code: '#[test]\nfn check_p99_budget() {\n    assert!(p99_ms < 35.0);\n}',
+              cli_command: 'cargo test -p harness check_p99_budget',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url === '/api/v1/tests/replay' && init?.method === 'POST') {
+          const body = typeof init.body === 'string' ? JSON.parse(init.body) : {};
+          replayRequests.push(body);
+          return new Response(
+            JSON.stringify({
+              test_id: body.test_id,
+              test_name: body.test_name,
+              fork_id: body.fork_id,
+              session_id: body.session_id,
+              passed: true,
+              duration_ms: 38.4,
+              executed_at_utc: '2026-12-12T02:10:00Z',
+              cli_command: 'makefast replay --fork fork-pr-142',
+              assertions: [
+                {
+                  check: 'p99 tail latency <= 35ms',
+                  passed: true,
+                  detail: 'measured 29.1ms (-24.2%)',
+                },
+              ],
+              output_log: 'Replayed 5,600 requests against fork-pr-142 (:15432) -> 0 errors',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+      })
+    );
+
+    const externalBuildProfile = makeSampleProfile({
+      baseline_build: {
+        label: 'baseline',
+        command: '(external)',
+        duration_ms: 1840,
+        peak_rss_mb: 248.0,
+        cpu_user_ms: 0,
+        cpu_sys_ms: 0,
+        exit_code: 0,
+        succeeded: true,
+      },
+      candidate_build: {
+        label: 'candidate',
+        command: '(external)',
+        duration_ms: 1290,
+        peak_rss_mb: 232.0,
+        cpu_user_ms: 0,
+        cpu_sys_ms: 0,
+        exit_code: 0,
+        succeeded: true,
+      },
+    });
+
+    render(
+      <FeatureProfileView
+        profiles={[externalBuildProfile]}
+        activeForks={[
+          {
+            fork_id: 'fork-pr-142',
+            created_at_utc: '2026-12-12T02:00:00Z',
+            source_dir: '/golden/main',
+            fork_dir: '/forks/fork-pr-142',
+            backend_used: 'apfs_clone',
+            duration_ms: 10,
+            physical_delta_bytes: 16384,
+            logical_bytes: 536870912,
+            db_port: 15432,
+            virtual_time_offset_sec: 0,
+            network_sealed: true,
+            egress_stub_endpoint: null,
+            masking: null,
+          },
+        ]}
+        bearerToken="tok-replay-1"
+      />
+    );
+
+    // Compact LatencyComparisonChart viewBox (760x172)
+    const latSvg = screen.getByTestId('latency-comparison-chart').querySelector('svg')!;
+    expect(latSvg.getAttribute('viewBox')).toBe('0 0 760 172');
+    expect(latSvg.classList.contains('latency-compact-svg')).toBe(true);
+
+    // BuildProfileChart omits fake 0.00ms CPU row and duplicate external Compiler Peak RSS, and formats '(external)' cleanly
+    const buildCard = screen.getByTestId('build-profile-chart');
+    expect(buildCard).not.toHaveTextContent('CPU Time (User + Sys)');
+    expect(buildCard).not.toHaveTextContent('Compiler Peak RSS');
+    expect(buildCard).toHaveTextContent('Recorded build timing');
+    expect(screen.getByTestId('measure-test-build-speed')).toHaveTextContent(
+      'Recorded build timing'
+    );
+
+    // CiWaterfallChart shows Pipeline Critical-Path & Gate Breakdown + Bottleneck badge
+    const waterfall = screen.getByTestId('ci-waterfall-chart');
+    expect(waterfall).toHaveTextContent('Pipeline Critical-Path & Gate Breakdown');
+    expect(waterfall).toHaveTextContent('Bottleneck · 78%');
+    expect(waterfall).toHaveTextContent('CoW Clone');
+    expect(waterfall).toHaveTextContent('L7 Tri-Fork Replay');
+
+    // Click HTTP Workload test card -> opens Test Source & Fork Replay Workbench
+    fireEvent.click(screen.getByTestId('measure-test-http-latency'));
+    expect(screen.getByTestId('test-code-replay-workbench')).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('test-source-viewer')).toHaveTextContent(
+        'harness/suites/checkout_latency.rs:42'
+      );
+    });
+    expect(screen.getByTestId('test-source-viewer')).toHaveTextContent('check_p99_budget');
+    expect(screen.getByLabelText('Target fork')).toHaveTextContent(
+      'fork-pr-142 (PostgreSQL :15432)'
+    );
+
+    // Execute live replay on fork
+    fireEvent.click(screen.getByTestId('run-test-replay-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('test-replay-result')).toHaveTextContent('PASSED');
+    });
+    expect(screen.getByTestId('test-replay-result')).toHaveTextContent(
+      'p99 tail latency <= 35ms'
+    );
+    expect(screen.getByTestId('test-replay-result')).toHaveTextContent(
+      'Replayed 5,600 requests against fork-pr-142'
+    );
+    expect(replayRequests).toHaveLength(1);
+    expect(replayRequests[0]).toMatchObject({
+      test_id: 'http-latency',
+      fork_id: 'fork-pr-142',
+    });
+
+    // Clicking Code & Replay on a CI stage switches workbench to that CI gate
+    fireEvent.click(
+      within(waterfall).getByRole('button', { name: 'Code & Replay for Tri-Fork HTTP Replay' })
+    );
+    expect(screen.getByTestId('test-fork-replay-panel')).toHaveTextContent(
+      'Replay "Tri-Fork HTTP Replay" on CoW Fork'
+    );
   });
 });

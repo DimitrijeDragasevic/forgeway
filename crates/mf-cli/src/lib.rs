@@ -40,9 +40,10 @@ use mf_gate::{
 };
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, DashboardSnapshot, ExternalCheckSignal, ForkHandle, ForkSpec,
-    GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig, MakefastOperations,
-    ProofBundleInput, ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel, SignedAuditReceipt,
+    now_utc_rfc3339, sha256_hex, ConsolePrApproval, DashboardSnapshot, ExternalCheckSignal,
+    ForkHandle, ForkSpec, GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig,
+    MakefastOperations, ProofBundleInput, ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel,
+    SignedAuditReceipt, TestReplayRequest, TestReplayResult, TestSourceInspection,
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
@@ -53,9 +54,10 @@ use mf_telemetry::{
     ActiveAlarm, AlarmEngine, AlarmStore, TelemetryStore,
 };
 use mf_ui::{
-    AckAlarmRequest, ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest,
-    InteractiveConsoleHandler, PushSubscriptionRegistry, PushSubscriptionRequest,
-    PushSubscriptionStore, UiError, VapidKeyPair,
+    execute_workspace_test_replay, inspect_workspace_test_source, AckAlarmRequest,
+    ApprovePrRequest, ConsoleExtendedSnapshot, DestroyForkRequest, InteractiveConsoleHandler,
+    PushSubscriptionRegistry, PushSubscriptionRequest, PushSubscriptionStore, UiError,
+    VapidKeyPair,
 };
 
 /// Unified runtime engine wiring forks, state store, incidents, telemetry, alarms, audit log, job queue, policy config, and DSSE signing.
@@ -896,6 +898,13 @@ impl InteractiveConsoleHandler for MakefastEngine {
             &snapshot.recent_runs,
             Some(&self.telemetry_store),
         );
+        let pr_approvals: Vec<ConsolePrApproval> = self
+            .store
+            .list_pr_approvals(100)
+            .map_err(forge_err_to_protocol)?
+            .into_iter()
+            .map(ConsolePrApproval::from)
+            .collect();
         Ok(ConsoleExtendedSnapshot {
             snapshot,
             active_alarms,
@@ -912,6 +921,7 @@ impl InteractiveConsoleHandler for MakefastEngine {
             feature_aggregate,
             fork_topology,
             replay_sessions,
+            pr_approvals,
         })
     }
 
@@ -932,8 +942,13 @@ impl InteractiveConsoleHandler for MakefastEngine {
     }
 
     fn approve_pr(&self, req: ApprovePrRequest) -> Result<serde_json::Value, ProtocolError> {
+        let resolved_repo = if req.repo.trim().is_empty() {
+            self.config.project.name.clone()
+        } else {
+            req.repo.trim().to_string()
+        };
         let record = PrApprovalRecord {
-            repo: req.repo.clone(),
+            repo: resolved_repo,
             pr_number: req.pr_number,
             commit_sha: req.commit_sha.clone(),
             actor_handle: req.actor.clone(),
@@ -1030,6 +1045,62 @@ impl InteractiveConsoleHandler for MakefastEngine {
 
     fn list_promql_labels(&self) -> Result<Vec<String>, UiError> {
         list_prometheus_labels(&self.telemetry_store).map_err(|e| UiError::Http(e.to_string()))
+    }
+
+    fn inspect_test_source(
+        &self,
+        test_id: &str,
+        test_name: &str,
+    ) -> Result<TestSourceInspection, ProtocolError> {
+        Ok(inspect_workspace_test_source(
+            Some(&self.root_dir),
+            &self.config,
+            test_id,
+            test_name,
+        ))
+    }
+
+    fn replay_test(&self, req: TestReplayRequest) -> Result<TestReplayResult, ProtocolError> {
+        let mut forks = self.store.list_forks().map_err(forge_err_to_protocol)?;
+        if let Ok(live_forks) = self.fork_manager.list_forks() {
+            for fh in live_forks {
+                if !forks.iter().any(|existing| existing.fork_id == fh.fork_id) {
+                    forks.push(fh);
+                }
+            }
+        }
+        let runs = self
+            .store
+            .list_proof_runs(50)
+            .map_err(forge_err_to_protocol)?;
+
+        let result = execute_workspace_test_replay(
+            Some(&self.root_dir),
+            Some(&self.state_dir),
+            &self.config,
+            &forks,
+            &runs,
+            Some(&self.telemetry_store),
+            &req,
+        );
+
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-operator",
+            "test.replay",
+            &result.test_id,
+            result.passed,
+            &serde_json::json!({
+                "test_name": result.test_name,
+                "fork_id": result.fork_id,
+                "session_id": result.session_id,
+                "passed": result.passed,
+                "duration_ms": result.duration_ms,
+                "assertions_count": result.assertions.len(),
+            }),
+        );
+
+        Ok(result)
     }
 }
 

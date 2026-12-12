@@ -38,6 +38,39 @@ impl PrApprovalRecord {
             recorded_at_utc: decision.action_ts.clone(),
         }
     }
+
+    /// Projects this persisted approval record into a [`mf_protocol::ConsolePrApproval`] wire DTO.
+    pub fn to_console_approval(&self) -> mf_protocol::ConsolePrApproval {
+        mf_protocol::ConsolePrApproval {
+            repo: self.repo.clone(),
+            pr_number: self.pr_number,
+            commit_sha: self.commit_sha.clone(),
+            actor_handle: self.actor_handle.clone(),
+            approved: self.approved,
+            source: self.source.clone(),
+            recorded_at_utc: self.recorded_at_utc.clone(),
+        }
+    }
+}
+
+impl From<&PrApprovalRecord> for mf_protocol::ConsolePrApproval {
+    fn from(record: &PrApprovalRecord) -> Self {
+        record.to_console_approval()
+    }
+}
+
+impl From<PrApprovalRecord> for mf_protocol::ConsolePrApproval {
+    fn from(record: PrApprovalRecord) -> Self {
+        mf_protocol::ConsolePrApproval {
+            repo: record.repo,
+            pr_number: record.pr_number,
+            commit_sha: record.commit_sha,
+            actor_handle: record.actor_handle,
+            approved: record.approved,
+            source: record.source,
+            recorded_at_utc: record.recorded_at_utc,
+        }
+    }
 }
 
 impl From<&SlackApprovalDecision> for PrApprovalRecord {
@@ -609,8 +642,31 @@ impl StateStore {
         }
     }
 
+    /// Lists up to `limit` most recent recorded PR approval/rejection decisions across all repositories and PRs (newest first).
+    pub fn list_pr_approvals(&self, limit: usize) -> Result<Vec<PrApprovalRecord>, ForgeMcpError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let sql_limit = usize_to_sql_i64(limit);
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT payload_json
+             FROM pr_approvals
+             ORDER BY recorded_at_utc DESC, rowid DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![sql_limit], |row| row.get::<_, String>(0))?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let raw = row?;
+            out.push(serde_json::from_str::<PrApprovalRecord>(&raw)?);
+        }
+        Ok(out)
+    }
+
     /// Lists all recorded approval decisions across commits for `(repo, pr_number)`.
-    pub fn list_pr_approvals(
+    pub fn list_pr_approvals_for_pr(
         &self,
         repo: &str,
         pr_number: u64,

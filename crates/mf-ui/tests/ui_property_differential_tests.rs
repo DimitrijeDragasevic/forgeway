@@ -519,6 +519,7 @@ fn arb_extended_snapshot() -> impl Strategy<Value = ConsoleExtendedSnapshot> {
                     feature_aggregate: None,
                     fork_topology: None,
                     replay_sessions: Vec::new(),
+                    pr_approvals: Vec::new(),
                 }
             },
         )
@@ -799,6 +800,7 @@ fn prop_web_console_security_headers_and_bearer_auth_invariants() {
         feature_aggregate: None,
         fork_topology: None,
         replay_sessions: Vec::new(),
+        pr_approvals: Vec::new(),
     };
 
     let handler = Arc::new(LiveTestConsoleHandler::new(base_extended));
@@ -1141,6 +1143,7 @@ async fn differential_live_ui_server_snapshots_match_direct_handler_exactly() {
         feature_aggregate: None,
         fork_topology: None,
         replay_sessions: Vec::new(),
+        pr_approvals: Vec::new(),
     };
 
     let token = "diff-console-token";

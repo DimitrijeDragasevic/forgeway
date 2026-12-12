@@ -100,6 +100,104 @@ fn parse_rfc3339_epoch_ms_f64(raw: &str) -> Option<f64> {
     }
 }
 
+fn sanitize_hop_headers(headers: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    headers
+        .iter()
+        .filter(|(k, _)| {
+            let trimmed = k.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            !lower.starts_with("__mf_")
+                && !trimmed.eq_ignore_ascii_case(mf_protocol::INTERNAL_BODY_BASE64_HEADER)
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn short_body_sha256(body_utf8: &str) -> Option<String> {
+    if body_utf8.trim().is_empty() {
+        None
+    } else {
+        Some(mf_protocol::sha256_hex(body_utf8.as_bytes())[..16].to_string())
+    }
+}
+
+fn extract_sql_statement_from_headers(
+    req_headers: &BTreeMap<String, String>,
+    resp_headers: &BTreeMap<String, String>,
+) -> Option<String> {
+    const SQL_HEADER_KEYS: &[&str] = &[
+        "db.statement",
+        "sql.query",
+        "x-sql-statement",
+        "x-makefast-sql",
+        "__mf_sql_statement",
+        "__mf_sql",
+    ];
+    for map in [req_headers, resp_headers] {
+        for (k, v) in map {
+            let lower = k.trim().to_ascii_lowercase();
+            if SQL_HEADER_KEYS.contains(&lower.as_str()) {
+                let clean = v.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_otel_request_headers(span: &SpanRecord) -> BTreeMap<String, String> {
+    const PREFIXES: &[&str] = &[
+        "http.",
+        "url.",
+        "rpc.",
+        "net.",
+        "server.",
+        "user_agent.",
+        "messaging.",
+        "workload.",
+    ];
+    const EXACT_KEYS: &[&str] = &["db.system", "db.name", "db.operation", "db.namespace"];
+    const SKIP_KEYS: &[&str] = &[
+        "http.request.body",
+        "http.response.body",
+        "http.status_code",
+        "http.response.status_code",
+    ];
+
+    let mut out = BTreeMap::new();
+    if let Some(route) = span.http_route.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.insert("http.route".to_string(), route.to_string());
+    }
+    for (k, v) in &span.attributes {
+        let key = k.trim();
+        let val = v.trim();
+        if key.is_empty() || val.is_empty() || SKIP_KEYS.contains(&key) {
+            continue;
+        }
+        if PREFIXES.iter().any(|p| key.starts_with(p)) || EXACT_KEYS.contains(&key) {
+            out.insert(key.to_string(), val.to_string());
+        }
+    }
+    out
+}
+
+fn extract_otel_response_headers(span: &SpanRecord) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for key in [
+        "http.status_code",
+        "http.response.status_code",
+        "otel.status_code",
+        "rpc.grpc.status_code",
+    ] {
+        if let Some(val) = span.attributes.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            out.insert(key.to_string(), val.to_string());
+        }
+    }
+    out
+}
+
 /// Converts a [`ReplayCorpus`] into a deterministic, scrubbable [`ReplayTimelineSession`]
 /// (`source = "replay_corpus"`).
 ///
@@ -267,6 +365,11 @@ pub fn corpus_to_replay_session(
             (seq, hid, off)
         };
 
+        let sanitized_req_headers = sanitize_hop_headers(&ex.inbound_request.headers);
+        let sanitized_resp_headers = sanitize_hop_headers(&ex.recorded_response.headers);
+        let inbound_payload_sha = short_body_sha256(&ex.inbound_request.body_utf8);
+        let response_payload_sha = short_body_sha256(&ex.recorded_response.body_utf8);
+
         // 1) Inbound HTTP hop (client -> service)
         {
             let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
@@ -279,19 +382,35 @@ pub fn corpus_to_replay_session(
                 from_node: "client".to_string(),
                 to_node: "service".to_string(),
                 protocol: "HTTP".to_string(),
-                method: req_method,
+                method: req_method.clone(),
                 route: req_path.clone(),
                 status: resp_status,
                 sql_queries: 0,
                 request_preview: truncate_preview(&ex.inbound_request.body_utf8),
                 response_preview: None,
                 diff_note: None,
+                request_headers: sanitized_req_headers.clone(),
+                response_headers: sanitized_resp_headers.clone(),
+                payload_sha256: inbound_payload_sha,
+                trace_id: None,
+                span_id: None,
+                sql_statement: None,
             });
         }
 
         // 2) Optional SQL hop (service -> database)
         if sql_n > 0 {
             let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            let sql_stmt = extract_sql_statement_from_headers(
+                &ex.inbound_request.headers,
+                &ex.recorded_response.headers,
+            )
+            .unwrap_or_else(|| {
+                format!(
+                    "-- {sql_n} recorded SQL {} for {req_method} {req_path} ({resolved_db_label})",
+                    if sql_n == 1 { "query" } else { "queries" }
+                )
+            });
             hops.push(ReplayFlowHop {
                 hop_id,
                 seq: hop_seq,
@@ -308,6 +427,12 @@ pub fn corpus_to_replay_session(
                 request_preview: None,
                 response_preview: None,
                 diff_note: None,
+                request_headers: BTreeMap::new(),
+                response_headers: BTreeMap::new(),
+                payload_sha256: None,
+                trace_id: None,
+                span_id: None,
+                sql_statement: Some(sql_stmt),
             });
         }
 
@@ -330,6 +455,14 @@ pub fn corpus_to_replay_session(
                     r.to_string()
                 }
             };
+            let call_sha = {
+                let s = call.request_body_sha256.trim();
+                if !s.is_empty() {
+                    Some(s.to_string())
+                } else {
+                    short_body_sha256(&call.response_body_utf8)
+                }
+            };
             let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
             hops.push(ReplayFlowHop {
                 hop_id,
@@ -347,6 +480,12 @@ pub fn corpus_to_replay_session(
                 request_preview: None,
                 response_preview: truncate_preview(&call.response_body_utf8),
                 diff_note: None,
+                request_headers: BTreeMap::new(),
+                response_headers: sanitize_hop_headers(&call.response_headers),
+                payload_sha256: call_sha,
+                trace_id: None,
+                span_id: None,
+                sql_statement: None,
             });
         }
 
@@ -369,6 +508,12 @@ pub fn corpus_to_replay_session(
                 request_preview: None,
                 response_preview: truncate_preview(&ex.recorded_response.body_utf8),
                 diff_note: None,
+                request_headers: BTreeMap::new(),
+                response_headers: sanitized_resp_headers,
+                payload_sha256: response_payload_sha,
+                trace_id: None,
+                span_id: None,
+                sql_statement: None,
             });
         }
 
@@ -735,17 +880,40 @@ fn build_session_from_span_group(
             200
         };
 
-        let request_preview = span
+        let sql_statement = span
             .attributes
             .get("db.statement")
-            .or_else(|| span.attributes.get("http.request.body"))
-            .and_then(|s| truncate_preview(s));
+            .or_else(|| span.attributes.get("sql.query"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let request_preview = sql_statement
+            .as_deref()
+            .or_else(|| span.attributes.get("http.request.body").map(String::as_str))
+            .and_then(truncate_preview);
         let response_preview = span
             .attributes
             .get("error.message")
             .or_else(|| span.attributes.get("otel.status_description"))
             .or_else(|| span.attributes.get("http.response.body"))
             .and_then(|s| truncate_preview(s));
+
+        let payload_sha256 = span
+            .attributes
+            .get("http.request.body")
+            .and_then(|s| short_body_sha256(s))
+            .or_else(|| {
+                span.attributes
+                    .get("http.response.body")
+                    .and_then(|s| short_body_sha256(s))
+            })
+            .or_else(|| sql_statement.as_deref().and_then(short_body_sha256));
+
+        let sql_queries = if protocol == "SQL" || sql_statement.is_some() {
+            1
+        } else {
+            0
+        };
 
         hops.push(ReplayFlowHop {
             hop_id: format!("{}-hop-{}", span.span_id, idx + 1),
@@ -759,10 +927,16 @@ fn build_session_from_span_group(
             method,
             route,
             status,
-            sql_queries: 0,
+            sql_queries,
             request_preview,
             response_preview,
             diff_note: None,
+            request_headers: extract_otel_request_headers(span),
+            response_headers: extract_otel_response_headers(span),
+            payload_sha256,
+            trace_id: Some(span.trace_id.clone()),
+            span_id: Some(span.span_id.clone()),
+            sql_statement,
         });
     }
 
@@ -1346,5 +1520,134 @@ mod tests {
             );
         }
         assert!(session.hops.last().unwrap().offset_ms <= session.total_duration_ms);
+        assert_eq!(
+            session.hops[0].payload_sha256.as_deref(),
+            Some(&mf_protocol::sha256_hex(long_json.as_bytes())[..16])
+        );
+        assert!(session.hops[1].sql_statement.as_deref().unwrap().contains("3 recorded SQL queries"));
+        assert_eq!(session.hops[2].payload_sha256.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn corpus_and_otel_hops_populate_headers_sha256_trace_span_and_filter_internal_headers() {
+        let mut req_headers = BTreeMap::new();
+        req_headers.insert("content-type".to_string(), "application/json".to_string());
+        req_headers.insert("x-request-id".to_string(), "req-77".to_string());
+        req_headers.insert("__mf_internal_token".to_string(), "secret".to_string());
+        req_headers.insert("__mf_sql_statement".to_string(), "SELECT * FROM orders WHERE id = $1".to_string());
+
+        let mut resp_headers = BTreeMap::new();
+        resp_headers.insert("x-cache".to_string(), "HIT".to_string());
+
+        let mut egress_headers = BTreeMap::new();
+        egress_headers.insert("stripe-version".to_string(), "2026-01-01".to_string());
+
+        let corpus = ReplayCorpus {
+            corpus_id: "enriched".to_string(),
+            created_at_utc: "2026-06-01T00:00:00Z".to_string(),
+            pii_scrubbed: true,
+            exchanges: vec![RecordedExchange {
+                exchange_id: "ex-a".to_string(),
+                recorded_at_utc: "2026-06-01T00:00:00Z".to_string(),
+                inbound_request: HttpMessage {
+                    method: Some("POST".to_string()),
+                    path: Some("/v1/orders".to_string()),
+                    status: None,
+                    headers: req_headers,
+                    body_utf8: r#"{"item":"pro"}"#.to_string(),
+                },
+                recorded_response: HttpMessage {
+                    method: None,
+                    path: None,
+                    status: Some(200),
+                    headers: resp_headers,
+                    body_utf8: r#"{"ok":true}"#.to_string(),
+                },
+                outbound_calls: vec![OutboundCall {
+                    target_origin: "https://api.stripe.test".to_string(),
+                    method: "POST".to_string(),
+                    path_and_query: "/v1/charges".to_string(),
+                    request_body_sha256: "deadbeef01234567".to_string(),
+                    status: 200,
+                    response_headers: egress_headers,
+                    response_body_utf8: r#"{"charged":true}"#.to_string(),
+                }],
+                sql_query_count: Some(1),
+            }],
+        };
+
+        let sess = corpus_to_replay_session(&corpus, "orders-api", None, None, None);
+        assert_eq!(sess.hops.len(), 4);
+        assert!(!sess.hops[0].request_headers.contains_key("__mf_internal_token"));
+        assert!(!sess.hops[0].request_headers.contains_key("__mf_sql_statement"));
+        assert_eq!(
+            sess.hops[0].request_headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
+        assert_eq!(
+            sess.hops[0].response_headers.get("x-cache").map(String::as_str),
+            Some("HIT")
+        );
+        assert_eq!(sess.hops[0].payload_sha256.as_ref().unwrap().len(), 16);
+        assert_eq!(
+            sess.hops[1].sql_statement.as_deref(),
+            Some("SELECT * FROM orders WHERE id = $1")
+        );
+        assert_eq!(
+            sess.hops[2].response_headers.get("stripe-version").map(String::as_str),
+            Some("2026-01-01")
+        );
+        assert_eq!(
+            sess.hops[2].payload_sha256.as_deref(),
+            Some("deadbeef01234567")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = TelemetryStore::open(dir.path().join("tel.db")).unwrap();
+        let mut attrs = BTreeMap::new();
+        attrs.insert("http.method".to_string(), "POST".to_string());
+        attrs.insert("http.user_agent".to_string(), "makefast-probe/1.0".to_string());
+        attrs.insert("rpc.service".to_string(), "OrderService".to_string());
+        attrs.insert("sql.query".to_string(), "INSERT INTO orders VALUES ($1)".to_string());
+        store
+            .insert_spans(&[SpanRecord {
+                trace_id: "trace-abcdef123456".to_string(),
+                span_id: "span-0001".to_string(),
+                service_name: "orders-api".to_string(),
+                operation_name: "POST /v1/orders".to_string(),
+                http_route: Some("/v1/orders".to_string()),
+                status_code: 201,
+                is_error: false,
+                duration_ms: 8.4,
+                recorded_at_utc: "2026-06-01T00:00:01Z".to_string(),
+                attributes: attrs,
+            }])
+            .unwrap();
+
+        let otel = build_otel_replay_sessions(&store, 5).unwrap();
+        assert_eq!(otel.len(), 1);
+        let hop = &otel[0].hops[0];
+        assert_eq!(hop.trace_id.as_deref(), Some("trace-abcdef123456"));
+        assert_eq!(hop.span_id.as_deref(), Some("span-0001"));
+        assert_eq!(
+            hop.sql_statement.as_deref(),
+            Some("INSERT INTO orders VALUES ($1)")
+        );
+        assert_eq!(
+            hop.request_headers.get("http.method").map(String::as_str),
+            Some("POST")
+        );
+        assert_eq!(
+            hop.request_headers.get("http.route").map(String::as_str),
+            Some("/v1/orders")
+        );
+        assert_eq!(
+            hop.request_headers.get("http.user_agent").map(String::as_str),
+            Some("makefast-probe/1.0")
+        );
+        assert_eq!(
+            hop.request_headers.get("rpc.service").map(String::as_str),
+            Some("OrderService")
+        );
     }
 }

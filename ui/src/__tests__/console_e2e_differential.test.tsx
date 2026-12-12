@@ -584,9 +584,9 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
-    fireEvent.change(screen.getByLabelText('Repository'), {
-      target: { value: 'acme/payments' },
-    });
+    expect(screen.queryByLabelText('Repository')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
     fireEvent.change(screen.getByLabelText('PR Number'), {
       target: { value: '305' },
     });
@@ -594,20 +594,21 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       target: { value: 'facefeed305' },
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    fireEvent.click(screen.getByTestId('approve-custom-pr-btn'));
     await waitFor(() => {
-      expect(screen.getByText('Approved PR #305')).toBeInTheDocument();
+      expect(screen.getAllByText('Approved PR #305').length).toBeGreaterThan(0);
     });
 
+    fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
     fireEvent.change(screen.getByLabelText('PR Number'), {
       target: { value: '306' },
     });
     fireEvent.change(screen.getByLabelText('Commit SHA'), {
       target: { value: 'bad0000306' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Reject PR' }));
+    fireEvent.click(screen.getByTestId('reject-custom-pr-btn'));
     await waitFor(() => {
-      expect(screen.getByText('Rejected PR #306')).toBeInTheDocument();
+      expect(screen.getAllByText('Rejected PR #306').length).toBeGreaterThan(0);
     });
 
     const prCalls = calls.filter((c) => c.url === '/api/actions/approve-pr');
@@ -615,7 +616,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(prCalls[0]).toMatchObject({
       auth: 'Bearer approver-tok',
       body: {
-        repo: 'acme/payments',
+        repo: 'acme/checkout',
         pr_number: 305,
         commit_sha: 'facefeed305',
         actor: '@principal-reviewer',
@@ -625,7 +626,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(prCalls[1]).toMatchObject({
       auth: 'Bearer approver-tok',
       body: {
-        repo: 'acme/payments',
+        repo: 'acme/checkout',
         pr_number: 306,
         commit_sha: 'bad0000306',
         actor: '@principal-reviewer',
@@ -685,16 +686,8 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       body: { error: 'database write locked' },
     };
     fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
-    fireEvent.change(screen.getByLabelText('Repository'), {
-      target: { value: 'acme/checkout' },
-    });
-    fireEvent.change(screen.getByLabelText('PR Number'), {
-      target: { value: '201' },
-    });
-    fireEvent.change(screen.getByLabelText('Commit SHA'), {
-      target: { value: 'abcdef123456' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    fireEvent.click(screen.getByTestId('project-pr-card-201'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #201' }));
     await waitFor(() => {
       expect(screen.getByTestId('console-status')).toHaveTextContent(
         'PR approval error: database write locked'

@@ -554,17 +554,15 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.queryByTestId('dsse-receipt-modal')).not.toBeInTheDocument();
     expect(screen.getByTestId('proof-run-drawer-run-501')).toBeInTheDocument();
 
-    // 3. From Replay Run row, click Review PR -> lands in Approvals with PR #108 pre-filled!
+    // 3. From Replay Run row, click Review PR -> lands in Approvals with PR #108 selected in project workbench!
     fireEvent.click(screen.getAllByRole('button', { name: 'Review PR →' })[0]);
+    expect(screen.queryByLabelText('Repository')).toBeNull();
     expect(screen.getByTestId('approval-prefill-context')).toHaveTextContent('acme/payments#108');
-    expect((screen.getByLabelText('Repository') as HTMLInputElement).value).toBe('acme/payments');
-    expect((screen.getByLabelText('PR Number') as HTMLInputElement).value).toBe('108');
-    expect((screen.getByLabelText('Commit SHA') as HTMLInputElement).value).toBe(
-      '99887766554433221100ff'
-    );
+    expect(screen.getByTestId('selected-pr-inspector')).toHaveTextContent('PR #108');
+    expect(screen.getByTestId('selected-pr-inspector')).toHaveTextContent('998877665544');
 
-    // 4. Submit approval -> renders next-step bar
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    // 4. Submit 1-click approval -> renders next-step bar
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #108' }));
     await waitFor(() => {
       expect(calls.some((c) => c.url === '/api/actions/approve-pr')).toBe(true);
     });
@@ -688,10 +686,8 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
-    fireEvent.change(screen.getByLabelText('Repository'), { target: { value: 'acme/payments' } });
-    fireEvent.change(screen.getByLabelText('PR Number'), { target: { value: '108' } });
-    fireEvent.change(screen.getByLabelText('Commit SHA'), { target: { value: '998877665544' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    fireEvent.click(screen.getByTestId('project-pr-card-108'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #108' }));
 
     await waitFor(() => {
       expect(screen.getByTestId('approval-submit-error')).toHaveTextContent('OIDC token expired');
@@ -699,7 +695,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.queryByTestId('approval-next-steps')).not.toBeInTheDocument();
 
     failApprove = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #108' }));
     await waitFor(() => {
       expect(screen.getByTestId('approval-next-steps')).toBeInTheDocument();
     });
@@ -771,9 +767,11 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Approve & Ship PR →' }));
     await waitFor(() => {
-      expect(screen.getByLabelText('Repository')).toBeInTheDocument();
+      expect(screen.getByTestId('selected-pr-inspector')).toBeInTheDocument();
     });
+    expect(screen.queryByLabelText('Repository')).toBeNull();
     expect(screen.queryByTestId('approval-prefill-context')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
     expect((screen.getByLabelText('PR Number') as HTMLInputElement).value).toBe('');
   });
 
