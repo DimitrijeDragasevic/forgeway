@@ -412,22 +412,42 @@ pub fn inspect_workspace_test_source(
     };
     let raw_name_lower = eff_name.to_ascii_lowercase();
 
-    // 0. Exact declaration match (`fn <name>`, `def <name>`, `test('<name>'`, `it('<name>'`)
+    // 0a. Exact workspace-relative file path match (e.g. `tests/test_mbt_2.py`,
+    // `tests/test_fork_lifecycle.py`) so explicit test files never collide with category keywords
+    // (`fork`, `build`, `migration`) or sibling numeric suffixes (`_0` vs `_2`).
+    if let Some(explicit_rel) = extract_explicit_test_file_path(eff_name)
+        .or_else(|| extract_explicit_test_file_path(eff_id))
+    {
+        let explicit_lower = explicit_rel.to_ascii_lowercase();
+        if let Some(found) = files
+            .iter()
+            .find(|f| f.rel_lower == explicit_lower || f.file_name_lower == explicit_lower)
+        {
+            if let Some(content) = read_utf8_capped(&found.full_path) {
+                let line_idx = find_declaration_line(&content, primary_ident, &raw_name_lower)
+                    .or_else(|| {
+                        find_line_matching(
+                            &content,
+                            &["def test", "fn ", "test(", "it(", "func Test"],
+                        )
+                    })
+                    .unwrap_or(0);
+                let cmd = build_cli_command_for_match(
+                    found,
+                    eff_id,
+                    eff_name,
+                    primary_ident,
+                    &combined_lower,
+                );
+                return make_inspection(eff_id, eff_name, found, &content, line_idx, cmd);
+            }
+        }
+    }
+
+    // 0b. Exact declaration match (`fn <name>`, `def <name>`, `test('<name>'`, `it('<name>'`)
     // in `tests/**`, `src/**`, `crates/**`, `.github/workflows/**` when caller asks for a specific
     // function/test identifier rather than one of the built-in category check IDs.
-    let is_builtin_category_slug = matches!(
-        eff_id.to_ascii_lowercase().as_str(),
-        "sql_lock_lint"
-            | "sql-guard"
-            | "migration"
-            | "trifork_replay"
-            | "http-latency"
-            | "api-contract"
-            | "fork_cow_clone"
-            | "build-speed"
-            | "rss-footprint"
-            | "sandbox-oom"
-    );
+    let is_builtin_category_slug = is_builtin_category_check_id(eff_id);
     if !is_builtin_category_slug && !primary_ident.is_empty() {
         for candidate in files.iter().filter(|f| {
             f.rel_lower.starts_with("tests/")
@@ -786,9 +806,14 @@ fn is_builtin_category_check_id(raw_id: &str) -> bool {
             | "sql-guard"
             | "migration"
             | "trifork_replay"
+            | "tri-fork-replay"
             | "http-latency"
             | "api-contract"
             | "fork_cow_clone"
+            | "cow_fork_isolation"
+            | "cow-fork-isolation"
+            | "iac_blast_radius"
+            | "iac-blast-radius"
             | "build-speed"
             | "rss-footprint"
             | "sandbox-oom"
@@ -796,6 +821,33 @@ fn is_builtin_category_check_id(raw_id: &str) -> bool {
             | "baseline-build"
             | "makefast-proof"
     )
+}
+
+fn extract_explicit_test_file_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches("./");
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let has_code_ext = [
+        ".py", ".rs", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext));
+    if has_code_ext {
+        Some(trimmed.replace('\\', "/"))
+    } else {
+        None
+    }
+}
+
+fn is_workspace_code_fork(fpath: &Path) -> bool {
+    fpath.join("makefast.toml").is_file()
+        || fpath.join(".git").exists()
+        || fpath.join("tests").is_dir()
+        || fpath.join("Cargo.toml").is_file()
+        || fpath.join("package.json").is_file()
+        || fpath.join("go.mod").is_file()
 }
 
 fn collect_sandbox_toolchain_env() -> BTreeMap<String, String> {
@@ -878,9 +930,18 @@ fn resolve_runnable_test_command(
         return None;
     }
 
-    let rel_path = inspection.file_path.trim();
+    let rel_path = inspection.file_path.trim().trim_start_matches("./");
     if rel_path.is_empty() || rel_path.contains("..") {
         return None;
+    }
+    // Never substitute a fuzzy-matched sibling file when `eff_id` or `eff_name` explicitly names a
+    // concrete test file path (e.g. `tests/test_new_v2.py` that does not exist on this fork yet).
+    if let Some(explicit_rel) = extract_explicit_test_file_path(eff_name)
+        .or_else(|| extract_explicit_test_file_path(eff_id))
+    {
+        if !rel_path.eq_ignore_ascii_case(&explicit_rel) {
+            return None;
+        }
     }
     let full_file = exec_dir.join(rel_path);
     if !full_file.is_file() {
@@ -979,25 +1040,30 @@ fn resolve_runnable_test_command(
 fn try_execute_live_test_in_cow_fork(
     root_dir: Option<&Path>,
     config: &MakefastConfig,
+    requested_fork_missing: bool,
     selected_fork: Option<&ForkHandle>,
     eff_id: &str,
     eff_name: &str,
 ) -> Option<(MeasuredSandboxExecution, Vec<String>, Option<String>)> {
+    if requested_fork_missing {
+        return None;
+    }
     let root = root_dir?;
     if is_builtin_category_check_id(eff_id) || is_builtin_category_check_id(eff_name) {
         return None;
     }
 
-    let inspection = inspect_workspace_test_source(Some(root), config, eff_id, eff_name);
-
-    // Prefer executing directly inside `selected_fork` when that fork contains the test file;
-    // otherwise materialize a short-lived ephemeral CoW fork of `root` so `root` stays untouched.
+    // Prefer inspecting and executing directly inside `selected_fork` when that fork contains the
+    // test file (including candidate-branch tests that do not exist in `root` yet); otherwise
+    // materialize a short-lived ephemeral CoW fork of `root` so `root` stays untouched.
     if let Some(fh) = selected_fork {
         if !fh.fork_dir.starts_with("k8s://") {
             let fpath = Path::new(&fh.fork_dir);
             if fpath.is_dir() {
+                let fork_inspection =
+                    inspect_workspace_test_source(Some(fpath), config, eff_id, eff_name);
                 if let Some(cmd) =
-                    resolve_runnable_test_command(fpath, &inspection, eff_id, eff_name)
+                    resolve_runnable_test_command(fpath, &fork_inspection, eff_id, eff_name)
                 {
                     let env = collect_sandbox_toolchain_env();
                     let measured = measure_command_in_sandbox_blocking(
@@ -1011,10 +1077,17 @@ fn try_execute_live_test_in_cow_fork(
                     .ok()?;
                     return Some((measured, cmd, Some(fh.fork_id.clone())));
                 }
+                // If `selected_fork` is already a full workspace snapshot (rather than a data-only
+                // golden DB fork), preserve strict snapshot time-travel isolation instead of
+                // falling back to `root` when a test does not exist on that fork snapshot.
+                if is_workspace_code_fork(fpath) {
+                    return None;
+                }
             }
         }
     }
 
+    let inspection = inspect_workspace_test_source(Some(root), config, eff_id, eff_name);
     let _ = resolve_runnable_test_command(root, &inspection, eff_id, eff_name)?;
     let scratch = tempfile::Builder::new()
         .prefix("makefast-test-replay-")
@@ -1183,9 +1256,15 @@ pub fn execute_workspace_test_replay(
     }
 
     // 1b. Live OS-sandboxed unit/integration/benchmark execution inside the CoW fork
-    if let Some((measured, cmd, live_fork_used)) =
-        try_execute_live_test_in_cow_fork(root_dir, config, selected_fork, &eff_id, &eff_name)
-    {
+    let requested_fork_missing = requested_fork.is_some() && selected_fork.is_none();
+    if let Some((measured, cmd, live_fork_used)) = try_execute_live_test_in_cow_fork(
+        root_dir,
+        config,
+        requested_fork_missing,
+        selected_fork,
+        &eff_id,
+        &eff_name,
+    ) {
         if resolved_fork_id.is_none() {
             resolved_fork_id = live_fork_used;
         }
