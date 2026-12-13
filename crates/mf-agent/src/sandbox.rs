@@ -58,6 +58,16 @@ const SAFE_EXACT_ENV_VARS: &[&str] = &[
     "LDFLAGS",
     "PKG_CONFIG_PATH",
     "SOURCE_DATE_EPOCH",
+    "PORT",
+    "HOST",
+    "RAYON_NUM_THREADS",
+    "GOMAXPROCS",
+    "TOKIO_WORKER_THREADS",
+    "UV_THREADPOOL_SIZE",
+    "OMP_NUM_THREADS",
+    "MALLOC_ARENA_MAX",
+    "NODE_OPTIONS",
+    "PYTHONMALLOC",
     "MAKEFAST_FORK_ID",
     "MAKEFAST_SANDBOX",
 ];
@@ -116,8 +126,20 @@ const DENIED_ENV_SUBSTRINGS: &[&str] = &[
     "SESSION_KEY",
 ];
 
+/// Explicit network boundary policy enforced by an OS sandbox execution plan.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxNetworkPolicy {
+    /// Blocks all network bind, inbound, and outbound operations (default for all builds & tests).
+    #[default]
+    DenyAll,
+    /// Blocks all external internet egress while permitting 127.0.0.1 / localhost bind and traffic
+    /// strictly on `port` so Makefast can benchmark local ephemeral HTTP servers inside the sandbox.
+    LoopbackOnly { port: u16 },
+}
+
 /// Prepared OS-level sandbox command plan with network egress strictly disabled
-/// and all host/cloud/LLM credentials scrubbed from `env`.
+/// (or restricted to a single loopback port) and all host/cloud/LLM credentials scrubbed from `env`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxCommandPlan {
     pub backend: AgentSandboxBackend,
@@ -177,6 +199,24 @@ pub fn build_sandbox_command(
     inner_cmd: &[String],
     raw_env: &BTreeMap<String, String>,
 ) -> Result<SandboxCommandPlan, AgentError> {
+    build_sandbox_command_with_policy(
+        backend,
+        worktree_dir,
+        inner_cmd,
+        raw_env,
+        SandboxNetworkPolicy::DenyAll,
+    )
+}
+
+/// Builds an OS sandbox execution plan rooted at `worktree_dir` under an explicit
+/// [`SandboxNetworkPolicy`] (`DenyAll` or `LoopbackOnly { port }`).
+pub fn build_sandbox_command_with_policy(
+    backend: AgentSandboxBackend,
+    worktree_dir: &Path,
+    inner_cmd: &[String],
+    raw_env: &BTreeMap<String, String>,
+    policy: SandboxNetworkPolicy,
+) -> Result<SandboxCommandPlan, AgentError> {
     if inner_cmd.is_empty() || inner_cmd[0].trim().is_empty() {
         return Err(AgentError::InvalidSandboxCommand(
             "inner command must contain at least one non-empty executable".to_string(),
@@ -187,9 +227,21 @@ pub fn build_sandbox_command(
             "inner command arguments must not contain NUL bytes".to_string(),
         ));
     }
+    if let SandboxNetworkPolicy::LoopbackOnly { port } = policy {
+        if port == 0 {
+            return Err(AgentError::InvalidSandboxCommand(
+                "LoopbackOnly sandbox policy requires a non-zero port".to_string(),
+            ));
+        }
+    }
 
     let canonical_wt = validate_and_canonicalize_worktree(worktree_dir)?;
     let mut env = scrub_environment_for_agent(raw_env);
+    if let SandboxNetworkPolicy::LoopbackOnly { port } = policy {
+        env.insert("PORT".to_string(), port.to_string());
+        env.insert("HOST".to_string(), "127.0.0.1".to_string());
+    }
+    let network_denied = matches!(policy, SandboxNetworkPolicy::DenyAll);
 
     match backend {
         AgentSandboxBackend::MacosSeatbelt => {
@@ -197,11 +249,12 @@ pub fn build_sandbox_command(
             let extra_read_dirs = collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
             let private_tmp = allocate_seatbelt_private_tmp_path()?;
             normalize_seatbelt_temp_env(&mut env, &private_tmp);
-            let profile = render_seatbelt_profile(
+            let profile = render_seatbelt_profile_with_policy(
                 &canonical_wt,
                 &private_tmp,
                 &extra_read_dirs,
                 &sensitive_homes,
+                policy,
             );
             let mut args = Vec::with_capacity(3 + inner_cmd.len());
             args.push("-p".to_string());
@@ -215,7 +268,7 @@ pub fn build_sandbox_command(
                 args,
                 env,
                 seatbelt_profile: Some(profile),
-                network_denied: true,
+                network_denied,
             })
         }
         AgentSandboxBackend::LinuxBubblewrap => {
@@ -232,9 +285,11 @@ pub fn build_sandbox_command(
             };
 
             let mut args = Vec::with_capacity(40 + env.len() * 3 + inner_cmd.len());
+            args.push("--unshare-all".to_string());
+            if network_denied {
+                args.push("--unshare-net".to_string());
+            }
             args.extend([
-                "--unshare-all".to_string(),
-                "--unshare-net".to_string(),
                 "--new-session".to_string(),
                 "--die-with-parent".to_string(),
                 "--clearenv".to_string(),
@@ -284,7 +339,7 @@ pub fn build_sandbox_command(
                 args,
                 env,
                 seatbelt_profile: None,
-                network_denied: true,
+                network_denied,
             })
         }
         AgentSandboxBackend::MicroVm => Err(AgentError::UnsupportedRuntime(
@@ -424,6 +479,23 @@ fn collect_safe_toolchain_read_dirs(
     for home in homes {
         candidates.push(format!("{home}/.cargo"));
         candidates.push(format!("{home}/.rustup"));
+        candidates.push(format!("{home}/.pyenv"));
+        candidates.push(format!("{home}/.nvm"));
+        candidates.push(format!("{home}/.bun"));
+        candidates.push(format!("{home}/.local"));
+    }
+    if let Some(path_val) = env.get("PATH") {
+        for entry in path_val.split(':') {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() {
+                candidates.push(trimmed.to_string());
+                if let Some(parent) = Path::new(trimmed).parent().and_then(Path::to_str) {
+                    if !parent.is_empty() && parent != "/" {
+                        candidates.push(parent.to_string());
+                    }
+                }
+            }
+        }
     }
 
     let mut out = Vec::new();
@@ -566,11 +638,12 @@ fn is_macos_system_root_symlink(path: &Path) -> bool {
     matches!(path.to_str(), Some("/var") | Some("/tmp") | Some("/etc"))
 }
 
-pub(crate) fn render_seatbelt_profile(
+pub(crate) fn render_seatbelt_profile_with_policy(
     canonical_worktree: &str,
     private_tmp: &str,
     extra_read_dirs: &[String],
     sensitive_homes: &[String],
+    policy: SandboxNetworkPolicy,
 ) -> String {
     let mut read_allow_rules = vec![
         "  (literal \"/\")".to_string(),
@@ -609,10 +682,19 @@ pub(crate) fn render_seatbelt_profile(
     read_deny_rules.push("  (regex #\"^.*/\\.gnupg(/.*)?$\")".to_string());
     read_deny_rules.push("  (regex #\"^.*/\\.makefast/signing\\.seed$\")".to_string());
 
+    let loopback_rules = match policy {
+        SandboxNetworkPolicy::DenyAll => String::new(),
+        SandboxNetworkPolicy::LoopbackOnly { port } => format!(
+            "\n(allow network-bind (local ip \"localhost:{port}\"))\n\
+             (allow network-inbound (local ip \"localhost:{port}\"))\n\
+             (allow network-outbound (remote ip \"localhost:*\"))"
+        ),
+    };
+
     format!(
         "(version 1)\n\
          (deny default)\n\
-         (deny network*)\n\
+         (deny network*){loopback_rules}\n\
          (allow process-exec* process-fork)\n\
          (allow signal (target self))\n\
          (allow sysctl-read file-ioctl)\n\

@@ -1,0 +1,116 @@
+name: "Makefast Differential CI & Runtime Proof Gate"
+description: "Run isolated Copy-on-Write dual-fork A/B benchmarking, test & SQL lock verification, and Ed25519 DSSE PR proof gating."
+author: "Makefast"
+
+inputs:
+  root:
+    description: "Repository root directory containing makefast.toml"
+    required: false
+    default: "."
+  baseline-ref:
+    description: "Baseline git reference (defaults to repository default branch)"
+    required: false
+    default: ""
+  candidate-ref:
+    description: "Candidate git reference (defaults to HEAD)"
+    required: false
+    default: "HEAD"
+  rounds:
+    description: "A/B HTTP & benchmark measurement rounds"
+    required: false
+    default: "5"
+  warmup-rounds:
+    description: "Warmup rounds prior to sampling"
+    required: false
+    default: "1"
+  concurrency:
+    description: "Concurrent benchmark workers"
+    required: false
+    default: "4"
+  emulate-target:
+    description: "Optional cloud capacity target preset (e.g. aws-fargate-nano, aws-t4g-small)"
+    required: false
+    default: ""
+  export-tests-dir:
+    description: "Optional workspace-relative directory to export synthesized tests and replay corpus"
+    required: false
+    default: ""
+  optimize-ci:
+    description: "Run empirical CI pipeline bottleneck and runner-sizing audit"
+    required: false
+    default: "false"
+  makefast-bin:
+    description: "Path to pre-installed makefast binary (builds or resolves from PATH when omitted)"
+    required: false
+    default: "makefast"
+
+outputs:
+  profile-id:
+    description: "Generated FeatureComparisonProfile ID"
+    value: ${{ steps.auto_measure.outputs.profile_id }}
+  verdict:
+    description: "Measured A/B comparison verdict (ship_ready, review_perf, blocked_regression)"
+    value: ${{ steps.auto_measure.outputs.verdict }}
+  receipt-id:
+    description: "Ed25519 DSSE proof receipt identifier"
+    value: ${{ steps.auto_measure.outputs.receipt_id }}
+  receipt-verified:
+    description: "Whether the Ed25519 DSSE proof receipt verified cleanly"
+    value: ${{ steps.auto_measure.outputs.receipt_verified }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Makefast Dual-Fork Auto-Measure & Proof Gate
+      id: auto_measure
+      shell: bash
+      env:
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_BASELINE: ${{ inputs.baseline-ref }}
+        INPUT_CANDIDATE: ${{ inputs.candidate-ref }}
+        INPUT_ROUNDS: ${{ inputs.rounds }}
+        INPUT_WARMUP: ${{ inputs.warmup-rounds }}
+        INPUT_CONCURRENCY: ${{ inputs.concurrency }}
+        INPUT_EMULATE: ${{ inputs.emulate-target }}
+        INPUT_EXPORT_DIR: ${{ inputs.export-tests-dir }}
+        INPUT_OPTIMIZE_CI: ${{ inputs.optimize-ci }}
+        INPUT_BIN: ${{ inputs.makefast-bin }}
+      run: |
+        set -euo pipefail
+        ARGS=(--root "$INPUT_ROOT" --no-prompt --json profile auto --rounds "$INPUT_ROUNDS" --warmup-rounds "$INPUT_WARMUP" --concurrency "$INPUT_CONCURRENCY")
+        if [ -n "$INPUT_BASELINE" ]; then
+          ARGS+=(--baseline "$INPUT_BASELINE")
+        fi
+        if [ -n "$INPUT_CANDIDATE" ]; then
+          ARGS+=(--candidate "$INPUT_CANDIDATE")
+        fi
+        if [ -n "$INPUT_EMULATE" ]; then
+          ARGS+=(--emulate-target "$INPUT_EMULATE")
+        fi
+        if [ -n "$INPUT_EXPORT_DIR" ]; then
+          ARGS+=(--export-tests "$INPUT_EXPORT_DIR")
+        fi
+
+        OUT_JSON="$(mktemp)"
+        "$INPUT_BIN" "${ARGS[@]}" > "$OUT_JSON"
+
+        PROFILE_ID="$(jq -r '.profile.profile_id' "$OUT_JSON")"
+        VERDICT="$(jq -r '.profile.delta.verdict' "$OUT_JSON")"
+        RECEIPT_ID="$(jq -r '.profile.receipt_id // ""' "$OUT_JSON")"
+        VERIFIED="$(jq -r '.profile.receipt_verified' "$OUT_JSON")"
+
+        {
+          echo "profile_id=$PROFILE_ID"
+          echo "verdict=$VERDICT"
+          echo "receipt_id=$RECEIPT_ID"
+          echo "receipt_verified=$VERIFIED"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ "$INPUT_OPTIMIZE_CI" = "true" ]; then
+          "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt ci optimize || true
+        fi
+
+        if [ "$VERDICT" = "blocked_regression" ] || [ "$VERIFIED" != "true" ]; then
+          echo "::error::Makefast proof gate blocked merge (profile=$PROFILE_ID verdict=$VERDICT receipt_verified=$VERIFIED)"
+          exit 1
+        fi

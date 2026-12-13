@@ -12,8 +12,7 @@ use chrono::DateTime;
 use mf_protocol::{
     now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, ForkHandle, ForkObjectEdge,
     ForkObjectKind, ForkObjectNode, ForkTopologyGraph, MakefastConfig, ProofRunSummary,
-    ReplayCorpus, ReplayDiagramNode, ReplayFlowHop, ReplayTimelineSession,
-    TelemetryConsoleSummary,
+    ReplayCorpus, ReplayDiagramNode, ReplayFlowHop, ReplayTimelineSession, TelemetryConsoleSummary,
 };
 
 use crate::{SpanRecord, TelemetryError, TelemetryStore};
@@ -167,7 +166,12 @@ fn extract_otel_request_headers(span: &SpanRecord) -> BTreeMap<String, String> {
     ];
 
     let mut out = BTreeMap::new();
-    if let Some(route) = span.http_route.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(route) = span
+        .http_route
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         out.insert("http.route".to_string(), route.to_string());
     }
     for (k, v) in &span.attributes {
@@ -191,7 +195,12 @@ fn extract_otel_response_headers(span: &SpanRecord) -> BTreeMap<String, String> 
         "otel.status_code",
         "rpc.grpc.status_code",
     ] {
-        if let Some(val) = span.attributes.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(val) = span
+            .attributes
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             out.insert(key.to_string(), val.to_string());
         }
     }
@@ -723,20 +732,18 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
         .map(str::to_ascii_uppercase);
 
     let op_trimmed = span.operation_name.trim();
-    let parsed_op_verb = op_trimmed
-        .split_once(' ')
-        .and_then(|(verb, rest)| {
-            let upper = verb.trim().to_ascii_uppercase();
-            if matches!(
-                upper.as_str(),
-                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
-            ) && !rest.trim().is_empty()
-            {
-                Some((upper, rest.trim().to_string()))
-            } else {
-                None
-            }
-        });
+    let parsed_op_verb = op_trimmed.split_once(' ').and_then(|(verb, rest)| {
+        let upper = verb.trim().to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+        ) && !rest.trim().is_empty()
+        {
+            Some((upper, rest.trim().to_string()))
+        } else {
+            None
+        }
+    });
 
     let route_opt = span
         .http_route
@@ -962,7 +969,10 @@ fn build_session_from_span_group(
             hops.len()
         )
     } else {
-        let first_trace = spans.first().map(|(s, _)| s.trace_id.as_str()).unwrap_or("trace");
+        let first_trace = spans
+            .first()
+            .map(|(s, _)| s.trace_id.as_str())
+            .unwrap_or("trace");
         let short_trace = &first_trace[..first_trace.len().min(12)];
         format!("{primary_service} · {short_trace} ({} spans)", hops.len())
     };
@@ -1382,7 +1392,10 @@ mod tests {
     #[test]
     fn truncate_preview_handles_multibyte_utf8_cleanly() {
         assert_eq!(truncate_preview("   "), None);
-        assert_eq!(truncate_preview("{\"ok\":true}"), Some("{\"ok\":true}".to_string()));
+        assert_eq!(
+            truncate_preview("{\"ok\":true}"),
+            Some("{\"ok\":true}".to_string())
+        );
 
         let emoji_body = "🦀".repeat(300);
         let preview = truncate_preview(&emoji_body).expect("non-empty preview");
@@ -1524,7 +1537,11 @@ mod tests {
             session.hops[0].payload_sha256.as_deref(),
             Some(&mf_protocol::sha256_hex(long_json.as_bytes())[..16])
         );
-        assert!(session.hops[1].sql_statement.as_deref().unwrap().contains("3 recorded SQL queries"));
+        assert!(session.hops[1]
+            .sql_statement
+            .as_deref()
+            .unwrap()
+            .contains("3 recorded SQL queries"));
         assert_eq!(session.hops[2].payload_sha256.as_deref(), Some("abc123"));
     }
 
@@ -1534,7 +1551,10 @@ mod tests {
         req_headers.insert("content-type".to_string(), "application/json".to_string());
         req_headers.insert("x-request-id".to_string(), "req-77".to_string());
         req_headers.insert("__mf_internal_token".to_string(), "secret".to_string());
-        req_headers.insert("__mf_sql_statement".to_string(), "SELECT * FROM orders WHERE id = $1".to_string());
+        req_headers.insert(
+            "__mf_sql_statement".to_string(),
+            "SELECT * FROM orders WHERE id = $1".to_string(),
+        );
 
         let mut resp_headers = BTreeMap::new();
         resp_headers.insert("x-cache".to_string(), "HIT".to_string());
@@ -1578,14 +1598,24 @@ mod tests {
 
         let sess = corpus_to_replay_session(&corpus, "orders-api", None, None, None);
         assert_eq!(sess.hops.len(), 4);
-        assert!(!sess.hops[0].request_headers.contains_key("__mf_internal_token"));
-        assert!(!sess.hops[0].request_headers.contains_key("__mf_sql_statement"));
+        assert!(!sess.hops[0]
+            .request_headers
+            .contains_key("__mf_internal_token"));
+        assert!(!sess.hops[0]
+            .request_headers
+            .contains_key("__mf_sql_statement"));
         assert_eq!(
-            sess.hops[0].request_headers.get("content-type").map(String::as_str),
+            sess.hops[0]
+                .request_headers
+                .get("content-type")
+                .map(String::as_str),
             Some("application/json")
         );
         assert_eq!(
-            sess.hops[0].response_headers.get("x-cache").map(String::as_str),
+            sess.hops[0]
+                .response_headers
+                .get("x-cache")
+                .map(String::as_str),
             Some("HIT")
         );
         assert_eq!(sess.hops[0].payload_sha256.as_ref().unwrap().len(), 16);
@@ -1594,7 +1624,10 @@ mod tests {
             Some("SELECT * FROM orders WHERE id = $1")
         );
         assert_eq!(
-            sess.hops[2].response_headers.get("stripe-version").map(String::as_str),
+            sess.hops[2]
+                .response_headers
+                .get("stripe-version")
+                .map(String::as_str),
             Some("2026-01-01")
         );
         assert_eq!(
@@ -1606,9 +1639,15 @@ mod tests {
         let store = TelemetryStore::open(dir.path().join("tel.db")).unwrap();
         let mut attrs = BTreeMap::new();
         attrs.insert("http.method".to_string(), "POST".to_string());
-        attrs.insert("http.user_agent".to_string(), "makefast-probe/1.0".to_string());
+        attrs.insert(
+            "http.user_agent".to_string(),
+            "makefast-probe/1.0".to_string(),
+        );
         attrs.insert("rpc.service".to_string(), "OrderService".to_string());
-        attrs.insert("sql.query".to_string(), "INSERT INTO orders VALUES ($1)".to_string());
+        attrs.insert(
+            "sql.query".to_string(),
+            "INSERT INTO orders VALUES ($1)".to_string(),
+        );
         store
             .insert_spans(&[SpanRecord {
                 trace_id: "trace-abcdef123456".to_string(),
@@ -1642,7 +1681,9 @@ mod tests {
             Some("/v1/orders")
         );
         assert_eq!(
-            hop.request_headers.get("http.user_agent").map(String::as_str),
+            hop.request_headers
+                .get("http.user_agent")
+                .map(String::as_str),
             Some("makefast-probe/1.0")
         );
         assert_eq!(

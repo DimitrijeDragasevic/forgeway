@@ -1178,7 +1178,7 @@ async fn e2e_3_control_plane_worker_spa_mcp_and_audit() {
         .collect();
     assert_eq!(lines.len(), 3, "expected 3 JSON-RPC replies: {lines:?}");
     assert_eq!(lines[0]["result"]["protocolVersion"], "2026-07-28");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 17);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 18);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert!(lines[2]["result"]["content"][0]["text"]
         .as_str()

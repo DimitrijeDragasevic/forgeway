@@ -284,7 +284,12 @@ async fn console_dist_assets_serves_compiled_vite_react_bundle_air_gapped_and_va
         Some("no-cache")
     );
     let sw_text = std::str::from_utf8(&sw_bytes).expect("UTF-8 sw.js");
-    for forbidden in ["caches.match", "cache.put", "cache.addAll", "event.respondWith"] {
+    for forbidden in [
+        "caches.match",
+        "cache.put",
+        "cache.addAll",
+        "event.respondWith",
+    ] {
         assert!(
             !sw_text.contains(forbidden),
             "embedded /sw.js must be strictly network-only (found `{forbidden}`)"

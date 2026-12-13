@@ -442,13 +442,13 @@ fn profile_sandbox_run_applies_target_caps_and_supports_lima_dry_run() {
 
 #[tokio::test]
 async fn extended_snapshot_and_replays_api_surface_fork_topology_and_replay_sessions() {
-    use std::collections::BTreeMap;
     use mf_cli::{persist_replay_corpus_in_state_dir, MakefastEngine};
     use mf_protocol::{
-        ForkObjectKind, ForkSpec, HttpMessage, MakefastOperations, OutboundCall,
-        RecordedExchange, ReplayCorpus, StorageBackendPreference,
+        ForkObjectKind, ForkSpec, HttpMessage, MakefastOperations, OutboundCall, RecordedExchange,
+        ReplayCorpus, StorageBackendPreference,
     };
     use mf_ui::{start_interactive_ui_server_with_vapid, InteractiveConsoleHandler, VapidKeyPair};
+    use std::collections::BTreeMap;
 
     let dir = tempfile::tempdir().unwrap();
     let src_dir = dir.path().join("golden");
@@ -514,18 +514,39 @@ async fn extended_snapshot_and_replays_api_surface_fork_topology_and_replay_sess
 
     let ext = engine.extended_snapshot().unwrap();
     let topo = ext.fork_topology.expect("fork_topology must be populated");
-    assert!(topo.nodes.iter().any(|n| n.kind == ForkObjectKind::SourceSnapshot));
-    assert!(topo.nodes.iter().any(|n| n.kind == ForkObjectKind::CowVolume && n.name == "fork-pr-42"));
-    assert!(topo.nodes.iter().any(|n| n.kind == ForkObjectKind::Service && n.name == "orders-api"));
-    assert!(topo.nodes.iter().any(|n| n.kind == ForkObjectKind::Database && n.name == "orders-pg:15432"));
-    assert!(topo.nodes.iter().any(|n| n.kind == ForkObjectKind::EgressSeal));
+    assert!(topo
+        .nodes
+        .iter()
+        .any(|n| n.kind == ForkObjectKind::SourceSnapshot));
+    assert!(topo
+        .nodes
+        .iter()
+        .any(|n| n.kind == ForkObjectKind::CowVolume && n.name == "fork-pr-42"));
+    assert!(topo
+        .nodes
+        .iter()
+        .any(|n| n.kind == ForkObjectKind::Service && n.name == "orders-api"));
+    assert!(topo
+        .nodes
+        .iter()
+        .any(|n| n.kind == ForkObjectKind::Database && n.name == "orders-pg:15432"));
+    assert!(topo
+        .nodes
+        .iter()
+        .any(|n| n.kind == ForkObjectKind::EgressSeal));
     assert!(topo.edges.len() >= 4);
 
     assert!(!ext.replay_sessions.is_empty());
     let sess = &ext.replay_sessions[0];
     assert_eq!(sess.source, "replay_corpus");
-    assert!(sess.hops.iter().any(|h| h.protocol == "HTTP" && h.route == "/v1/orders"));
-    assert!(sess.hops.iter().any(|h| h.protocol == "SQL" && h.sql_queries == 2));
+    assert!(sess
+        .hops
+        .iter()
+        .any(|h| h.protocol == "HTTP" && h.route == "/v1/orders"));
+    assert!(sess
+        .hops
+        .iter()
+        .any(|h| h.protocol == "SQL" && h.sql_queries == 2));
     assert!(sess.hops.iter().any(|h| h.protocol == "EGRESS"));
 
     // Verify HTTP /api/v1/replays serves the sessions with Bearer auth
@@ -569,7 +590,6 @@ async fn extended_snapshot_and_replays_api_surface_fork_topology_and_replay_sess
 #[tokio::test]
 async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_across_ui_and_control()
 {
-    use std::collections::BTreeMap;
     use mf_cli::{persist_replay_corpus_in_state_dir, MakefastEngine};
     use mf_protocol::{
         sha256_hex, ForkSpec, HttpMessage, MakefastOperations, OutboundCall, RecordedExchange,
@@ -580,6 +600,7 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
         start_interactive_ui_server_with_vapid, ApprovePrRequest, InteractiveConsoleHandler,
         VapidKeyPair,
     };
+    use std::collections::BTreeMap;
 
     let dir = tempfile::tempdir().unwrap();
     let src_dir = dir.path().join("golden");
@@ -693,7 +714,10 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
     let sess = &snap0.replay_sessions[0];
     let http_hop = &sess.hops[0];
     assert_eq!(
-        http_hop.request_headers.get("content-type").map(String::as_str),
+        http_hop
+            .request_headers
+            .get("content-type")
+            .map(String::as_str),
         Some("application/json")
     );
     assert_eq!(
@@ -703,7 +727,9 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
             .map(String::as_str),
         Some("corr-77")
     );
-    assert!(!http_hop.request_headers.contains_key("__mf_internal_marker"));
+    assert!(!http_hop
+        .request_headers
+        .contains_key("__mf_internal_marker"));
     assert_eq!(
         http_hop
             .response_headers
@@ -723,7 +749,10 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
     );
     let egress_hop = &sess.hops[2];
     assert_eq!(egress_hop.protocol, "EGRESS");
-    assert_eq!(egress_hop.payload_sha256.as_deref(), Some("f00dbabe12345678"));
+    assert_eq!(
+        egress_hop.payload_sha256.as_deref(),
+        Some("f00dbabe12345678")
+    );
     assert_eq!(
         egress_hop
             .response_headers
@@ -798,10 +827,9 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
             .await
             .unwrap();
         assert_eq!(sql_src_res.status(), StatusCode::OK);
-        let sql_src: TestSourceInspection = serde_json::from_slice(
-            &sql_src_res.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap();
+        let sql_src: TestSourceInspection =
+            serde_json::from_slice(&sql_src_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         assert_eq!(sql_src.file_path, "migrations/001_orders_index.sql");
         assert_eq!(sql_src.language, "sql");
         assert_eq!(sql_src.start_line, 1);
@@ -823,10 +851,9 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
             .await
             .unwrap();
         assert_eq!(fn_src_res.status(), StatusCode::OK);
-        let fn_src: TestSourceInspection = serde_json::from_slice(
-            &fn_src_res.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap();
+        let fn_src: TestSourceInspection =
+            serde_json::from_slice(&fn_src_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         assert_eq!(fn_src.file_path, "tests/checkout_replay_test.rs");
         assert_eq!(fn_src.language, "rust");
         assert!(fn_src.start_line >= 1);
@@ -873,10 +900,9 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
             .await
             .unwrap();
         assert_eq!(replay_res.status(), StatusCode::OK);
-        let replay_out: TestReplayResult = serde_json::from_slice(
-            &replay_res.into_body().collect().await.unwrap().to_bytes(),
-        )
-        .unwrap();
+        let replay_out: TestReplayResult =
+            serde_json::from_slice(&replay_res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
         assert!(
             replay_out.passed,
             "expected clean replay to pass: {}",
@@ -900,7 +926,9 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
         assert!(replay_out
             .assertions
             .iter()
-            .any(|a| a.check == "sql_migration_lock_lint" && a.passed && a.detail.contains("0 hazards")));
+            .any(|a| a.check == "sql_migration_lock_lint"
+                && a.passed
+                && a.detail.contains("0 hazards")));
     }
 
     // Verify signed Console audit entry recorded for `test.replay`
@@ -965,10 +993,9 @@ async fn test_source_lookup_fork_test_replay_pr_approvals_and_enriched_hops_acro
         .await
         .unwrap();
     assert_eq!(approve_res.status(), StatusCode::OK);
-    let approve_json: Value = serde_json::from_slice(
-        &approve_res.into_body().collect().await.unwrap().to_bytes(),
-    )
-    .unwrap();
+    let approve_json: Value =
+        serde_json::from_slice(&approve_res.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
     assert_eq!(approve_json["recorded"], true);
     assert_eq!(approve_json["repo"], "orders-core");
 

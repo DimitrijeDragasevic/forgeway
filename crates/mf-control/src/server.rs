@@ -23,10 +23,12 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_forge_mcp::{PrApprovalRecord, StateStore};
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, ApprovalMode, AutoMeasureRequest, ConsolePrApproval,
-    ControlEvent, ControlJob, DashboardSnapshot, ForkHandle, MakefastConfig, ProofRunSummary,
-    SignedAuditReceipt, TelemetryConsoleSummary, TestReplayRequest,
+    now_utc_rfc3339, sha256_hex, ApprovalMode, AutoMeasureRequest, CiInitRequest,
+    CiOptimizationRequest, ConsolePrApproval, ControlEvent, ControlJob, DashboardSnapshot,
+    ExportProfileTestsRequest, ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt,
+    TelemetryConsoleSummary, TestReplayRequest,
 };
+use mf_runner::{init_ci_workflow, optimize_ci_pipeline};
 use mf_telemetry::{
     build_aws_live_overview_with_cached_edge, build_fork_topology_graph,
     compute_feature_portfolio_aggregate, evaluate_promql_instant, evaluate_promql_range,
@@ -955,7 +957,10 @@ async fn handle_http_request(
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe"
             | "/api/v1/tests/replay"
-            | "/api/v1/profiles/auto-measure",
+            | "/api/v1/profiles/auto-measure"
+            | "/api/v1/profiles/export-tests"
+            | "/api/v1/ci/init"
+            | "/api/v1/ci/optimize",
         ) => handle_post_console_action(server, &path, req).await,
 
         (Method::GET, "/api/v1/events") => {
@@ -3020,6 +3025,12 @@ async fn handle_post_console_action(
                 telemetry_store: tel_store,
                 alarm_engine: alarm_eng.as_ref(),
             };
+            server.publish_event(
+                "auto_measure.progress",
+                "Materializing ephemeral CoW forks, exploring diff, and profiling A/B workloads"
+                    .to_string(),
+                json!({ "stage": "forking_and_measuring" }),
+            );
             match mf_agent::run_auto_measure_pipeline(&ctx, &parsed).await {
                 Ok(resp) => {
                     server
@@ -3057,6 +3068,191 @@ async fn handle_post_console_action(
                     console_json_response(StatusCode::OK, &resp)
                 }
                 Err(err) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+            }
+        }
+        "/api/v1/profiles/export-tests" => {
+            let parsed: ExportProfileTestsRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return console_error_response(
+                        StatusCode::BAD_REQUEST,
+                        format!("invalid export-tests JSON: {e}"),
+                    );
+                }
+            };
+            if parsed.profile_id.trim().is_empty() {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "profile_id must not be empty",
+                );
+            }
+            let Some(ref root_dir) = server.repo_root else {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "control-plane server has no attached repository root for export-tests",
+                );
+            };
+            let root_clone = root_dir.clone();
+            let state_dir = root_clone.join(".makefast");
+            match tokio::task::spawn_blocking(move || {
+                mf_agent::export_synthesized_profile_tests(&root_clone, &state_dir, &parsed)
+            })
+            .await
+            {
+                Ok(Ok(resp)) => {
+                    server
+                        .record_audit(
+                            "console-operator",
+                            "profile.export_tests",
+                            &resp.profile_id,
+                            true,
+                            json!({
+                                "target_dir": resp.target_dir,
+                                "exported_files": resp.exported_files,
+                            }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "profile.tests_exported",
+                        format!(
+                            "Exported {} test(s) to `{}`",
+                            resp.exported_files.len(),
+                            resp.target_dir
+                        ),
+                        json!({
+                            "profile_id": resp.profile_id,
+                            "target_dir": resp.target_dir,
+                        }),
+                    );
+                    console_json_response(StatusCode::OK, &resp)
+                }
+                Ok(Err(err)) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("export-tests task panicked: {join_err}"),
+                ),
+            }
+        }
+        "/api/v1/ci/init" => {
+            let parsed: CiInitRequest = if body_bytes.is_empty() {
+                CiInitRequest::default()
+            } else {
+                match serde_json::from_slice(&body_bytes) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return console_error_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("invalid ci-init JSON: {e}"),
+                        );
+                    }
+                }
+            };
+            let Some(ref root_dir) = server.repo_root else {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "control-plane server has no attached repository root for ci-init",
+                );
+            };
+            let root_clone = root_dir.clone();
+            let effective_cfg = server
+                .makefast_config
+                .clone()
+                .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+            match tokio::task::spawn_blocking(move || {
+                init_ci_workflow(&root_clone, &effective_cfg, &parsed)
+            })
+            .await
+            {
+                Ok(Ok(resp)) => {
+                    server
+                        .record_audit(
+                            "console-operator",
+                            "ci.init",
+                            &resp.workflow_path,
+                            true,
+                            json!({
+                                "language": resp.detected_language,
+                                "written": resp.written,
+                            }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "ci.initialized",
+                        format!("Initialized CI workflow `{}`", resp.workflow_path),
+                        json!({ "workflow_path": resp.workflow_path, "written": resp.written }),
+                    );
+                    console_json_response(StatusCode::OK, &resp)
+                }
+                Ok(Err(err)) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("ci-init task panicked: {join_err}"),
+                ),
+            }
+        }
+        "/api/v1/ci/optimize" => {
+            let parsed: CiOptimizationRequest = if body_bytes.is_empty() {
+                CiOptimizationRequest::default()
+            } else {
+                match serde_json::from_slice(&body_bytes) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return console_error_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("invalid ci-optimize JSON: {e}"),
+                        );
+                    }
+                }
+            };
+            let Some(ref root_dir) = server.repo_root else {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "control-plane server has no attached repository root for ci-optimize",
+                );
+            };
+            let root_clone = root_dir.clone();
+            let effective_cfg = server
+                .makefast_config
+                .clone()
+                .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+            match tokio::task::spawn_blocking(move || {
+                optimize_ci_pipeline(&root_clone, &effective_cfg, &parsed)
+            })
+            .await
+            {
+                Ok(Ok(resp)) => {
+                    server
+                        .record_audit(
+                            "console-operator",
+                            "ci.optimize",
+                            &resp.source_workflow_path,
+                            true,
+                            json!({
+                                "report_id": resp.report_id,
+                                "speedup_factor": resp.speedup_factor,
+                                "verified_empirically": resp.verified_empirically,
+                                "preserved_test_count": resp.preserved_test_count,
+                            }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "ci.optimized",
+                        format!(
+                            "Optimized CI pipeline `{}` ({:.2}x speedup)",
+                            resp.source_workflow_path, resp.speedup_factor
+                        ),
+                        json!({
+                            "report_id": resp.report_id,
+                            "speedup_factor": resp.speedup_factor,
+                        }),
+                    );
+                    console_json_response(StatusCode::OK, &resp)
+                }
+                Ok(Err(err)) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
+                Err(join_err) => console_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("ci-optimize task panicked: {join_err}"),
+                ),
             }
         }
         _ => console_error_response(StatusCode::NOT_FOUND, "not found"),

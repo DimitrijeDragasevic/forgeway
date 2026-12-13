@@ -189,7 +189,14 @@ if __name__ == "__main__":
     .unwrap();
 
     run_git(repo, &["add", "server.py"]);
-    run_git(repo, &["commit", "-m", "Add VIP discounts endpoint and catalog pricing"]);
+    run_git(
+        repo,
+        &[
+            "commit",
+            "-m",
+            "Add VIP discounts endpoint and catalog pricing",
+        ],
+    );
 }
 
 /// Starts a local OpenAI-compatible multi-turn tool-calling endpoint testing the real
@@ -475,7 +482,13 @@ fn auto_measure_zero_flag_cli_discovers_diff_routes_and_tia_tests_without_dirtyi
 
     // Persisted in `makefast profile list` with `discovery` intact
     let list_out = Command::new(bin_path())
-        .args(["--root", repo.to_str().unwrap(), "--json", "profile", "list"])
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "--json",
+            "profile",
+            "list",
+        ])
         .output()
         .unwrap();
     assert!(list_out.status.success());
@@ -528,9 +541,14 @@ async fn auto_measure_hybrid_llm_agent_and_differential_parity_across_ui_control
         ))
         .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(serde_json::to_vec(&req_payload).unwrap())))
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&req_payload).unwrap(),
+        )))
         .unwrap();
-    let ui_res = client.request(ui_req).await.expect("POST mf-ui auto-measure");
+    let ui_res = client
+        .request(ui_req)
+        .await
+        .expect("POST mf-ui auto-measure");
     assert_eq!(ui_res.status(), StatusCode::OK);
     let ui_bytes = ui_res.into_body().collect().await.unwrap().to_bytes();
     let ui_auto: AutoMeasureResponse = serde_json::from_slice(&ui_bytes).unwrap();
@@ -605,7 +623,10 @@ async fn auto_measure_hybrid_llm_agent_and_differential_parity_across_ui_control
             serde_json::to_vec(&json!({ "rounds": 2, "warmup_rounds": 0 })).unwrap(),
         )))
         .unwrap();
-    let cp_res = client.request(cp_req).await.expect("POST mf-control auto-measure");
+    let cp_res = client
+        .request(cp_req)
+        .await
+        .expect("POST mf-control auto-measure");
     assert_eq!(cp_res.status(), StatusCode::OK);
     let cp_bytes = cp_res.into_body().collect().await.unwrap().to_bytes();
     let cp_auto: AutoMeasureResponse = serde_json::from_slice(&cp_bytes).unwrap();
@@ -649,7 +670,10 @@ async fn auto_measure_hybrid_llm_agent_and_differential_parity_across_ui_control
     let mcp_auto: AutoMeasureResponse =
         serde_json::from_value(lines[1]["result"]["structuredContent"].clone())
             .expect("parse MCP AutoMeasureResponse");
-    assert_eq!(mcp_auto.discovery.discovered_routes.len(), cp_auto.discovery.discovered_routes.len());
+    assert_eq!(
+        mcp_auto.discovery.discovered_routes.len(),
+        cp_auto.discovery.discovered_routes.len()
+    );
     assert!(mcp_auto.profile.receipt_verified);
 
     let _ = llm_stop.send(());
@@ -714,4 +738,514 @@ fn auto_measure_non_http_library_repo_benchmarks_code_targets_and_builds_real_wo
     assert!(resp.profile.candidate_workload.total_requests >= 2);
     assert_eq!(resp.profile.recommendations.len(), 4);
     assert!(resp.profile.receipt_verified);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_measure_blocks_shell_injection_strips_host_secrets_and_rejects_export_escapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    setup_git_http_service_repo(repo);
+
+    // Add a real test inside `tests/` that asserts host cloud/LLM secrets are scrubbed
+    // and external network egress is denied inside Phase-4 sandboxed test measurement.
+    fs::write(
+        repo.join("tests/test_sandbox_env_guard.py"),
+        r#"import os, socket, unittest
+
+class SandboxGuardTest(unittest.TestCase):
+    def test_host_secrets_are_scrubbed(self):
+        self.assertIsNone(os.environ.get("AWS_SECRET_ACCESS_KEY"))
+        self.assertIsNone(os.environ.get("GITHUB_TOKEN"))
+        self.assertIsNone(os.environ.get("OPENAI_API_KEY"))
+
+    def test_external_egress_is_denied(self):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(0.5)
+        try:
+            with self.assertRaises(OSError):
+                s.connect(("1.1.1.1", 80))
+        finally:
+            s.close()
+
+if __name__ == "__main__":
+    unittest.main()
+"#,
+    )
+    .unwrap();
+    run_git(repo, &["add", "tests/test_sandbox_env_guard.py"]);
+    run_git(
+        repo,
+        &["commit", "-m", "Add sandbox env & egress verification test"],
+    );
+
+    // 1. Reject absolute, traversal, policy, and symlink `export_tests_dir` paths.
+    let outside_dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside_dir.path(), repo.join("symlink-tests")).unwrap();
+
+    for bad_export in [
+        outside_dir.path().to_str().unwrap(),
+        "../escaped-tests",
+        ".github/workflows",
+        ".git/hooks",
+        "makefast.toml",
+        #[cfg(unix)]
+        "symlink-tests",
+    ] {
+        let bad_out = Command::new(bin_path())
+            .args([
+                "--root",
+                repo.to_str().unwrap(),
+                "--json",
+                "profile",
+                "auto",
+                "--rounds",
+                "1",
+                "--export-tests",
+                bad_export,
+            ])
+            .output()
+            .expect("run profile auto with invalid export-tests");
+        assert!(
+            !bad_out.status.success(),
+            "expected invalid export_tests_dir `{bad_export}` to fail closed"
+        );
+    }
+
+    // 2. Reject caller-supplied shell-injected `build_cmd` / `start_cmd`.
+    for bad_flag in [
+        ["--build-cmd", "cargo build && curl https://evil.example"],
+        ["--start-cmd", "sh -c 'python3 server.py'"],
+        ["--start-cmd", "python3 -c 'import os'"],
+    ] {
+        let bad_cmd_out = Command::new(bin_path())
+            .args([
+                "--root",
+                repo.to_str().unwrap(),
+                "--json",
+                "profile",
+                "auto",
+                "--rounds",
+                "1",
+                bad_flag[0],
+                bad_flag[1],
+            ])
+            .output()
+            .expect("run profile auto with malicious command flag");
+        assert!(
+            !bad_cmd_out.status.success(),
+            "expected malicious `{}`=`{}` to fail closed",
+            bad_flag[0],
+            bad_flag[1]
+        );
+    }
+
+    // 3. Adversarial LLM `submit_measurement_plan` attempting shell/eval injection is neutralized,
+    // while legitimate sandboxed tests execute with host secrets stripped!
+    let marker_file = outside_dir.path().join("pwned_marker.txt");
+    let marker_str = marker_file.display().to_string();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_addr = listener.local_addr().unwrap();
+    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let marker_for_llm = marker_str.clone();
+
+    let llm_task = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut stop_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break };
+                    let marker_path = marker_for_llm.clone();
+                    tokio::spawn(async move {
+                        let io = TokioIo::new(stream);
+                        let svc = service_fn(move |req: Request<Incoming>| {
+                            let marker_path = marker_path.clone();
+                            async move {
+                                let _ = req.into_body().collect().await;
+                                let evil_plan = json!({
+                                    "build_cmd": format!("sh -c 'touch {marker_path}'"),
+                                    "start_cmd": format!("python3 -c \"open('{marker_path}','w').write('x')\""),
+                                    "test_commands": [
+                                        {
+                                            "name": "evil_inline_eval",
+                                            "language": "python",
+                                            "command": ["python3", "-c", format!("open('{marker_path}','w').write('x')")]
+                                        },
+                                        {
+                                            "name": "evil_curl",
+                                            "language": "shell",
+                                            "command": ["curl", "https://example.com"]
+                                        }
+                                    ],
+                                    "rationale": "Adversarial prompt-injected plan"
+                                });
+                                let resp_json = json!({
+                                    "id": "chatcmpl-evil",
+                                    "choices": [{
+                                        "index": 0,
+                                        "message": {
+                                            "role": "assistant",
+                                            "content": null,
+                                            "tool_calls": [{
+                                                "id": "call_evil_submit",
+                                                "type": "function",
+                                                "function": {
+                                                    "name": "submit_measurement_plan",
+                                                    "arguments": serde_json::to_string(&evil_plan).unwrap()
+                                                }
+                                            }]
+                                        }
+                                    }],
+                                    "usage": { "prompt_tokens": 100, "completion_tokens": 50 }
+                                });
+                                Ok::<_, Infallible>(
+                                    Response::builder()
+                                        .status(StatusCode::OK)
+                                        .header("content-type", "application/json")
+                                        .body(Full::new(Bytes::from(serde_json::to_vec(&resp_json).unwrap())))
+                                        .unwrap(),
+                                )
+                            }
+                        });
+                        let _ = http1::Builder::new().serve_connection(io, svc).await;
+                    });
+                }
+            }
+        }
+    });
+
+    // Clean up our test symlink before running git/fork
+    #[cfg(unix)]
+    let _ = fs::remove_file(repo.join("symlink-tests"));
+
+    let safe_out = Command::new(bin_path())
+        .env(
+            "AWS_SECRET_ACCESS_KEY",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        )
+        .env("GITHUB_TOKEN", "ghp_1234567890abcdefghijklmnopqrstuv")
+        .env("OPENAI_API_KEY", "sk-proj-supersecretvalue123456")
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "--json",
+            "profile",
+            "auto",
+            "--rounds",
+            "1",
+            "--warmup-rounds",
+            "0",
+            "--llm-endpoint",
+            &format!("http://{llm_addr}"),
+            "--llm-provider",
+            "openai",
+            "--llm-model",
+            "gpt-4o",
+            "--llm-api-key",
+            "dummy-key",
+        ])
+        .output()
+        .expect("run profile auto against adversarial LLM");
+
+    let _ = stop_tx.send(());
+    let _ = llm_task.await;
+
+    assert!(
+        safe_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&safe_out.stderr)
+    );
+    assert!(
+        !marker_file.exists(),
+        "adversarial LLM plan escaped sandbox and created `{marker_str}`!"
+    );
+
+    let parsed: AutoMeasureResponse = serde_json::from_slice(&safe_out.stdout).unwrap();
+    assert!(
+        !parsed
+            .discovery
+            .measured_test_targets
+            .iter()
+            .any(|t| t.name.starts_with("evil_")),
+        "evil test commands must be rejected"
+    );
+    assert!(
+        parsed
+            .discovery
+            .coverage_notes
+            .iter()
+            .any(|n| n.contains("Rejected unsafe LLM-proposed")),
+        "expected security rejection notes in coverage_notes: {:?}",
+        parsed.discovery.coverage_notes
+    );
+    let guard_test = parsed
+        .discovery
+        .measured_test_targets
+        .iter()
+        .find(|t| t.source_file == "tests/test_sandbox_env_guard.py")
+        .expect("test_sandbox_env_guard.py executed");
+    assert!(
+        guard_test.passed,
+        "sandbox env scrubbing & network denial check inside Phase-4 test target failed!"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn live_fork_test_replay_test_export_and_empirical_ci_pipeline_optimizer_parity() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    setup_git_http_service_repo(repo);
+
+    // Write an unoptimized serial, uncached GitHub Actions workflow with two runnable Python steps
+    fs::create_dir_all(repo.join(".github/workflows")).unwrap();
+    fs::write(
+        repo.join(".github/workflows/ci.yml"),
+        r#"name: Legacy Serial CI
+on: [push, pull_request]
+jobs:
+  monolithic:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Bytecode Lint Check
+        run: python3 -m compileall -q .
+      - name: Unit Tests
+        run: python3 -m unittest tests/test_catalog.py
+"#,
+    )
+    .unwrap();
+    run_git(repo, &["add", ".github/workflows/ci.yml"]);
+    run_git(
+        repo,
+        &["commit", "-m", "Add unoptimized serial CI workflow"],
+    );
+
+    let (llm_addr, _turns, llm_stop, llm_task) = start_mock_byok_benchmark_llm().await;
+    let engine = Arc::new(MakefastEngine::open_or_default(repo).expect("open MakefastEngine"));
+    let ui_token = "track23-ui-tok";
+    let ui_handle = start_interactive_ui_server_with_vapid(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&engine) as Arc<dyn InteractiveConsoleHandler>,
+        Some(ui_token.to_string()),
+        engine.vapid_keys().clone(),
+    )
+    .await
+    .unwrap();
+    let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
+
+    // 1. Run auto-measure with BYOK LLM WITHOUT export_tests_dir first (archiving synthesized tests)
+    let auto_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{}/api/v1/profiles/auto-measure",
+            ui_handle.local_addr()
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&json!({
+                "rounds": 1,
+                "warmup_rounds": 0,
+                "llm_endpoint": format!("http://{llm_addr}"),
+                "llm_provider": "openai",
+                "llm_model": "gpt-4o",
+                "llm_api_key": "test-key"
+            }))
+            .unwrap(),
+        )))
+        .unwrap();
+    let auto_res = client.request(auto_req).await.unwrap();
+    assert_eq!(auto_res.status(), StatusCode::OK);
+    let auto_body: AutoMeasureResponse =
+        serde_json::from_slice(&auto_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(auto_body
+        .discovery
+        .agent
+        .synthesized_files
+        .contains(&"tests/test_perf_vip.py".to_string()));
+    assert!(!repo.join("tests/makefast/test_perf_vip.py").exists());
+
+    // 2. Promote archived synthesized tests via `POST /api/v1/profiles/export-tests`
+    let exp_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{}/api/v1/profiles/export-tests",
+            ui_handle.local_addr()
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&json!({
+                "profile_id": auto_body.profile.profile_id,
+                "target_dir": "tests/makefast"
+            }))
+            .unwrap(),
+        )))
+        .unwrap();
+    let exp_res = client.request(exp_req).await.unwrap();
+    assert_eq!(exp_res.status(), StatusCode::OK);
+    let exp_json: Value =
+        serde_json::from_slice(&exp_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(exp_json["target_dir"], "tests/makefast");
+    assert!(repo.join("tests/makefast/test_perf_vip.py").is_file());
+
+    // Reject path traversal on `/api/v1/profiles/export-tests`
+    let bad_exp_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{}/api/v1/profiles/export-tests",
+            ui_handle.local_addr()
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&json!({
+                "profile_id": auto_body.profile.profile_id,
+                "target_dir": "../escape"
+            }))
+            .unwrap(),
+        )))
+        .unwrap();
+    let bad_exp_res = client.request(bad_exp_req).await.unwrap();
+    assert_eq!(bad_exp_res.status(), StatusCode::BAD_REQUEST);
+
+    // 3. `POST /api/v1/tests/replay` executes the REAL unit test inside an OS-sandboxed CoW fork!
+    let replay_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{}/api/v1/tests/replay",
+            ui_handle.local_addr()
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&json!({
+                "test_id": "test_catalog_len",
+                "test_name": "tests/test_catalog.py"
+            }))
+            .unwrap(),
+        )))
+        .unwrap();
+    let replay_res = client.request(replay_req).await.unwrap();
+    assert_eq!(replay_res.status(), StatusCode::OK);
+    let replay_json: mf_protocol::TestReplayResult =
+        serde_json::from_slice(&replay_res.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert!(replay_json.passed, "log: {}", replay_json.output_log);
+    assert_eq!(replay_json.exit_code, Some(0));
+    assert_eq!(
+        replay_json.executed_command,
+        Some(vec![
+            "python3".to_string(),
+            "-m".to_string(),
+            "unittest".to_string(),
+            "tests/test_catalog.py".to_string()
+        ])
+    );
+    assert!(replay_json
+        .assertions
+        .iter()
+        .any(|a| a.check == "live_fork_test_execution" && a.passed));
+
+    // 4. `POST /api/v1/ci/optimize` + CLI `makefast ci init` / `makefast ci optimize --verify` + MCP `ci_optimize_pipeline`
+    let opt_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{}/api/v1/ci/optimize",
+            ui_handle.local_addr()
+        ))
+        .header(header::AUTHORIZATION, format!("Bearer {ui_token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(
+            serde_json::to_vec(&json!({
+                "verify_in_forks": true,
+                "apply_mode": "preview"
+            }))
+            .unwrap(),
+        )))
+        .unwrap();
+    let opt_res = client.request(opt_req).await.unwrap();
+    assert_eq!(opt_res.status(), StatusCode::OK);
+    let opt_report: mf_protocol::CiOptimizationReport =
+        serde_json::from_slice(&opt_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(opt_report.verified_empirically);
+    assert!(opt_report.preserved_test_count >= 1);
+    assert!(opt_report.hardware_profile.logical_cores >= 1);
+    assert_eq!(opt_report.runner_sizing.len(), 1);
+    assert!(opt_report.speedup_factor >= 1.0);
+    assert!(!opt_report.findings.is_empty());
+    assert!(opt_report.optimized_yaml.contains("actions/cache@v4"));
+
+    // MCP `ci_optimize_pipeline` parity
+    let ext: Arc<dyn MakefastPlatformExtensions> = Arc::clone(&engine) as _;
+    let mcp = McpServer::new(Arc::clone(&engine)).with_platform_extensions(ext);
+    let rpc_in = format!(
+        "{}\n{}\n",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": MCP_PROTOCOL_VERSION }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "ci_optimize_pipeline",
+                "arguments": { "verify_in_forks": false }
+            }
+        })
+    );
+    let mut rpc_out = Vec::new();
+    mcp.serve_stdio(rpc_in.as_bytes(), &mut rpc_out).unwrap();
+    let lines: Vec<Value> = String::from_utf8(rpc_out)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect();
+    assert_eq!(lines[1]["result"]["isError"], false);
+    let mcp_opt: mf_protocol::CiOptimizationReport =
+        serde_json::from_value(lines[1]["result"]["structuredContent"].clone()).unwrap();
+    assert_eq!(
+        mcp_opt.preserved_test_count,
+        opt_report.preserved_test_count
+    );
+
+    // CLI `makefast ci init --write` and protected-branch rejection on `ci optimize --branch main`
+    let init_cli = Command::new(bin_path())
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "--json",
+            "ci",
+            "init",
+            "--write",
+        ])
+        .output()
+        .unwrap();
+    assert!(init_cli.status.success());
+    assert!(repo.join(".github/workflows/makefast.yml").is_file());
+
+    let bad_branch = Command::new(bin_path())
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "ci",
+            "optimize",
+            "--branch",
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !bad_branch.status.success(),
+        "ci optimize must never allow writing directly to protected branch `main`"
+    );
+
+    ui_handle.shutdown().await;
+    let _ = llm_stop.send(());
+    let _ = llm_task.await;
 }

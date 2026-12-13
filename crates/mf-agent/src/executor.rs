@@ -10,14 +10,15 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use mf_protocol::AgentSandboxBackend;
+use mf_protocol::{AgentSandboxBackend, BuildTimingReport};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 use crate::sandbox::{
-    build_sandbox_command, is_allowed_env_key, normalize_seatbelt_temp_env,
-    scrub_environment_for_agent, validate_and_canonicalize_worktree, SandboxCommandPlan,
+    build_sandbox_command, build_sandbox_command_with_policy, is_allowed_env_key,
+    normalize_seatbelt_temp_env, scrub_environment_for_agent, validate_and_canonicalize_worktree,
+    SandboxCommandPlan, SandboxNetworkPolicy,
 };
 use crate::AgentError;
 
@@ -287,6 +288,356 @@ pub async fn run_command_in_sandbox(
     execute_sandbox_command(&plan, worktree_dir, timeout).await
 }
 
+/// Captured outcome of executing and profiling a sandboxed command with Peak RSS & CPU timing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeasuredSandboxExecution {
+    pub report: BuildTimingReport,
+    pub backend: AgentSandboxBackend,
+    pub timed_out: bool,
+    pub stdout_utf8: String,
+    pub stderr_utf8: String,
+}
+
+/// Synchronous, network-denied, `env_clear()` OS-sandboxed command profiler capturing
+/// wall-clock duration, `/usr/bin/time` Peak RSS (MB), user/sys CPU ms, and bounded output.
+pub fn measure_command_in_sandbox_blocking(
+    label: impl Into<String>,
+    backend: AgentSandboxBackend,
+    worktree_dir: &Path,
+    inner_cmd: &[String],
+    raw_env: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<MeasuredSandboxExecution, AgentError> {
+    if timeout.is_zero() {
+        return Err(AgentError::InvalidSandboxCommand(
+            "sandbox execution timeout must be greater than zero".to_string(),
+        ));
+    }
+    let label_str = label.into();
+    let display_cmd = inner_cmd.join(" ");
+    let plan = build_sandbox_command(backend, worktree_dir, inner_cmd, raw_env)?;
+    let canonical_wt = validate_and_canonicalize_worktree(worktree_dir)?;
+    let mut clean_env = scrub_environment_for_agent(&plan.env);
+    let mut _private_tmp_guard: Option<PrivateTempDirGuard> = None;
+
+    match plan.backend {
+        AgentSandboxBackend::MacosSeatbelt => {
+            let profile = plan.seatbelt_profile.as_deref().ok_or_else(|| {
+                AgentError::InvalidSandboxCommand(
+                    "MacosSeatbelt plan is missing seatbelt_profile".to_string(),
+                )
+            })?;
+            let authorized_private_tmp = validate_seatbelt_profile(profile, &canonical_wt)?;
+            if let Some(ptmp) = authorized_private_tmp {
+                _private_tmp_guard = Some(PrivateTempDirGuard::prepare(&ptmp)?);
+                normalize_seatbelt_temp_env(&mut clean_env, &ptmp);
+            } else {
+                normalize_seatbelt_temp_env(&mut clean_env, &canonical_wt);
+            }
+        }
+        AgentSandboxBackend::LinuxBubblewrap => {
+            validate_bwrap_args(&plan.args, &canonical_wt)?;
+            clean_env.insert("HOME".to_string(), "/tmp".to_string());
+            clean_env.insert("TMPDIR".to_string(), "/tmp".to_string());
+            clean_env.insert("TMP".to_string(), "/tmp".to_string());
+            clean_env.insert("TEMP".to_string(), "/tmp".to_string());
+        }
+        AgentSandboxBackend::MicroVm => {
+            return Err(AgentError::UnsupportedRuntime(
+                "MicroVm sandbox backend is not implemented on this host; refusing execution"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let time_bin = Path::new("/usr/bin/time");
+    let use_time_wrapper =
+        time_bin.is_file() && cfg!(any(target_os = "macos", target_os = "linux"));
+
+    let mut cmd = if use_time_wrapper {
+        let mut c = std::process::Command::new(time_bin);
+        #[cfg(target_os = "macos")]
+        c.arg("-l");
+        #[cfg(target_os = "linux")]
+        c.arg("-v");
+        c.arg(&plan.program);
+        c.args(&plan.args);
+        c
+    } else {
+        let mut c = std::process::Command::new(&plan.program);
+        c.args(&plan.args);
+        c
+    };
+
+    cmd.current_dir(&canonical_wt)
+        .env_clear()
+        .envs(&clean_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    let started = Instant::now();
+    let mut child = cmd.spawn().map_err(|e| {
+        AgentError::Io(std::io::Error::new(
+            e.kind(),
+            format!("failed spawning sandboxed command `{}`: {e}", plan.program),
+        ))
+    })?;
+
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe.take() {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = std::io::Read::read(&mut r, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if buf.len() < MAX_OUTPUT_BYTES {
+                    let take = (MAX_OUTPUT_BYTES - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe.take() {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = std::io::Read::read(&mut r, &mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if buf.len() < MAX_OUTPUT_BYTES {
+                    let take = (MAX_OUTPUT_BYTES - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        buf
+    });
+
+    let deadline = started + timeout;
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait()? {
+            Some(st) => break Some(st),
+            None => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    {
+                        let pid = child.id() as i32;
+                        if pid > 0 {
+                            // SAFETY: child was placed in its own process group (`process_group(0)`).
+                            unsafe {
+                                let _ = libc::kill(-pid, libc::SIGKILL);
+                            }
+                        }
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+    };
+
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let stdout_bytes = stdout_thread.join().unwrap_or_default();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    let raw_stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
+    let (peak_rss_mb, cpu_user_ms, cpu_sys_ms, clean_stderr) = if use_time_wrapper {
+        parse_and_strip_time_stderr(&raw_stderr)
+    } else {
+        (0.0, 0, 0, raw_stderr)
+    };
+
+    let exit_code = status.and_then(|s| s.code()).unwrap_or(-1);
+    let succeeded = !timed_out && status.is_some_and(|s| s.success());
+
+    Ok(MeasuredSandboxExecution {
+        report: BuildTimingReport {
+            label: label_str,
+            command: display_cmd,
+            duration_ms,
+            peak_rss_mb,
+            cpu_user_ms,
+            cpu_sys_ms,
+            exit_code,
+            succeeded,
+            artifact_size_bytes: None,
+        },
+        backend: plan.backend,
+        timed_out,
+        stdout_utf8: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr_utf8: clean_stderr,
+    })
+}
+
+/// Spawns a background local HTTP server inside an OS sandbox under
+/// [`SandboxNetworkPolicy::LoopbackOnly`] (`env_clear()`, private temp dir, dedicated Unix
+/// process group), returning `(child, optional_private_tmp_path_for_cleanup)`.
+pub fn spawn_loopback_server_in_sandbox(
+    backend: AgentSandboxBackend,
+    worktree_dir: &Path,
+    inner_cmd: &[String],
+    raw_env: &BTreeMap<String, String>,
+    port: u16,
+) -> Result<(std::process::Child, Option<PathBuf>), AgentError> {
+    let policy = SandboxNetworkPolicy::LoopbackOnly { port };
+    let plan =
+        build_sandbox_command_with_policy(backend, worktree_dir, inner_cmd, raw_env, policy)?;
+    let canonical_wt = validate_and_canonicalize_worktree(worktree_dir)?;
+    let mut clean_env = scrub_environment_for_agent(&plan.env);
+    clean_env.insert("PORT".to_string(), port.to_string());
+    clean_env.insert("HOST".to_string(), "127.0.0.1".to_string());
+    let mut private_tmp_to_clean: Option<PathBuf> = None;
+
+    match plan.backend {
+        AgentSandboxBackend::MacosSeatbelt => {
+            let profile = plan.seatbelt_profile.as_deref().ok_or_else(|| {
+                AgentError::InvalidSandboxCommand(
+                    "MacosSeatbelt plan is missing seatbelt_profile".to_string(),
+                )
+            })?;
+            let authorized_private_tmp =
+                validate_seatbelt_profile_with_policy(profile, &canonical_wt, policy)?;
+            if let Some(ptmp) = authorized_private_tmp {
+                let mut guard = PrivateTempDirGuard::prepare(&ptmp)?;
+                guard.cleanup_on_drop = false;
+                private_tmp_to_clean = Some(guard.path.clone());
+                normalize_seatbelt_temp_env(&mut clean_env, &ptmp);
+            } else {
+                normalize_seatbelt_temp_env(&mut clean_env, &canonical_wt);
+            }
+        }
+        AgentSandboxBackend::LinuxBubblewrap => {
+            validate_bwrap_args_with_policy(&plan.args, &canonical_wt, policy)?;
+            clean_env.insert("HOME".to_string(), "/tmp".to_string());
+            clean_env.insert("TMPDIR".to_string(), "/tmp".to_string());
+            clean_env.insert("TMP".to_string(), "/tmp".to_string());
+            clean_env.insert("TEMP".to_string(), "/tmp".to_string());
+        }
+        AgentSandboxBackend::MicroVm => {
+            return Err(AgentError::UnsupportedRuntime(
+                "MicroVm sandbox backend is not implemented on this host; refusing execution"
+                    .to_string(),
+            ));
+        }
+    }
+
+    let mut cmd = std::process::Command::new(&plan.program);
+    cmd.args(&plan.args)
+        .current_dir(&canonical_wt)
+        .env_clear()
+        .envs(&clean_env)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    match cmd.spawn() {
+        Ok(child) => Ok((child, private_tmp_to_clean)),
+        Err(e) => {
+            if let Some(ref ptmp) = private_tmp_to_clean {
+                let _ = fs::remove_dir_all(ptmp);
+            }
+            Err(AgentError::Io(std::io::Error::new(
+                e.kind(),
+                format!(
+                    "failed spawning sandboxed loopback server `{}`: {e}",
+                    plan.program
+                ),
+            )))
+        }
+    }
+}
+
+fn parse_and_strip_time_stderr(raw_stderr: &str) -> (f64, u64, u64, String) {
+    let mut peak_rss_mb = 0.0f64;
+    let mut user_ms = 0u64;
+    let mut sys_ms = 0u64;
+    let mut kept_lines = Vec::new();
+    let mut in_time_block = false;
+
+    for line in raw_stderr.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let is_macos_real_line =
+            lower.contains(" real ") && lower.contains(" user ") && lower.contains(" sys");
+        let is_linux_header = lower.starts_with("command being timed:");
+
+        if is_macos_real_line || is_linux_header {
+            in_time_block = true;
+        }
+
+        if in_time_block {
+            if is_macos_real_line {
+                let parts: Vec<&str> = trimmed.split_whitespace().collect();
+                for pair in parts.windows(2) {
+                    if pair[1].eq_ignore_ascii_case("user") {
+                        if let Ok(secs) = pair[0].parse::<f64>() {
+                            user_ms = (secs.max(0.0) * 1000.0).round() as u64;
+                        }
+                    } else if pair[1].eq_ignore_ascii_case("sys") {
+                        if let Ok(secs) = pair[0].parse::<f64>() {
+                            sys_ms = (secs.max(0.0) * 1000.0).round() as u64;
+                        }
+                    }
+                }
+            } else if lower.contains("maximum resident set size") {
+                if cfg!(target_os = "macos") {
+                    if let Some(first_tok) = trimmed.split_whitespace().next() {
+                        if let Ok(bytes) = first_tok.parse::<u64>() {
+                            peak_rss_mb =
+                                ((bytes as f64) / (1024.0 * 1024.0) * 100.0).round() / 100.0;
+                        }
+                    }
+                } else if let Some(colon_val) = trimmed.rsplit(':').next() {
+                    if let Ok(kbytes) = colon_val.trim().parse::<u64>() {
+                        peak_rss_mb = ((kbytes as f64) / 1024.0 * 100.0).round() / 100.0;
+                    }
+                }
+            } else if lower.starts_with("user time (seconds):") {
+                if let Some(v) = trimmed
+                    .rsplit(':')
+                    .next()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                {
+                    user_ms = (v.max(0.0) * 1000.0).round() as u64;
+                }
+            } else if lower.starts_with("system time (seconds):") {
+                if let Some(v) = trimmed
+                    .rsplit(':')
+                    .next()
+                    .and_then(|s| s.trim().parse::<f64>().ok())
+                {
+                    sys_ms = (v.max(0.0) * 1000.0).round() as u64;
+                }
+            }
+        } else {
+            kept_lines.push(line);
+        }
+    }
+
+    (peak_rss_mb, user_ms, sys_ms, kept_lines.join("\n"))
+}
+
 // ---------------------------------------------------------------------------
 // Seatbelt S-expression parser & security validator
 // ---------------------------------------------------------------------------
@@ -432,7 +783,10 @@ fn read_sbpl_quoted_string(input: &str, pos: &mut usize) -> Result<String, Agent
     ))
 }
 
-fn check_forbidden_sbpl_forms_recursive(expr: &SExpr) -> Result<(), AgentError> {
+fn check_forbidden_sbpl_forms_recursive(
+    expr: &SExpr,
+    policy: SandboxNetworkPolicy,
+) -> Result<(), AgentError> {
     let Some(items) = expr.as_list() else {
         return Ok(());
     };
@@ -454,9 +808,20 @@ fn check_forbidden_sbpl_forms_recursive(expr: &SExpr) -> Result<(), AgentError> 
                         ));
                     }
                     if op_lower.starts_with("network") {
-                        return Err(AgentError::InvalidSandboxCommand(format!(
-                            "MacosSeatbelt profile must not allow network operation `{op}`"
-                        )));
+                        match policy {
+                            SandboxNetworkPolicy::DenyAll => {
+                                return Err(AgentError::InvalidSandboxCommand(format!(
+                                    "MacosSeatbelt profile must not allow network operation `{op}`"
+                                )));
+                            }
+                            SandboxNetworkPolicy::LoopbackOnly { port } => {
+                                if !is_valid_loopback_only_network_rule(items, &op_lower, port) {
+                                    return Err(AgentError::InvalidSandboxCommand(format!(
+                                        "MacosSeatbelt LoopbackOnly({port}) rejected non-loopback network rule `{op}`"
+                                    )));
+                                }
+                            }
+                        }
                     }
                     if op_lower == "file-read*" && !has_filter {
                         return Err(AgentError::InvalidSandboxCommand(
@@ -480,24 +845,50 @@ fn check_forbidden_sbpl_forms_recursive(expr: &SExpr) -> Result<(), AgentError> 
         }
     }
     for child in items {
-        check_forbidden_sbpl_forms_recursive(child)?;
+        check_forbidden_sbpl_forms_recursive(child, policy)?;
     }
     Ok(())
 }
 
-/// Parses and validates a macOS Seatbelt S-expression profile, stripping `;` comments
-/// and verifying:
-/// - `(version 1)` and `(deny default)` before any `(allow ...)`,
-/// - active unconditional `(deny network*)` with ZERO `(allow network...)` or `(import ...)`,
-/// - no unrestricted `(allow file-read*)` or `(allow mach-lookup)`,
-/// - no write access to shared `/private/tmp` or `/tmp`,
-/// - write access to `canonical_wt` paired with a later `(deny file-write* ...)` protecting
-///   `{canonical_wt}/.git`.
-///
-/// Returns the authorized per-execution private temp directory path if present.
+fn is_valid_loopback_only_network_rule(items: &[SExpr], op_lower: &str, port: u16) -> bool {
+    // Expect strictly `(allow network-bind (local ip "localhost:<port>"))`,
+    // `(allow network-inbound (local ip "localhost:<port>"))`, or
+    // `(allow network-outbound (remote ip "localhost:*"))`.
+    if items.len() != 3 {
+        return false;
+    }
+    let Some(filter) = items[2].as_list() else {
+        return false;
+    };
+    if filter.len() != 3 || filter[1].as_atom() != Some("ip") {
+        return false;
+    }
+    let expected_port_target = format!("localhost:{port}");
+    match (op_lower, filter[0].as_atom(), filter[2].as_str()) {
+        ("network-bind" | "network-inbound", Some("local"), Some(target)) => {
+            target == expected_port_target
+        }
+        ("network-outbound", Some("remote"), Some(target)) => {
+            target == "localhost:*" || target == expected_port_target
+        }
+        _ => false,
+    }
+}
+
+/// Parses and validates a macOS Seatbelt S-expression profile under `DenyAll`.
 pub fn validate_seatbelt_profile(
     profile: &str,
     canonical_wt: &str,
+) -> Result<Option<String>, AgentError> {
+    validate_seatbelt_profile_with_policy(profile, canonical_wt, SandboxNetworkPolicy::DenyAll)
+}
+
+/// Parses and validates a macOS Seatbelt S-expression profile under an explicit
+/// [`SandboxNetworkPolicy`].
+pub fn validate_seatbelt_profile_with_policy(
+    profile: &str,
+    canonical_wt: &str,
+    policy: SandboxNetworkPolicy,
 ) -> Result<Option<String>, AgentError> {
     let forms = parse_sbpl_sexprs(profile)?;
     if forms.is_empty() {
@@ -520,7 +911,7 @@ pub fn validate_seatbelt_profile(
     let expected_git_path = format!("{canonical_wt}/.git");
 
     for (idx, form) in forms.iter().enumerate() {
-        check_forbidden_sbpl_forms_recursive(form)?;
+        check_forbidden_sbpl_forms_recursive(form, policy)?;
 
         let Some(items) = form.as_list() else {
             return Err(AgentError::InvalidSandboxCommand(
@@ -657,6 +1048,15 @@ pub fn validate_seatbelt_profile(
 /// Validates Linux `bwrap` arguments strictly BEFORE the `--` command separator so
 /// payload argv elements or flag values can never spoof required isolation flags.
 pub fn validate_bwrap_args(args: &[String], canonical_wt: &str) -> Result<(), AgentError> {
+    validate_bwrap_args_with_policy(args, canonical_wt, SandboxNetworkPolicy::DenyAll)
+}
+
+/// Validates Linux `bwrap` arguments under an explicit [`SandboxNetworkPolicy`].
+pub fn validate_bwrap_args_with_policy(
+    args: &[String],
+    canonical_wt: &str,
+    policy: SandboxNetworkPolicy,
+) -> Result<(), AgentError> {
     let sep_idx = args.iter().position(|a| a == "--").ok_or_else(|| {
         AgentError::InvalidSandboxCommand(
             "LinuxBubblewrap args must include `--` separator before inner command".to_string(),
@@ -799,7 +1199,7 @@ pub fn validate_bwrap_args(args: &[String], canonical_wt: &str) -> Result<(), Ag
         }
     }
 
-    if !has_unshare_net {
+    if matches!(policy, SandboxNetworkPolicy::DenyAll) && !has_unshare_net {
         return Err(AgentError::InvalidSandboxCommand(
             "LinuxBubblewrap args must include `--unshare-net` before `--`".to_string(),
         ));

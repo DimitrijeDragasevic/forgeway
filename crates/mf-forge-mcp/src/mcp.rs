@@ -18,9 +18,10 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    AutoMeasureRequest, AutoMeasureResponse, CanarySloEvaluation, CloudProvider,
-    DashboardSnapshot, DriftAndImportReport, ForkSpec, IncidentReport, MakefastOperations,
-    ProofBundleInput, ProtocolError, SignedAuditReceipt, StackComponentEntry,
+    AutoMeasureRequest, AutoMeasureResponse, CanarySloEvaluation, CiOptimizationReport,
+    CiOptimizationRequest, CloudProvider, DashboardSnapshot, DriftAndImportReport, ForkSpec,
+    IncidentReport, MakefastOperations, ProofBundleInput, ProtocolError, SignedAuditReceipt,
+    StackComponentEntry,
 };
 use mf_telemetry::ActiveAlarm;
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,17 @@ pub trait MakefastPlatformExtensions: Send + Sync {
     ) -> Result<AutoMeasureResponse, ProtocolError> {
         Err(ProtocolError::Operation(
             "profile_auto_measure requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Diagnoses CI pipeline bottlenecks, generates a faster parallel/cached workflow preserving all
+    /// existing tests, and optionally verifies speedup across Dual CoW Forks (`ci_optimize_pipeline`).
+    fn ci_optimize_pipeline(
+        &self,
+        _req: CiOptimizationRequest,
+    ) -> Result<CiOptimizationReport, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "ci_optimize_pipeline requires a live MakefastEngine workspace".to_string(),
         ))
     }
 }
@@ -668,6 +680,17 @@ impl<O: MakefastOperations> McpServer<O> {
                 };
                 Ok(ext
                     .profile_auto_measure(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "ci_optimize_pipeline" => {
+                let req: CiOptimizationRequest = if raw_args.is_null() {
+                    CiOptimizationRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'ci_optimize_pipeline': {e}"))?
+                };
+                Ok(ext
+                    .ci_optimize_pipeline(req)
                     .and_then(|res| to_value_or_protocol_err(&res)))
             }
             unknown => Err(format!("Unknown tool: {unknown}")),
@@ -1429,6 +1452,21 @@ fn platform_extension_tool_definitions() -> Vec<Value> {
                     "llm_model": { "type": ["string", "null"] },
                     "llm_api_key": { "type": ["string", "null"] },
                     "max_agent_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 12 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ci_optimize_pipeline",
+            "description": "Analyze repository CI pipeline critical path, caching, duplicate builds, and runner hardware sizing; synthesize a faster parallel/cached workflow without dropping tests; and optionally verify speedup across Dual CoW Forks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "workflow_path": { "type": ["string", "null"], "description": "Workspace-relative workflow path (e.g. .github/workflows/ci.yml); auto-detected if omitted" },
+                    "verify_in_forks": { "type": "boolean", "description": "Execute baseline vs optimized pipeline steps empirically across isolated CoW forks" },
+                    "apply_mode": { "type": ["string", "null"], "enum": ["preview", "write_file", "create_branch", null] },
+                    "target_branch": { "type": ["string", "null"], "description": "Safe makefast/*, fix/*, or feat/* branch when apply_mode=create_branch" },
+                    "output_path": { "type": ["string", "null"] }
                 },
                 "additionalProperties": false
             }

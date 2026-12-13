@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mf-agent.workspace = true
+mf-fork.workspace = true
 mf-gate.workspace = true
 mf-protocol.workspace = true
 mf-telemetry.workspace = true
@@ -30,11 +32,11 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
 rcgen.workspace = true
-tempfile.workspace = true
 tokio-rustls.workspace = true

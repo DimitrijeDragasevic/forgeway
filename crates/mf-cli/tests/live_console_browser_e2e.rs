@@ -257,8 +257,7 @@ mode = "ask"
             sql_query_count: Some(3),
         }],
     };
-    persist_replay_corpus_in_state_dir(engine.state_dir(), &corpus)
-        .expect("persist replay corpus");
+    persist_replay_corpus_in_state_dir(engine.state_dir(), &corpus).expect("persist replay corpus");
 
     (tmp, job.job_id)
 }
@@ -497,7 +496,11 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         ("Overview", true, "Queued VPC Control Plane Jobs"),
         ("Alarms", true, "Active SLO Alarms"),
         ("Metrics", true, "PromQL Query Builder Preview"),
-        ("Cloud & Emulator", true, "Zero-Cloud-Spend Local AWS Sandbox Matrix"),
+        (
+            "Cloud & Emulator",
+            true,
+            "Zero-Cloud-Spend Local AWS Sandbox Matrix",
+        ),
     ];
 
     for &(tab_label, is_ops, expected_panel_substring) in tab_expectations {

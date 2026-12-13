@@ -489,6 +489,7 @@ export interface AutoMeasureAgentSummary {
   synthesized_endpoints: number;
   synthesized_tests: number;
   rationale: string;
+  synthesized_files?: string[];
 }
 
 export interface AutoMeasureDiscoveryReport {
@@ -530,6 +531,95 @@ export interface AutoMeasureRequest {
 export interface AutoMeasureResponse {
   profile: FeatureComparisonProfile;
   discovery: AutoMeasureDiscoveryReport;
+}
+
+export interface ExportProfileTestsRequest {
+  profile_id: string;
+  target_dir?: string | null;
+}
+
+export interface ExportProfileTestsResponse {
+  profile_id: string;
+  target_dir: string;
+  exported_files: string[];
+  exported_corpus_path?: string | null;
+}
+
+export type CiProviderKind = 'github_actions' | 'gitlab_ci';
+export type CiApplyMode = 'preview' | 'write_file' | 'create_branch';
+
+export interface CiInitRequest {
+  provider?: CiProviderKind | null;
+  workflow_path?: string | null;
+  write?: boolean;
+  overwrite?: boolean;
+}
+
+export interface CiInitResponse {
+  provider: CiProviderKind;
+  workflow_path: string;
+  detected_language: string;
+  detected_build_cmd?: string | null;
+  detected_test_cmd: string;
+  cache_strategy: string;
+  workflow_yaml: string;
+  action_yml_present: boolean;
+  written: boolean;
+}
+
+export interface CiBottleneckFinding {
+  id: string;
+  kind:
+    | 'serial_critical_path'
+    | 'missing_cache'
+    | 'unscoped_test_suite'
+    | 'duplicate_compile'
+    | 'runner_sizing_mismatch'
+    | string;
+  job_id: string;
+  step_name?: string | null;
+  estimated_savings_ms: number;
+  recommendation: string;
+}
+
+export interface CiRunnerSizingAdvice {
+  current_runs_on: string;
+  recommended_tier: string;
+  recommended_vcpus: number;
+  recommended_ram_gb: number;
+  measured_peak_rss_mb: number;
+  measured_cpu_saturation_cores: number;
+  rationale: string;
+}
+
+export interface CiOptimizationRequest {
+  workflow_path?: string | null;
+  verify_in_forks?: boolean;
+  apply_mode?: CiApplyMode | null;
+  target_branch?: string | null;
+  output_path?: string | null;
+}
+
+export interface CiOptimizationReport {
+  report_id: string;
+  generated_at_utc: string;
+  source_workflow_path: string;
+  hardware_profile: HostHardwareProfile;
+  findings: CiBottleneckFinding[];
+  baseline_critical_path_ms: number;
+  optimized_critical_path_ms: number;
+  speedup_factor: number;
+  savings_pct: number;
+  baseline_steps: CiStepReport[];
+  optimized_steps: CiStepReport[];
+  verified_empirically: boolean;
+  preserved_test_count: number;
+  runner_sizing: CiRunnerSizingAdvice[];
+  original_yaml: string;
+  optimized_yaml: string;
+  unified_diff: string;
+  written_path?: string | null;
+  proposed_branch?: string | null;
 }
 
 export interface FeatureComparisonProfile {
@@ -770,6 +860,12 @@ export interface TestReplayResult {
   cli_command: string;
   assertions: TestReplayAssertion[];
   output_log: string;
+  executed_command?: string[] | null;
+  exit_code?: number | null;
+  peak_rss_mb?: number | null;
+  stdout_utf8?: string | null;
+  stderr_utf8?: string | null;
+  sandbox_backend?: string | null;
 }
 
 export interface ReplayTimelineSession {

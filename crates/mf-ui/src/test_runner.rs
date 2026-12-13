@@ -2,16 +2,26 @@
 //! SQL migration lock-hazard verifier (`POST /api/v1/tests/replay`) shared across `mf-ui`,
 //! `mf-cli`, and `mf-control`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
+use mf_agent::{
+    default_host_sandbox_backend, measure_command_in_sandbox_blocking, scrub_environment_for_agent,
+    MeasuredSandboxExecution,
+};
+use mf_fork::{ForkCreateOptions, ForkManager};
 use mf_gate::lint_migrations_dir;
 use mf_protocol::{
-    now_utc_rfc3339, ForkHandle, MakefastConfig, ProofRunSummary, TestReplayAssertion,
-    TestReplayRequest, TestReplayResult, TestSourceInspection,
+    now_utc_rfc3339, AgentSandboxBackend, ForkHandle, ForkSpec, MakefastConfig, ProofRunSummary,
+    StorageBackendPreference, TestReplayAssertion, TestReplayRequest, TestReplayResult,
+    TestSourceInspection,
 };
 use mf_telemetry::{load_replay_sessions_for_console, TelemetryStore};
+
+static TEST_REPLAY_FORK_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_SCANNED_FILES: usize = 400;
 const MAX_SCANNED_FILE_BYTES: u64 = 256 * 1024;
@@ -308,7 +318,11 @@ fn build_cli_command_for_match(
     if file.rel_lower.starts_with(".makefast/replays/") {
         return format!(
             "makefast profile compare --feature {} --corpus {}",
-            if ident.is_empty() { "replay-check" } else { ident },
+            if ident.is_empty() {
+                "replay-check"
+            } else {
+                ident
+            },
             file.rel_path
         );
     }
@@ -422,8 +436,8 @@ pub fn inspect_workspace_test_source(
                 || f.rel_lower.starts_with(".github/workflows/")
         }) {
             if let Some(content) = read_utf8_capped(&candidate.full_path) {
-                if let Some(line_idx) = find_declaration_line(&content, primary_ident, &raw_name_lower)
-                    .or_else(|| {
+                if let Some(line_idx) =
+                    find_declaration_line(&content, primary_ident, &raw_name_lower).or_else(|| {
                         if ident_name != ident_id && !ident_name.is_empty() {
                             find_declaration_line(&content, &ident_name, &raw_name_lower)
                         } else {
@@ -638,9 +652,8 @@ pub fn inspect_workspace_test_source(
         if (!primary_ident.is_empty() && candidate.rel_lower.contains(primary_ident))
             || (!tokens.is_empty() && tokens.iter().all(|tok| candidate.rel_lower.contains(tok)))
         {
-            let line_idx =
-                find_line_matching(&content, &["fn ", "test(", "it(", "def ", "name:"])
-                    .unwrap_or(0);
+            let line_idx = find_line_matching(&content, &["fn ", "test(", "it(", "def ", "name:"])
+                .unwrap_or(0);
             let cmd = build_cli_command_for_match(
                 candidate,
                 eff_id,
@@ -761,7 +774,292 @@ fn dir_contains_sql_file(dir: &Path) -> bool {
     false
 }
 
+fn is_builtin_category_check_id(raw_id: &str) -> bool {
+    let lower = raw_id.trim().to_ascii_lowercase();
+    let stripped = lower.strip_prefix("ci-").unwrap_or(&lower);
+    matches!(
+        stripped,
+        "sql_lock_lint"
+            | "sql-lock-lint"
+            | "sql-migration-lint"
+            | "sql_migration_lint"
+            | "sql-guard"
+            | "migration"
+            | "trifork_replay"
+            | "http-latency"
+            | "api-contract"
+            | "fork_cow_clone"
+            | "build-speed"
+            | "rss-footprint"
+            | "sandbox-oom"
+            | "candidate-build"
+            | "baseline-build"
+            | "makefast-proof"
+    )
+}
+
+fn collect_sandbox_toolchain_env() -> BTreeMap<String, String> {
+    let mut base = scrub_environment_for_agent(std::env::vars());
+    if let Ok(real_home) = std::env::var("HOME") {
+        let trimmed = real_home.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            if !base.contains_key("CARGO_HOME") {
+                let cargo_dir = format!("{trimmed}/.cargo");
+                if Path::new(&cargo_dir).is_dir() {
+                    base.insert("CARGO_HOME".to_string(), cargo_dir);
+                }
+            }
+            if !base.contains_key("RUSTUP_HOME") {
+                let rustup_dir = format!("{trimmed}/.rustup");
+                if Path::new(&rustup_dir).is_dir() {
+                    base.insert("RUSTUP_HOME".to_string(), rustup_dir);
+                }
+            }
+        }
+    }
+    base
+}
+
+fn extract_declared_fn_name(snippet: &str, language: &str, hint_ident: &str) -> Option<String> {
+    for line in snippet.lines() {
+        let trimmed = line.trim();
+        match language {
+            "rust" => {
+                if let Some(rest) = trimmed
+                    .strip_prefix("fn ")
+                    .or_else(|| trimmed.strip_prefix("async fn "))
+                    .or_else(|| trimmed.strip_prefix("pub fn "))
+                    .or_else(|| trimmed.strip_prefix("pub async fn "))
+                {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty()
+                        && (hint_ident.is_empty()
+                            || name.to_ascii_lowercase().contains(hint_ident)
+                            || hint_ident.contains(&name.to_ascii_lowercase()))
+                    {
+                        return Some(name);
+                    }
+                }
+            }
+            "python" => {
+                if let Some(rest) = trimmed
+                    .strip_prefix("def ")
+                    .or_else(|| trimmed.strip_prefix("async def "))
+                {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if name.starts_with("test")
+                        && (hint_ident.is_empty()
+                            || name.to_ascii_lowercase().contains(hint_ident)
+                            || hint_ident.contains(&name.to_ascii_lowercase()))
+                    {
+                        return Some(name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolve_runnable_test_command(
+    exec_dir: &Path,
+    inspection: &TestSourceInspection,
+    eff_id: &str,
+    eff_name: &str,
+) -> Option<Vec<String>> {
+    if is_builtin_category_check_id(eff_id) || is_builtin_category_check_id(eff_name) {
+        return None;
+    }
+
+    let rel_path = inspection.file_path.trim();
+    if rel_path.is_empty() || rel_path.contains("..") {
+        return None;
+    }
+    let full_file = exec_dir.join(rel_path);
+    if !full_file.is_file() {
+        return None;
+    }
+
+    let rel_lower = rel_path.to_ascii_lowercase();
+    let is_test_like = rel_lower.starts_with("tests/")
+        || rel_lower.contains("/tests/")
+        || rel_lower.starts_with("__tests__/")
+        || rel_lower.contains("/__tests__/")
+        || rel_lower.ends_with("_test.py")
+        || rel_lower.ends_with("_test.rs")
+        || rel_lower.ends_with("_test.go")
+        || rel_lower.ends_with(".test.ts")
+        || rel_lower.ends_with(".test.tsx")
+        || rel_lower.ends_with(".test.js")
+        || rel_lower.ends_with(".spec.ts")
+        || (inspection.language == "rust" && inspection.source_code.contains("#[test]"));
+    if !is_test_like {
+        return None;
+    }
+
+    let raw_hint = eff_id
+        .rsplit(':')
+        .next()
+        .unwrap_or(eff_id)
+        .trim_start_matches("ci-");
+    let hint_ident = normalize_identifier(raw_hint);
+
+    match inspection.language.as_str() {
+        "python" => Some(vec![
+            "python3".to_string(),
+            "-m".to_string(),
+            "unittest".to_string(),
+            rel_path.to_string(),
+        ]),
+        "rust" => {
+            if !exec_dir.join("Cargo.toml").is_file() {
+                return None;
+            }
+            let mut argv = vec![
+                "cargo".to_string(),
+                "test".to_string(),
+                "--offline".to_string(),
+            ];
+            if rel_lower.starts_with("tests/") && rel_lower.ends_with(".rs") {
+                if let Some(stem) = Path::new(rel_path).file_stem().and_then(|s| s.to_str()) {
+                    argv.push("--test".to_string());
+                    argv.push(stem.to_string());
+                }
+            }
+            if let Some(fn_name) =
+                extract_declared_fn_name(&inspection.source_code, "rust", &hint_ident)
+            {
+                argv.push(fn_name);
+            }
+            Some(argv)
+        }
+        "typescript" => {
+            if (rel_lower.ends_with(".js") || rel_lower.ends_with(".mjs"))
+                && !exec_dir.join("package.json").is_file()
+            {
+                return Some(vec![
+                    "node".to_string(),
+                    "--test".to_string(),
+                    rel_path.to_string(),
+                ]);
+            }
+            if exec_dir.join("package.json").is_file() && exec_dir.join("node_modules").is_dir() {
+                return Some(vec![
+                    "npx".to_string(),
+                    "vitest".to_string(),
+                    "run".to_string(),
+                    rel_path.to_string(),
+                ]);
+            }
+            None
+        }
+        "go" => {
+            if !exec_dir.join("go.mod").is_file() {
+                return None;
+            }
+            let pkg_dir = Path::new(rel_path)
+                .parent()
+                .and_then(|p| p.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|d| format!("./{d}"))
+                .unwrap_or_else(|| "./...".to_string());
+            Some(vec!["go".to_string(), "test".to_string(), pkg_dir])
+        }
+        _ => None,
+    }
+}
+
+fn try_execute_live_test_in_cow_fork(
+    root_dir: Option<&Path>,
+    config: &MakefastConfig,
+    selected_fork: Option<&ForkHandle>,
+    eff_id: &str,
+    eff_name: &str,
+) -> Option<(MeasuredSandboxExecution, Vec<String>, Option<String>)> {
+    let root = root_dir?;
+    if is_builtin_category_check_id(eff_id) || is_builtin_category_check_id(eff_name) {
+        return None;
+    }
+
+    let inspection = inspect_workspace_test_source(Some(root), config, eff_id, eff_name);
+
+    // Prefer executing directly inside `selected_fork` when that fork contains the test file;
+    // otherwise materialize a short-lived ephemeral CoW fork of `root` so `root` stays untouched.
+    if let Some(fh) = selected_fork {
+        if !fh.fork_dir.starts_with("k8s://") {
+            let fpath = Path::new(&fh.fork_dir);
+            if fpath.is_dir() {
+                if let Some(cmd) =
+                    resolve_runnable_test_command(fpath, &inspection, eff_id, eff_name)
+                {
+                    let env = collect_sandbox_toolchain_env();
+                    let measured = measure_command_in_sandbox_blocking(
+                        eff_name,
+                        default_host_sandbox_backend(),
+                        fpath,
+                        &cmd,
+                        &env,
+                        Duration::from_secs(30),
+                    )
+                    .ok()?;
+                    return Some((measured, cmd, Some(fh.fork_id.clone())));
+                }
+            }
+        }
+    }
+
+    let _ = resolve_runnable_test_command(root, &inspection, eff_id, eff_name)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("makefast-test-replay-")
+        .tempdir()
+        .ok()?;
+    let forks_root = scratch.path().join("forks");
+    let fork_mgr = ForkManager::new(scratch.path().join("meta")).ok()?;
+    let seq = TEST_REPLAY_FORK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let eph_id = format!("replay-fork-{}-{seq}", std::process::id());
+    let handle = fork_mgr
+        .create_fork_with_options(
+            &ForkSpec {
+                fork_id: eph_id.clone(),
+                source_dir: root.display().to_string(),
+                target_root: forks_root.display().to_string(),
+                backend: StorageBackendPreference::Auto,
+                mask_pii: false,
+                mask_salt: String::new(),
+                virtual_time_offset_sec: 0,
+                db_port: None,
+                egress_stub_endpoint: None,
+            },
+            ForkCreateOptions {
+                allow_unsealed: true,
+            },
+        )
+        .ok()?;
+    let eph_dir = PathBuf::from(&handle.fork_dir);
+    let cmd = resolve_runnable_test_command(&eph_dir, &inspection, eff_id, eff_name)?;
+    let env = collect_sandbox_toolchain_env();
+    let measured = measure_command_in_sandbox_blocking(
+        eff_name,
+        default_host_sandbox_backend(),
+        &eph_dir,
+        &cmd,
+        &env,
+        Duration::from_secs(30),
+    )
+    .ok();
+    let _ = fork_mgr.destroy_fork(&handle.fork_id);
+    measured.map(|m| (m, cmd, Some(eph_id)))
+}
+
 /// Executes a real wall-clock verification pass across the active CoW fork (`ForkHandle`),
+/// live OS-sandboxed test execution (when `test_id` maps to a runnable repo test),
 /// recorded L7/OTel replay session (`ReplayTimelineSession`), and SQL migrations directory
 /// (`mf_gate::lint_migrations_dir`).
 pub fn execute_workspace_test_replay(
@@ -794,6 +1092,12 @@ pub fn execute_workspace_test_replay(
     let mut assertions: Vec<TestReplayAssertion> = Vec::new();
     let mut resolved_fork_id: Option<String> = None;
     let mut resolved_session_id: Option<String> = None;
+    let mut executed_command: Option<Vec<String>> = None;
+    let mut exit_code: Option<i32> = None;
+    let mut peak_rss_mb: Option<f64> = None;
+    let mut stdout_utf8: Option<String> = None;
+    let mut stderr_utf8: Option<String> = None;
+    let mut sandbox_backend: Option<AgentSandboxBackend> = None;
 
     // 1. CoW Fork inspection & isolation verification
     let requested_fork = req
@@ -876,6 +1180,37 @@ pub fn execute_workspace_test_replay(
             passed: db_ok,
             detail: format!("DB endpoint {db_desc}; {mask_desc}"),
         });
+    }
+
+    // 1b. Live OS-sandboxed unit/integration/benchmark execution inside the CoW fork
+    if let Some((measured, cmd, live_fork_used)) =
+        try_execute_live_test_in_cow_fork(root_dir, config, selected_fork, &eff_id, &eff_name)
+    {
+        if resolved_fork_id.is_none() {
+            resolved_fork_id = live_fork_used;
+        }
+        let passed_exec = measured.report.succeeded && !measured.timed_out;
+        assertions.insert(
+            0,
+            TestReplayAssertion {
+                check: "live_fork_test_execution".to_string(),
+                passed: passed_exec,
+                detail: format!(
+                    "Executed `{}` inside {:?} CoW sandbox in {} ms (exit={}, RSS {:.2} MB, network_denied=true)",
+                    cmd.join(" "),
+                    measured.backend,
+                    measured.report.duration_ms,
+                    measured.report.exit_code,
+                    measured.report.peak_rss_mb
+                ),
+            },
+        );
+        executed_command = Some(cmd);
+        exit_code = Some(measured.report.exit_code);
+        peak_rss_mb = Some(measured.report.peak_rss_mb);
+        stdout_utf8 = Some(measured.stdout_utf8);
+        stderr_utf8 = Some(measured.stderr_utf8);
+        sandbox_backend = Some(measured.backend);
     }
 
     // 2. Replay timeline session verification
@@ -1052,7 +1387,9 @@ pub fn execute_workspace_test_replay(
     let duration_ms = ((started.elapsed().as_secs_f64() * 1000.0) * 1000.0).round() / 1000.0;
 
     let lower_id = eff_id.to_ascii_lowercase();
-    let cli_command = if (lower_id.contains("sql") || lower_id.contains("migration"))
+    let cli_command = if let Some(ref cmd_vec) = executed_command {
+        cmd_vec.join(" ")
+    } else if (lower_id.contains("sql") || lower_id.contains("migration"))
         && linted_mig_rel.is_some()
     {
         format!(
@@ -1083,6 +1420,16 @@ pub fn execute_workspace_test_replay(
         ));
     }
     let passed_count = assertions.iter().filter(|a| a.passed).count();
+    if let Some(ref out_s) = stdout_utf8 {
+        if !out_s.trim().is_empty() {
+            log_lines.push(format!("  stdout: {}", out_s.trim()));
+        }
+    }
+    if let Some(ref err_s) = stderr_utf8 {
+        if !err_s.trim().is_empty() {
+            log_lines.push(format!("  stderr: {}", err_s.trim()));
+        }
+    }
     log_lines.push(format!(
         "  verdict: {} ({}/{} assertions passed in {:.3} ms)",
         if passed { "PASSED" } else { "FAILED" },
@@ -1102,5 +1449,11 @@ pub fn execute_workspace_test_replay(
         cli_command,
         assertions,
         output_log: log_lines.join("\n"),
+        executed_command,
+        exit_code,
+        peak_rss_mb,
+        stdout_utf8,
+        stderr_utf8,
+        sandbox_backend,
     }
 }

@@ -1,5 +1,12 @@
 import { Fragment, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
-import { fetchTestSource, replayTestOnFork, runAutoMeasure } from '../api';
+import {
+  exportProfileTests,
+  fetchTestSource,
+  initCiWorkflow,
+  optimizeCiPipeline,
+  replayTestOnFork,
+  runAutoMeasure,
+} from '../api';
 import {
   Badge,
   formatDeltaMs,
@@ -29,7 +36,10 @@ import type {
   AwsEdgeTelemetry,
   AwsEmulatorStatus,
   AwsLiveDeploymentOverview,
+  CiInitResponse,
+  CiOptimizationReport,
   EndpointLatencyStats,
+  ExportProfileTestsResponse,
   FeatureComparisonProfile,
   FeaturePortfolioAggregate,
   ForkHandle,
@@ -655,6 +665,21 @@ function TestCodeReplayWorkbench({
                 {replayResult.fork_id && (
                   <Badge label={replayResult.fork_id} tone="info" />
                 )}
+                {replayResult.sandbox_backend && (
+                  <Badge label={replayResult.sandbox_backend.toUpperCase()} tone="info" />
+                )}
+                {replayResult.exit_code != null && (
+                  <Badge
+                    label={`exit ${replayResult.exit_code}`}
+                    tone={replayResult.exit_code === 0 ? 'ok' : 'err'}
+                  />
+                )}
+                {replayResult.peak_rss_mb != null && replayResult.peak_rss_mb > 0 && (
+                  <Badge
+                    label={`RSS ${replayResult.peak_rss_mb.toFixed(1)} MB`}
+                    tone="neutral"
+                  />
+                )}
               </div>
               {navigator && (
                 <button
@@ -673,6 +698,17 @@ function TestCodeReplayWorkbench({
                 </button>
               )}
             </div>
+
+            {replayResult.executed_command && replayResult.executed_command.length > 0 && (
+              <div
+                className="build-command-strip"
+                data-testid="live-fork-executed-command"
+                style={{ marginBottom: 8 }}
+              >
+                <span className="build-command-label">SANDBOX EXEC</span>
+                <code className="mono">{replayResult.executed_command.join(' ')}</code>
+              </div>
+            )}
 
             {replayResult.assertions.length > 0 && (
               <div className="workbench-assertions-list">
@@ -713,6 +749,11 @@ function AutoMeasureWorkbench({
   const [candidateRef, setCandidateRef] = useState('');
   const [emulateTarget, setEmulateTarget] = useState('');
   const [roundsInput, setRoundsInput] = useState('5');
+  const [exportTestsDir, setExportTestsDir] = useState('');
+  const [showLlmOptions, setShowLlmOptions] = useState(false);
+  const [llmProvider, setLlmProvider] = useState('openai');
+  const [llmModel, setLlmModel] = useState('');
+  const [llmEndpoint, setLlmEndpoint] = useState('');
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -722,12 +763,22 @@ function AutoMeasureWorkbench({
     if (baselineRef.trim()) parts.push(`--baseline ${baselineRef.trim()}`);
     if (candidateRef.trim()) parts.push(`--candidate ${candidateRef.trim()}`);
     if (emulateTarget.trim()) parts.push(`--emulate-target ${emulateTarget.trim()}`);
+    if (exportTestsDir.trim()) parts.push(`--export-tests ${exportTestsDir.trim()}`);
     const parsedRounds = Number.parseInt(roundsInput.trim(), 10);
     if (Number.isFinite(parsedRounds) && parsedRounds > 0 && parsedRounds !== 5) {
       parts.push(`--rounds ${parsedRounds}`);
     }
+    if (llmEndpoint.trim()) parts.push(`--llm-endpoint ${llmEndpoint.trim()}`);
     return parts.join(' ');
-  }, [featureName, baselineRef, candidateRef, emulateTarget, roundsInput]);
+  }, [
+    featureName,
+    baselineRef,
+    candidateRef,
+    emulateTarget,
+    exportTestsDir,
+    roundsInput,
+    llmEndpoint,
+  ]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -748,9 +799,19 @@ function AutoMeasureWorkbench({
     if (emulateTarget.trim().length > 0) {
       req.emulate_target = emulateTarget.trim();
     }
+    if (exportTestsDir.trim().length > 0) {
+      req.export_tests_dir = exportTestsDir.trim();
+    }
     const parsedRounds = Number.parseInt(roundsInput.trim(), 10);
     if (Number.isFinite(parsedRounds) && parsedRounds > 0) {
       req.rounds = parsedRounds;
+    }
+    if (llmEndpoint.trim().length > 0) {
+      req.llm_endpoint = llmEndpoint.trim();
+      req.llm_provider = llmProvider;
+      if (llmModel.trim().length > 0) {
+        req.llm_model = llmModel.trim();
+      }
     }
 
     try {
@@ -857,7 +918,76 @@ function AutoMeasureWorkbench({
             onChange={(e) => setRoundsInput(e.target.value)}
           />
         </label>
+
+        <label className="field-label">
+          Export Verified Tests Dir
+          <input
+            type="text"
+            className="mono"
+            aria-label="Export tests directory"
+            placeholder="tests/makefast (optional)"
+            value={exportTestsDir}
+            disabled={running}
+            onChange={(e) => setExportTestsDir(e.target.value)}
+          />
+        </label>
       </div>
+
+      <div style={{ marginTop: 8 }}>
+        <button
+          type="button"
+          className="btn-ghost-sm"
+          disabled={running}
+          onClick={() => setShowLlmOptions((v) => !v)}
+        >
+          {showLlmOptions
+            ? 'Hide Sandboxed BYOK Test Synthesis ▴'
+            : 'Configure Sandboxed BYOK Test Synthesis (Optional) ▾'}
+        </button>
+      </div>
+
+      {showLlmOptions && (
+        <div className="auto-measure-form-grid" style={{ marginTop: 8 }}>
+          <label className="field-label">
+            LLM Provider
+            <select
+              aria-label="LLM provider"
+              value={llmProvider}
+              disabled={running}
+              onChange={(e) => setLlmProvider(e.target.value)}
+            >
+              <option value="openai">openai</option>
+              <option value="anthropic">anthropic</option>
+              <option value="bedrock">bedrock</option>
+              <option value="vertex">vertex</option>
+            </select>
+          </label>
+          <label className="field-label">
+            Model Name
+            <input
+              type="text"
+              className="mono"
+              aria-label="LLM model"
+              placeholder="gpt-4o / claude-sonnet"
+              value={llmModel}
+              disabled={running}
+              onChange={(e) => setLlmModel(e.target.value)}
+            />
+          </label>
+          <label className="field-label">
+            LLM Endpoint URL
+            <input
+              type="text"
+              className="mono"
+              aria-label="LLM endpoint"
+              placeholder="BYOK gateway URL (optional)"
+              value={llmEndpoint}
+              disabled={running}
+              onChange={(e) => setLlmEndpoint(e.target.value)}
+            />
+          </label>
+        </div>
+      )}
 
       {error && (
         <div
@@ -894,11 +1024,286 @@ function fileStatusTone(status: string): BadgeTone {
   return 'neutral';
 }
 
-function AutoMeasureDiscoverySection({
-  discovery,
+function CiPipelineOptimizerWorkbench({
+  bearerToken,
+  onClose,
 }: {
-  discovery: AutoMeasureDiscoveryReport;
+  bearerToken?: string;
+  onClose: () => void;
 }) {
+  const [workflowPath, setWorkflowPath] = useState('');
+  const [verifyInForks, setVerifyInForks] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [report, setReport] = useState<CiOptimizationReport | null>(null);
+  const [initResult, setInitResult] = useState<CiInitResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleAnalyze = async (applyMode: 'preview' | 'write_file' = 'preview') => {
+    if (running || writing) return;
+    if (applyMode === 'write_file') {
+      setWriting(true);
+    } else {
+      setRunning(true);
+    }
+    setError(null);
+    try {
+      const res = await optimizeCiPipeline(
+        {
+          workflow_path: workflowPath.trim() || null,
+          verify_in_forks: verifyInForks,
+          apply_mode: applyMode,
+        },
+        bearerToken
+      );
+      setReport(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(false);
+      setWriting(false);
+    }
+  };
+
+  const handleBootstrapWorkflow = async () => {
+    if (running || writing) return;
+    setWriting(true);
+    setError(null);
+    try {
+      const res = await initCiWorkflow(
+        {
+          provider: 'github_actions',
+          workflow_path: workflowPath.trim() || null,
+          write: true,
+          overwrite: true,
+        },
+        bearerToken
+      );
+      setInitResult(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWriting(false);
+    }
+  };
+
+  return (
+    <div
+      className="panel-card auto-measure-workbench"
+      data-testid="ci-optimizer-workbench"
+    >
+      <div className="panel-card-header">
+        <div>
+          <span className="eyebrow-tag">EMPIRICAL CI PIPELINE ACCELERATOR</span>
+          <h3 className="panel-card-title">
+            Parallelize Critical Path, Inject Lockfile Caches &amp; Verify on Dual CoW Forks
+          </h3>
+        </div>
+        <div className="meta-pills">
+          <Badge label="Zero Dropped Tests" tone="ok" />
+          <button type="button" className="btn-ghost-sm" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+
+      <div className="auto-measure-form-grid">
+        <label className="field-label">
+          Workflow Path (Auto-Detected if Blank)
+          <input
+            type="text"
+            className="mono"
+            aria-label="CI workflow path"
+            placeholder=".github/workflows/ci.yml"
+            value={workflowPath}
+            disabled={running || writing}
+            onChange={(e) => setWorkflowPath(e.target.value)}
+          />
+        </label>
+
+        <label className="field-label" style={{ justifyContent: 'center' }}>
+          Empirical Dual-Fork Verification
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+            <input
+              type="checkbox"
+              aria-label="Verify speedup in Dual CoW Forks"
+              checked={verifyInForks}
+              disabled={running || writing}
+              onChange={(e) => setVerifyInForks(e.target.checked)}
+            />
+            <span className="mono">Execute Baseline vs. Optimized in OS Sandbox</span>
+          </span>
+        </label>
+      </div>
+
+      <div className="workbench-action-row" style={{ marginTop: 12 }}>
+        <button
+          type="button"
+          className="btn-accent"
+          data-testid="run-ci-optimize-btn"
+          disabled={running || writing}
+          onClick={() => void handleAnalyze('preview')}
+        >
+          {running ? 'Benchmarking Pipeline DAG…' : '⚡ Analyze & Measure Speedup'}
+        </button>
+        <button
+          type="button"
+          className="btn-ghost-sm"
+          data-testid="bootstrap-ci-workflow-btn"
+          disabled={running || writing}
+          onClick={() => void handleBootstrapWorkflow()}
+        >
+          {writing ? 'Writing…' : '+ Bootstrap Makefast CI Workflow'}
+        </button>
+        {report && (
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            data-testid="apply-ci-optimize-btn"
+            disabled={running || writing}
+            onClick={() => void handleAnalyze('write_file')}
+          >
+            Save Optimized Workflow
+          </button>
+        )}
+      </div>
+
+      {error && (
+        <div className="validation-error mono" role="alert" style={{ marginTop: 10 }}>
+          {`CI optimization failed: ${error}`}
+        </div>
+      )}
+
+      {initResult && (
+        <div
+          className="discovery-agent-banner"
+          data-testid="ci-init-result"
+          style={{ marginTop: 12 }}
+        >
+          <div className="meta-pills">
+            <Badge label="WORKFLOW BOOTSTRAPPED" tone="ok" />
+            <code className="mono">{initResult.workflow_path}</code>
+            <Badge label={initResult.detected_language.toUpperCase()} tone="info" />
+            <Badge label={initResult.cache_strategy} tone="neutral" />
+          </div>
+        </div>
+      )}
+
+      {report && (
+        <div data-testid="ci-optimization-report" style={{ marginTop: 14 }}>
+          <div className="kpi-grid measure-kpi-strip">
+            <div className="card">
+              <div className="kpi-label">Critical Path</div>
+              <div className="kpi-value mono tabular">
+                {`${formatDurationMs(report.baseline_critical_path_ms)} → ${formatDurationMs(report.optimized_critical_path_ms)}`}
+              </div>
+              <div className="mono tabular delta-ok">
+                {`${report.speedup_factor.toFixed(2)}× faster (-${report.savings_pct.toFixed(1)}%)`}
+              </div>
+            </div>
+            <div className="card">
+              <div className="kpi-label">Verification Mode</div>
+              <div className="kpi-value mono">
+                {report.verified_empirically ? 'Dual CoW Forks' : 'DAG Model'}
+              </div>
+              <div className="mono muted-text">
+                {`${report.preserved_test_count} test step(s) preserved`}
+              </div>
+            </div>
+            {report.runner_sizing[0] && (
+              <div className="card">
+                <div className="kpi-label">Recommended Runner</div>
+                <div className="kpi-value mono">
+                  {report.runner_sizing[0].recommended_tier}
+                </div>
+                <div className="mono tabular muted-text">
+                  {`${report.runner_sizing[0].recommended_vcpus} vCPU · ${report.runner_sizing[0].recommended_ram_gb} GB · RSS ${report.runner_sizing[0].measured_peak_rss_mb.toFixed(1)} MB`}
+                </div>
+              </div>
+            )}
+            <div className="card">
+              <div className="kpi-label">Calibration Host</div>
+              <div className="kpi-value mono">
+                {`${report.hardware_profile.logical_cores} cores`}
+              </div>
+              <div className="mono muted-text">
+                {`${report.hardware_profile.cpu_model} · ${report.hardware_profile.total_ram_gib.toFixed(0)} GiB`}
+              </div>
+            </div>
+          </div>
+
+          {report.written_path && (
+            <div className="discovery-agent-banner" style={{ marginBottom: 10 }}>
+              <span className="mono">{`Saved optimized workflow to ${report.written_path}`}</span>
+            </div>
+          )}
+
+          {report.findings.length > 0 && (
+            <div className="workbench-assertions-list" style={{ marginBottom: 10 }}>
+              {report.findings.map((f) => (
+                <div key={f.id} className="workbench-assertion-row">
+                  <Badge label={f.id} tone="warn" />
+                  <span className="strong mono">{f.kind}</span>
+                  <span className="muted-text mono">
+                    {`(-${formatDurationMs(f.estimated_savings_ms)}) ${f.recommendation}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {report.unified_diff && (
+            <pre className="workbench-code-pre mono" style={{ maxHeight: 220 }}>
+              {report.unified_diff}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AutoMeasureDiscoverySection({
+  profileId,
+  discovery,
+  bearerToken,
+}: {
+  profileId: string;
+  discovery: AutoMeasureDiscoveryReport;
+  bearerToken?: string;
+}) {
+  const [exportTargetDir, setExportTargetDir] = useState(
+    discovery.exported_tests_dir ?? 'tests/makefast'
+  );
+  const [exporting, setExporting] = useState(false);
+  const [exportRes, setExportRes] = useState<ExportProfileTestsResponse | null>(null);
+  const [exportErr, setExportErr] = useState<string | null>(null);
+
+  const canExportArtifacts = Boolean(
+    (discovery.agent.synthesized_files && discovery.agent.synthesized_files.length > 0) ||
+      discovery.agent.synthesized_tests > 0 ||
+      discovery.generated_corpus_path
+  );
+
+  const handleExportTests = async () => {
+    if (exporting) return;
+    setExporting(true);
+    setExportErr(null);
+    try {
+      const res = await exportProfileTests(
+        {
+          profile_id: profileId,
+          target_dir: exportTargetDir.trim() || 'tests/makefast',
+        },
+        bearerToken
+      );
+      setExportRes(res);
+    } catch (err) {
+      setExportErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
   const isFullHybrid =
     discovery.agent.invoked || discovery.mode === 'full_hybrid_agent';
   const agentProviderModel = [discovery.agent.provider, discovery.agent.model]
@@ -1002,6 +1407,40 @@ function AutoMeasureDiscoverySection({
               <span className="build-command-label">TESTS DIR</span>
               <code className="mono">{discovery.exported_tests_dir}</code>
             </div>
+          )}
+        </div>
+      )}
+
+      {canExportArtifacts && (
+        <div
+          className="workbench-action-row"
+          data-testid="export-synthesized-tests-bar"
+          style={{ marginBottom: 12 }}
+        >
+          <input
+            type="text"
+            className="explorer-search mono"
+            aria-label="Target repository test folder"
+            value={exportTargetDir}
+            disabled={exporting}
+            onChange={(e) => setExportTargetDir(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            data-testid="export-profile-tests-btn"
+            disabled={exporting}
+            onClick={() => void handleExportTests()}
+          >
+            {exporting ? 'Saving Tests…' : 'Save Verified Tests to Repo'}
+          </button>
+          {exportRes && (
+            <span className="mono delta-ok" data-testid="export-tests-confirmation">
+              {`Saved to ${exportRes.target_dir} (${exportRes.exported_files.length} test file(s)${exportRes.exported_corpus_path ? ' + corpus' : ''})`}
+            </span>
+          )}
+          {exportErr && (
+            <span className="mono delta-err">{`Export error: ${exportErr}`}</span>
           )}
         </div>
       )}
@@ -1360,6 +1799,7 @@ export function FeatureProfileView({
     FeatureComparisonProfile[]
   >([]);
   const [autoMeasureOpen, setAutoMeasureOpen] = useState(false);
+  const [ciOptimizerOpen, setCiOptimizerOpen] = useState(false);
 
   const mergedProfiles = useMemo<FeatureComparisonProfile[]>(() => {
     if (localCreatedProfiles.length === 0) {
@@ -1887,6 +2327,13 @@ export function FeatureProfileView({
         />
       )}
 
+      {ciOptimizerOpen && (
+        <CiPipelineOptimizerWorkbench
+          bearerToken={bearerToken}
+          onClose={() => setCiOptimizerOpen(false)}
+        />
+      )}
+
       {/* Headline Delta Strip (Numbers Only — Zero Paragraphs) */}
       <div className="kpi-grid measure-kpi-strip" data-testid="measure-delta-strip">
         <div className="card">
@@ -1947,7 +2394,11 @@ export function FeatureProfileView({
       </div>
 
       {profile.discovery && (
-        <AutoMeasureDiscoverySection discovery={profile.discovery} />
+        <AutoMeasureDiscoverySection
+          profileId={profile.profile_id}
+          discovery={profile.discovery}
+          bearerToken={bearerToken}
+        />
       )}
 
       {/* 1. Interactive Test & Proof Breakdown: Click Any Card to Inspect Source & Replay on Fork */}
@@ -2246,6 +2697,7 @@ export function FeatureProfileView({
               lineage={lineage}
               navigator={navigator}
               onSelectStage={handleSelectCiStage}
+              onOptimizePipeline={() => setCiOptimizerOpen((v) => !v)}
             />
           </div>
         )
@@ -2268,6 +2720,7 @@ export function FeatureProfileView({
                 lineage={lineage}
                 navigator={navigator}
                 onSelectStage={handleSelectCiStage}
+                onOptimizePipeline={() => setCiOptimizerOpen((v) => !v)}
               />
             )}
           </div>

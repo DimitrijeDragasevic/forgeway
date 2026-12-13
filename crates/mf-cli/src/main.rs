@@ -1,3 +1,4 @@
+mod ci_cmd;
 mod fork_cmd;
 mod profile_cmd;
 
@@ -10,6 +11,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use ci_cmd::{run_ci_command, CiCommands};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use fork_cmd::ForkCommands;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -250,6 +252,9 @@ enum Commands {
         /// Overwrite an existing `makefast.toml` (never one that is a symlink).
         #[arg(long)]
         force: bool,
+        /// Also bootstrap `.github/workflows/makefast.yml` wired with Dual-Fork `profile auto` and DSSE proof gating.
+        #[arg(long)]
+        ci: bool,
     },
 
     /// Create, list, or destroy isolated Copy-on-Write system/database forks.
@@ -596,6 +601,12 @@ enum Commands {
     Profile {
         #[command(subcommand)]
         action: ProfileCommands,
+    },
+
+    /// Bootstrap automated CI workflows (`ci init`) or empirically optimize CI pipeline critical paths (`ci optimize`).
+    Ci {
+        #[command(subcommand)]
+        action: CiCommands,
     },
 
     /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
@@ -1221,6 +1232,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             dockerfiles,
             compose_files,
             force,
+            ci,
         } => {
             let flags = InitFlags {
                 name,
@@ -1248,6 +1260,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 cli.json,
                 &mut io::stdout(),
             )?;
+            if ci {
+                let eng = MakefastEngine::open_or_default(&cli.root)?;
+                let ci_res = eng.ci_init(&mf_protocol::CiInitRequest {
+                    provider: Some(mf_protocol::CiProviderKind::GithubActions),
+                    workflow_path: None,
+                    write: true,
+                    overwrite: force,
+                })?;
+                if !cli.json {
+                    println!("Bootstrapped CI workflow `{}`", ci_res.workflow_path);
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
 
@@ -1738,10 +1762,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut measured_md: Option<String> = None;
             if let Some(corpus_path) = corpus {
                 let loaded_corpus = load_corpus(&corpus_path)?;
-                let _ = mf_cli::persist_replay_corpus_in_state_dir(
-                    engine.state_dir(),
-                    &loaded_corpus,
-                );
+                let _ =
+                    mf_cli::persist_replay_corpus_in_state_dir(engine.state_dir(), &loaded_corpus);
                 let ba =
                     base_a.ok_or_else(|| anyhow::anyhow!("--base-a is required with --corpus"))?;
                 let bb =
@@ -3596,7 +3618,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                                 &repo_slug,
                                 &branch_name,
                                 &base,
-                                &format!("Makefast up: {:?} cluster and delivery ({})", provider, raw_name),
+                                &format!(
+                                    "Makefast up: {:?} cluster and delivery ({})",
+                                    provider, raw_name
+                                ),
                                 &format!(
                                     "Generated {} {} + GitOps files for `{}` in `{}`.",
                                     written.len(),
@@ -4139,6 +4164,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Profile { action } => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             run_profile_command(&engine, action, cli.json).await
+        }
+
+        Commands::Ci { action } => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            run_ci_command(&engine, action, cli.json)
         }
 
         Commands::Status => {

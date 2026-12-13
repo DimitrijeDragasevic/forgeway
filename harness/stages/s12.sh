@@ -7,6 +7,8 @@
 # CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles, replay sessions, and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
 # CHECK: S12-04 new — makefast profile sandbox-run injects cheapest-AWS target env caps and reports enforced=false for advisory process-heap-and-thread-cap vs enforced=true for Linux/Lima cgroup v2 modes
 # CHECK: S12-05 new — makefast profile auto explores a real git diff, discovers HTTP routes + TIA unit tests + SQL migrations, auto-boots ephemeral baseline and candidate CoW forks without dirtying git status, writes .makefast/replays/auto-*.json, signs a verified DSSE receipt, and serves POST /api/v1/profiles/auto-measure over makefast ui
+# CHECK: S12-06 new — POST /api/v1/tests/replay executes real unit test inside OS-sandboxed CoW fork (live_fork_test_execution, exit 0) and POST /api/v1/profiles/export-tests exports verified artifacts while rejecting path traversal
+# CHECK: S12-07 new — makefast ci init --write bootstraps .github/workflows/makefast.yml and makefast ci optimize --verify empirically measures Baseline vs Optimized CI DAG across Dual CoW Forks with hardware context, runner sizing, and zero dropped tests
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -412,6 +414,29 @@ auto_api_code="$(curl -sS -o "$S12_DIR/auto-api.json" -w '%{http_code}' \
   -d '{"rounds":2,"warmup_rounds":0}' \
   "http://127.0.0.1:${AUTO_UI_PORT}/api/v1/profiles/auto-measure" || true)"
 
+API_PROF_ID="$(jq -r '.profile.profile_id // ""' "$S12_DIR/auto-api.json" 2>/dev/null || true)"
+
+live_replay_code="$(curl -sS -o "$S12_DIR/live-test-replay.json" -w '%{http_code}' \
+  -X POST \
+  -H "Authorization: Bearer ${AUTO_UI_TOK}" \
+  -H "Content-Type: application/json" \
+  -d '{"test_id":"test_count","test_name":"tests/test_widgets.py"}' \
+  "http://127.0.0.1:${AUTO_UI_PORT}/api/v1/tests/replay" || true)"
+
+export_ok_code="$(curl -sS -o "$S12_DIR/export-tests.json" -w '%{http_code}' \
+  -X POST \
+  -H "Authorization: Bearer ${AUTO_UI_TOK}" \
+  -H "Content-Type: application/json" \
+  -d "{\"profile_id\":\"${API_PROF_ID}\",\"target_dir\":\"tests/makefast\"}" \
+  "http://127.0.0.1:${AUTO_UI_PORT}/api/v1/profiles/export-tests" || true)"
+
+export_bad_code="$(curl -sS -o /dev/null -w '%{http_code}' \
+  -X POST \
+  -H "Authorization: Bearer ${AUTO_UI_TOK}" \
+  -H "Content-Type: application/json" \
+  -d "{\"profile_id\":\"${API_PROF_ID}\",\"target_dir\":\"../escape\"}" \
+  "http://127.0.0.1:${AUTO_UI_PORT}/api/v1/profiles/export-tests" || true)"
+
 kill -TERM "$UI_PID" 2>/dev/null || true
 wait "$UI_PID" 2>/dev/null || true
 UI_PID=""
@@ -436,4 +461,56 @@ if [ "$S12_AUTO_RC" -eq 0 ] && [ -z "$AUTO_DIRTY" ] && \
   pass_check "S12-05" "profile auto & POST /api/v1/profiles/auto-measure discovered git diff, ${auto_routes} routes, and ${auto_tests} test targets across isolated CoW forks (${auto_pid}, worktree clean)"
 else
   fail_check "S12-05" "profile auto failed (rc=$S12_AUTO_RC dirty=${AUTO_DIRTY} ui=$auto_ui_ready/$auto_api_code corpus=${AUTO_CORPUS_REL} out=${S12_AUTO_OUT:0:240})"
+fi
+
+if [ "$live_replay_code" = "200" ] && [ "$export_ok_code" = "200" ] && [ "$export_bad_code" = "400" ] && \
+   jq -e '
+     (.passed == true) and
+     (.exit_code == 0) and
+     (.executed_command | length >= 3) and
+     (.assertions | any(.check == "live_fork_test_execution" and .passed == true))
+   ' "$S12_DIR/live-test-replay.json" >/dev/null 2>&1 && \
+   jq -e '.target_dir == "tests/makefast" and (.exported_corpus_path != null)' "$S12_DIR/export-tests.json" >/dev/null 2>&1; then
+  pass_check "S12-06" "POST /api/v1/tests/replay ran real unit test inside OS-sandboxed CoW fork (exit=0) and POST /api/v1/profiles/export-tests promoted artifacts while blocking ../escape (400)"
+else
+  fail_check "S12-06" "live fork test replay or export-tests check failed (replay=$live_replay_code export=$export_ok_code/$export_bad_code)"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-07: Automated CI Pipeline Bootstrapper & Empirical Dual-Fork CI Optimizer
+# ---------------------------------------------------------------------------
+mkdir -p "$AUTO_REPO/.github/workflows"
+cat > "$AUTO_REPO/.github/workflows/ci.yml" <<'YAML'
+name: Serial CI
+on: [push, pull_request]
+jobs:
+  serial:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Syntax Lint
+        run: python3 -m compileall -q .
+      - name: Widget Unit Suite
+        run: python3 -m unittest tests/test_widgets.py
+YAML
+
+run_cmd S12_CI_INIT "$MAKEFAST_BIN" --root "$AUTO_REPO" --json ci init --write
+run_cmd S12_CI_OPT "$MAKEFAST_BIN" --root "$AUTO_REPO" --json ci optimize --workflow .github/workflows/ci.yml --verify
+
+if [ "$S12_CI_INIT_RC" -eq 0 ] && [ -f "$AUTO_REPO/.github/workflows/makefast.yml" ] && \
+   [ "$S12_CI_OPT_RC" -eq 0 ] && \
+   jq -e '
+     (.verified_empirically == true) and
+     (.preserved_test_count >= 1) and
+     (.hardware_profile.logical_cores >= 1) and
+     (.runner_sizing | length == 1) and
+     (.findings | length >= 2) and
+     (.speedup_factor >= 1.0)
+   ' <<<"$S12_CI_OPT_OUT" >/dev/null 2>&1; then
+  ci_speedup="$(jq -r '.speedup_factor' <<<"$S12_CI_OPT_OUT")"
+  ci_tier="$(jq -r '.runner_sizing[0].recommended_tier' <<<"$S12_CI_OPT_OUT")"
+  pass_check "S12-07" "ci init bootstrapped .github/workflows/makefast.yml and ci optimize --verify empirically measured ${ci_speedup}x Dual-Fork speedup (runner=${ci_tier}, 0 dropped tests)"
+else
+  fail_check "S12-07" "ci init or ci optimize --verify failed (init_rc=$S12_CI_INIT_RC opt_rc=$S12_CI_OPT_RC out=${S12_CI_OPT_OUT:0:240})"
 fi

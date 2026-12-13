@@ -9,6 +9,7 @@ interface CiWaterfallChartProps {
   lineage?: GraphLineageContext;
   navigator?: ConsoleNavigator;
   onSelectStage?: (stageName: string) => void;
+  onOptimizePipeline?: () => void;
 }
 
 export type GateStageCategory =
@@ -40,6 +41,7 @@ export function CiWaterfallChart({
   lineage,
   navigator,
   onSelectStage,
+  onOptimizePipeline,
 }: CiWaterfallChartProps) {
   const totalDuration = steps.reduce((acc, s) => acc + Math.max(0, s.duration_ms), 0);
   const safeTotal = Math.max(1, totalDuration);
@@ -94,6 +96,16 @@ export function CiWaterfallChart({
             tone={failedCount > 0 ? 'err' : 'ok'}
           />
           <Badge label={`Total ${formatDurationMs(totalDuration)}`} tone="neutral" />
+          {onOptimizePipeline && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              data-testid="open-ci-optimizer-btn"
+              onClick={onOptimizePipeline}
+            >
+              ⚡ Optimize Pipeline
+            </button>
+          )}
         </div>
       </div>
 

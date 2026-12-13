@@ -24,8 +24,8 @@ use mf_telemetry::{
     compute_feature_comparison_and_recommendations, compute_host_power_index,
     compute_latency_percentiles, corpus_to_replay_session, detect_host_hardware_profile,
     ingest_workload_telemetry, measure_command_profile, measure_http_workload,
-    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset,
-    sample_process_rss_mb, HttpBenchmarkTarget, SpanRecord, TelemetryStore,
+    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset, sample_process_rss_mb,
+    HttpBenchmarkTarget, SpanRecord, TelemetryStore,
 };
 use proptest::prelude::*;
 use tokio::net::TcpListener;
@@ -195,7 +195,11 @@ async fn live_http_workload_ab_comparison_detects_diffs_regression_and_persists_
     assert!(profile.delta.endpoints_regressed >= 1);
     assert!(!profile.delta.summary.contains("USD"));
     assert!(!profile.delta.summary.contains('$'));
-    assert!(!profile.delta.summary.to_ascii_lowercase().contains("vercel"));
+    assert!(!profile
+        .delta
+        .summary
+        .to_ascii_lowercase()
+        .contains("vercel"));
 
     assert_eq!(profile.recommendations.len(), 4);
     assert_eq!(profile.recommendations[0].tier_name, "Dev / Preview");
@@ -963,11 +967,9 @@ fn corpus_to_replay_session_handles_real_timestamps_sql_egress_and_preview_trunc
 #[tokio::test]
 async fn build_otel_replay_sessions_groups_distributed_traces_and_workload_benchmark_bursts() {
     let store = TelemetryStore::open_in_memory().expect("open store");
-    assert!(
-        build_otel_replay_sessions(&store, 10)
-            .expect("empty sessions")
-            .is_empty()
-    );
+    assert!(build_otel_replay_sessions(&store, 10)
+        .expect("empty sessions")
+        .is_empty());
 
     // 1. Live HTTP workload benchmark ingested via `ingest_workload_telemetry` (60 requests -> chunked <= 40 spans/session)
     let (addr, stop_tx, server_task) = spawn_mock_http_service(false).await;
@@ -1017,7 +1019,9 @@ async fn build_otel_replay_sessions_groups_distributed_traces_and_workload_bench
             recorded_at_utc: format!("2026-06-01T14:00:00.{:03}Z", idx * 20),
         });
     }
-    store2.insert_spans(&single_spans).expect("insert single spans");
+    store2
+        .insert_spans(&single_spans)
+        .expect("insert single spans");
 
     let dist_spans = vec![
         SpanRecord {

@@ -458,10 +458,13 @@ async fn mcp_stdio_vs_streamable_http_differential_catalog_and_tools_call_parity
     let http_tools = http_responses[1]["result"]["tools"]
         .as_array()
         .expect("http tools array");
-    assert_eq!(stdio_tools.len(), 17);
+    assert_eq!(stdio_tools.len(), 18);
     assert!(stdio_tools
         .iter()
         .any(|t| t["name"] == "profile_auto_measure"));
+    assert!(stdio_tools
+        .iter()
+        .any(|t| t["name"] == "ci_optimize_pipeline"));
     assert_eq!(stdio_tools, http_tools);
 
     // 2. Verify every single JSON-RPC 2.0 response is 100% identical across both transports!

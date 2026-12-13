@@ -19,10 +19,11 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
     now_utc_rfc3339, AutoMeasureRequest, AutoMeasureResponse, AwsEmulatorStatus,
-    AwsLiveDeploymentOverview, ConsolePrApproval, DashboardSnapshot, FeatureComparisonProfile,
-    FeaturePortfolioAggregate, ForkTopologyGraph, ProtocolError, ReplayTimelineSession,
-    TelemetryConsoleSummary, TestReplayAssertion, TestReplayRequest, TestReplayResult,
-    TestSourceInspection,
+    AwsLiveDeploymentOverview, CiInitRequest, CiInitResponse, CiOptimizationReport,
+    CiOptimizationRequest, ConsolePrApproval, DashboardSnapshot, ExportProfileTestsRequest,
+    ExportProfileTestsResponse, FeatureComparisonProfile, FeaturePortfolioAggregate,
+    ForkTopologyGraph, ProtocolError, ReplayTimelineSession, TelemetryConsoleSummary,
+    TestReplayAssertion, TestReplayRequest, TestReplayResult, TestSourceInspection,
 };
 use mf_telemetry::{parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec};
 use serde::{Deserialize, Serialize};
@@ -290,6 +291,12 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
             output_log: format!(
                 "[makefast] fallback replay completed for {clean_name} ({clean_id})"
             ),
+            executed_command: None,
+            exit_code: None,
+            peak_rss_mb: None,
+            stdout_utf8: None,
+            stderr_utf8: None,
+            sandbox_backend: None,
         })
     }
 
@@ -301,6 +308,37 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
     ) -> Result<AutoMeasureResponse, ProtocolError> {
         Err(ProtocolError::Operation(
             "auto_measure_profile requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Exports archived sandbox-verified tests and replay corpus from a completed auto-measure
+    /// profile into a workspace-relative test directory (`POST /api/v1/profiles/export-tests`).
+    fn export_profile_tests(
+        &self,
+        _req: ExportProfileTestsRequest,
+    ) -> Result<ExportProfileTestsResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "export_profile_tests requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Deterministically initializes a parallelized, cached CI workflow wired with Makefast
+    /// Dual-Fork `profile auto` and DSSE PR proof gating (`POST /api/v1/ci/init`).
+    fn ci_init(&self, _req: CiInitRequest) -> Result<CiInitResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "ci_init requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Analyzes an existing CI pipeline (or repo stack), diagnoses bottlenecks, synthesizes an
+    /// accelerated parallel/cached workflow, and optionally proves speedup across Dual CoW Forks
+    /// (`POST /api/v1/ci/optimize`).
+    fn ci_optimize(
+        &self,
+        _req: CiOptimizationRequest,
+    ) -> Result<CiOptimizationReport, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "ci_optimize requires a live MakefastEngine workspace".to_string(),
         ))
     }
 }
@@ -2166,7 +2204,10 @@ async fn handle_interactive_ui_request(
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe"
             | "/api/v1/tests/replay"
-            | "/api/v1/profiles/auto-measure",
+            | "/api/v1/profiles/auto-measure"
+            | "/api/v1/profiles/export-tests"
+            | "/api/v1/ci/init"
+            | "/api/v1/ci/optimize",
         ) => {
             if let Some(origin_val) = req.headers().get(header::ORIGIN) {
                 let origin_ok = origin_val
@@ -2398,7 +2439,8 @@ async fn handle_interactive_ui_request(
                             "test_id or test_name must not be empty",
                         ));
                     }
-                    let res = tokio::task::spawn_blocking(move || handler.replay_test(parsed)).await;
+                    let res =
+                        tokio::task::spawn_blocking(move || handler.replay_test(parsed)).await;
                     match res {
                         Ok(Ok(result)) => {
                             emit_ui_sse_event(
@@ -2435,10 +2477,17 @@ async fn handle_interactive_ui_request(
                             }
                         }
                     };
-                    let res = tokio::task::spawn_blocking(move || {
-                        handler.auto_measure_profile(parsed)
-                    })
-                    .await;
+                    emit_ui_sse_event(
+                        &event_tx,
+                        "auto_measure.progress",
+                        json!({
+                            "stage": "forking_and_measuring",
+                            "detail": "Materializing ephemeral CoW forks, exploring diff, and profiling A/B workloads",
+                        }),
+                    );
+                    let res =
+                        tokio::task::spawn_blocking(move || handler.auto_measure_profile(parsed))
+                            .await;
                     match res {
                         Ok(Ok(result)) => {
                             emit_ui_sse_event(
@@ -2458,6 +2507,122 @@ async fn handle_interactive_ui_request(
                         Err(join_err) => json_error_response(
                             StatusCode::INTERNAL_SERVER_ERROR,
                             format!("auto-measure task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                "/api/v1/profiles/export-tests" => {
+                    let parsed: ExportProfileTestsRequest =
+                        match serde_json::from_slice(&body_bytes) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                return full_to_ui_body(json_error_response(
+                                    StatusCode::BAD_REQUEST,
+                                    format!("invalid export-tests JSON: {e}"),
+                                ));
+                            }
+                        };
+                    if parsed.profile_id.trim().is_empty() {
+                        return full_to_ui_body(json_error_response(
+                            StatusCode::BAD_REQUEST,
+                            "profile_id must not be empty",
+                        ));
+                    }
+                    let res =
+                        tokio::task::spawn_blocking(move || handler.export_profile_tests(parsed))
+                            .await;
+                    match res {
+                        Ok(Ok(result)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "profile.tests_exported",
+                                json!({
+                                    "profile_id": result.profile_id,
+                                    "target_dir": result.target_dir,
+                                    "exported_count": result.exported_files.len(),
+                                }),
+                            );
+                            serialize_json_response(&result)
+                        }
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("export-tests task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                "/api/v1/ci/init" => {
+                    let parsed: CiInitRequest = if body_bytes.is_empty() {
+                        CiInitRequest::default()
+                    } else {
+                        match serde_json::from_slice(&body_bytes) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                return full_to_ui_body(json_error_response(
+                                    StatusCode::BAD_REQUEST,
+                                    format!("invalid ci-init JSON: {e}"),
+                                ));
+                            }
+                        }
+                    };
+                    let res = tokio::task::spawn_blocking(move || handler.ci_init(parsed)).await;
+                    match res {
+                        Ok(Ok(result)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "ci.initialized",
+                                json!({
+                                    "workflow_path": result.workflow_path,
+                                    "written": result.written,
+                                }),
+                            );
+                            serialize_json_response(&result)
+                        }
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("ci-init task panicked: {join_err}"),
+                        ),
+                    }
+                }
+                "/api/v1/ci/optimize" => {
+                    let parsed: CiOptimizationRequest = if body_bytes.is_empty() {
+                        CiOptimizationRequest::default()
+                    } else {
+                        match serde_json::from_slice(&body_bytes) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                return full_to_ui_body(json_error_response(
+                                    StatusCode::BAD_REQUEST,
+                                    format!("invalid ci-optimize JSON: {e}"),
+                                ));
+                            }
+                        }
+                    };
+                    let res =
+                        tokio::task::spawn_blocking(move || handler.ci_optimize(parsed)).await;
+                    match res {
+                        Ok(Ok(result)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "ci.optimized",
+                                json!({
+                                    "report_id": result.report_id,
+                                    "speedup_factor": result.speedup_factor,
+                                    "verified_empirically": result.verified_empirically,
+                                }),
+                            );
+                            serialize_json_response(&result)
+                        }
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("ci-optimize task panicked: {join_err}"),
                         ),
                     }
                 }

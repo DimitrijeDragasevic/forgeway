@@ -34,19 +34,19 @@ use mf_forge_mcp::StateStore;
 use mf_fork::{ForkCreateOptions, ForkManager, ShadowMasker};
 use mf_gate::{lint_migrations_dir, sign_receipt, verify_receipt, ReceiptSigner};
 use mf_protocol::{
-    now_utc_rfc3339, AgentSandboxBackend, AutoMeasureAgentSummary,
-    AutoMeasureDiscoveryReport, AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport,
-    CiStepReport, DiscoveredChangedFile, DiscoveredHttpRoute, DiscoveredTestOrBenchTarget,
-    EndpointLatencyStats, ExternalCheckSignal, ForkSpec, GateAction, GateDecision, HttpMessage,
-    MakefastConfig, ProofBundleInput, RecordedExchange, ReplayCorpus, RiskLevel,
-    StorageBackendKind, StorageBackendPreference, WorkloadProfile,
+    now_utc_rfc3339, AgentSandboxBackend, AutoMeasureAgentSummary, AutoMeasureDiscoveryReport,
+    AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport, CiStepReport,
+    DiscoveredChangedFile, DiscoveredHttpRoute, DiscoveredTestOrBenchTarget, EndpointLatencyStats,
+    ExportProfileTestsRequest, ExportProfileTestsResponse, ExternalCheckSignal, ForkSpec,
+    GateAction, GateDecision, HttpMessage, MakefastConfig, ProofBundleInput, RecordedExchange,
+    ReplayCorpus, RiskLevel, StorageBackendKind, StorageBackendPreference, WorkloadProfile,
 };
 use mf_replay::{load_corpus, save_corpus};
 use mf_rollout::select_impacted_tests;
 use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
     build_feature_comparison_profile, compute_latency_percentiles, detect_host_hardware_profile,
-    generate_service_observability, ingest_workload_telemetry, measure_command_profile,
+    generate_service_observability, ingest_workload_telemetry,
     measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset, sample_process_rss_mb,
     AlarmEngine, EndpointResponseSample, HttpBenchmarkTarget, TelemetryStore,
 };
@@ -54,13 +54,15 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::executor::run_command_in_sandbox;
+use crate::executor::{
+    measure_command_in_sandbox_blocking, run_command_in_sandbox, spawn_loopback_server_in_sandbox,
+};
 use crate::gateway::{
     AgentToolSpec, ChatTurnMessage, ChatTurnRequest, ModelGateway, ModelProvider, ModelToolCall,
     ModelTurnDecision,
 };
-use crate::quarantine::quarantine_untrusted_data;
-use crate::sandbox::default_host_sandbox_backend;
+use crate::quarantine::{is_instruction_or_policy_path, quarantine_untrusted_data};
+use crate::sandbox::{default_host_sandbox_backend, scrub_environment_for_agent};
 use crate::tools::AgentToolGuard;
 use crate::AgentError;
 
@@ -148,11 +150,12 @@ struct AgentSynthesisOutcome {
     refined_start_cmd: Option<String>,
 }
 
-/// RAII process-group supervisor ensuring spawned ephemeral HTTP servers are always
-/// terminated and reaped on scope exit.
+/// RAII process-group supervisor ensuring spawned ephemeral HTTP servers and their
+/// per-execution sandbox private temp directories are always terminated, reaped, and cleaned up.
 struct SpawnedServerGuard {
     child: Child,
     port: u16,
+    private_tmp: Option<PathBuf>,
 }
 
 impl SpawnedServerGuard {
@@ -176,24 +179,31 @@ impl SpawnedServerGuard {
             }
         }
         let deadline = Instant::now() + Duration::from_millis(800);
+        let mut exited = false;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
-                return;
+                exited = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        #[cfg(unix)]
-        {
-            let pid = self.child.id() as i32;
-            if pid > 0 {
-                // SAFETY: Escalate to SIGKILL on the dedicated process group if still alive.
-                unsafe {
-                    let _ = libc::kill(-pid, libc::SIGKILL);
+        if !exited {
+            #[cfg(unix)]
+            {
+                let pid = self.child.id() as i32;
+                if pid > 0 {
+                    // SAFETY: Escalate to SIGKILL on the dedicated process group if still alive.
+                    unsafe {
+                        let _ = libc::kill(-pid, libc::SIGKILL);
+                    }
                 }
             }
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(ptmp) = self.private_tmp.take() {
+            let _ = fs::remove_dir_all(ptmp);
+        }
     }
 }
 
@@ -224,6 +234,33 @@ pub async fn run_auto_measure_pipeline(
     {
         parse_emulated_target_preset(target_spec)
             .map_err(|e| AgentError::InvalidSandboxCommand(e.to_string()))?;
+    }
+
+    if let Some(export_raw) = req
+        .export_tests_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        resolve_export_dir(ctx.root_dir, export_raw)?;
+    }
+
+    if let Some(raw_build) = req
+        .build_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parse_and_validate_auto_command(raw_build, AutoCommandKind::Build, None)?;
+    }
+    if let Some(raw_start) = req
+        .start_cmd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let preview = raw_start.replace("{port}", "8080");
+        parse_and_validate_auto_command(&preview, AutoCommandKind::StartServer, None)?;
     }
 
     let rounds = req.rounds.unwrap_or(DEFAULT_BENCH_ROUNDS).clamp(1, 100);
@@ -336,29 +373,63 @@ pub async fn run_auto_measure_pipeline(
     )
     .await;
 
+    let mut pending_authored_files: Vec<(String, Vec<u8>)> = Vec::new();
     let agent_summary = match agent_outcome {
         Ok(outcome) => {
             if let Some(b_cmd) = outcome.refined_build_cmd {
-                if req.build_cmd.is_none() {
-                    service_plan.build_cmd = Some(b_cmd);
+                if service_plan.build_cmd.is_none() {
+                    match parse_and_validate_auto_command(
+                        &b_cmd,
+                        AutoCommandKind::Build,
+                        Some(&cand_dir),
+                    ) {
+                        Ok(_) => service_plan.build_cmd = Some(b_cmd),
+                        Err(err) => coverage_notes.push(format!(
+                            "Rejected unsafe LLM-proposed build_cmd `{b_cmd}`: {err}"
+                        )),
+                    }
                 }
             }
             if let Some(s_cmd) = outcome.refined_start_cmd {
-                if req.start_cmd.is_none() {
-                    service_plan.start_cmd = Some(s_cmd);
+                if service_plan.start_cmd.is_none() {
+                    let preview = s_cmd.replace("{port}", "8080");
+                    match parse_and_validate_auto_command(
+                        &preview,
+                        AutoCommandKind::StartServer,
+                        Some(&cand_dir),
+                    ) {
+                        Ok(_) => service_plan.start_cmd = Some(s_cmd),
+                        Err(err) => coverage_notes.push(format!(
+                            "Rejected unsafe LLM-proposed start_cmd `{s_cmd}`: {err}"
+                        )),
+                    }
                 }
             }
             for route in outcome.extra_routes {
-                let exists = discovered_routes.iter().any(|r| {
-                    r.method.eq_ignore_ascii_case(&route.method) && r.path == route.path
-                });
+                let exists = discovered_routes
+                    .iter()
+                    .any(|r| r.method.eq_ignore_ascii_case(&route.method) && r.path == route.path);
                 if !exists {
                     discovered_routes.push(route);
                 }
             }
             for target in outcome.extra_tests {
-                if !test_targets.iter().any(|t| t.name == target.name) {
-                    test_targets.push(target);
+                match validate_auto_command_argv(
+                    &target.command,
+                    AutoCommandKind::Test,
+                    Some(&cand_dir),
+                ) {
+                    Ok(()) => {
+                        if !test_targets.iter().any(|t| t.name == target.name) {
+                            test_targets.push(target);
+                        }
+                    }
+                    Err(err) => {
+                        coverage_notes.push(format!(
+                            "Rejected unsafe LLM-proposed test command `{}`: {err}",
+                            target.command.join(" ")
+                        ));
+                    }
                 }
             }
             // Mirror agent-authored test files into `base_dir` so A/B tests run identically
@@ -386,6 +457,7 @@ pub async fn run_auto_measure_pipeline(
                     fs::write(&out_file, content)?;
                 }
             }
+            pending_authored_files = outcome.authored_files;
             if outcome.summary.invoked {
                 coverage_notes.push(format!(
                     "Sandboxed LLM agent ({}) synthesized {} endpoint(s) and {} test(s) over {} turn(s).",
@@ -413,6 +485,7 @@ pub async fn run_auto_measure_pipeline(
                 synthesized_endpoints: 0,
                 synthesized_tests: 0,
                 rationale: format!("Fallback to static+TIA explorer ({err})"),
+                synthesized_files: Vec::new(),
             }
         }
     };
@@ -491,8 +564,10 @@ pub async fn run_auto_measure_pipeline(
                 })
                 .unwrap_or_else(|| "/".to_string());
 
-            let base_srv = spawn_ephemeral_fork_server(&base_dir, start_template, &health_probe).await;
-            let cand_srv = spawn_ephemeral_fork_server(&cand_dir, start_template, &health_probe).await;
+            let base_srv =
+                spawn_ephemeral_fork_server(&base_dir, start_template, &health_probe).await;
+            let cand_srv =
+                spawn_ephemeral_fork_server(&cand_dir, start_template, &health_probe).await;
 
             match (base_srv, cand_srv) {
                 (Ok(mut b_guard), Ok(mut c_guard)) => {
@@ -605,11 +680,9 @@ pub async fn run_auto_measure_pipeline(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Ok(emulated) = build_emulated_target_spec(
-            target_spec,
-            None,
-            profile.candidate_workload.peak_rss_mb,
-        ) {
+        if let Ok(emulated) =
+            build_emulated_target_spec(target_spec, None, profile.candidate_workload.peak_rss_mb)
+        {
             profile.emulated_target = Some(emulated);
         }
     }
@@ -622,6 +695,14 @@ pub async fn run_auto_measure_pipeline(
         &cand_samples,
         req.export_tests_dir.as_deref(),
     )?;
+
+    if !pending_authored_files.is_empty() {
+        archive_synthesized_profile_tests(
+            ctx.state_dir,
+            &profile.profile_id,
+            &pending_authored_files,
+        )?;
+    }
 
     let exported_tests_rel = req
         .export_tests_dir
@@ -761,7 +842,12 @@ fn git_ref_exists(dir: &Path, git_ref: &str) -> bool {
     Command::new("git")
         .arg("-C")
         .arg(dir)
-        .args(["rev-parse", "--verify", "--quiet", &format!("{git_ref}^{{commit}}")])
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{git_ref}^{{commit}}"),
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -777,9 +863,7 @@ fn has_worktree_changes(dir: &Path) -> bool {
     };
     raw.lines().any(|line| {
         let path_part = line.get(3..).unwrap_or("").trim();
-        !path_part.is_empty()
-            && !path_part.starts_with(".makefast/")
-            && path_part != ".makefast"
+        !path_part.is_empty() && !path_part.starts_with(".makefast/") && path_part != ".makefast"
     })
 }
 
@@ -898,14 +982,16 @@ fn resolve_measurement_refs(
 
     let feature_name = if let Some(f) = explicit_feat {
         f.to_string()
-    } else if let Some(branch) = run_git_stdout(root_dir, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .filter(|b| !b.is_empty() && !matches!(b.as_str(), "main" | "master" | "trunk"))
+    } else if let Some(branch) =
+        run_git_stdout(root_dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .filter(|b| !b.is_empty() && !matches!(b.as_str(), "main" | "master" | "trunk"))
     {
         slugify_label(branch.rsplit('/').next().unwrap_or(&branch))
     } else if candidate_ref == "WORKTREE" {
         "worktree-changes".to_string()
-    } else if let Some(subj) = run_git_stdout(root_dir, &["log", "-1", "--format=%s", &candidate_ref])
-        .filter(|s| !s.is_empty())
+    } else if let Some(subj) =
+        run_git_stdout(root_dir, &["log", "-1", "--format=%s", &candidate_ref])
+            .filter(|s| !s.is_empty())
     {
         slugify_label(&subj)
     } else {
@@ -977,9 +1063,10 @@ fn materialize_git_ref_in_fork(fork_dir: &Path, git_ref: &str) -> Result<(), Age
         .collect();
 
     // Remove untracked non-cache files and tracked files absent from `git_ref`.
-    if let Some(status_raw) =
-        run_git_stdout(fork_dir, &["status", "--porcelain", "--untracked-files=all"])
-    {
+    if let Some(status_raw) = run_git_stdout(
+        fork_dir,
+        &["status", "--porcelain", "--untracked-files=all"],
+    ) {
         for line in status_raw.lines() {
             let rel = line.get(3..).unwrap_or("").trim();
             if rel.is_empty() || is_preserved_cache_path(rel) {
@@ -1076,8 +1163,7 @@ fn compute_changed_files_and_diff(
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
 
-    let mut files_map: BTreeMap<String, DiscoveredChangedFile> =
-        parse_unified_git_diff(&raw_diff);
+    let mut files_map: BTreeMap<String, DiscoveredChangedFile> = parse_unified_git_diff(&raw_diff);
 
     // Include brand-new untracked working-tree files when measuring `WORKTREE`.
     if refs.candidate_ref.eq_ignore_ascii_case("WORKTREE") {
@@ -1426,18 +1512,12 @@ pub fn discover_workspace_http_routes(
     }
 
     // Regex extractors across Rust, TS/JS, Python, and Go web frameworks.
-    let re_axum = Regex::new(
-        r#"\.route\(\s*"(/[^"]*)"\s*,\s*(get|post|put|delete|patch)\b"#,
-    )
-    .expect("valid axum regex");
-    let re_actix = Regex::new(
-        r#"#\[(get|post|put|delete|patch)\(\s*"(/[^"]*)"\s*\)\]"#,
-    )
-    .expect("valid actix regex");
-    let re_hyper_tuple = Regex::new(
-        r#"Method::(GET|POST|PUT|DELETE|PATCH)\s*,\s*"(/[^"]*)""#,
-    )
-    .expect("valid hyper tuple regex");
+    let re_axum = Regex::new(r#"\.route\(\s*"(/[^"]*)"\s*,\s*(get|post|put|delete|patch)\b"#)
+        .expect("valid axum regex");
+    let re_actix = Regex::new(r#"#\[(get|post|put|delete|patch)\(\s*"(/[^"]*)"\s*\)\]"#)
+        .expect("valid actix regex");
+    let re_hyper_tuple = Regex::new(r#"Method::(GET|POST|PUT|DELETE|PATCH)\s*,\s*"(/[^"]*)""#)
+        .expect("valid hyper tuple regex");
     let re_js_py_decorator = Regex::new(
         r#"(?:@|\b)(?:app|router|server|fastify|api|bp|r|mux|e)\s*\.\s*(get|post|put|delete|patch|GET|POST|PUT|DELETE|PATCH|HandleFunc)\s*\(\s*['"](/[^'"]*)['"]"#,
     )
@@ -1450,10 +1530,9 @@ pub fn discover_workspace_http_routes(
         r#"(?:self\.path|req\.url|url\.pathname|req\.uri\(\)\.path\(\)|path)\s*(?:==|===|\.starts_with\(|startswith\()\s*['"](/[A-Za-z0-9_./:-]*)['"]"#,
     )
     .expect("valid path comparison regex");
-    let re_nextjs_export = Regex::new(
-        r#"export\s+(?:async\s+)?function\s+(GET|POST|PUT|DELETE|PATCH)\b"#,
-    )
-    .expect("valid nextjs route handler regex");
+    let re_nextjs_export =
+        Regex::new(r#"export\s+(?:async\s+)?function\s+(GET|POST|PUT|DELETE|PATCH)\b"#)
+            .expect("valid nextjs route handler regex");
 
     let mut files = collect_scannable_files(cand_dir);
     // Scan diff-touched files first so their routes claim priority in `seen`.
@@ -1717,10 +1796,7 @@ pub fn discover_workspace_http_routes(
                         .method
                         .unwrap_or_else(|| "GET".to_string())
                         .to_ascii_uppercase();
-                    let path = ex
-                        .inbound_request
-                        .path
-                        .unwrap_or_else(|| "/".to_string());
+                    let path = ex.inbound_request.path.unwrap_or_else(|| "/".to_string());
                     let body = if ex.inbound_request.body_utf8.is_empty() {
                         None
                     } else {
@@ -1731,7 +1807,9 @@ pub fn discover_workspace_http_routes(
                         path,
                         source_file: format!(
                             ".makefast/replays/{}",
-                            p.file_name().and_then(|n| n.to_str()).unwrap_or("corpus.json")
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("corpus.json")
                         ),
                         line: 1,
                         framework: "replay-corpus".to_string(),
@@ -1780,14 +1858,10 @@ fn detect_service_build_and_start(
         if let Ok(raw) = fs::read_to_string(&pkg_json) {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
                 let scripts = val.get("scripts").and_then(Value::as_object);
-                if plan.build_cmd.is_none()
-                    && scripts.is_some_and(|s| s.contains_key("build"))
-                {
+                if plan.build_cmd.is_none() && scripts.is_some_and(|s| s.contains_key("build")) {
                     plan.build_cmd = Some("npm run build".to_string());
                 }
-                if plan.start_cmd.is_none()
-                    && scripts.is_some_and(|s| s.contains_key("start"))
-                {
+                if plan.start_cmd.is_none() && scripts.is_some_and(|s| s.contains_key("start")) {
                     plan.start_cmd = Some("PORT={port} npm start".to_string());
                 }
             }
@@ -1811,7 +1885,13 @@ fn detect_service_build_and_start(
 
     // 2. Python (`server.py`, `app.py`, `main.py`)
     if plan.start_cmd.is_none() {
-        for py_entry in ["server.py", "app.py", "main.py", "src/server.py", "src/main.py"] {
+        for py_entry in [
+            "server.py",
+            "app.py",
+            "main.py",
+            "src/server.py",
+            "src/main.py",
+        ] {
             let p = cand_dir.join(py_entry);
             if p.is_file() {
                 if let Ok(txt) = fs::read_to_string(&p) {
@@ -1870,7 +1950,9 @@ fn detect_service_build_and_start(
                     plan.artifact_rel_path = Some(PathBuf::from("target/debug").join(bname));
                 }
             }
-            if plan.start_cmd.is_none() && !is_workspace_only && cand_dir.join("src/main.rs").is_file()
+            if plan.start_cmd.is_none()
+                && !is_workspace_only
+                && cand_dir.join("src/main.rs").is_file()
             {
                 if let Ok(main_rs) = fs::read_to_string(cand_dir.join("src/main.rs")) {
                     if (main_rs.contains("TcpListener::bind")
@@ -1879,8 +1961,7 @@ fn detect_service_build_and_start(
                         && main_rs.contains("PORT")
                     {
                         if let Some(bname) = bin_name {
-                            plan.start_cmd =
-                                Some(format!("PORT={{port}} ./target/debug/{bname}"));
+                            plan.start_cmd = Some(format!("PORT={{port}} ./target/debug/{bname}"));
                         }
                     }
                 }
@@ -1955,7 +2036,11 @@ fn discover_test_and_bench_targets(
             if let Ok(txt) = fs::read_to_string(&full) {
                 if txt.contains("#[test]") || txt.contains("#[tokio::test]") {
                     let pkg_flag = find_enclosing_cargo_package(cand_dir, &full);
-                    let mut cmd = vec!["cargo".to_string(), "test".to_string(), "--quiet".to_string()];
+                    let mut cmd = vec![
+                        "cargo".to_string(),
+                        "test".to_string(),
+                        "--quiet".to_string(),
+                    ];
                     let label = if let Some(pkg) = pkg_flag {
                         cmd.push("-p".to_string());
                         cmd.push(pkg.clone());
@@ -1991,9 +2076,7 @@ fn discover_test_and_bench_targets(
                 break;
             }
             if is_standalone_test_file(rel) {
-                if let Some(target) =
-                    build_test_target_for_file(cand_dir, rel, "workspace_test")
-                {
+                if let Some(target) = build_test_target_for_file(cand_dir, rel, "workspace_test") {
                     if seen_names.insert(target.name.clone()) {
                         targets.push(target);
                     }
@@ -2004,12 +2087,19 @@ fn discover_test_and_bench_targets(
 
     // 4. SQL migration zero-downtime lock hazard lint if `migrations/*.sql` exists.
     let mig_dir = cand_dir.join("migrations");
-    if mig_dir.is_dir() && has_sql_files(&mig_dir) && seen_names.insert("sql-migration-lint".to_string()) {
+    if mig_dir.is_dir()
+        && has_sql_files(&mig_dir)
+        && seen_names.insert("sql-migration-lint".to_string())
+    {
         targets.push(DiscoveredTestOrBenchTarget {
             name: "sql-migration-lint".to_string(),
             language: "sql".to_string(),
             source_file: "migrations".to_string(),
-            command: vec!["makefast".to_string(), "sql-lint".to_string(), "migrations".to_string()],
+            command: vec![
+                "makefast".to_string(),
+                "sql-lint".to_string(),
+                "migrations".to_string(),
+            ],
             origin: "sql_migration_lint".to_string(),
             baseline_duration_ms: None,
             candidate_duration_ms: None,
@@ -2054,7 +2144,11 @@ fn build_test_target_for_file(
         .unwrap_or("test");
 
     if rel_path.ends_with(".rs") {
-        let mut cmd = vec!["cargo".to_string(), "test".to_string(), "--quiet".to_string()];
+        let mut cmd = vec![
+            "cargo".to_string(),
+            "test".to_string(),
+            "--quiet".to_string(),
+        ];
         if let Some(pkg) = find_enclosing_cargo_package(cand_dir, &full) {
             cmd.push("-p".to_string());
             cmd.push(pkg);
@@ -2267,7 +2361,11 @@ fn resolve_llm_settings(
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .or_else(|| {
-            for var in ["MAKEFAST_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] {
+            for var in [
+                "MAKEFAST_LLM_API_KEY",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+            ] {
                 if let Ok(val) = std::env::var(var) {
                     if !val.trim().is_empty() {
                         return Some(val.trim().to_string());
@@ -2387,9 +2485,37 @@ fn benchmark_agent_tool_specs() -> Vec<AgentToolSpec> {
 }
 
 fn is_permitted_agent_test_path(rel_path: &str) -> bool {
-    let norm = rel_path.replace('\\', "/");
-    let lower = norm.to_ascii_lowercase();
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return false;
+    }
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
+    {
+        return false;
+    }
+    if is_instruction_or_policy_path(trimmed) {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
     let fname = lower.rsplit('/').next().unwrap_or(&lower);
+    let has_test_code_ext = [
+        ".py", ".rs", ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ]
+    .iter()
+    .any(|ext| fname.ends_with(ext));
+    if !has_test_code_ext {
+        return false;
+    }
+
     lower.starts_with("tests/")
         || lower.contains("/tests/")
         || lower.starts_with("__tests__/")
@@ -2403,6 +2529,7 @@ fn is_permitted_agent_test_path(rel_path: &str) -> bool {
         || fname.ends_with(".test.ts")
         || fname.ends_with(".test.tsx")
         || fname.ends_with(".test.js")
+        || fname.ends_with(".test.mjs")
         || fname.ends_with(".spec.ts")
 }
 
@@ -2430,6 +2557,7 @@ async fn run_optional_benchmark_agent(
                 rationale:
                     "No LLM endpoint configured; executed deterministic static diff, route, and TIA explorer."
                         .to_string(),
+                synthesized_files: Vec::new(),
             },
             ..Default::default()
         });
@@ -2593,6 +2721,7 @@ STRICT RULES:\n\
         plan.rationale.trim().to_string()
     };
 
+    let synthesized_file_names: Vec<String> = authored_files.keys().cloned().collect();
     Ok(AgentSynthesisOutcome {
         summary: AutoMeasureAgentSummary {
             invoked: true,
@@ -2602,6 +2731,7 @@ STRICT RULES:\n\
             synthesized_endpoints: synth_ep_count,
             synthesized_tests: synth_test_count,
             rationale,
+            synthesized_files: synthesized_file_names,
         },
         extra_routes,
         extra_tests,
@@ -2884,8 +3014,421 @@ async fn dispatch_benchmark_agent_tool(
 }
 
 // ---------------------------------------------------------------------------
-// 5. Dual-Fork A/B Build, Test Target, and Live HTTP Server Profiling
+// 5. Sandboxed Dual-Fork A/B Build, Test Target, and Live HTTP Server Profiling
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoCommandKind {
+    Build,
+    Test,
+    StartServer,
+}
+
+fn collect_host_toolchain_env() -> BTreeMap<String, String> {
+    let mut base = scrub_environment_for_agent(std::env::vars());
+    if let Ok(real_home) = std::env::var("HOME") {
+        let trimmed = real_home.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            if !base.contains_key("CARGO_HOME") {
+                let cargo_dir = format!("{trimmed}/.cargo");
+                if Path::new(&cargo_dir).is_dir() {
+                    base.insert("CARGO_HOME".to_string(), cargo_dir);
+                }
+            }
+            if !base.contains_key("RUSTUP_HOME") {
+                let rustup_dir = format!("{trimmed}/.rustup");
+                if Path::new(&rustup_dir).is_dir() {
+                    base.insert("RUSTUP_HOME".to_string(), rustup_dir);
+                }
+            }
+        }
+    }
+    base
+}
+
+pub fn tokenize_no_shell_command(raw: &str) -> Result<Vec<String>, AgentError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AgentError::InvalidSandboxCommand(
+            "command string must not be empty".to_string(),
+        ));
+    }
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '|' | '&' | '`' | '$' | '>' | '<' | '\n' | '\r' | '\0'
+        )
+    }) {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "shell metacharacters and variable expansions are forbidden in sandboxed command `{raw}`"
+        )));
+    }
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+
+    for ch in trimmed.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+        } else if ch.is_ascii_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if quote.is_some() {
+        return Err(AgentError::InvalidSandboxCommand(format!(
+            "unterminated quote in command `{raw}`"
+        )));
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    if tokens.is_empty() {
+        return Err(AgentError::InvalidSandboxCommand(
+            "command contained zero arguments".to_string(),
+        ));
+    }
+    Ok(tokens)
+}
+
+pub fn parse_and_validate_auto_command(
+    raw: &str,
+    kind: AutoCommandKind,
+    fork_dir: Option<&Path>,
+) -> Result<(Vec<String>, BTreeMap<String, String>), AgentError> {
+    let tokens = tokenize_no_shell_command(raw)?;
+    let mut env_overrides = BTreeMap::new();
+    let mut idx = 0usize;
+
+    while idx < tokens.len() {
+        let tok = &tokens[idx];
+        if let Some((k, v)) = tok.split_once('=') {
+            let k_upper = k.trim().to_ascii_uppercase();
+            if matches!(
+                k_upper.as_str(),
+                "PORT" | "HOST" | "NODE_ENV" | "RUST_LOG" | "PYTHONPATH"
+            ) {
+                env_overrides.insert(k_upper, v.to_string());
+                idx += 1;
+                continue;
+            } else {
+                return Err(AgentError::ForbiddenWriteBoundary(format!(
+                    "disallowed inline environment assignment `{k}` in `{raw}`"
+                )));
+            }
+        }
+        break;
+    }
+
+    let argv = tokens[idx..].to_vec();
+    validate_auto_command_argv(&argv, kind, fork_dir)?;
+    Ok((argv, env_overrides))
+}
+
+pub fn validate_auto_command_argv(
+    argv: &[String],
+    kind: AutoCommandKind,
+    fork_dir: Option<&Path>,
+) -> Result<(), AgentError> {
+    if argv.is_empty() || argv[0].trim().is_empty() {
+        return Err(AgentError::InvalidSandboxCommand(
+            "command argv must contain an executable".to_string(),
+        ));
+    }
+    if argv
+        .iter()
+        .any(|a| a.contains('\0') || a.contains('\n') || a.contains('\r'))
+    {
+        return Err(AgentError::InvalidSandboxCommand(
+            "command argv must not contain NUL or newline characters".to_string(),
+        ));
+    }
+
+    let raw_exe = argv[0].trim();
+    if raw_exe.contains("..") || raw_exe.contains('\\') {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "traversal executable `{raw_exe}` is forbidden"
+        )));
+    }
+
+    // Relative binary inside the fork (e.g. `./.makefast-go-bin`, `./target/debug/app`) is permitted
+    // strictly for `StartServer` when verified inside `fork_dir` without symlink escapes.
+    if raw_exe.starts_with("./") {
+        if kind != AutoCommandKind::StartServer {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "relative executable `{raw_exe}` is only permitted for compiled fork server binaries"
+            )));
+        }
+        let rel = raw_exe.trim_start_matches("./");
+        if rel.is_empty()
+            || rel.contains("..")
+            || (rel.starts_with('.') && rel != ".makefast-go-bin")
+        {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "disallowed relative server binary `{raw_exe}`"
+            )));
+        }
+        if let Some(fdir) = fork_dir {
+            let full = fdir.join(rel);
+            if let Ok(meta) = fs::symlink_metadata(&full) {
+                if meta.file_type().is_symlink() {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "symlinked server binary `{raw_exe}` is forbidden"
+                    )));
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    if raw_exe.contains('/') && !raw_exe.starts_with('/') {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "unanchored relative executable `{raw_exe}` is forbidden"
+        )));
+    }
+
+    let exe_base = raw_exe
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Hard-block shells, wrappers, network exfiltration, git, and cloud CLIs across all modes.
+    if matches!(
+        exe_base.as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "ksh"
+            | "ash"
+            | "curl"
+            | "wget"
+            | "nc"
+            | "ncat"
+            | "netcat"
+            | "socat"
+            | "ssh"
+            | "scp"
+            | "sftp"
+            | "aws"
+            | "gcloud"
+            | "gsutil"
+            | "az"
+            | "kubectl"
+            | "helm"
+            | "docker"
+            | "podman"
+            | "tofu"
+            | "terraform"
+            | "git"
+            | "env"
+            | "sudo"
+            | "su"
+            | "doas"
+            | "xargs"
+            | "find"
+            | "perl"
+            | "ruby"
+            | "awk"
+            | "gawk"
+            | "rm"
+            | "mv"
+            | "cp"
+            | "chmod"
+            | "chown"
+    ) {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "executable `{raw_exe}` is hard-blocked in auto-measure commands"
+        )));
+    }
+
+    // Controlled Python & Node interpreter handling (forbids inline eval `-c` / `-e` / `-p`).
+    if matches!(exe_base.as_str(), "python" | "python3") {
+        if argv
+            .iter()
+            .skip(1)
+            .any(|a| matches!(a.as_str(), "-c" | "--command" | "-i"))
+        {
+            return Err(AgentError::ForbiddenWriteBoundary(
+                "inline Python `-c` evaluation is forbidden in auto-measure commands".to_string(),
+            ));
+        }
+        return match kind {
+            AutoCommandKind::Test => {
+                let args = &argv[1..];
+                if args.len() >= 2
+                    && args[0] == "-m"
+                    && matches!(args[1].as_str(), "unittest" | "pytest")
+                {
+                    Ok(())
+                } else if let Some(first_script) = args.iter().find(|a| !a.starts_with('-')) {
+                    if !first_script.contains("..") && is_permitted_agent_test_path(first_script) {
+                        Ok(())
+                    } else {
+                        Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "python test target `{first_script}` must use `-m unittest`/`-m pytest` or reside under tests/"
+                        )))
+                    }
+                } else {
+                    Err(AgentError::ForbiddenWriteBoundary(
+                        "python test command must specify `-m unittest`, `-m pytest`, or a tests/ file"
+                            .to_string(),
+                    ))
+                }
+            }
+            AutoCommandKind::StartServer => {
+                let args = &argv[1..];
+                if args.len() >= 2
+                    && args[0] == "-m"
+                    && matches!(
+                        args[1].as_str(),
+                        "uvicorn" | "flask" | "gunicorn" | "http.server"
+                    )
+                {
+                    Ok(())
+                } else if let Some(script) = args.first() {
+                    if !script.starts_with('-')
+                        && !script.starts_with('/')
+                        && !script.contains("..")
+                        && script.ends_with(".py")
+                    {
+                        Ok(())
+                    } else {
+                        Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "disallowed python server entrypoint `{script}`"
+                        )))
+                    }
+                } else {
+                    Err(AgentError::ForbiddenWriteBoundary(
+                        "python start_cmd missing server module or script".to_string(),
+                    ))
+                }
+            }
+            AutoCommandKind::Build => Err(AgentError::ForbiddenWriteBoundary(
+                "python interpreter is not permitted as a raw build_cmd".to_string(),
+            )),
+        };
+    }
+
+    if exe_base == "node" {
+        if argv.iter().skip(1).any(|a| {
+            matches!(
+                a.as_str(),
+                "-e" | "--eval" | "-p" | "--print" | "-i" | "--interactive"
+            )
+        }) {
+            return Err(AgentError::ForbiddenWriteBoundary(
+                "inline Node `-e`/`-p` evaluation is forbidden in auto-measure commands"
+                    .to_string(),
+            ));
+        }
+        return match kind {
+            AutoCommandKind::Test => {
+                if argv.iter().skip(1).any(|a| a == "--test") {
+                    Ok(())
+                } else {
+                    Err(AgentError::ForbiddenWriteBoundary(
+                        "node test command must pass `--test`".to_string(),
+                    ))
+                }
+            }
+            AutoCommandKind::StartServer => {
+                if let Some(script) = argv.get(1) {
+                    if !script.starts_with('-')
+                        && !script.starts_with('/')
+                        && !script.contains("..")
+                        && (script.ends_with(".js")
+                            || script.ends_with(".mjs")
+                            || script.ends_with(".cjs"))
+                    {
+                        Ok(())
+                    } else {
+                        Err(AgentError::ForbiddenWriteBoundary(format!(
+                            "disallowed node server script `{script}`"
+                        )))
+                    }
+                } else {
+                    Err(AgentError::ForbiddenWriteBoundary(
+                        "node start_cmd missing script path".to_string(),
+                    ))
+                }
+            }
+            AutoCommandKind::Build => Err(AgentError::ForbiddenWriteBoundary(
+                "node interpreter is not permitted as a raw build_cmd".to_string(),
+            )),
+        };
+    }
+
+    if matches!(exe_base.as_str(), "uvicorn" | "gunicorn") && kind == AutoCommandKind::StartServer {
+        return Ok(());
+    }
+
+    if matches!(exe_base.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
+        let sub = argv
+            .get(1)
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let allowed = match kind {
+            AutoCommandKind::Build => {
+                sub == "build"
+                    || (sub == "run"
+                        && matches!(
+                            argv.get(2).map(|s| s.as_str()),
+                            Some("build" | "compile" | "typecheck")
+                        ))
+            }
+            AutoCommandKind::Test => {
+                matches!(sub.as_str(), "test" | "t" | "check" | "lint" | "typecheck")
+                    || (sub == "run"
+                        && matches!(
+                            argv.get(2).map(|s| s.as_str()),
+                            Some("test" | "lint" | "typecheck" | "bench")
+                        ))
+            }
+            AutoCommandKind::StartServer => {
+                sub == "start"
+                    || (sub == "run"
+                        && matches!(argv.get(2).map(|s| s.as_str()), Some("start" | "serve")))
+            }
+        };
+        if !allowed {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "`{exe_base}` subcommand in `{}` is not permitted for {kind:?}",
+                argv.join(" ")
+            )));
+        }
+        return Ok(());
+    }
+
+    if exe_base == "npx" && kind == AutoCommandKind::Test {
+        if matches!(
+            argv.get(1).map(|s| s.as_str()),
+            Some("vitest" | "jest" | "mocha" | "tsc")
+        ) {
+            return Ok(());
+        }
+        return Err(AgentError::ForbiddenWriteBoundary(
+            "`npx` is restricted to `vitest`, `jest`, `mocha`, or `tsc`".to_string(),
+        ));
+    }
+
+    // Standard verification & compiler toolchains (`cargo`, `go`, `pytest`, `vitest`, etc.)
+    let guard = AgentToolGuard::new("main");
+    guard.validate_verification_command(argv)
+}
 
 fn run_optional_build_profile(
     label: &str,
@@ -2897,12 +3440,24 @@ fn run_optional_build_profile(
     if cmd.is_empty() {
         return None;
     }
-    #[cfg(unix)]
-    let argv = vec!["sh".to_string(), "-c".to_string(), cmd.to_string()];
-    #[cfg(not(unix))]
-    let argv = vec!["cmd".to_string(), "/C".to_string(), cmd.to_string()];
+    let (argv, extra_env) =
+        parse_and_validate_auto_command(cmd, AutoCommandKind::Build, Some(work_dir)).ok()?;
+    let mut env = collect_host_toolchain_env();
+    for (k, v) in extra_env {
+        env.insert(k, v);
+    }
 
-    let mut report = measure_command_profile(label, &argv, work_dir, &BTreeMap::new()).ok()?;
+    let mut report = measure_command_in_sandbox_blocking(
+        label,
+        default_host_sandbox_backend(),
+        work_dir,
+        &argv,
+        &env,
+        Duration::from_secs(120),
+    )
+    .ok()?
+    .report;
+    report.command = cmd.to_string();
     if let Some(rel) = artifact_rel {
         let full = work_dir.join(rel);
         if let Ok(meta) = fs::metadata(&full) {
@@ -2943,22 +3498,27 @@ fn measure_single_target_in_fork(
     if target.command.is_empty() {
         return None;
     }
+    validate_auto_command_argv(&target.command, AutoCommandKind::Test, Some(fork_dir)).ok()?;
 
-    let (argv, env) = if let Some(preset) = emulate_target.map(str::trim).filter(|s| !s.is_empty())
-    {
+    let mut env = collect_host_toolchain_env();
+    if let Some(preset) = emulate_target.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(plan) = build_constrained_command(preset, &target.command, None) {
-            let mut full = Vec::with_capacity(1 + plan.args.len());
-            full.push(plan.program);
-            full.extend(plan.args);
-            (full, plan.env)
-        } else {
-            (target.command.clone(), BTreeMap::new())
+            for (k, v) in plan.env {
+                env.insert(k, v);
+            }
         }
-    } else {
-        (target.command.clone(), BTreeMap::new())
-    };
+    }
 
-    measure_command_profile(&target.name, &argv, fork_dir, &env).ok()
+    measure_command_in_sandbox_blocking(
+        &target.name,
+        default_host_sandbox_backend(),
+        fork_dir,
+        &target.command,
+        &env,
+        Duration::from_secs(60),
+    )
+    .ok()
+    .map(|m| m.report)
 }
 
 fn measure_test_targets_ab(
@@ -2994,7 +3554,8 @@ fn measure_test_targets_ab(
             target.passed = false;
         }
 
-        if let (Some(b_ms), Some(c_ms)) = (target.baseline_duration_ms, target.candidate_duration_ms)
+        if let (Some(b_ms), Some(c_ms)) =
+            (target.baseline_duration_ms, target.candidate_duration_ms)
         {
             target.delta_ms = Some((c_ms as i64) - (b_ms as i64));
         }
@@ -3007,11 +3568,15 @@ fn measure_test_targets_ab(
                 "failed".to_string()
             },
             duration_ms: target.candidate_duration_ms.unwrap_or(0),
-            detail: Some(match (target.baseline_duration_ms, target.candidate_duration_ms) {
-                (Some(b), Some(c)) => format!("baseline {b}ms -> candidate {c}ms ({})", target.origin),
-                (None, Some(c)) => format!("new target {c}ms ({})", target.origin),
-                _ => target.origin.clone(),
-            }),
+            detail: Some(
+                match (target.baseline_duration_ms, target.candidate_duration_ms) {
+                    (Some(b), Some(c)) => {
+                        format!("baseline {b}ms -> candidate {c}ms ({})", target.origin)
+                    }
+                    (None, Some(c)) => format!("new target {c}ms ({})", target.origin),
+                    _ => target.origin.clone(),
+                },
+            ),
         });
     }
 }
@@ -3045,28 +3610,30 @@ async fn spawn_ephemeral_fork_server(
     let port_str = port.to_string();
     let rendered_cmd = start_template.replace("{port}", &port_str);
 
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(&rendered_cmd)
-        .current_dir(fork_dir)
-        .env("PORT", &port_str)
-        .env("HOST", "127.0.0.1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // Isolate the spawned server into its own Unix process group so `SpawnedServerGuard::stop`
-        // cleanly terminates `sh` and all descendant server processes.
-        cmd.process_group(0);
+    let (argv, extra_env) = parse_and_validate_auto_command(
+        &rendered_cmd,
+        AutoCommandKind::StartServer,
+        Some(fork_dir),
+    )?;
+    let mut env = collect_host_toolchain_env();
+    for (k, v) in extra_env {
+        env.insert(k, v);
     }
+    env.insert("PORT".to_string(), port_str);
+    env.insert("HOST".to_string(), "127.0.0.1".to_string());
 
-    let child = cmd.spawn().map_err(|e| {
-        AgentError::InvalidSandboxCommand(format!("failed spawning `{rendered_cmd}`: {e}"))
-    })?;
-    let mut guard = SpawnedServerGuard { child, port };
+    let (child, private_tmp) = spawn_loopback_server_in_sandbox(
+        default_host_sandbox_backend(),
+        fork_dir,
+        &argv,
+        &env,
+        port,
+    )?;
+    let mut guard = SpawnedServerGuard {
+        child,
+        port,
+        private_tmp,
+    };
 
     let client = reqwest::Client::builder()
         .no_proxy()
@@ -3362,18 +3929,290 @@ fn persist_generated_replay_corpus(
     Ok(Some(rel_display))
 }
 
-fn resolve_export_dir(root_dir: &Path, raw: &str) -> Result<PathBuf, AgentError> {
-    let p = Path::new(raw);
-    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+pub fn archive_synthesized_profile_tests(
+    state_dir: &Path,
+    profile_id: &str,
+    authored_files: &[(String, Vec<u8>)],
+) -> Result<(), AgentError> {
+    let clean_id = profile_id.trim();
+    if clean_id.is_empty()
+        || clean_id.contains('/')
+        || clean_id.contains('\\')
+        || clean_id.contains("..")
+    {
         return Err(AgentError::ForbiddenWriteBoundary(format!(
-            "export_tests_dir `{raw}` must not contain `..` parent traversal"
+            "invalid profile_id `{profile_id}` for synthesized test archive"
         )));
     }
-    if p.is_absolute() {
-        Ok(p.to_path_buf())
-    } else {
-        Ok(root_dir.join(p))
+    let archive_root = state_dir
+        .join("profiles")
+        .join(clean_id)
+        .join("synthesized-tests");
+    fs::create_dir_all(&archive_root)?;
+    for (rel_path, content) in authored_files {
+        if !is_permitted_agent_test_path(rel_path) || rel_path.contains("..") {
+            continue;
+        }
+        let dest = archive_root.join(rel_path);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, content)?;
     }
+    Ok(())
+}
+
+/// Promotes archived sandbox-verified tests (`.makefast/profiles/<profile_id>/synthesized-tests/`)
+/// and/or the generated replay corpus (`.makefast/replays/auto-<profile_id>.json`) into a
+/// validated workspace-relative directory (`POST /api/v1/profiles/export-tests`).
+pub fn export_synthesized_profile_tests(
+    root_dir: &Path,
+    state_dir: &Path,
+    req: &ExportProfileTestsRequest,
+) -> Result<ExportProfileTestsResponse, AgentError> {
+    let profile_id = req.profile_id.trim();
+    if profile_id.is_empty()
+        || profile_id.contains('/')
+        || profile_id.contains('\\')
+        || profile_id.contains("..")
+    {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "invalid profile_id `{}`",
+            req.profile_id
+        )));
+    }
+
+    let target_raw = req
+        .target_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tests/makefast");
+    let export_dir = resolve_export_dir(root_dir, target_raw)?;
+    fs::create_dir_all(&export_dir)?;
+
+    let archive_root = state_dir
+        .join("profiles")
+        .join(profile_id)
+        .join("synthesized-tests");
+    let mut exported_files = Vec::new();
+    if archive_root.is_dir() {
+        copy_archived_tests_recursive(
+            root_dir,
+            &archive_root,
+            &archive_root,
+            &export_dir,
+            &mut exported_files,
+        )?;
+    }
+    exported_files.sort();
+
+    let corpus_name = format!("auto-{profile_id}.json");
+    let corpus_src = state_dir.join("replays").join(&corpus_name);
+    let mut exported_corpus_path = None;
+    if corpus_src.is_file() {
+        let corpus_dst = export_dir.join(&corpus_name);
+        fs::copy(&corpus_src, &corpus_dst)?;
+        let rel = corpus_dst
+            .strip_prefix(root_dir)
+            .unwrap_or(&corpus_dst)
+            .to_string_lossy()
+            .replace('\\', "/");
+        exported_corpus_path = Some(rel);
+    }
+
+    if exported_files.is_empty() && exported_corpus_path.is_none() {
+        return Err(AgentError::Protocol(mf_protocol::ProtocolError::Operation(
+            format!(
+                "no synthesized tests or generated replay corpus found for profile `{profile_id}`"
+            ),
+        )));
+    }
+
+    let clean_target_rel = export_dir
+        .strip_prefix(root_dir)
+        .unwrap_or(&export_dir)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    Ok(ExportProfileTestsResponse {
+        profile_id: profile_id.to_string(),
+        target_dir: clean_target_rel,
+        exported_files,
+        exported_corpus_path,
+    })
+}
+
+fn copy_archived_tests_recursive(
+    root_dir: &Path,
+    archive_base: &Path,
+    current_dir: &Path,
+    export_dir: &Path,
+    exported_out: &mut Vec<String>,
+) -> Result<(), AgentError> {
+    for entry in fs::read_dir(current_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            copy_archived_tests_recursive(root_dir, archive_base, &path, export_dir, exported_out)?;
+        } else if meta.is_file() {
+            let Ok(rel) = path.strip_prefix(archive_base) else {
+                continue;
+            };
+            // If workspace-relative `export_dir` already contains a `tests` component and `rel`
+            // starts with `tests/`, avoid redundant `tests/makefast/tests/...` nesting.
+            let export_rel = export_dir.strip_prefix(root_dir).unwrap_or(export_dir);
+            let stripped_rel = if export_rel.components().any(|c| c.as_os_str() == "tests") {
+                rel.strip_prefix("tests").unwrap_or(rel)
+            } else {
+                rel
+            };
+            let dst = export_dir.join(stripped_rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&path, &dst)?;
+            let display_rel = dst
+                .strip_prefix(root_dir)
+                .unwrap_or(&dst)
+                .to_string_lossy()
+                .replace('\\', "/");
+            exported_out.push(display_rel);
+        }
+    }
+    Ok(())
+}
+
+pub fn resolve_export_dir(root_dir: &Path, raw: &str) -> Result<PathBuf, AgentError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AgentError::ForbiddenWriteBoundary(
+            "export_tests_dir must not be empty".to_string(),
+        ));
+    }
+    if trimmed.contains('\0') || trimmed.contains('\\') {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "export_tests_dir `{raw}` contains forbidden path characters"
+        )));
+    }
+
+    let p = Path::new(trimmed);
+    if p.is_absolute() {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "export_tests_dir `{raw}` must be a workspace-relative path inside the repository"
+        )));
+    }
+
+    // Check raw slash segments before `Path::components()`, because Rust's `Path::components()`
+    // silently strips interior `/./` segments instead of yielding `Component::CurDir`.
+    let stripped_leading = trimmed
+        .strip_prefix("./")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if stripped_leading.is_empty() || stripped_leading == "." {
+        return Err(AgentError::ForbiddenWriteBoundary(
+            "export_tests_dir must not point to the repository root itself".to_string(),
+        ));
+    }
+    for raw_seg in stripped_leading.split('/') {
+        if raw_seg == "." {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "export_tests_dir `{raw}` contains interior `.` segment"
+            )));
+        }
+        if raw_seg == ".." {
+            return Err(AgentError::ForbiddenWriteBoundary(format!(
+                "export_tests_dir `{raw}` must not escape workspace via `..`"
+            )));
+        }
+    }
+
+    let mut clean_parts: Vec<String> = Vec::new();
+    for comp in p.components() {
+        match comp {
+            std::path::Component::Normal(os) => {
+                let seg = os.to_str().ok_or_else(|| {
+                    AgentError::ForbiddenWriteBoundary(format!(
+                        "export_tests_dir `{raw}` is not valid UTF-8"
+                    ))
+                })?;
+                if seg.is_empty() || seg == "." || seg == ".." {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "export_tests_dir `{raw}` contains disallowed segment `{seg}`"
+                    )));
+                }
+                clean_parts.push(seg.to_string());
+            }
+            std::path::Component::CurDir => {
+                if clean_parts.is_empty() {
+                    continue;
+                }
+                return Err(AgentError::ForbiddenWriteBoundary(format!(
+                    "export_tests_dir `{raw}` contains interior `.` segment"
+                )));
+            }
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(AgentError::ForbiddenWriteBoundary(format!(
+                    "export_tests_dir `{raw}` must not escape workspace via `..` or root prefix"
+                )));
+            }
+        }
+    }
+
+    if clean_parts.is_empty() {
+        return Err(AgentError::ForbiddenWriteBoundary(
+            "export_tests_dir must not point to the repository root itself".to_string(),
+        ));
+    }
+
+    let normalized_rel = clean_parts.join("/");
+    let lower_rel = normalized_rel.to_ascii_lowercase();
+    let first_lower = clean_parts[0].to_ascii_lowercase();
+
+    if first_lower == ".git"
+        || first_lower == ".github"
+        || lower_rel == ".makefast"
+        || lower_rel.starts_with(".makefast/signing")
+        || lower_rel.starts_with(".makefast/state")
+        || lower_rel.starts_with(".makefast/forks")
+        || lower_rel.starts_with(".env")
+        || is_instruction_or_policy_path(&normalized_rel)
+    {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "export_tests_dir `{raw}` targets a protected repository or credential path"
+        )));
+    }
+
+    let mut cursor = root_dir.to_path_buf();
+    for part in &clean_parts {
+        cursor.push(part);
+        match fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "export_tests_dir `{raw}` traverses symlink `{}`",
+                        cursor.display()
+                    )));
+                }
+                if !meta.file_type().is_dir() {
+                    return Err(AgentError::ForbiddenWriteBoundary(format!(
+                        "export_tests_dir `{raw}` collides with non-directory file `{}`",
+                        cursor.display()
+                    )));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(AgentError::Io(e)),
+        }
+    }
+
+    Ok(cursor)
 }
 
 fn write_fork_file_cow_safe(target_path: &Path, bytes: &[u8]) -> std::io::Result<()> {

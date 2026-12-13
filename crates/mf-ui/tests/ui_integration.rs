@@ -334,7 +334,12 @@ async fn web_console_server_serves_pwa_assets_strict_csp_and_live_snapshot_json(
         sw_body.contains("url.pathname.startsWith('/api/')"),
         "service worker must explicitly bypass /api/* responses"
     );
-    for forbidden in ["caches.match", "cache.put", "cache.addAll", "event.respondWith"] {
+    for forbidden in [
+        "caches.match",
+        "cache.put",
+        "cache.addAll",
+        "event.respondWith",
+    ] {
         assert!(
             !sw_body.contains(forbidden),
             "service worker must be strictly network-only (found `{forbidden}`)"

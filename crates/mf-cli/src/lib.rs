@@ -24,7 +24,9 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use mf_agent::{run_auto_measure_pipeline, AgentError, AutoMeasureContext};
+use mf_agent::{
+    export_synthesized_profile_tests, run_auto_measure_pipeline, AgentError, AutoMeasureContext,
+};
 use mf_control::{
     verify_action_audit_entry, ActionAuditStore, AuditSurface, ClusterJobSigner, JobQueue,
     SignedActionAuditEntry,
@@ -41,13 +43,15 @@ use mf_gate::{
 };
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, AutoMeasureRequest, AutoMeasureResponse, ConsolePrApproval,
-    DashboardSnapshot, ExternalCheckSignal, ForkHandle, ForkSpec, GateDecision,
-    IacBlastRadiusReport, IncidentReport, MakefastConfig, MakefastOperations, ProofBundleInput,
-    ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel, SignedAuditReceipt, TestReplayRequest,
-    TestReplayResult, TestSourceInspection,
+    now_utc_rfc3339, sha256_hex, AutoMeasureRequest, AutoMeasureResponse, CiInitRequest,
+    CiInitResponse, CiOptimizationReport, CiOptimizationRequest, ConsolePrApproval,
+    DashboardSnapshot, ExportProfileTestsRequest, ExportProfileTestsResponse, ExternalCheckSignal,
+    ForkHandle, ForkSpec, GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig,
+    MakefastOperations, ProofBundleInput, ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel,
+    SignedAuditReceipt, TestReplayRequest, TestReplayResult, TestSourceInspection,
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
+use mf_runner::{init_ci_workflow, optimize_ci_pipeline};
 use mf_telemetry::{
     build_aws_live_overview_with_cached_edge, build_fork_topology_graph,
     compute_feature_portfolio_aggregate, evaluate_promql_instant, evaluate_promql_range,
@@ -800,6 +804,29 @@ impl MakefastEngine {
             )),
         }
     }
+
+    /// Exports archived sandbox-verified tests and replay corpus from a completed auto-measure
+    /// profile into a repository-relative directory.
+    pub fn export_profile_tests(
+        &self,
+        req: &ExportProfileTestsRequest,
+    ) -> Result<ExportProfileTestsResponse, ProtocolError> {
+        export_synthesized_profile_tests(&self.root_dir, &self.state_dir, req)
+            .map_err(ProtocolError::from)
+    }
+
+    /// Bootstraps a parallelized, cached CI workflow wired with Makefast proof gates.
+    pub fn ci_init(&self, req: &CiInitRequest) -> Result<CiInitResponse, ProtocolError> {
+        init_ci_workflow(&self.root_dir, &self.config, req).map_err(ProtocolError::from)
+    }
+
+    /// Analyzes and optimizes repository CI pipeline speed (with optional Dual-Fork empirical verification).
+    pub fn ci_optimize(
+        &self,
+        req: &CiOptimizationRequest,
+    ) -> Result<CiOptimizationReport, ProtocolError> {
+        optimize_ci_pipeline(&self.root_dir, &self.config, req).map_err(ProtocolError::from)
+    }
 }
 
 impl MakefastOperations for MakefastEngine {
@@ -1172,6 +1199,62 @@ impl InteractiveConsoleHandler for MakefastEngine {
         );
         Ok(resp)
     }
+
+    fn export_profile_tests(
+        &self,
+        req: ExportProfileTestsRequest,
+    ) -> Result<ExportProfileTestsResponse, ProtocolError> {
+        let resp = MakefastEngine::export_profile_tests(self, &req)?;
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-operator",
+            "profile.export_tests",
+            &resp.profile_id,
+            true,
+            &serde_json::json!({
+                "target_dir": resp.target_dir,
+                "exported_files": resp.exported_files,
+            }),
+        );
+        Ok(resp)
+    }
+
+    fn ci_init(&self, req: CiInitRequest) -> Result<CiInitResponse, ProtocolError> {
+        let resp = MakefastEngine::ci_init(self, &req)?;
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-operator",
+            "ci.init",
+            &resp.workflow_path,
+            true,
+            &serde_json::json!({
+                "language": resp.detected_language,
+                "written": resp.written,
+            }),
+        );
+        Ok(resp)
+    }
+
+    fn ci_optimize(
+        &self,
+        req: CiOptimizationRequest,
+    ) -> Result<CiOptimizationReport, ProtocolError> {
+        let resp = MakefastEngine::ci_optimize(self, &req)?;
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-operator",
+            "ci.optimize",
+            &resp.source_workflow_path,
+            true,
+            &serde_json::json!({
+                "report_id": resp.report_id,
+                "speedup_factor": resp.speedup_factor,
+                "verified_empirically": resp.verified_empirically,
+                "preserved_test_count": resp.preserved_test_count,
+            }),
+        );
+        Ok(resp)
+    }
 }
 
 impl MakefastPlatformExtensions for MakefastEngine {
@@ -1235,6 +1318,13 @@ impl MakefastPlatformExtensions for MakefastEngine {
         req: AutoMeasureRequest,
     ) -> Result<AutoMeasureResponse, ProtocolError> {
         self.auto_measure_blocking(&req)
+    }
+
+    fn ci_optimize_pipeline(
+        &self,
+        req: CiOptimizationRequest,
+    ) -> Result<CiOptimizationReport, ProtocolError> {
+        self.ci_optimize(&req)
     }
 }
 

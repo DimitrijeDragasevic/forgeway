@@ -344,7 +344,9 @@ fn github_pr_comment_rendering_idempotent_upsert_and_check_runs() {
     assert!(body_v1.contains("`flakes_quarantined`: `1`"));
     assert!(body_v1.contains("**IaC Blast Radius**"));
     assert!(body_v1.contains("engine `opentofu`"));
-    assert!(body_v1.contains("create `2`, update `1`, replace `0`, delete `0` (risk floor: `medium`)"));
+    assert!(
+        body_v1.contains("create `2`, update `1`, replace `0`, delete `0` (risk floor: `medium`)")
+    );
     assert!(!body_v1.contains("monthly delta"));
     assert!(body_v1.contains("**SQL Migration Lint**"));
     assert!(body_v1.contains("PG-CONCURRENT-INDEX"));

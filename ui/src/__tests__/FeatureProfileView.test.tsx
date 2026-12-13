@@ -1277,4 +1277,208 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       'Auto-measured checkout-service / App Auto-Measured Feature'
     );
   });
+
+  it('supports exporting synthesized tests to repo, live sandboxed fork test execution badges, and empirical CI pipeline optimization', async () => {
+    const profileWithAgentTests = makeSampleProfile({
+      profile_id: 'prof-ci-opt-777',
+      ci_steps: [
+        {
+          name: 'candidate-build',
+          status: 'passed',
+          duration_ms: 820,
+          detail: 'cargo build --quiet (RSS 142.0 MB)',
+        },
+        {
+          name: 'tests/test_catalog.py',
+          status: 'passed',
+          duration_ms: 48,
+          detail: 'baseline 52ms -> candidate 48ms (tia_impacted)',
+        },
+      ],
+      discovery: {
+        mode: 'full_hybrid_agent',
+        baseline_ref: 'main',
+        candidate_ref: 'HEAD',
+        changed_files: [
+          {
+            path: 'server.py',
+            status: 'modified',
+            added_lines: 18,
+            deleted_lines: 2,
+            changed_symbols: ['compute_catalog'],
+          },
+        ],
+        discovered_routes: [],
+        measured_test_targets: [
+          {
+            name: 'agent:vip_perf_loop',
+            language: 'python',
+            source_file: 'tests/test_perf_vip.py',
+            command: ['python3', '-m', 'unittest', 'tests/test_perf_vip.py'],
+            origin: 'agent_generated',
+            baseline_duration_ms: 35,
+            candidate_duration_ms: 28,
+            baseline_peak_rss_mb: 24.5,
+            candidate_peak_rss_mb: 24.1,
+            delta_ms: -7,
+            passed: true,
+          },
+        ],
+        generated_corpus_path: '.makefast/replays/auto-prof-ci-opt-777.json',
+        agent: {
+          invoked: true,
+          provider: 'openai',
+          model: 'gpt-4o',
+          turns_used: 2,
+          synthesized_endpoints: 1,
+          synthesized_tests: 1,
+          rationale: 'Synthesized VIP perf benchmark test',
+          synthesized_files: ['tests/test_perf_vip.py'],
+        },
+        coverage_notes: ['Measured 1 agent-synthesized test across CoW forks.'],
+      },
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/v1/profiles/export-tests' && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              profile_id: 'prof-ci-opt-777',
+              target_dir: 'tests/makefast',
+              exported_files: ['tests/makefast/test_perf_vip.py'],
+              exported_corpus_path: 'tests/makefast/auto-prof-ci-opt-777.json',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.startsWith('/api/v1/tests/source')) {
+          return new Response(
+            JSON.stringify({
+              test_id: 'ci-tests/test_catalog.py',
+              test_name: 'tests/test_catalog.py',
+              file_path: 'tests/test_catalog.py',
+              start_line: 1,
+              language: 'python',
+              source_code: 'def test_catalog_len(self):\n    assert True',
+              cli_command: 'python3 -m unittest tests/test_catalog.py',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url === '/api/v1/tests/replay' && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              test_id: 'ci-tests/test_catalog.py',
+              test_name: 'tests/test_catalog.py',
+              fork_id: 'replay-fork-99-1',
+              session_id: null,
+              passed: true,
+              duration_ms: 34.2,
+              executed_at_utc: '2026-12-13T18:00:00Z',
+              cli_command: 'python3 -m unittest tests/test_catalog.py',
+              executed_command: ['python3', '-m', 'unittest', 'tests/test_catalog.py'],
+              exit_code: 0,
+              peak_rss_mb: 23.4,
+              stdout_utf8: '',
+              stderr_utf8: 'OK',
+              sandbox_backend: 'macos_seatbelt',
+              assertions: [
+                {
+                  check: 'live_fork_test_execution',
+                  passed: true,
+                  detail: 'Executed inside MacosSeatbelt CoW sandbox in 34 ms',
+                },
+              ],
+              output_log: 'verdict: PASSED',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url === '/api/v1/ci/optimize' && init?.method === 'POST') {
+          return new Response(
+            JSON.stringify({
+              report_id: 'ciopt-1234567890ab',
+              generated_at_utc: '2026-12-13T18:00:00Z',
+              source_workflow_path: '.github/workflows/ci.yml',
+              hardware_profile: profileWithAgentTests.hardware,
+              findings: [
+                {
+                  id: 'CI-OPT-001',
+                  kind: 'serial_critical_path',
+                  job_id: 'build-and-test',
+                  estimated_savings_ms: 9000,
+                  recommendation: 'Split lint and test into parallel DAG lanes.',
+                },
+              ],
+              baseline_critical_path_ms: 32000,
+              optimized_critical_path_ms: 17500,
+              speedup_factor: 1.83,
+              savings_pct: 45.3,
+              baseline_steps: [],
+              optimized_steps: [],
+              verified_empirically: true,
+              preserved_test_count: 2,
+              runner_sizing: [
+                {
+                  current_runs_on: 'ubuntu-latest',
+                  recommended_tier: 'standard-2vcpu-8gb',
+                  recommended_vcpus: 2,
+                  recommended_ram_gb: 8,
+                  measured_peak_rss_mb: 142.0,
+                  measured_cpu_saturation_cores: 1.6,
+                  rationale: 'Fits 2 vCPU / 8 GB runner with 35% headroom.',
+                },
+              ],
+              original_yaml: 'name: CI\n',
+              optimized_yaml: 'name: CI (Makefast Accelerated)\n',
+              unified_diff: '--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n-name: CI\n+name: CI (Makefast Accelerated)',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+      })
+    );
+
+    render(<FeatureProfileView profiles={[profileWithAgentTests]} />);
+
+    // 1. Export synthesized tests to repo
+    fireEvent.click(screen.getByTestId('export-profile-tests-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('export-tests-confirmation')).toHaveTextContent(
+        'Saved to tests/makefast (1 test file(s) + corpus)'
+      );
+    });
+
+    // 2. Open CI stage Code & Replay and verify live sandbox execution metadata
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Code & Replay for tests/test_catalog.py' })
+    );
+    fireEvent.click(screen.getByTestId('run-test-replay-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('live-fork-executed-command')).toHaveTextContent(
+        'python3 -m unittest tests/test_catalog.py'
+      );
+    });
+    expect(screen.getByTestId('test-replay-result')).toHaveTextContent('MACOS_SEATBELT');
+    expect(screen.getByTestId('test-replay-result')).toHaveTextContent('exit 0');
+
+    // 3. Open CI Pipeline Optimizer from CiWaterfallChart and run empirical optimization
+    fireEvent.click(screen.getByTestId('open-ci-optimizer-btn'));
+    expect(screen.getByTestId('ci-optimizer-workbench')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('run-ci-optimize-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('ci-optimization-report')).toHaveTextContent('1.83× faster');
+    });
+    expect(screen.getByTestId('ci-optimization-report')).toHaveTextContent('Dual CoW Forks');
+    expect(screen.getByTestId('ci-optimization-report')).toHaveTextContent(
+      '2 test step(s) preserved'
+    );
+    expect(screen.getByTestId('ci-optimization-report')).toHaveTextContent(
+      'standard-2vcpu-8gb'
+    );
+  });
 });

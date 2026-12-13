@@ -5,10 +5,16 @@ import type {
   ApprovePrResponse,
   AutoMeasureRequest,
   AutoMeasureResponse,
+  CiInitRequest,
+  CiInitResponse,
+  CiOptimizationReport,
+  CiOptimizationRequest,
   ConsoleExtendedSnapshot,
   DashboardSnapshot,
   DestroyForkRequest,
   DestroyForkResponse,
+  ExportProfileTestsRequest,
+  ExportProfileTestsResponse,
   FeaturePortfolioAggregate,
   PromqlInstantResponse,
   PromqlLabelsResponse,
@@ -213,6 +219,42 @@ export async function runAutoMeasure(
     body: JSON.stringify(req),
   });
   return parseJsonOrError<AutoMeasureResponse>(res);
+}
+
+export async function exportProfileTests(
+  req: ExportProfileTestsRequest,
+  bearerToken?: string
+): Promise<ExportProfileTestsResponse> {
+  const res = await fetch('/api/v1/profiles/export-tests', {
+    method: 'POST',
+    headers: buildHeaders(bearerToken, true),
+    body: JSON.stringify(req),
+  });
+  return parseJsonOrError<ExportProfileTestsResponse>(res);
+}
+
+export async function initCiWorkflow(
+  req: CiInitRequest,
+  bearerToken?: string
+): Promise<CiInitResponse> {
+  const res = await fetch('/api/v1/ci/init', {
+    method: 'POST',
+    headers: buildHeaders(bearerToken, true),
+    body: JSON.stringify(req),
+  });
+  return parseJsonOrError<CiInitResponse>(res);
+}
+
+export async function optimizeCiPipeline(
+  req: CiOptimizationRequest,
+  bearerToken?: string
+): Promise<CiOptimizationReport> {
+  const res = await fetch('/api/v1/ci/optimize', {
+    method: 'POST',
+    headers: buildHeaders(bearerToken, true),
+    body: JSON.stringify(req),
+  });
+  return parseJsonOrError<CiOptimizationReport>(res);
 }
 
 export async function fetchVapidPublicKey(token?: string): Promise<VapidPublicKeyResponse> {

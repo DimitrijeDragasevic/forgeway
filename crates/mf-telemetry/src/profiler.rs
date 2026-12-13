@@ -3222,7 +3222,9 @@ pub fn compute_feature_portfolio_aggregate(
             let mean_total_vcpus = if acc.total_vcpus.is_empty() {
                 0.0
             } else {
-                round2(acc.total_vcpus.iter().copied().sum::<f64>() / (acc.total_vcpus.len() as f64))
+                round2(
+                    acc.total_vcpus.iter().copied().sum::<f64>() / (acc.total_vcpus.len() as f64),
+                )
             };
             let p99_stats = compute_distribution_stats(&acc.p99, 2);
             let headroom_stats = compute_distribution_stats(&acc.headroom, 2);
@@ -3442,8 +3444,7 @@ pub fn verify_aggregate_precision(agg: &FeaturePortfolioAggregate) -> (bool, usi
     }));
     // 11. Tier target RPM is strictly increasing and mean_total_vcpus is monotonically non-decreasing
     check(agg.tiers.windows(2).all(|w| {
-        w[0].target_rpm < w[1].target_rpm
-            && w[0].mean_total_vcpus <= w[1].mean_total_vcpus + 0.01
+        w[0].target_rpm < w[1].target_rpm && w[0].mean_total_vcpus <= w[1].mean_total_vcpus + 0.01
     }));
     // 12. Zero non-finite values across all rows and endpoint rollups
     let all_finite = agg.features.iter().all(|r| {

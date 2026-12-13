@@ -2197,6 +2197,18 @@ pub struct TestReplayResult {
     pub cli_command: String,
     pub assertions: Vec<TestReplayAssertion>,
     pub output_log: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed_command: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_rss_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout_utf8: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stderr_utf8: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_backend: Option<AgentSandboxBackend>,
 }
 
 // ---------------------------------------------------------------------------
@@ -2266,6 +2278,8 @@ pub struct AutoMeasureAgentSummary {
     pub synthesized_endpoints: usize,
     pub synthesized_tests: usize,
     pub rationale: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub synthesized_files: Vec<String>,
 }
 
 /// Complete codebase/diff exploration, route & test discovery, and agent synthesis provenance
@@ -2371,6 +2385,160 @@ impl std::fmt::Debug for AutoMeasureRequest {
 pub struct AutoMeasureResponse {
     pub profile: FeatureComparisonProfile,
     pub discovery: AutoMeasureDiscoveryReport,
+}
+
+/// Request payload for `POST /api/v1/profiles/export-tests` promoting archived
+/// sandbox-verified tests from `.makefast/profiles/<profile_id>/synthesized-tests/`
+/// into a repository-relative test directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportProfileTestsRequest {
+    pub profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_dir: Option<String>,
+}
+
+/// Response payload returned by `POST /api/v1/profiles/export-tests`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportProfileTestsResponse {
+    pub profile_id: String,
+    pub target_dir: String,
+    #[serde(default)]
+    pub exported_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_corpus_path: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// 8e. Automated CI Pipeline Bootstrapper & Empirical CI Speed Optimizer Contracts
+// ---------------------------------------------------------------------------
+
+/// Target CI provider for `makefast ci init` workflow generation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiProviderKind {
+    #[default]
+    GithubActions,
+    GitlabCi,
+}
+
+/// Delivery mode for `makefast ci optimize` (`Preview`, `WriteFile`, or `CreateBranch`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiApplyMode {
+    #[default]
+    Preview,
+    WriteFile,
+    CreateBranch,
+}
+
+/// Request payload for `makefast ci init` / `POST /api/v1/ci/init`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiInitRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<CiProviderKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_path: Option<String>,
+    #[serde(default)]
+    pub write: bool,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// Response payload returned by `makefast ci init` / `POST /api/v1/ci/init`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiInitResponse {
+    pub provider: CiProviderKind,
+    pub workflow_path: String,
+    pub detected_language: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_build_cmd: Option<String>,
+    pub detected_test_cmd: String,
+    pub cache_strategy: String,
+    pub workflow_yaml: String,
+    pub action_yml_present: bool,
+    pub written: bool,
+}
+
+/// Classification of a CI pipeline speed or efficiency bottleneck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiBottleneckKind {
+    SerialCriticalPath,
+    MissingCache,
+    UnscopedTestSuite,
+    DuplicateCompile,
+    RunnerSizingMismatch,
+}
+
+/// Concrete bottleneck finding detected in an existing CI pipeline or execution waterfall.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiBottleneckFinding {
+    pub id: String,
+    pub kind: CiBottleneckKind,
+    pub job_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_name: Option<String>,
+    pub estimated_savings_ms: u64,
+    pub recommendation: String,
+}
+
+/// Concrete CI runner hardware sizing recommendation derived from measured Peak RSS
+/// and CPU core saturation (`AGENTS.md` Reporting & Performance Profile Standards).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CiRunnerSizingAdvice {
+    pub current_runs_on: String,
+    pub recommended_tier: String,
+    pub recommended_vcpus: u32,
+    pub recommended_ram_gb: u32,
+    pub measured_peak_rss_mb: f64,
+    pub measured_cpu_saturation_cores: f64,
+    pub rationale: String,
+}
+
+/// Request payload for `makefast ci optimize` / `POST /api/v1/ci/optimize` / MCP `ci_optimize_pipeline`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiOptimizationRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_path: Option<String>,
+    #[serde(default)]
+    pub verify_in_forks: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply_mode: Option<CiApplyMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+}
+
+/// Complete baseline-vs-optimized CI speed report with hardware context, DAG critical-path
+/// comparison, preserved-test audit, runner-sizing recommendations, and unified YAML diff.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CiOptimizationReport {
+    pub report_id: String,
+    pub generated_at_utc: String,
+    pub source_workflow_path: String,
+    pub hardware_profile: HostHardwareProfile,
+    #[serde(default)]
+    pub findings: Vec<CiBottleneckFinding>,
+    pub baseline_critical_path_ms: u64,
+    pub optimized_critical_path_ms: u64,
+    pub speedup_factor: f64,
+    pub savings_pct: f64,
+    #[serde(default)]
+    pub baseline_steps: Vec<CiStepReport>,
+    #[serde(default)]
+    pub optimized_steps: Vec<CiStepReport>,
+    pub verified_empirically: bool,
+    pub preserved_test_count: usize,
+    #[serde(default)]
+    pub runner_sizing: Vec<CiRunnerSizingAdvice>,
+    pub original_yaml: String,
+    pub optimized_yaml: String,
+    pub unified_diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_branch: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

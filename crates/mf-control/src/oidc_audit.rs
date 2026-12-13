@@ -1918,6 +1918,62 @@ pub fn build_openapi_v3_1_spec() -> Value {
                         "401": { "description": "Missing or invalid OIDC Bearer JWT" }
                     }
                 }
+            },
+            "/api/v1/profiles": {
+                "get": {
+                    "operationId": "listFeatureProfiles",
+                    "summary": "List measured dual-fork A/B FeatureComparisonProfile reports",
+                    "responses": { "200": { "description": "Feature profiles list" } }
+                }
+            },
+            "/api/v1/profiles/auto-measure": {
+                "post": {
+                    "operationId": "autoMeasureProfile",
+                    "summary": "Explore git diff, synthesize sandboxed probes/tests, and benchmark baseline vs candidate CoW forks",
+                    "responses": { "200": { "description": "AutoMeasureResponse" } }
+                }
+            },
+            "/api/v1/profiles/export-tests": {
+                "post": {
+                    "operationId": "exportProfileTests",
+                    "summary": "Promote archived sandbox-verified tests and replay corpus into a workspace-relative test directory",
+                    "responses": { "200": { "description": "ExportProfileTestsResponse" } }
+                }
+            },
+            "/api/v1/replays": {
+                "get": {
+                    "operationId": "listReplaySessions",
+                    "summary": "List scrubbable L7, SQL, and OTel replay timeline sessions",
+                    "responses": { "200": { "description": "ReplayTimelineSession list" } }
+                }
+            },
+            "/api/v1/tests/source": {
+                "get": {
+                    "operationId": "inspectTestSource",
+                    "summary": "Locate real workspace test/check source code snippet and CLI invocation",
+                    "responses": { "200": { "description": "TestSourceInspection" } }
+                }
+            },
+            "/api/v1/tests/replay": {
+                "post": {
+                    "operationId": "replayTestOnFork",
+                    "summary": "Execute live OS-sandboxed test target and CoW fork/L7/SQL lock assertions",
+                    "responses": { "200": { "description": "TestReplayResult" } }
+                }
+            },
+            "/api/v1/ci/init": {
+                "post": {
+                    "operationId": "initCiWorkflow",
+                    "summary": "Bootstrap a parallelized, cached GitHub Actions or GitLab CI workflow wired with Makefast proof gates",
+                    "responses": { "200": { "description": "CiInitResponse" } }
+                }
+            },
+            "/api/v1/ci/optimize": {
+                "post": {
+                    "operationId": "optimizeCiPipeline",
+                    "summary": "Diagnose CI pipeline bottlenecks, synthesize a parallel/cached workflow, and optionally verify speedup across Dual CoW Forks",
+                    "responses": { "200": { "description": "CiOptimizationReport" } }
+                }
             }
         }
     })

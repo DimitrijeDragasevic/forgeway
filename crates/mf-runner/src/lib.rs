@@ -6,6 +6,7 @@
 mod crypto;
 pub mod executor;
 pub mod expr;
+pub mod optimizer;
 pub mod reapi_cache;
 pub mod runtime;
 pub mod slsa;
@@ -14,6 +15,7 @@ pub mod workflow;
 
 pub use executor::*;
 pub use expr::*;
+pub use optimizer::*;
 pub use reapi_cache::*;
 pub use runtime::*;
 pub use slsa::*;

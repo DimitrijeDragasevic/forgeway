@@ -2,8 +2,8 @@
 # Stage S7 — Control plane, unified embedded React console/PWA, and MCP tool server.
 #
 # CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
-# CHECK: S7-02 new — makefast mcp serves 17 platform tools (including profile_auto_measure) over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
-# CHECK: S7-03 new — embedded Web Console enforces flat Fork / Replay / Measure navigation (flat-primary-nav, apple-stage-header, #050506, #f5c518, kineticMarch, zero Protoss/Three.js, zero legacy blue tokens)
+# CHECK: S7-02 new — makefast mcp serves 18 platform tools (including profile_auto_measure and ci_optimize_pipeline) over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
+# CHECK: S7-03 new — embedded Web Console enforces flat Fork / Replay / Measure / Approvals navigation (flat-primary-nav, apple-stage-header, #050506, #f5c518, kineticMarch, zero Protoss/Three.js, zero legacy blue tokens)
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -65,9 +65,10 @@ if jq -e '.theme_color == "#050506" and .background_color == "#050506"' <<<"$MAN
    [[ "$SPA_JS" == *"Fork"* ]] && \
    [[ "$SPA_JS" == *"Replay"* ]] && \
    [[ "$SPA_JS" == *"Measure"* ]] && \
+   [[ "$SPA_JS" == *"Approvals"* ]] && \
    [[ "$SPA_JS" == *"Tested Pull Requests"* ]] && \
    ! grep -qiE '#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb' <<<"$DESIGN_BUNDLE"; then
-  pass_check "S7-03" "embedded Web Console enforced flat Fork / Replay / Measure navigation and lightweight 2D design system (zero legacy blue tokens)"
+  pass_check "S7-03" "embedded Web Console enforced flat Fork / Replay / Measure / Approvals navigation and lightweight 2D design system (zero legacy blue tokens)"
 else
   fail_check "S7-03" "embedded Web Console design system enforcement failed (css_href=${CSS_HREF:-none} js_href=${JS_HREF:-none})"
 fi
@@ -83,13 +84,14 @@ run_cmd S7_AUDIT "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit verify "$S7_
 
 TOOL_COUNT="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
 HAS_AUTO_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "profile_auto_measure")' 2>/dev/null || echo false)"
-if [ "$TOOL_COUNT" -eq 17 ] && [ "$HAS_AUTO_TOOL" = "true" ] && \
+HAS_CI_OPT_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "ci_optimize_pipeline")' 2>/dev/null || echo false)"
+if [ "$TOOL_COUNT" -eq 18 ] && [ "$HAS_AUTO_TOOL" = "true" ] && [ "$HAS_CI_OPT_TOOL" = "true" ] && \
    printf '%s\n' "$MCP_OUT" | sed -n '3p' | grep -q 's7-control' && \
    [ "$S7_AUDIT_LIST_RC" -eq 0 ] && \
    jq -e 'length >= 1' <<<"$S7_AUDIT_LIST_OUT" >/dev/null 2>&1 && \
    [ "$S7_AUDIT_RC" -eq 0 ] && \
    jq -e '.verified == true' <<<"$S7_AUDIT_OUT" >/dev/null 2>&1; then
-  pass_check "S7-02" "makefast mcp answered initialize, tools/list (17 tools incl. profile_auto_measure), and status_snapshot over stdio with verified Ed25519 audit log"
+  pass_check "S7-02" "makefast mcp answered initialize, tools/list (18 tools incl. profile_auto_measure & ci_optimize_pipeline), and status_snapshot over stdio with verified Ed25519 audit log"
 else
   fail_check "S7-02" "MCP stdio or audit verification failed (tools=$TOOL_COUNT list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
 fi

@@ -353,7 +353,7 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
     .await;
     assert_eq!(status_list, StatusCode::OK);
     let tools = list_val["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
 
     let tool_names: Vec<&str> = tools
         .iter()
@@ -379,6 +379,7 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
             "drift_detect",
             "canary_eval",
             "profile_auto_measure",
+            "ci_optimize_pipeline",
         ]
     );
 
