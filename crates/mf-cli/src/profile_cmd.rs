@@ -13,8 +13,8 @@ use clap::{Args, Subcommand};
 use mf_cli::MakefastEngine;
 use mf_gate::{sign_receipt, verify_receipt};
 use mf_protocol::{
-    BuildTimingReport, CiStepReport, ExternalCheckSignal, GateAction, GateDecision,
-    HostHardwareProfile, ProofBundleInput, RiskLevel, WorkloadProfile,
+    AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport, CiStepReport, ExternalCheckSignal,
+    GateAction, GateDecision, HostHardwareProfile, ProofBundleInput, RiskLevel, WorkloadProfile,
 };
 use mf_replay::load_corpus;
 use mf_telemetry::{
@@ -30,6 +30,10 @@ use mf_telemetry::{
 pub enum ProfileCommands {
     /// Detect and display live host CPU, RAM, disk, load average, and normalized compute power index.
     Hardware,
+
+    /// Automatically explore repository git diffs, discover HTTP routes & impacted tests (with optional sandboxed LLM benchmark synthesis), and run isolated dual-fork A/B profiling.
+    #[command(visible_alias = "auto-measure")]
+    Auto(Box<ProfileAutoArgs>),
 
     /// Run a real baseline-vs-candidate A/B hardware-calibrated performance, build, and capacity sizing profile.
     Compare(Box<ProfileCompareArgs>),
@@ -83,6 +87,85 @@ pub struct SandboxRunArgs {
     /// Command and arguments to execute inside the constrained target sandbox (pass after `--`).
     #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, num_args = 1..)]
     pub command: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileAutoArgs {
+    /// Application or service name (defaults to `project.name` in `makefast.toml`).
+    #[arg(long)]
+    pub app: Option<String>,
+
+    /// Feature or PR name (auto-derived from current branch / commit / diff when omitted).
+    #[arg(long)]
+    pub feature: Option<String>,
+
+    /// Baseline git ref / branch / commit (auto-detected as `main` or `HEAD~1` when omitted).
+    #[arg(long)]
+    pub baseline_ref: Option<String>,
+
+    /// Candidate git ref / branch / commit, or `WORKTREE` (auto-detected when omitted).
+    #[arg(long)]
+    pub candidate_ref: Option<String>,
+
+    /// Number of unmeasured warmup passes prior to timed rounds.
+    #[arg(long, default_value_t = 1)]
+    pub warmup_rounds: usize,
+
+    /// Number of timed benchmark rounds per discovered endpoint or target.
+    #[arg(long, default_value_t = 5)]
+    pub rounds: usize,
+
+    /// Maximum concurrent in-flight HTTP benchmark requests.
+    #[arg(long, default_value_t = 4)]
+    pub concurrency: usize,
+
+    /// Target cloud resource envelope (`aws-fargate-nano`, `serverless-fn-512`, `aws-t4g-micro`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`).
+    #[arg(long)]
+    pub emulate_target: Option<String>,
+
+    /// Optional directory to export generated `ReplayCorpus` JSON and agent-authored benchmark test files.
+    #[arg(long)]
+    pub export_tests: Option<String>,
+
+    /// Optional override for build command executed in both CoW forks.
+    #[arg(long)]
+    pub build_cmd: Option<String>,
+
+    /// Optional override for server start command (`{port}` or `$PORT` injected automatically).
+    #[arg(long)]
+    pub start_cmd: Option<String>,
+
+    /// Optional HTTP health readiness probe path (e.g. `/health`).
+    #[arg(long)]
+    pub health_path: Option<String>,
+
+    /// Additional HTTP endpoint `METHOD:PATH` to include alongside discovered routes (repeatable).
+    #[arg(long = "endpoint")]
+    pub endpoints: Vec<String>,
+
+    /// Optional BYOK / local LLM gateway endpoint for sandboxed benchmark synthesis.
+    #[arg(long, env = "MAKEFAST_LLM_ENDPOINT")]
+    pub llm_endpoint: Option<String>,
+
+    /// LLM provider (`openai`, `anthropic`, `bedrock`, `vertex`).
+    #[arg(long, env = "MAKEFAST_LLM_PROVIDER")]
+    pub llm_provider: Option<String>,
+
+    /// LLM model identifier (defaults to `gpt-4o`).
+    #[arg(long, env = "MAKEFAST_LLM_MODEL")]
+    pub llm_model: Option<String>,
+
+    /// BYOK API key for the LLM endpoint.
+    #[arg(long, env = "MAKEFAST_LLM_API_KEY")]
+    pub llm_api_key: Option<String>,
+
+    /// Maximum tool-calling turns for the sandboxed benchmark synthesis agent (`1..=12`).
+    #[arg(long, default_value_t = 6)]
+    pub max_agent_turns: usize,
+
+    /// Optional output file path for writing the serialized `AutoMeasureResponse` JSON.
+    #[arg(long)]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -360,9 +443,109 @@ pub async fn run_profile_command(
             }
             Ok(ExitCode::SUCCESS)
         }
+        ProfileCommands::Auto(args) => run_auto(engine, *args, json_mode).await,
         ProfileCommands::Compare(args) => run_compare(engine, *args, json_mode).await,
         ProfileCommands::SandboxRun(args) => run_sandbox(engine, args, json_mode),
     }
+}
+
+async fn run_auto(
+    engine: &MakefastEngine,
+    args: ProfileAutoArgs,
+    json_mode: bool,
+) -> Result<ExitCode> {
+    let req = AutoMeasureRequest {
+        app_name: args.app,
+        feature_name: args.feature,
+        baseline_ref: args.baseline_ref,
+        candidate_ref: args.candidate_ref,
+        rounds: Some(args.rounds),
+        warmup_rounds: Some(args.warmup_rounds),
+        concurrency: Some(args.concurrency),
+        emulate_target: args.emulate_target,
+        export_tests_dir: args.export_tests,
+        build_cmd: args.build_cmd,
+        start_cmd: args.start_cmd,
+        health_path: args.health_path,
+        extra_endpoints: args.endpoints,
+        llm_endpoint: args.llm_endpoint,
+        llm_provider: args.llm_provider,
+        llm_model: args.llm_model,
+        llm_api_key: args.llm_api_key,
+        max_agent_turns: Some(args.max_agent_turns),
+    };
+
+    let resp: AutoMeasureResponse = engine
+        .auto_measure(&req)
+        .await
+        .context("failed executing automatic diff-exploring A/B measurement")?;
+
+    if let Some(ref out_path) = args.out {
+        if let Some(parent) = out_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(out_path, serde_json::to_string_pretty(&resp)?)?;
+    }
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    } else {
+        print_auto_discovery_summary(&resp);
+        let empty = BTreeMap::new();
+        print_comparison_summary(&resp.profile, &empty, &empty);
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_auto_discovery_summary(resp: &AutoMeasureResponse) {
+    let d = &resp.discovery;
+    println!(
+        "Makefast Auto-Measure Discovery [{}] ({} -> {})",
+        d.mode, d.baseline_ref, d.candidate_ref
+    );
+    println!(
+        "  Changed Files     : {} ({})",
+        d.changed_files.len(),
+        if d.changed_files.is_empty() {
+            "clean / workspace snapshot".to_string()
+        } else {
+            d.changed_files
+                .iter()
+                .take(5)
+                .map(|f| format!("{} (+{}/-{})", f.path, f.added_lines, f.deleted_lines))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    );
+    println!(
+        "  HTTP Routes       : {} discovered ({} diff-touched)",
+        d.discovered_routes.len(),
+        d.discovered_routes
+            .iter()
+            .filter(|r| r.touched_by_diff)
+            .count()
+    );
+    println!(
+        "  Test/Bench Targets: {} measured",
+        d.measured_test_targets.len()
+    );
+    if d.agent.invoked {
+        println!(
+            "  Benchmark Agent   : {} ({}) — {} turn(s), +{} endpoint(s), +{} test(s)",
+            d.agent.model.as_deref().unwrap_or("llm"),
+            d.agent.provider.as_deref().unwrap_or("byok"),
+            d.agent.turns_used,
+            d.agent.synthesized_endpoints,
+            d.agent.synthesized_tests,
+        );
+    }
+    if let Some(ref corpus) = d.generated_corpus_path {
+        println!("  Generated Corpus  : {corpus}");
+    }
+    println!();
 }
 
 fn run_sandbox(engine: &MakefastEngine, args: SandboxRunArgs, json_mode: bool) -> Result<ExitCode> {

@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useId, useMemo, useState } from 'react';
-import { fetchTestSource, replayTestOnFork } from '../api';
+import { Fragment, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { fetchTestSource, replayTestOnFork, runAutoMeasure } from '../api';
 import {
   Badge,
   formatDeltaMs,
@@ -23,6 +23,9 @@ import {
   type GraphLineageContext,
 } from '../prLineage';
 import type {
+  AutoMeasureDiscoveryReport,
+  AutoMeasureRequest,
+  AutoMeasureResponse,
   AwsEdgeTelemetry,
   AwsEmulatorStatus,
   AwsLiveDeploymentOverview,
@@ -74,6 +77,7 @@ export interface FeatureProfileViewProps {
   featureAggregate?: FeaturePortfolioAggregate | null;
   selectedProfileId?: string | null;
   onSelectProfile?: (profileId: string) => void;
+  onProfileCreated?: (resp: AutoMeasureResponse) => void;
   recentRuns?: ProofRunSummary[];
   changelog?: SignedChangeLogEntry[];
   activeForks?: ForkHandle[];
@@ -695,6 +699,554 @@ function TestCodeReplayWorkbench({
   );
 }
 
+function AutoMeasureWorkbench({
+  bearerToken,
+  onClose,
+  onSuccess,
+}: {
+  bearerToken?: string;
+  onClose: () => void;
+  onSuccess: (resp: AutoMeasureResponse) => void;
+}) {
+  const [featureName, setFeatureName] = useState('');
+  const [baselineRef, setBaselineRef] = useState('');
+  const [candidateRef, setCandidateRef] = useState('');
+  const [emulateTarget, setEmulateTarget] = useState('');
+  const [roundsInput, setRoundsInput] = useState('5');
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const cliPreview = useMemo(() => {
+    const parts = ['makefast profile auto'];
+    if (featureName.trim()) parts.push(`--feature "${featureName.trim()}"`);
+    if (baselineRef.trim()) parts.push(`--baseline ${baselineRef.trim()}`);
+    if (candidateRef.trim()) parts.push(`--candidate ${candidateRef.trim()}`);
+    if (emulateTarget.trim()) parts.push(`--emulate-target ${emulateTarget.trim()}`);
+    const parsedRounds = Number.parseInt(roundsInput.trim(), 10);
+    if (Number.isFinite(parsedRounds) && parsedRounds > 0 && parsedRounds !== 5) {
+      parts.push(`--rounds ${parsedRounds}`);
+    }
+    return parts.join(' ');
+  }, [featureName, baselineRef, candidateRef, emulateTarget, roundsInput]);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (running) return;
+    setRunning(true);
+    setError(null);
+
+    const req: AutoMeasureRequest = {};
+    if (featureName.trim().length > 0) {
+      req.feature_name = featureName.trim();
+    }
+    if (baselineRef.trim().length > 0) {
+      req.baseline_ref = baselineRef.trim();
+    }
+    if (candidateRef.trim().length > 0) {
+      req.candidate_ref = candidateRef.trim();
+    }
+    if (emulateTarget.trim().length > 0) {
+      req.emulate_target = emulateTarget.trim();
+    }
+    const parsedRounds = Number.parseInt(roundsInput.trim(), 10);
+    if (Number.isFinite(parsedRounds) && parsedRounds > 0) {
+      req.rounds = parsedRounds;
+    }
+
+    try {
+      const resp = await runAutoMeasure(req, bearerToken);
+      onSuccess(resp);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  return (
+    <form
+      className="panel-card auto-measure-workbench"
+      data-testid="auto-measure-workbench"
+      onSubmit={(e) => void handleSubmit(e)}
+    >
+      <div className="panel-card-header">
+        <div>
+          <span className="eyebrow-tag">ZERO-CONFIG HYBRID AUTO-MEASURE</span>
+          <h3 className="panel-card-title">
+            Explore Git Diff, Synthesize Probes &amp; Benchmark CoW Forks
+          </h3>
+        </div>
+        <div className="meta-pills">
+          <Badge label="Static AST + TIA + Agent" tone="info" />
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            disabled={running}
+            onClick={onClose}
+          >
+            Close
+          </button>
+        </div>
+      </div>
+
+      <div className="auto-measure-form-grid">
+        <label className="field-label">
+          Feature Name
+          <input
+            type="text"
+            aria-label="Feature name"
+            placeholder="auto-detected from branch / diff"
+            value={featureName}
+            disabled={running}
+            onChange={(e) => setFeatureName(e.target.value)}
+          />
+        </label>
+
+        <label className="field-label">
+          Baseline Ref
+          <input
+            type="text"
+            className="mono"
+            aria-label="Baseline ref"
+            placeholder="main (auto)"
+            value={baselineRef}
+            disabled={running}
+            onChange={(e) => setBaselineRef(e.target.value)}
+          />
+        </label>
+
+        <label className="field-label">
+          Candidate Ref
+          <input
+            type="text"
+            className="mono"
+            aria-label="Candidate ref"
+            placeholder="WORKTREE / HEAD (auto)"
+            value={candidateRef}
+            disabled={running}
+            onChange={(e) => setCandidateRef(e.target.value)}
+          />
+        </label>
+
+        <label className="field-label">
+          Target Machine Preset
+          <select
+            aria-label="Target machine preset"
+            value={emulateTarget}
+            disabled={running}
+            onChange={(e) => setEmulateTarget(e.target.value)}
+          >
+            <option value="">Host Calibrated (Default)</option>
+            <option value="aws-fargate-nano">aws-fargate-nano</option>
+            <option value="aws-t4g-micro">aws-t4g-micro</option>
+            <option value="aws-t4g-small">aws-t4g-small</option>
+            <option value="serverless-fn-512">serverless-fn-512</option>
+          </select>
+        </label>
+
+        <label className="field-label">
+          Benchmark Rounds
+          <input
+            type="number"
+            min={1}
+            max={100}
+            className="mono tabular"
+            aria-label="Benchmark rounds"
+            value={roundsInput}
+            disabled={running}
+            onChange={(e) => setRoundsInput(e.target.value)}
+          />
+        </label>
+      </div>
+
+      {error && (
+        <div
+          className="validation-error mono"
+          role="alert"
+          data-testid="auto-measure-error"
+        >
+          {`Auto-measure failed: ${error}`}
+        </div>
+      )}
+
+      <div className="auto-measure-footer">
+        <div className="workbench-action-row">
+          <button
+            type="submit"
+            className="btn-accent"
+            data-testid="run-auto-measure-btn"
+            disabled={running}
+          >
+            {running ? 'Exploring Diff & Measuring Forks…' : '▶ Run Auto-Measure'}
+          </button>
+          <span className="muted-text mono auto-measure-cli-hint">{cliPreview}</span>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function fileStatusTone(status: string): BadgeTone {
+  const norm = status.toLowerCase();
+  if (norm === 'added') return 'ok';
+  if (norm === 'deleted') return 'err';
+  if (norm === 'modified' || norm === 'renamed') return 'warn';
+  return 'neutral';
+}
+
+function AutoMeasureDiscoverySection({
+  discovery,
+}: {
+  discovery: AutoMeasureDiscoveryReport;
+}) {
+  const isFullHybrid =
+    discovery.agent.invoked || discovery.mode === 'full_hybrid_agent';
+  const agentProviderModel = [discovery.agent.provider, discovery.agent.model]
+    .filter((v): v is string => Boolean(v && v.trim().length > 0))
+    .join(' / ');
+  const hasDetectedArtifacts = Boolean(
+    discovery.detected_build_cmd ||
+      discovery.detected_start_cmd ||
+      discovery.generated_corpus_path ||
+      discovery.exported_tests_dir
+  );
+
+  return (
+    <div
+      id="measure-discovery-section"
+      className="panel-card discovery-section-card"
+      data-testid="auto-measure-discovery-section"
+    >
+      <div className="panel-card-header">
+        <div>
+          <span className="eyebrow-tag">
+            AUTO-DISCOVERY &amp; TEST IMPACT ANALYSIS
+          </span>
+          <h3 className="panel-card-title">Codebase &amp; Diff Discovery</h3>
+        </div>
+        <div className="meta-pills">
+          <Badge
+            label={isFullHybrid ? 'FULL HYBRID + AGENT' : 'STATIC + TIA'}
+            tone={isFullHybrid ? 'ok' : 'info'}
+          />
+          <span className="discovery-ref-pill mono">
+            {`${discovery.baseline_ref} → ${discovery.candidate_ref}`}
+          </span>
+          <Badge
+            label={`${discovery.changed_files.length} changed ${discovery.changed_files.length === 1 ? 'file' : 'files'}`}
+            tone="neutral"
+          />
+          <Badge
+            label={`${discovery.discovered_routes.length} ${discovery.discovered_routes.length === 1 ? 'route' : 'routes'}`}
+            tone="neutral"
+          />
+          <Badge
+            label={`${discovery.measured_test_targets.length} ${discovery.measured_test_targets.length === 1 ? 'target' : 'targets'}`}
+            tone="neutral"
+          />
+        </div>
+      </div>
+
+      {discovery.agent.invoked && (
+        <div className="discovery-agent-banner" data-testid="discovery-agent-summary">
+          <div className="discovery-agent-head">
+            <div className="meta-pills">
+              <span className="eyebrow-tag">SANDBOXED BENCHMARK AGENT</span>
+              {agentProviderModel && (
+                <Badge label={agentProviderModel} tone="info" />
+              )}
+              <Badge
+                label={`${discovery.agent.turns_used} ${discovery.agent.turns_used === 1 ? 'turn' : 'turns'}`}
+                tone="neutral"
+              />
+              <Badge
+                label={`+${discovery.agent.synthesized_endpoints} endpoints`}
+                tone="ok"
+              />
+              <Badge
+                label={`+${discovery.agent.synthesized_tests} tests`}
+                tone="ok"
+              />
+            </div>
+          </div>
+          {discovery.agent.rationale && (
+            <div className="discovery-agent-rationale">
+              {discovery.agent.rationale}
+            </div>
+          )}
+        </div>
+      )}
+
+      {hasDetectedArtifacts && (
+        <div className="discovery-commands-grid" data-testid="discovery-commands-strip">
+          {discovery.detected_build_cmd && (
+            <div className="build-command-strip discovery-cmd-item">
+              <span className="build-command-label">BUILD</span>
+              <code className="mono">{discovery.detected_build_cmd}</code>
+            </div>
+          )}
+          {discovery.detected_start_cmd && (
+            <div className="build-command-strip discovery-cmd-item">
+              <span className="build-command-label">START</span>
+              <code className="mono">{discovery.detected_start_cmd}</code>
+            </div>
+          )}
+          {discovery.generated_corpus_path && (
+            <div className="build-command-strip discovery-cmd-item">
+              <span className="build-command-label">CORPUS</span>
+              <code className="mono">{discovery.generated_corpus_path}</code>
+            </div>
+          )}
+          {discovery.exported_tests_dir && (
+            <div className="build-command-strip discovery-cmd-item">
+              <span className="build-command-label">TESTS DIR</span>
+              <code className="mono">{discovery.exported_tests_dir}</code>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="discovery-bento-grid">
+        {/* Left Pane: Changed Files & Impacted Symbols */}
+        <div className="workbench-pane" data-testid="discovery-changed-files">
+          <div className="workbench-pane-head">
+            <span className="eyebrow-tag">CHANGED FILES &amp; SYMBOLS</span>
+            <Badge
+              label={`${discovery.changed_files.length}`}
+              tone="neutral"
+            />
+          </div>
+          {discovery.changed_files.length === 0 ? (
+            <div className="muted-text mono">
+              No changed files detected between refs.
+            </div>
+          ) : (
+            <div className="discovery-list">
+              {discovery.changed_files.map((file) => (
+                <div key={file.path} className="discovery-file-row">
+                  <div className="discovery-file-top">
+                    <code className="mono workbench-filepath">{file.path}</code>
+                    <div className="meta-pills">
+                      <span className="mono tabular discovery-line-counts">
+                        <span className="delta-ok">{`+${file.added_lines}`}</span>
+                        {' / '}
+                        <span className="delta-err">{`-${file.deleted_lines}`}</span>
+                      </span>
+                      <Badge
+                        label={file.status.toUpperCase()}
+                        tone={fileStatusTone(file.status)}
+                      />
+                    </div>
+                  </div>
+                  {file.changed_symbols && file.changed_symbols.length > 0 && (
+                    <div className="discovery-symbol-chips">
+                      {file.changed_symbols.map((sym) => (
+                        <span key={sym} className="discovery-symbol-chip mono">
+                          {sym}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Right Pane: Discovered & Synthesized HTTP Routes */}
+        <div className="workbench-pane" data-testid="discovery-routes">
+          <div className="workbench-pane-head">
+            <span className="eyebrow-tag">DISCOVERED &amp; SYNTHESIZED HTTP ROUTES</span>
+            <Badge
+              label={`${discovery.discovered_routes.length}`}
+              tone="neutral"
+            />
+          </div>
+          {discovery.discovered_routes.length === 0 ? (
+            <div className="muted-text mono">
+              No HTTP routes discovered (CLI / library target mode).
+            </div>
+          ) : (
+            <div className="discovery-list">
+              {discovery.discovered_routes.map((route, idx) => {
+                const fwLower = route.framework.toLowerCase();
+                const srcLower = route.source_file.toLowerCase();
+                const isAgentRoute =
+                  fwLower.includes('agent') ||
+                  fwLower.includes('llm') ||
+                  fwLower.includes('synth') ||
+                  srcLower.includes('agent') ||
+                  srcLower.includes('synth');
+                const provenanceLabel = isAgentRoute
+                  ? 'AGENT'
+                  : route.touched_by_diff
+                    ? 'DIFF'
+                    : 'STATIC';
+                const provenanceTone: BadgeTone = isAgentRoute
+                  ? 'info'
+                  : route.touched_by_diff
+                    ? 'warn'
+                    : 'neutral';
+
+                return (
+                  <div
+                    key={`${route.method}-${route.path}-${idx}`}
+                    className="discovery-route-row"
+                  >
+                    <div className="discovery-route-main">
+                      <span className={methodBadgeClass(route.method)}>
+                        {route.method.toUpperCase()}
+                      </span>
+                      <code className="mono strong">{route.path}</code>
+                    </div>
+                    <div className="meta-pills">
+                      <span className="muted-text mono">
+                        {`${route.source_file}:${route.line}`}
+                      </span>
+                      <Badge label={route.framework} tone="neutral" />
+                      <Badge label={provenanceLabel} tone={provenanceTone} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Measured Test & Microbenchmark Targets Table */}
+      {discovery.measured_test_targets.length > 0 && (
+        <div
+          className="discovery-targets-wrap"
+          data-testid="discovery-test-targets"
+        >
+          <div className="workbench-pane-head" style={{ marginBottom: 8 }}>
+            <span className="eyebrow-tag">
+              MEASURED TEST &amp; MICROBENCHMARK TARGETS (BASELINE VS CANDIDATE FORK)
+            </span>
+            <Badge
+              label={`${discovery.measured_test_targets.filter((t) => t.passed).length}/${discovery.measured_test_targets.length} passed`}
+              tone={
+                discovery.measured_test_targets.every((t) => t.passed)
+                  ? 'ok'
+                  : 'err'
+              }
+            />
+          </div>
+          <div className="table-wrap table-wrap-flush">
+            <table>
+              <thead>
+                <tr>
+                  <th>Target</th>
+                  <th>Origin</th>
+                  <th>Language</th>
+                  <th>Base → Cand</th>
+                  <th>Δ Time</th>
+                  <th>Peak RSS</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {discovery.measured_test_targets.map((target, idx) => {
+                  const deltaMs =
+                    target.delta_ms ??
+                    (target.baseline_duration_ms != null &&
+                    target.candidate_duration_ms != null
+                      ? target.candidate_duration_ms - target.baseline_duration_ms
+                      : null);
+                  const timingLabel =
+                    target.baseline_duration_ms != null &&
+                    target.candidate_duration_ms != null
+                      ? `${formatDurationMs(target.baseline_duration_ms)} → ${formatDurationMs(target.candidate_duration_ms)}`
+                      : target.candidate_duration_ms != null
+                        ? `— → ${formatDurationMs(target.candidate_duration_ms)}`
+                        : target.baseline_duration_ms != null
+                          ? `${formatDurationMs(target.baseline_duration_ms)} → —`
+                          : '—';
+                  const rssLabel =
+                    target.baseline_peak_rss_mb != null &&
+                    target.candidate_peak_rss_mb != null
+                      ? `${target.baseline_peak_rss_mb.toFixed(1)} → ${target.candidate_peak_rss_mb.toFixed(1)} MB`
+                      : target.candidate_peak_rss_mb != null
+                        ? `${target.candidate_peak_rss_mb.toFixed(1)} MB`
+                        : target.baseline_peak_rss_mb != null
+                          ? `${target.baseline_peak_rss_mb.toFixed(1)} MB`
+                          : '—';
+                  const originTone: BadgeTone = target.origin
+                    .toLowerCase()
+                    .includes('agent')
+                    ? 'info'
+                    : target.origin.toLowerCase().includes('tia') ||
+                        target.origin.toLowerCase().includes('diff')
+                      ? 'warn'
+                      : 'neutral';
+
+                  return (
+                    <tr
+                      key={`${target.name}-${idx}`}
+                      className={!target.passed ? 'row-regressed' : ''}
+                    >
+                      <td>
+                        <div className="discovery-target-cell">
+                          <span className="strong mono">{target.name}</span>
+                          <span className="muted-text mono discovery-target-sub">
+                            {target.source_file}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <Badge label={target.origin} tone={originTone} />
+                      </td>
+                      <td>
+                        <Badge
+                          label={target.language.toUpperCase()}
+                          tone="neutral"
+                        />
+                      </td>
+                      <td className="mono tabular">{timingLabel}</td>
+                      <td
+                        className={`mono tabular ${
+                          deltaMs === null
+                            ? 'muted-text'
+                            : deltaMs <= 0
+                              ? 'delta-ok'
+                              : 'delta-warn'
+                        }`}
+                      >
+                        {deltaMs !== null ? formatDeltaMs(deltaMs) : '—'}
+                      </td>
+                      <td className="mono tabular">{rssLabel}</td>
+                      <td>
+                        <Badge
+                          label={target.passed ? 'PASS' : 'FAIL'}
+                          tone={target.passed ? 'ok' : 'err'}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {discovery.coverage_notes.length > 0 && (
+        <div
+          className="discovery-notes-strip"
+          data-testid="discovery-coverage-notes"
+        >
+          {discovery.coverage_notes.map((note, idx) => (
+            <span key={idx} className="discovery-note-chip mono">
+              {note}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function AwsEdgeTelemetryCard({
   edge,
   sourceLabel,
@@ -793,6 +1345,7 @@ export function FeatureProfileView({
   featureAggregate = null,
   selectedProfileId,
   onSelectProfile,
+  onProfileCreated,
   recentRuns = [],
   changelog = [],
   activeForks = [],
@@ -803,8 +1356,46 @@ export function FeatureProfileView({
   navigator,
   intent,
 }: FeatureProfileViewProps) {
+  const [localCreatedProfiles, setLocalCreatedProfiles] = useState<
+    FeatureComparisonProfile[]
+  >([]);
+  const [autoMeasureOpen, setAutoMeasureOpen] = useState(false);
+
+  const mergedProfiles = useMemo<FeatureComparisonProfile[]>(() => {
+    if (localCreatedProfiles.length === 0) {
+      return profiles;
+    }
+    const propById = new Map<string, FeatureComparisonProfile>();
+    for (const p of profiles) {
+      propById.set(p.profile_id, p);
+    }
+    const seen = new Set<string>();
+    const out: FeatureComparisonProfile[] = [];
+    for (const localP of localCreatedProfiles) {
+      if (seen.has(localP.profile_id)) continue;
+      seen.add(localP.profile_id);
+      const fromProp = propById.get(localP.profile_id);
+      out.push(
+        fromProp
+          ? {
+              ...fromProp,
+              ...localP,
+              discovery: localP.discovery ?? fromProp.discovery,
+            }
+          : localP
+      );
+    }
+    for (const p of profiles) {
+      if (!seen.has(p.profile_id)) {
+        seen.add(p.profile_id);
+        out.push(p);
+      }
+    }
+    return out;
+  }, [localCreatedProfiles, profiles]);
+
   const [internalProfileId, setInternalProfileId] = useState<string | null>(
-    profiles[0]?.profile_id ?? null
+    selectedProfileId ?? profiles[0]?.profile_id ?? null
   );
   const [viewMode, setViewMode] = useState<'single' | 'portfolio'>('single');
   const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>('all');
@@ -813,9 +1404,38 @@ export function FeatureProfileView({
   const [selectedTierName, setSelectedTierName] = useState<string>('');
   const [selectedTestCard, setSelectedTestCard] = useState<MeasureTestCard | null>(null);
 
-  const activeProfileId = selectedProfileId ?? internalProfileId ?? profiles[0]?.profile_id ?? null;
+  useEffect(() => {
+    if (selectedProfileId) {
+      setInternalProfileId(selectedProfileId);
+    }
+  }, [selectedProfileId]);
+
+  const handleAutoMeasureSuccess = (resp: AutoMeasureResponse) => {
+    const createdProfile: FeatureComparisonProfile = resp.profile.discovery
+      ? resp.profile
+      : { ...resp.profile, discovery: resp.discovery };
+    const normalizedResp: AutoMeasureResponse = {
+      ...resp,
+      profile: createdProfile,
+    };
+    setLocalCreatedProfiles((prev) => [
+      createdProfile,
+      ...prev.filter((p) => p.profile_id !== createdProfile.profile_id),
+    ]);
+    setInternalProfileId(createdProfile.profile_id);
+    onSelectProfile?.(createdProfile.profile_id);
+    onProfileCreated?.(normalizedResp);
+    setViewMode('single');
+    setSelectedTestCard(null);
+    setAutoMeasureOpen(false);
+  };
+
+  const activeProfileId =
+    internalProfileId ?? selectedProfileId ?? mergedProfiles[0]?.profile_id ?? null;
   const profile =
-    profiles.find((p) => p.profile_id === activeProfileId) ?? profiles[0] ?? null;
+    mergedProfiles.find((p) => p.profile_id === activeProfileId) ??
+    mergedProfiles[0] ??
+    null;
 
   useEffect(() => {
     if (!intent) return;
@@ -976,12 +1596,33 @@ export function FeatureProfileView({
             <h2 className="compact-view-title">Measure</h2>
             <Badge label={`${fallbackChecks.length} checks`} tone="info" />
           </div>
+          <div className="meta-pills">
+            <button
+              type="button"
+              className="btn-accent"
+              data-testid="toggle-auto-measure-btn"
+              aria-expanded={autoMeasureOpen}
+              onClick={() => setAutoMeasureOpen((prev) => !prev)}
+            >
+              ⚡ Auto-Measure Changes
+            </button>
+          </div>
         </div>
+
+        {autoMeasureOpen && (
+          <AutoMeasureWorkbench
+            bearerToken={bearerToken}
+            onClose={() => setAutoMeasureOpen(false)}
+            onSuccess={handleAutoMeasureSuccess}
+          />
+        )}
 
         {fallbackChecks.length === 0 ? (
           <div className="panel-card empty-state-card">
             <div className="empty">No benchmarks or test profiles recorded yet.</div>
             <div className="empty-cli-row">
+              <code className="mono">makefast profile auto</code>
+              <span className="muted-text">or</span>
               <code className="mono">
                 {`makefast profile compare --baseline-url ${['http', ':'].join('')}//127.0.0.1:4101 --candidate-url ${['http', ':'].join('')}//127.0.0.1:4102`}
               </code>
@@ -1049,7 +1690,7 @@ export function FeatureProfileView({
               <TestCodeReplayWorkbench
                 card={selectedTestCard}
                 profile={null}
-                allProfiles={profiles}
+                allProfiles={mergedProfiles}
                 linkedRun={recentRuns[0] ?? null}
                 recentRuns={recentRuns}
                 activeForks={activeForks}
@@ -1073,15 +1714,33 @@ export function FeatureProfileView({
             <h2 className="compact-view-title">Measure</h2>
             <Badge label={`${featureAggregate.total_features} benchmarks`} tone="info" />
           </div>
-          <button
-            type="button"
-            className="btn-ghost-sm"
-            data-testid="back-to-single-btn"
-            onClick={() => setViewMode('single')}
-          >
-            ← Single Benchmark
-          </button>
+          <div className="meta-pills">
+            <button
+              type="button"
+              className={autoMeasureOpen ? 'btn-accent' : 'btn-ghost-sm'}
+              data-testid="toggle-auto-measure-btn"
+              aria-expanded={autoMeasureOpen}
+              onClick={() => setAutoMeasureOpen((prev) => !prev)}
+            >
+              ⚡ Auto-Measure Changes
+            </button>
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              data-testid="back-to-single-btn"
+              onClick={() => setViewMode('single')}
+            >
+              ← Single Benchmark
+            </button>
+          </div>
         </div>
+        {autoMeasureOpen && (
+          <AutoMeasureWorkbench
+            bearerToken={bearerToken}
+            onClose={() => setAutoMeasureOpen(false)}
+            onSuccess={handleAutoMeasureSuccess}
+          />
+        )}
         <FeaturePortfolioView
           aggregate={featureAggregate}
           navigator={navigator}
@@ -1139,7 +1798,16 @@ export function FeatureProfileView({
         </div>
 
         <div className="meta-pills">
-          {profiles.length > 1 && (
+          <button
+            type="button"
+            className={autoMeasureOpen ? 'btn-accent' : 'btn-ghost-sm'}
+            data-testid="toggle-auto-measure-btn"
+            aria-expanded={autoMeasureOpen}
+            onClick={() => setAutoMeasureOpen((prev) => !prev)}
+          >
+            ⚡ Auto-Measure Changes
+          </button>
+          {mergedProfiles.length > 1 && (
             <select
               aria-label="Select feature profile"
               value={profile.profile_id}
@@ -1149,7 +1817,7 @@ export function FeatureProfileView({
                 setSelectedTestCard(null);
               }}
             >
-              {profiles.map((p) => (
+              {mergedProfiles.map((p) => (
                 <option key={p.profile_id} value={p.profile_id}>
                   {`${p.app_name} / ${p.feature_name} (${p.candidate_ref} ← ${p.baseline_ref})`}
                 </option>
@@ -1211,6 +1879,14 @@ export function FeatureProfileView({
         </div>
       </div>
 
+      {autoMeasureOpen && (
+        <AutoMeasureWorkbench
+          bearerToken={bearerToken}
+          onClose={() => setAutoMeasureOpen(false)}
+          onSuccess={handleAutoMeasureSuccess}
+        />
+      )}
+
       {/* Headline Delta Strip (Numbers Only — Zero Paragraphs) */}
       <div className="kpi-grid measure-kpi-strip" data-testid="measure-delta-strip">
         <div className="card">
@@ -1269,6 +1945,10 @@ export function FeatureProfileView({
           </div>
         </div>
       </div>
+
+      {profile.discovery && (
+        <AutoMeasureDiscoverySection discovery={profile.discovery} />
+      )}
 
       {/* 1. Interactive Test & Proof Breakdown: Click Any Card to Inspect Source & Replay on Fork */}
       <div id="measure-tests-section" className="panel-card">
@@ -1347,7 +2027,7 @@ export function FeatureProfileView({
           <TestCodeReplayWorkbench
             card={selectedTestCard}
             profile={profile}
-            allProfiles={profiles}
+            allProfiles={mergedProfiles}
             linkedRun={linkedRun}
             recentRuns={recentRuns}
             activeForks={activeForks}

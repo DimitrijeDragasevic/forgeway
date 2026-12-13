@@ -18,10 +18,11 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    now_utc_rfc3339, AwsEmulatorStatus, AwsLiveDeploymentOverview, ConsolePrApproval,
-    DashboardSnapshot, FeatureComparisonProfile, FeaturePortfolioAggregate, ForkTopologyGraph,
-    ProtocolError, ReplayTimelineSession, TelemetryConsoleSummary, TestReplayAssertion,
-    TestReplayRequest, TestReplayResult, TestSourceInspection,
+    now_utc_rfc3339, AutoMeasureRequest, AutoMeasureResponse, AwsEmulatorStatus,
+    AwsLiveDeploymentOverview, ConsolePrApproval, DashboardSnapshot, FeatureComparisonProfile,
+    FeaturePortfolioAggregate, ForkTopologyGraph, ProtocolError, ReplayTimelineSession,
+    TelemetryConsoleSummary, TestReplayAssertion, TestReplayRequest, TestReplayResult,
+    TestSourceInspection,
 };
 use mf_telemetry::{parse_prom_step_ms, parse_prom_timestamp_ms, ActiveAlarm, PersesDashboardSpec};
 use serde::{Deserialize, Serialize};
@@ -290,6 +291,17 @@ pub trait InteractiveConsoleHandler: Send + Sync + 'static {
                 "[makefast] fallback replay completed for {clean_name} ({clean_id})"
             ),
         })
+    }
+
+    /// Explores the repository diff, discovers routes/tests (plus optional sandboxed LLM benchmark
+    /// synthesis), and runs dual-fork A/B performance profiling (`POST /api/v1/profiles/auto-measure`).
+    fn auto_measure_profile(
+        &self,
+        _req: AutoMeasureRequest,
+    ) -> Result<AutoMeasureResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "auto_measure_profile requires a live MakefastEngine workspace".to_string(),
+        ))
     }
 }
 
@@ -2153,7 +2165,8 @@ async fn handle_interactive_ui_request(
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe"
-            | "/api/v1/tests/replay",
+            | "/api/v1/tests/replay"
+            | "/api/v1/profiles/auto-measure",
         ) => {
             if let Some(origin_val) = req.headers().get(header::ORIGIN) {
                 let origin_ok = origin_val
@@ -2408,6 +2421,46 @@ async fn handle_interactive_ui_request(
                         ),
                     }
                 }
+                "/api/v1/profiles/auto-measure" => {
+                    let parsed: AutoMeasureRequest = if body_bytes.is_empty() {
+                        AutoMeasureRequest::default()
+                    } else {
+                        match serde_json::from_slice(&body_bytes) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                return full_to_ui_body(json_error_response(
+                                    StatusCode::BAD_REQUEST,
+                                    format!("invalid auto-measure JSON: {e}"),
+                                ));
+                            }
+                        }
+                    };
+                    let res = tokio::task::spawn_blocking(move || {
+                        handler.auto_measure_profile(parsed)
+                    })
+                    .await;
+                    match res {
+                        Ok(Ok(result)) => {
+                            emit_ui_sse_event(
+                                &event_tx,
+                                "profile.auto_measured",
+                                json!({
+                                    "profile_id": result.profile.profile_id,
+                                    "feature_name": result.profile.feature_name,
+                                    "verdict": result.profile.delta.verdict,
+                                }),
+                            );
+                            serialize_json_response(&result)
+                        }
+                        Ok(Err(err)) => {
+                            json_error_response(StatusCode::BAD_REQUEST, err.to_string())
+                        }
+                        Err(join_err) => json_error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("auto-measure task panicked: {join_err}"),
+                        ),
+                    }
+                }
                 _ => json_error_response(StatusCode::NOT_FOUND, "not found"),
             };
             full_to_ui_body(resp)
@@ -2434,7 +2487,8 @@ async fn handle_interactive_ui_request(
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe"
-            | "/api/v1/tests/replay",
+            | "/api/v1/tests/replay"
+            | "/api/v1/profiles/auto-measure",
         ) => full_to_ui_body(method_not_allowed_response("POST")),
         _ if is_known_static_asset_path(&path) => {
             full_to_ui_body(method_not_allowed_response("GET"))

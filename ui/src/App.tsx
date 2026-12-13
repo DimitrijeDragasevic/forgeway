@@ -34,6 +34,7 @@ import {
   type SequencedJourneyIntent,
 } from './navigation';
 import type {
+  AutoMeasureResponse,
   ConsoleAccent,
   ConsoleExtendedSnapshot,
   ConsoleTabId,
@@ -508,6 +509,29 @@ export function App() {
     setDebouncedBearerToken(bearerTokenRef.current);
     void refreshData(bearerTokenRef.current, false);
   };
+
+  const handleProfileCreated = useCallback(
+    (resp: AutoMeasureResponse) => {
+      const created = resp.profile.discovery
+        ? resp.profile
+        : { ...resp.profile, discovery: resp.discovery };
+      setData((prev) => {
+        const existing = prev.feature_profiles ?? [];
+        const rest = existing.filter((p) => p.profile_id !== created.profile_id);
+        return {
+          ...prev,
+          feature_profiles: [created, ...rest],
+        };
+      });
+      setSelectedProfileId(created.profile_id);
+      stickyStatusUntilRef.current = Date.now() + 8000;
+      const summary = `Auto-measured ${created.app_name} / ${created.feature_name}`;
+      setStatusMessage(summary);
+      showToast(summary, 'ok');
+      void refreshData(bearerTokenRef.current, true);
+    },
+    [refreshData, showToast]
+  );
 
   const handleAckAlarm = async (alarmId: string): Promise<boolean> => {
     const token = bearerTokenRef.current;
@@ -1035,6 +1059,7 @@ export function App() {
               featureAggregate={data.feature_aggregate ?? null}
               selectedProfileId={selectedProfileId}
               onSelectProfile={(id) => setSelectedProfileId(id)}
+              onProfileCreated={handleProfileCreated}
               recentRuns={snapshot.recent_runs}
               changelog={data.changelog}
               activeForks={snapshot.active_forks}

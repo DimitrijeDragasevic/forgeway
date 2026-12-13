@@ -23,9 +23,9 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_forge_mcp::{PrApprovalRecord, StateStore};
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, ApprovalMode, ConsolePrApproval, ControlEvent, ControlJob,
-    DashboardSnapshot, ForkHandle, MakefastConfig, ProofRunSummary, SignedAuditReceipt,
-    TelemetryConsoleSummary, TestReplayRequest,
+    now_utc_rfc3339, sha256_hex, ApprovalMode, AutoMeasureRequest, ConsolePrApproval,
+    ControlEvent, ControlJob, DashboardSnapshot, ForkHandle, MakefastConfig, ProofRunSummary,
+    SignedAuditReceipt, TelemetryConsoleSummary, TestReplayRequest,
 };
 use mf_telemetry::{
     build_aws_live_overview_with_cached_edge, build_fork_topology_graph,
@@ -954,7 +954,8 @@ async fn handle_http_request(
             | "/api/actions/approve-pr"
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe"
-            | "/api/v1/tests/replay",
+            | "/api/v1/tests/replay"
+            | "/api/v1/profiles/auto-measure",
         ) => handle_post_console_action(server, &path, req).await,
 
         (Method::GET, "/api/v1/events") => {
@@ -2968,6 +2969,94 @@ async fn handle_post_console_action(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("test replay task panicked: {join_err}"),
                 ),
+            }
+        }
+        "/api/v1/profiles/auto-measure" => {
+            let parsed: AutoMeasureRequest = if body_bytes.is_empty() {
+                AutoMeasureRequest::default()
+            } else {
+                match serde_json::from_slice(&body_bytes) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return console_error_response(
+                            StatusCode::BAD_REQUEST,
+                            format!("invalid auto-measure JSON: {e}"),
+                        );
+                    }
+                }
+            };
+            let Some(ref root_dir) = server.repo_root else {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "control-plane server has no attached repository root for auto-measure",
+                );
+            };
+            let Some(ref tel_store) = server.telemetry_store else {
+                return console_error_response(
+                    StatusCode::BAD_REQUEST,
+                    "control-plane server has no attached telemetry store for auto-measure",
+                );
+            };
+            let effective_cfg = server
+                .makefast_config
+                .clone()
+                .unwrap_or_else(|| MakefastConfig::named(&server.project_name));
+            let state_dir = root_dir.join(".makefast");
+            let signer = server
+                .audit_target
+                .as_ref()
+                .map(|(_, s)| s)
+                .unwrap_or_else(|| server.job_signer.receipt_signer());
+            let alarm_eng = server
+                .alarm_store
+                .as_ref()
+                .map(|s| AlarmEngine::new(Arc::clone(s)));
+            let ctx = mf_agent::AutoMeasureContext {
+                root_dir,
+                state_dir: &state_dir,
+                config: &effective_cfg,
+                signer,
+                state_store: &server.state_store,
+                telemetry_store: tel_store,
+                alarm_engine: alarm_eng.as_ref(),
+            };
+            match mf_agent::run_auto_measure_pipeline(&ctx, &parsed).await {
+                Ok(resp) => {
+                    server
+                        .record_audit(
+                            "console-operator",
+                            "profile.auto_measure",
+                            &resp.profile.profile_id,
+                            true,
+                            json!({
+                                "feature_name": resp.profile.feature_name,
+                                "baseline_ref": resp.profile.baseline_ref,
+                                "candidate_ref": resp.profile.candidate_ref,
+                                "verdict": resp.profile.delta.verdict,
+                                "mode": resp.discovery.mode,
+                                "discovered_routes": resp.discovery.discovered_routes.len(),
+                                "measured_tests": resp.discovery.measured_test_targets.len(),
+                            }),
+                        )
+                        .await;
+                    server.publish_event(
+                        "profile.auto_measured",
+                        format!(
+                            "Auto-measured `{}` ({} -> {}): {}",
+                            resp.profile.feature_name,
+                            resp.profile.baseline_ref,
+                            resp.profile.candidate_ref,
+                            resp.profile.delta.verdict
+                        ),
+                        json!({
+                            "profile_id": resp.profile.profile_id,
+                            "feature_name": resp.profile.feature_name,
+                            "verdict": resp.profile.delta.verdict,
+                        }),
+                    );
+                    console_json_response(StatusCode::OK, &resp)
+                }
+                Err(err) => console_error_response(StatusCode::BAD_REQUEST, err.to_string()),
             }
         }
         _ => console_error_response(StatusCode::NOT_FOUND, "not found"),

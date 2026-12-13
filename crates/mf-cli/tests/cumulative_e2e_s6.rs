@@ -702,7 +702,7 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
     let tools_arr = mcp_list_val["result"]["tools"]
         .as_array()
         .expect("tools array");
-    assert_eq!(tools_arr.len(), 16, "expected all 16 platform MCP tools");
+    assert_eq!(tools_arr.len(), 17, "expected all 17 platform MCP tools");
 
     for (req_id, tool_name, args) in [
         (2, "stack_audit", json!({})),

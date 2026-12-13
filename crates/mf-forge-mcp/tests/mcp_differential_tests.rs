@@ -451,14 +451,17 @@ async fn mcp_stdio_vs_streamable_http_differential_catalog_and_tools_call_parity
         http_responses.push(resp);
     }
 
-    // 1. Verify full 16-tool catalog identity (names, descriptions, schemas)
+    // 1. Verify full 17-tool catalog identity (names, descriptions, schemas)
     let stdio_tools = stdio_responses[1]["result"]["tools"]
         .as_array()
         .expect("stdio tools array");
     let http_tools = http_responses[1]["result"]["tools"]
         .as_array()
         .expect("http tools array");
-    assert_eq!(stdio_tools.len(), 16);
+    assert_eq!(stdio_tools.len(), 17);
+    assert!(stdio_tools
+        .iter()
+        .any(|t| t["name"] == "profile_auto_measure"));
     assert_eq!(stdio_tools, http_tools);
 
     // 2. Verify every single JSON-RPC 2.0 response is 100% identical across both transports!

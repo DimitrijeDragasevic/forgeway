@@ -3,6 +3,7 @@
 //! untrusted input quarantine, PR-only tool guard, BYOK Model Gateway with OTel
 //! GenAI telemetry, and autonomous Fork-Fix-Prove-PR remediation loop.
 
+pub mod auto_measure;
 pub mod autonomous;
 pub mod executor;
 pub mod gateway;
@@ -11,6 +12,7 @@ pub mod quarantine;
 pub mod sandbox;
 pub mod tools;
 
+pub use auto_measure::*;
 pub use autonomous::*;
 pub use executor::*;
 pub use gateway::*;

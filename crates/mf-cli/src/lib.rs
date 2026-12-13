@@ -24,6 +24,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use mf_agent::{run_auto_measure_pipeline, AgentError, AutoMeasureContext};
 use mf_control::{
     verify_action_audit_entry, ActionAuditStore, AuditSurface, ClusterJobSigner, JobQueue,
     SignedActionAuditEntry,
@@ -40,10 +41,11 @@ use mf_gate::{
 };
 use mf_incident::IncidentStore;
 use mf_protocol::{
-    now_utc_rfc3339, sha256_hex, ConsolePrApproval, DashboardSnapshot, ExternalCheckSignal,
-    ForkHandle, ForkSpec, GateDecision, IacBlastRadiusReport, IncidentReport, MakefastConfig,
-    MakefastOperations, ProofBundleInput, ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel,
-    SignedAuditReceipt, TestReplayRequest, TestReplayResult, TestSourceInspection,
+    now_utc_rfc3339, sha256_hex, AutoMeasureRequest, AutoMeasureResponse, ConsolePrApproval,
+    DashboardSnapshot, ExternalCheckSignal, ForkHandle, ForkSpec, GateDecision,
+    IacBlastRadiusReport, IncidentReport, MakefastConfig, MakefastOperations, ProofBundleInput,
+    ProofRunSummary, ProtocolError, ReplayCorpus, RiskLevel, SignedAuditReceipt, TestReplayRequest,
+    TestReplayResult, TestSourceInspection,
 };
 use mf_rollout::{FlakyTestStore, ReleaseFeedbackStore};
 use mf_telemetry::{
@@ -754,6 +756,50 @@ impl MakefastEngine {
             queued_jobs,
         })
     }
+
+    /// Executes automatic diff-exploring, route/TIA/agent workload discovery, and isolated
+    /// dual-fork A/B profiling on this repository.
+    pub async fn auto_measure(
+        &self,
+        req: &AutoMeasureRequest,
+    ) -> Result<AutoMeasureResponse, AgentError> {
+        let alarm_eng = self.alarm_engine();
+        let ctx = AutoMeasureContext {
+            root_dir: &self.root_dir,
+            state_dir: &self.state_dir,
+            config: &self.config,
+            signer: &self.signer,
+            state_store: &self.store,
+            telemetry_store: &self.telemetry_store,
+            alarm_engine: Some(&alarm_eng),
+        };
+        run_auto_measure_pipeline(&ctx, req).await
+    }
+
+    /// Synchronous thread-scoped wrapper around [`Self::auto_measure`] safe to invoke from both
+    /// synchronous stdio/blocking threads and active Tokio worker threads.
+    pub fn auto_measure_blocking(
+        &self,
+        req: &AutoMeasureRequest,
+    ) -> Result<AutoMeasureResponse, ProtocolError> {
+        let joined = std::thread::scope(|s| {
+            s.spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|e| ProtocolError::Operation(format!("tokio runtime init: {e}")))?;
+                rt.block_on(self.auto_measure(req))
+                    .map_err(ProtocolError::from)
+            })
+            .join()
+        });
+        match joined {
+            Ok(res) => res,
+            Err(_) => Err(ProtocolError::Operation(
+                "auto_measure_blocking worker thread panicked".to_string(),
+            )),
+        }
+    }
 }
 
 impl MakefastOperations for MakefastEngine {
@@ -1102,6 +1148,30 @@ impl InteractiveConsoleHandler for MakefastEngine {
 
         Ok(result)
     }
+
+    fn auto_measure_profile(
+        &self,
+        req: AutoMeasureRequest,
+    ) -> Result<AutoMeasureResponse, ProtocolError> {
+        let resp = self.auto_measure_blocking(&req)?;
+        let _ = self.record_audit(
+            AuditSurface::Console,
+            "console-operator",
+            "profile.auto_measure",
+            &resp.profile.profile_id,
+            true,
+            &serde_json::json!({
+                "feature_name": resp.profile.feature_name,
+                "baseline_ref": resp.profile.baseline_ref,
+                "candidate_ref": resp.profile.candidate_ref,
+                "verdict": resp.profile.delta.verdict,
+                "mode": resp.discovery.mode,
+                "discovered_routes": resp.discovery.discovered_routes.len(),
+                "measured_tests": resp.discovery.measured_test_targets.len(),
+            }),
+        );
+        Ok(resp)
+    }
 }
 
 impl MakefastPlatformExtensions for MakefastEngine {
@@ -1158,6 +1228,13 @@ impl MakefastPlatformExtensions for MakefastEngine {
             .record_pr_approval(&record)
             .map_err(forge_err_to_protocol)?;
         Ok(record)
+    }
+
+    fn profile_auto_measure(
+        &self,
+        req: AutoMeasureRequest,
+    ) -> Result<AutoMeasureResponse, ProtocolError> {
+        self.auto_measure_blocking(&req)
     }
 }
 

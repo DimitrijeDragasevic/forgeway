@@ -2427,7 +2427,13 @@ pub fn compute_feature_comparison_and_recommendations(
                 }
             }
             Some(base_ep) => {
-                if ep.body_changed || ep.baseline_status != ep.candidate_status {
+                let newly_added_from_404 = matches!(
+                    (ep.baseline_status, ep.candidate_status),
+                    (Some(404), Some(c)) if (200..400).contains(&c)
+                );
+                if newly_added_from_404 {
+                    endpoints_added = endpoints_added.saturating_add(1);
+                } else if ep.body_changed || ep.baseline_status != ep.candidate_status {
                     endpoints_changed = endpoints_changed.saturating_add(1);
                 }
                 let status_regressed = matches!(
@@ -2575,6 +2581,7 @@ pub fn build_feature_comparison_profile(
         receipt_id,
         receipt_verified,
         emulated_target: None,
+        discovery: None,
     }
 }
 

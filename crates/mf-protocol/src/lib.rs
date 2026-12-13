@@ -1886,6 +1886,8 @@ pub struct FeatureComparisonProfile {
     pub receipt_verified: bool,
     #[serde(default)]
     pub emulated_target: Option<EmulatedTargetSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<AutoMeasureDiscoveryReport>,
 }
 
 /// Exact descriptive statistics computed over a series of feature measurements.
@@ -2195,6 +2197,180 @@ pub struct TestReplayResult {
     pub cli_command: String,
     pub assertions: Vec<TestReplayAssertion>,
     pub output_log: String,
+}
+
+// ---------------------------------------------------------------------------
+// 8d. Automatic Diff-Exploring & Agent-Driven A/B Measurement Contracts
+// ---------------------------------------------------------------------------
+
+/// Diff statistics and modified symbols extracted from a single changed repository file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredChangedFile {
+    pub path: String,
+    /// `"added" | "modified" | "deleted" | "renamed"`
+    pub status: String,
+    pub added_lines: usize,
+    pub deleted_lines: usize,
+    #[serde(default)]
+    pub changed_symbols: Vec<String>,
+}
+
+/// HTTP endpoint discovered via static framework route analysis, existing replay corpora,
+/// OpenAPI specifications, or sandboxed LLM benchmark synthesis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredHttpRoute {
+    pub method: String,
+    pub path: String,
+    pub source_file: String,
+    pub line: usize,
+    pub framework: String,
+    pub touched_by_diff: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_body_utf8: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Impacted or agent-generated unit test, microbenchmark, CLI command, or SQL migration
+/// verification target measured across baseline and candidate CoW forks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiscoveredTestOrBenchTarget {
+    pub name: String,
+    pub language: String,
+    pub source_file: String,
+    pub command: Vec<String>,
+    /// `"tia_impacted" | "diff_symbol_match" | "workspace_test" | "sql_migration_lint" | "agent_generated"`
+    pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_peak_rss_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_peak_rss_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_ms: Option<i64>,
+    pub passed: bool,
+}
+
+/// Audit summary of the optional sandboxed BYOK LLM benchmark-authoring agent pass.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoMeasureAgentSummary {
+    pub invoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub turns_used: usize,
+    pub synthesized_endpoints: usize,
+    pub synthesized_tests: usize,
+    pub rationale: String,
+}
+
+/// Complete codebase/diff exploration, route & test discovery, and agent synthesis provenance
+/// attached to an automatically generated [`FeatureComparisonProfile`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoMeasureDiscoveryReport {
+    /// `"full_hybrid_agent" | "static_and_tia"`
+    pub mode: String,
+    pub baseline_ref: String,
+    pub candidate_ref: String,
+    #[serde(default)]
+    pub changed_files: Vec<DiscoveredChangedFile>,
+    #[serde(default)]
+    pub discovered_routes: Vec<DiscoveredHttpRoute>,
+    #[serde(default)]
+    pub measured_test_targets: Vec<DiscoveredTestOrBenchTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_build_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_start_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_corpus_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_tests_dir: Option<String>,
+    pub agent: AutoMeasureAgentSummary,
+    #[serde(default)]
+    pub coverage_notes: Vec<String>,
+}
+
+/// Request payload driving automatic diff-exploring A/B measurement across CLI
+/// (`makefast profile auto`), Web Console (`POST /api/v1/profiles/auto-measure`), and MCP
+/// (`profile_auto_measure`).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoMeasureRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_rounds: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulate_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_tests_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_endpoints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_agent_turns: Option<usize>,
+}
+
+impl std::fmt::Debug for AutoMeasureRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoMeasureRequest")
+            .field("app_name", &self.app_name)
+            .field("feature_name", &self.feature_name)
+            .field("baseline_ref", &self.baseline_ref)
+            .field("candidate_ref", &self.candidate_ref)
+            .field("rounds", &self.rounds)
+            .field("warmup_rounds", &self.warmup_rounds)
+            .field("concurrency", &self.concurrency)
+            .field("emulate_target", &self.emulate_target)
+            .field("export_tests_dir", &self.export_tests_dir)
+            .field("build_cmd", &self.build_cmd)
+            .field("start_cmd", &self.start_cmd)
+            .field("health_path", &self.health_path)
+            .field("extra_endpoints", &self.extra_endpoints)
+            .field("llm_endpoint", &self.llm_endpoint)
+            .field("llm_provider", &self.llm_provider)
+            .field("llm_model", &self.llm_model)
+            .field(
+                "llm_api_key",
+                &self.llm_api_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("max_agent_turns", &self.max_agent_turns)
+            .finish()
+    }
+}
+
+/// Complete response payload returned by automatic diff-exploring A/B measurement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoMeasureResponse {
+    pub profile: FeatureComparisonProfile,
+    pub discovery: AutoMeasureDiscoveryReport,
 }
 
 // ---------------------------------------------------------------------------

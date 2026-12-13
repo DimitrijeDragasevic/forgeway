@@ -1,0 +1,3422 @@
+//! Automatic Diff-Exploring, Sandboxed Benchmark-Agent, and Ephemeral Dual-Fork A/B
+//! Performance Measurement Engine (`makefast profile auto` / `POST /api/v1/profiles/auto-measure`
+//! / MCP `profile_auto_measure`).
+//!
+//! Combines four complementary workload-discovery and profiling layers so pull requests and
+//! local working-tree changes are measured with maximum coverage:
+//! 1. **Git Diff & Symbol Extractor** — parses tracked diffs and untracked new files between
+//!    `baseline_ref` and `candidate_ref`, extracting modified functions, types, routes, and SQL.
+//! 2. **Static Multi-Framework Route, Build & TIA Test Scanner** — discovers HTTP endpoints and
+//!    request payloads across Rust (`axum`, `actix`, `hyper`), TypeScript/JS (`express`,
+//!    `fastify`, `nextjs`, Node `http`), Python (`fastapi`, `flask`, `http.server`), Go
+//!    (`net/http`, `gin`, `chi`, `echo`), and `.makefast/replays/*.json`, alongside transitive
+//!    impacted test targets via `mf_rollout::select_impacted_tests`.
+//! 3. **Sandboxed Multi-Turn BYOK LLM Benchmark Agent** — when an LLM endpoint is configured,
+//!    explores the isolated candidate CoW fork with PII masking and prompt-injection quarantine,
+//!    authors targeted HTTP payloads and benchmark test files under `tests/`, and verifies them
+//!    inside Makefast's network-denied OS sandbox (`Seatbelt` / `bubblewrap`).
+//! 4. **Ephemeral Dual-Fork A/B Profiler** — materializes isolated `baseline` and `candidate`
+//!    CoW forks without touching the user's working tree, profiles build speed & compiler RSS,
+//!    auto-boots both HTTP servers on ephemeral loopback ports for live PID-sampled benchmarking,
+//!    benchmarks code/test targets A/B, signs an Ed25519 DSSE receipt, and persists the resulting
+//!    `ReplayCorpus` and `FeatureComparisonProfile`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Write;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use mf_forge_mcp::StateStore;
+use mf_fork::{ForkCreateOptions, ForkManager, ShadowMasker};
+use mf_gate::{lint_migrations_dir, sign_receipt, verify_receipt, ReceiptSigner};
+use mf_protocol::{
+    now_utc_rfc3339, AgentSandboxBackend, AutoMeasureAgentSummary,
+    AutoMeasureDiscoveryReport, AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport,
+    CiStepReport, DiscoveredChangedFile, DiscoveredHttpRoute, DiscoveredTestOrBenchTarget,
+    EndpointLatencyStats, ExternalCheckSignal, ForkSpec, GateAction, GateDecision, HttpMessage,
+    MakefastConfig, ProofBundleInput, RecordedExchange, ReplayCorpus, RiskLevel,
+    StorageBackendKind, StorageBackendPreference, WorkloadProfile,
+};
+use mf_replay::{load_corpus, save_corpus};
+use mf_rollout::select_impacted_tests;
+use mf_telemetry::{
+    annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
+    build_feature_comparison_profile, compute_latency_percentiles, detect_host_hardware_profile,
+    generate_service_observability, ingest_workload_telemetry, measure_command_profile,
+    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset, sample_process_rss_mb,
+    AlarmEngine, EndpointResponseSample, HttpBenchmarkTarget, TelemetryStore,
+};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::executor::run_command_in_sandbox;
+use crate::gateway::{
+    AgentToolSpec, ChatTurnMessage, ChatTurnRequest, ModelGateway, ModelProvider, ModelToolCall,
+    ModelTurnDecision,
+};
+use crate::quarantine::quarantine_untrusted_data;
+use crate::sandbox::default_host_sandbox_backend;
+use crate::tools::AgentToolGuard;
+use crate::AgentError;
+
+static AUTO_FORK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+const MAX_SCAN_SOURCE_FILES: usize = 500;
+const MAX_SCAN_FILE_BYTES: u64 = 512 * 1024;
+const MAX_BENCH_TEST_TARGETS: usize = 8;
+const DEFAULT_BENCH_ROUNDS: usize = 5;
+const DEFAULT_WARMUP_ROUNDS: usize = 1;
+const DEFAULT_CONCURRENCY: usize = 4;
+const DEFAULT_MAX_AGENT_TURNS: usize = 6;
+const SERVER_READY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Runtime dependencies passed into [`run_auto_measure_pipeline`].
+pub struct AutoMeasureContext<'a> {
+    pub root_dir: &'a Path,
+    pub state_dir: &'a Path,
+    pub config: &'a MakefastConfig,
+    pub signer: &'a ReceiptSigner,
+    pub state_store: &'a StateStore,
+    pub telemetry_store: &'a TelemetryStore,
+    pub alarm_engine: Option<&'a AlarmEngine>,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedRefs {
+    is_git_repo: bool,
+    baseline_ref: String,
+    candidate_ref: String,
+    feature_name: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DetectedServicePlan {
+    build_cmd: Option<String>,
+    artifact_rel_path: Option<PathBuf>,
+    start_cmd: Option<String>,
+    health_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AgentSubmittedHttpRequest {
+    method: String,
+    path: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    body_utf8: Option<String>,
+    #[serde(default)]
+    rationale: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AgentSubmittedTestCommand {
+    name: String,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    source_file: Option<String>,
+    command: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct AgentSubmittedPlan {
+    #[serde(default)]
+    http_requests: Vec<AgentSubmittedHttpRequest>,
+    #[serde(default)]
+    test_commands: Vec<AgentSubmittedTestCommand>,
+    #[serde(default)]
+    build_cmd: Option<String>,
+    #[serde(default)]
+    start_cmd: Option<String>,
+    #[serde(default)]
+    rationale: String,
+}
+
+#[derive(Debug, Default)]
+struct AgentSynthesisOutcome {
+    summary: AutoMeasureAgentSummary,
+    extra_routes: Vec<DiscoveredHttpRoute>,
+    extra_tests: Vec<DiscoveredTestOrBenchTarget>,
+    authored_files: Vec<(String, Vec<u8>)>,
+    refined_build_cmd: Option<String>,
+    refined_start_cmd: Option<String>,
+}
+
+/// RAII process-group supervisor ensuring spawned ephemeral HTTP servers are always
+/// terminated and reaped on scope exit.
+struct SpawnedServerGuard {
+    child: Child,
+    port: u16,
+}
+
+impl SpawnedServerGuard {
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        {
+            let pid = self.child.id() as i32;
+            if pid > 0 {
+                // SAFETY: `kill(-pid, SIGTERM)` targets the child's dedicated process group.
+                unsafe {
+                    let _ = libc::kill(-pid, libc::SIGTERM);
+                }
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(800);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        #[cfg(unix)]
+        {
+            let pid = self.child.id() as i32;
+            if pid > 0 {
+                // SAFETY: Escalate to SIGKILL on the dedicated process group if still alive.
+                unsafe {
+                    let _ = libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for SpawnedServerGuard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Executes the complete end-to-end automatic diff-exploring, benchmark-synthesizing,
+/// dual-fork A/B performance profiler and persists the signed `FeatureComparisonProfile`.
+pub async fn run_auto_measure_pipeline(
+    ctx: &AutoMeasureContext<'_>,
+    req: &AutoMeasureRequest,
+) -> Result<AutoMeasureResponse, AgentError> {
+    if !ctx.root_dir.exists() || !ctx.root_dir.is_dir() {
+        return Err(AgentError::InvalidWorktree {
+            path: ctx.root_dir.display().to_string(),
+            reason: "repository root does not exist or is not a directory".to_string(),
+        });
+    }
+
+    if let Some(target_spec) = req
+        .emulate_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parse_emulated_target_preset(target_spec)
+            .map_err(|e| AgentError::InvalidSandboxCommand(e.to_string()))?;
+    }
+
+    let rounds = req.rounds.unwrap_or(DEFAULT_BENCH_ROUNDS).clamp(1, 100);
+    let warmup_rounds = req.warmup_rounds.unwrap_or(DEFAULT_WARMUP_ROUNDS).min(20);
+    let concurrency = req.concurrency.unwrap_or(DEFAULT_CONCURRENCY).clamp(1, 64);
+
+    let refs = resolve_measurement_refs(ctx.root_dir, ctx.config, req)?;
+    let app_name = req
+        .app_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| ctx.config.project.name.clone());
+
+    // 1. Materialize isolated ephemeral CoW forks outside `root_dir` so `git status` and
+    // working-tree files are never dirtied.
+    let temp_scratch = tempfile::Builder::new()
+        .prefix("makefast-autofork-")
+        .tempdir()?;
+    let fork_mgr =
+        ForkManager::new(temp_scratch.path().join("fork-meta"))?.with_allow_unsealed(true);
+    let forks_target_root = temp_scratch.path().join("forks");
+    fs::create_dir_all(&forks_target_root)?;
+
+    let seq = AUTO_FORK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let base_fork_id = format!("am-base-{}-{seq}", std::process::id());
+    let cand_fork_id = format!("am-cand-{}-{seq}", std::process::id());
+
+    let fork_started = Instant::now();
+    let base_handle = fork_mgr.create_fork_with_options(
+        &ForkSpec {
+            fork_id: base_fork_id,
+            source_dir: ctx.root_dir.to_string_lossy().into_owned(),
+            target_root: forks_target_root.to_string_lossy().into_owned(),
+            backend: StorageBackendPreference::Auto,
+            mask_pii: false,
+            mask_salt: String::new(),
+            virtual_time_offset_sec: 0,
+            db_port: None,
+            egress_stub_endpoint: None,
+        },
+        ForkCreateOptions {
+            allow_unsealed: true,
+        },
+    )?;
+    let cand_handle = fork_mgr.create_fork_with_options(
+        &ForkSpec {
+            fork_id: cand_fork_id,
+            source_dir: ctx.root_dir.to_string_lossy().into_owned(),
+            target_root: forks_target_root.to_string_lossy().into_owned(),
+            backend: StorageBackendPreference::Auto,
+            mask_pii: false,
+            mask_salt: String::new(),
+            virtual_time_offset_sec: 0,
+            db_port: None,
+            egress_stub_endpoint: None,
+        },
+        ForkCreateOptions {
+            allow_unsealed: true,
+        },
+    )?;
+    let fork_latency_ms = Some((fork_started.elapsed().as_millis() as u64).max(1));
+
+    let base_dir = PathBuf::from(&base_handle.fork_dir);
+    let cand_dir = PathBuf::from(&cand_handle.fork_dir);
+
+    // Ensure non-CoW filesystems (e.g. tmpfs hardlink fallback) decouple source files before
+    // git checkouts or builds execute inside the forks.
+    if base_handle.backend_used == StorageBackendKind::HardlinkCopy {
+        decouple_hardlinks_in_worktree(&base_dir)?;
+    }
+    if cand_handle.backend_used == StorageBackendKind::HardlinkCopy {
+        decouple_hardlinks_in_worktree(&cand_dir)?;
+    }
+
+    if refs.is_git_repo {
+        materialize_git_ref_in_fork(&base_dir, &refs.baseline_ref)?;
+        materialize_git_ref_in_fork(&cand_dir, &refs.candidate_ref)?;
+    }
+
+    // 2. Deterministic Diff, Route, Build/Start & TIA Test Discovery across the materialized forks.
+    let mut coverage_notes = Vec::new();
+    let (changed_files, raw_diff_text) =
+        compute_changed_files_and_diff(ctx.root_dir, &base_dir, &cand_dir, &refs);
+    coverage_notes.push(format!(
+        "Analyzed {} changed file(s) across {} -> {}.",
+        changed_files.len(),
+        refs.baseline_ref,
+        refs.candidate_ref
+    ));
+
+    let mut discovered_routes =
+        discover_workspace_http_routes(&cand_dir, ctx.state_dir, &changed_files, req);
+    let mut service_plan = detect_service_build_and_start(&cand_dir, ctx.config, req);
+    let mut test_targets =
+        discover_test_and_bench_targets(&cand_dir, &changed_files, &service_plan);
+
+    // 3. Optional Sandboxed Multi-Turn BYOK LLM Benchmark-Authoring Agent Pass.
+    let agent_outcome = run_optional_benchmark_agent(
+        &cand_dir,
+        ctx.config,
+        &refs,
+        &changed_files,
+        &raw_diff_text,
+        &discovered_routes,
+        &test_targets,
+        &service_plan,
+        req,
+    )
+    .await;
+
+    let agent_summary = match agent_outcome {
+        Ok(outcome) => {
+            if let Some(b_cmd) = outcome.refined_build_cmd {
+                if req.build_cmd.is_none() {
+                    service_plan.build_cmd = Some(b_cmd);
+                }
+            }
+            if let Some(s_cmd) = outcome.refined_start_cmd {
+                if req.start_cmd.is_none() {
+                    service_plan.start_cmd = Some(s_cmd);
+                }
+            }
+            for route in outcome.extra_routes {
+                let exists = discovered_routes.iter().any(|r| {
+                    r.method.eq_ignore_ascii_case(&route.method) && r.path == route.path
+                });
+                if !exists {
+                    discovered_routes.push(route);
+                }
+            }
+            for target in outcome.extra_tests {
+                if !test_targets.iter().any(|t| t.name == target.name) {
+                    test_targets.push(target);
+                }
+            }
+            // Mirror agent-authored test files into `base_dir` so A/B tests run identically
+            // against both forks (and copy to `--export-tests` if requested).
+            for (rel_path, content) in &outcome.authored_files {
+                let base_test_dest = base_dir.join(rel_path);
+                if let Some(parent) = base_test_dest.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = write_fork_file_cow_safe(&base_test_dest, content);
+            }
+            if let Some(export_raw) = req
+                .export_tests_dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let export_dir = resolve_export_dir(ctx.root_dir, export_raw)?;
+                fs::create_dir_all(&export_dir)?;
+                for (rel_path, content) in &outcome.authored_files {
+                    let out_file = export_dir.join(rel_path);
+                    if let Some(parent) = out_file.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::write(&out_file, content)?;
+                }
+            }
+            if outcome.summary.invoked {
+                coverage_notes.push(format!(
+                    "Sandboxed LLM agent ({}) synthesized {} endpoint(s) and {} test(s) over {} turn(s).",
+                    outcome
+                        .summary
+                        .model
+                        .as_deref()
+                        .unwrap_or("configured-model"),
+                    outcome.summary.synthesized_endpoints,
+                    outcome.summary.synthesized_tests,
+                    outcome.summary.turns_used
+                ));
+            }
+            outcome.summary
+        }
+        Err(err) => {
+            coverage_notes.push(format!(
+                "LLM benchmark synthesis skipped/degraded cleanly to deterministic static+TIA explorer: {err}"
+            ));
+            AutoMeasureAgentSummary {
+                invoked: false,
+                provider: req.llm_provider.clone(),
+                model: req.llm_model.clone(),
+                turns_used: 0,
+                synthesized_endpoints: 0,
+                synthesized_tests: 0,
+                rationale: format!("Fallback to static+TIA explorer ({err})"),
+            }
+        }
+    };
+
+    // Sort routes so diff-touched & agent-synthesized endpoints come first.
+    discovered_routes.sort_by(|a, b| {
+        b.touched_by_diff
+            .cmp(&a.touched_by_diff)
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.method.cmp(&b.method))
+    });
+
+    // 4. Dual-Fork Build Speed & Compiler RSS Profiling.
+    let baseline_build = run_optional_build_profile(
+        "baseline",
+        service_plan.build_cmd.as_deref(),
+        service_plan.artifact_rel_path.as_deref(),
+        &base_dir,
+    );
+    let candidate_build = run_optional_build_profile(
+        "candidate",
+        service_plan.build_cmd.as_deref(),
+        service_plan.artifact_rel_path.as_deref(),
+        &cand_dir,
+    );
+
+    let mut ci_steps: Vec<CiStepReport> = Vec::new();
+    if let Some(ref b_rep) = candidate_build {
+        ci_steps.push(CiStepReport {
+            name: "candidate-build".to_string(),
+            status: if b_rep.succeeded {
+                "passed".to_string()
+            } else {
+                "failed".to_string()
+            },
+            duration_ms: b_rep.duration_ms,
+            detail: Some(format!(
+                "{} (RSS {:.1} MB)",
+                b_rep.command, b_rep.peak_rss_mb
+            )),
+        });
+    }
+
+    // 5. Dual-Fork Impacted & Generated Code/Test/Microbenchmark A/B Profiling.
+    measure_test_targets_ab(
+        &base_dir,
+        &cand_dir,
+        &mut test_targets,
+        req.emulate_target.as_deref(),
+        &mut ci_steps,
+    );
+    if !test_targets.is_empty() {
+        coverage_notes.push(format!(
+            "Measured {} test/benchmark verification target(s) across baseline and candidate forks.",
+            test_targets.len()
+        ));
+    }
+
+    // 6. Dual-Fork Live HTTP Server Auto-Boot & Concurrent Workload Benchmarking.
+    let http_targets = build_http_benchmark_targets(&discovered_routes);
+    let mut baseline_wl = empty_workload("baseline", "");
+    let mut candidate_wl = empty_workload("candidate", "");
+    let mut cand_samples: BTreeMap<(String, String), EndpointResponseSample> = BTreeMap::new();
+    let mut live_http_measured = false;
+
+    if let Some(ref start_template) = service_plan.start_cmd {
+        if !http_targets.is_empty() {
+            let health_probe = service_plan
+                .health_path
+                .clone()
+                .or_else(|| {
+                    discovered_routes
+                        .iter()
+                        .find(|r| r.method == "GET")
+                        .map(|r| r.path.clone())
+                })
+                .unwrap_or_else(|| "/".to_string());
+
+            let base_srv = spawn_ephemeral_fork_server(&base_dir, start_template, &health_probe).await;
+            let cand_srv = spawn_ephemeral_fork_server(&cand_dir, start_template, &health_probe).await;
+
+            match (base_srv, cand_srv) {
+                (Ok(mut b_guard), Ok(mut c_guard)) => {
+                    let b_res = measure_http_workload_with_warmup_and_pid(
+                        "baseline",
+                        &b_guard.base_url(),
+                        &http_targets,
+                        warmup_rounds,
+                        rounds,
+                        concurrency,
+                        Some(b_guard.pid()),
+                    )
+                    .await;
+                    let c_res = measure_http_workload_with_warmup_and_pid(
+                        "candidate",
+                        &c_guard.base_url(),
+                        &http_targets,
+                        warmup_rounds,
+                        rounds,
+                        concurrency,
+                        Some(c_guard.pid()),
+                    )
+                    .await;
+
+                    if let (Ok(bm), Ok(cm)) = (b_res, c_res) {
+                        baseline_wl = bm.workload;
+                        candidate_wl = cm.workload;
+                        if baseline_wl.peak_rss_mb <= 0.0 {
+                            if let Some(rss) = sample_process_rss_mb(b_guard.pid()) {
+                                baseline_wl.peak_rss_mb = rss;
+                            }
+                        }
+                        if candidate_wl.peak_rss_mb <= 0.0 {
+                            if let Some(rss) = sample_process_rss_mb(c_guard.pid()) {
+                                candidate_wl.peak_rss_mb = rss;
+                            }
+                        }
+                        let base_samples = bm.samples;
+                        cand_samples = cm.samples;
+                        annotate_ab_endpoint_diffs(
+                            &mut baseline_wl,
+                            &mut candidate_wl,
+                            &base_samples,
+                            &cand_samples,
+                        );
+                        live_http_measured = true;
+                        coverage_notes.push(format!(
+                            "Auto-booted baseline (:{}) and candidate (:{}) servers and measured {} HTTP endpoint(s) x {} round(s).",
+                            b_guard.port,
+                            c_guard.port,
+                            http_targets.len(),
+                            rounds
+                        ));
+                    }
+                    b_guard.stop();
+                    c_guard.stop();
+                }
+                (b_err, c_err) => {
+                    if let Err(e) = b_err {
+                        coverage_notes.push(format!("Baseline HTTP boot note: {e}"));
+                    }
+                    if let Err(e) = c_err {
+                        coverage_notes.push(format!("Candidate HTTP boot note: {e}"));
+                    }
+                }
+            }
+        }
+    }
+
+    // When the repository is a non-HTTP library, CLI, or batch codebase (or HTTP servers were not
+    // applicable), project multi-round code/test benchmark measurements directly into the workload
+    // profile so p50/p95/p99 latency, RSS deltas, verdicts, and machine-sizing tiers remain 100% real.
+    if !live_http_measured && !test_targets.is_empty() {
+        synthesize_code_bench_workloads(
+            &base_dir,
+            &cand_dir,
+            &test_targets,
+            req.emulate_target.as_deref(),
+            rounds.min(5),
+            &mut baseline_wl,
+            &mut candidate_wl,
+        );
+        coverage_notes.push(
+            "Populated workload latency & RSS profiles from multi-round A/B code/test target benchmarks."
+                .to_string(),
+        );
+    }
+
+    // 7. Assemble Profile, Persist Generated ReplayCorpus, Sign Ed25519 DSSE Receipt, & Ingest Telemetry.
+    let hw = detect_host_hardware_profile();
+    let mut profile = build_feature_comparison_profile(
+        app_name.clone(),
+        refs.feature_name.clone(),
+        refs.baseline_ref.clone(),
+        refs.candidate_ref.clone(),
+        fork_latency_ms,
+        hw,
+        baseline_build,
+        candidate_build,
+        baseline_wl,
+        candidate_wl,
+        ci_steps,
+        None,
+        false,
+    );
+
+    if let Some(target_spec) = req
+        .emulate_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(emulated) = build_emulated_target_spec(
+            target_spec,
+            None,
+            profile.candidate_workload.peak_rss_mb,
+        ) {
+            profile.emulated_target = Some(emulated);
+        }
+    }
+
+    let generated_corpus_path = persist_generated_replay_corpus(
+        ctx.root_dir,
+        ctx.state_dir,
+        &profile.profile_id,
+        &discovered_routes,
+        &cand_samples,
+        req.export_tests_dir.as_deref(),
+    )?;
+
+    let exported_tests_rel = req
+        .export_tests_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    let mode = if agent_summary.invoked {
+        "full_hybrid_agent".to_string()
+    } else {
+        "static_and_tia".to_string()
+    };
+
+    let discovery = AutoMeasureDiscoveryReport {
+        mode,
+        baseline_ref: refs.baseline_ref.clone(),
+        candidate_ref: refs.candidate_ref.clone(),
+        changed_files,
+        discovered_routes,
+        measured_test_targets: test_targets,
+        detected_build_cmd: service_plan.build_cmd,
+        detected_start_cmd: service_plan.start_cmd,
+        generated_corpus_path,
+        exported_tests_dir: exported_tests_rel,
+        agent: agent_summary,
+        coverage_notes,
+    };
+
+    profile.discovery = Some(discovery.clone());
+
+    let (risk, checks_passed, action) = match profile.delta.verdict.as_str() {
+        "blocked_regression" => (RiskLevel::High, false, GateAction::BlockedFailedChecks),
+        "review_perf" => (RiskLevel::Medium, true, GateAction::AwaitHumanApproval),
+        _ => (RiskLevel::Low, true, GateAction::AutoMergeAllowed),
+    };
+
+    let proof_bundle = ProofBundleInput {
+        repo: app_name,
+        pr_number: None,
+        base_commit: refs.baseline_ref,
+        candidate_commit: refs.candidate_ref,
+        change_category: Some("auto-measure".to_string()),
+        environment: Some("profile-auto".to_string()),
+        triggering_actor: "makefast-auto-profiler".to_string(),
+        approving_actor: None,
+        tri_fork: None,
+        browser: None,
+        iac: None,
+        sql_lint: None,
+        external_signals: vec![ExternalCheckSignal {
+            source: "auto-diff-profiler".to_string(),
+            passed: checks_passed,
+            raised_risk: Some(risk),
+            summary: profile.delta.summary.clone(),
+        }],
+    };
+    let decision = GateDecision {
+        effective_mode: ctx.config.approval.mode,
+        computed_risk: risk,
+        checks_passed,
+        distinct_approver_satisfied: true,
+        action,
+        reasons: vec![profile.delta.summary.clone()],
+    };
+
+    let receipt = sign_receipt(ctx.signer, &proof_bundle, decision)
+        .map_err(|e| AgentError::Protocol(e.into()))?;
+    let verified = verify_receipt(&receipt, &ctx.signer.public_key_hex())
+        .map_err(|e| AgentError::Protocol(e.into()))?;
+    ctx.state_store.save_receipt(&receipt)?;
+    profile.receipt_id = Some(receipt.receipt_id);
+    profile.receipt_verified = verified;
+
+    ctx.telemetry_store
+        .save_feature_profile(&profile)
+        .map_err(|e| AgentError::Protocol(e.into()))?;
+
+    let telemetry_service = profile.app_name.clone();
+    if profile.baseline_workload.total_requests > 0 {
+        let _ = ingest_workload_telemetry(
+            ctx.telemetry_store,
+            &telemetry_service,
+            &profile.baseline_workload,
+        );
+    }
+    if profile.candidate_workload.total_requests > 0 {
+        let _ = ingest_workload_telemetry(
+            ctx.telemetry_store,
+            &telemetry_service,
+            &profile.candidate_workload,
+        );
+    }
+    if let Some(alarm_eng) = ctx.alarm_engine {
+        if profile.baseline_workload.total_requests > 0
+            || profile.candidate_workload.total_requests > 0
+        {
+            let obs = generate_service_observability(
+                ctx.config,
+                std::slice::from_ref(&telemetry_service),
+                0.99,
+                250.0,
+            );
+            let _ = alarm_eng.evaluate_service_rules(ctx.telemetry_store, &obs.alert_rules);
+        }
+    }
+
+    // Tear down temporary forks cleanly before `temp_scratch` drops.
+    let _ = fork_mgr.destroy_fork(&base_handle.fork_id);
+    let _ = fork_mgr.destroy_fork(&cand_handle.fork_id);
+
+    Ok(AutoMeasureResponse { profile, discovery })
+}
+
+// ---------------------------------------------------------------------------
+// 1. Git Reference Resolution & Isolated Fork Materialization
+// ---------------------------------------------------------------------------
+
+fn run_git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn git_ref_exists(dir: &Path, git_ref: &str) -> bool {
+    if git_ref.eq_ignore_ascii_case("WORKTREE") {
+        return true;
+    }
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--verify", "--quiet", &format!("{git_ref}^{{commit}}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn has_worktree_changes(dir: &Path) -> bool {
+    let Some(raw) = run_git_stdout(dir, &["status", "--porcelain", "--untracked-files=normal"])
+    else {
+        return false;
+    };
+    raw.lines().any(|line| {
+        let path_part = line.get(3..).unwrap_or("").trim();
+        !path_part.is_empty()
+            && !path_part.starts_with(".makefast/")
+            && path_part != ".makefast"
+    })
+}
+
+fn slugify_label(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 36 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "auto-diff".to_string()
+    } else {
+        out
+    }
+}
+
+fn resolve_measurement_refs(
+    root_dir: &Path,
+    config: &MakefastConfig,
+    req: &AutoMeasureRequest,
+) -> Result<ResolvedRefs, AgentError> {
+    let is_git_repo = run_git_stdout(root_dir, &["rev-parse", "--is-inside-work-tree"])
+        .map(|v| v == "true")
+        .unwrap_or(false)
+        && git_ref_exists(root_dir, "HEAD");
+
+    let explicit_base = req
+        .baseline_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit_cand = req
+        .candidate_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit_feat = req
+        .feature_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if !is_git_repo {
+        return Ok(ResolvedRefs {
+            is_git_repo: false,
+            baseline_ref: explicit_base.unwrap_or("workspace-base").to_string(),
+            candidate_ref: explicit_cand.unwrap_or("WORKTREE").to_string(),
+            feature_name: explicit_feat
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "workspace-profile".to_string()),
+        });
+    }
+
+    let dirty = has_worktree_changes(root_dir);
+    let candidate_ref = match explicit_cand {
+        Some(c) => {
+            if !git_ref_exists(root_dir, c) {
+                return Err(AgentError::InvalidWorktree {
+                    path: root_dir.display().to_string(),
+                    reason: format!("candidate git ref `{c}` does not resolve to a commit"),
+                });
+            }
+            c.to_string()
+        }
+        None => {
+            if dirty {
+                "WORKTREE".to_string()
+            } else {
+                "HEAD".to_string()
+            }
+        }
+    };
+
+    let head_sha = run_git_stdout(root_dir, &["rev-parse", "HEAD"]).unwrap_or_default();
+    let cfg_default = config.project.default_branch.trim();
+    let default_branch = [cfg_default, "main", "master"]
+        .into_iter()
+        .find(|b| !b.is_empty() && git_ref_exists(root_dir, b))
+        .unwrap_or("HEAD");
+    let default_sha = run_git_stdout(root_dir, &["rev-parse", default_branch]).unwrap_or_default();
+
+    let baseline_ref = match explicit_base {
+        Some(b) => {
+            if !git_ref_exists(root_dir, b) {
+                return Err(AgentError::InvalidWorktree {
+                    path: root_dir.display().to_string(),
+                    reason: format!("baseline git ref `{b}` does not resolve to a commit"),
+                });
+            }
+            b.to_string()
+        }
+        None => {
+            if !default_sha.is_empty() && default_sha != head_sha {
+                default_branch.to_string()
+            } else if candidate_ref == "WORKTREE" {
+                "HEAD".to_string()
+            } else if git_ref_exists(root_dir, "HEAD~1") {
+                "HEAD~1".to_string()
+            } else {
+                "HEAD".to_string()
+            }
+        }
+    };
+
+    let feature_name = if let Some(f) = explicit_feat {
+        f.to_string()
+    } else if let Some(branch) = run_git_stdout(root_dir, &["symbolic-ref", "--short", "-q", "HEAD"])
+        .filter(|b| !b.is_empty() && !matches!(b.as_str(), "main" | "master" | "trunk"))
+    {
+        slugify_label(branch.rsplit('/').next().unwrap_or(&branch))
+    } else if candidate_ref == "WORKTREE" {
+        "worktree-changes".to_string()
+    } else if let Some(subj) = run_git_stdout(root_dir, &["log", "-1", "--format=%s", &candidate_ref])
+        .filter(|s| !s.is_empty())
+    {
+        slugify_label(&subj)
+    } else {
+        "auto-diff".to_string()
+    };
+
+    Ok(ResolvedRefs {
+        is_git_repo: true,
+        baseline_ref,
+        candidate_ref,
+        feature_name,
+    })
+}
+
+fn decouple_hardlinks_in_worktree(dir: &Path) -> Result<(), AgentError> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == ".git" || name == "target" || name == "node_modules" || name == ".makefast" {
+            continue;
+        }
+        if meta.is_dir() {
+            decouple_hardlinks_in_worktree(&path)?;
+        } else if meta.is_file() && meta.len() <= 8 * 1024 * 1024 {
+            if let Ok(bytes) = fs::read(&path) {
+                let _ = write_fork_file_cow_safe(&path, &bytes);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn materialize_git_ref_in_fork(fork_dir: &Path, git_ref: &str) -> Result<(), AgentError> {
+    if git_ref.eq_ignore_ascii_case("WORKTREE") {
+        return Ok(());
+    }
+
+    // Collect files existing in `git_ref` so any tracked or untracked source files introduced
+    // after `git_ref` are removed cleanly while preserving warm build caches (`target`, `node_modules`).
+    let tree_out = Command::new("git")
+        .arg("-C")
+        .arg(fork_dir)
+        .args(["ls-tree", "-r", "--name-only", git_ref])
+        .stdin(Stdio::null())
+        .output()?;
+    if !tree_out.status.success() {
+        return Err(AgentError::InvalidWorktree {
+            path: fork_dir.display().to_string(),
+            reason: format!(
+                "git ls-tree failed for `{git_ref}`: {}",
+                String::from_utf8_lossy(&tree_out.stderr).trim()
+            ),
+        });
+    }
+    let valid_files: BTreeSet<String> = String::from_utf8_lossy(&tree_out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .collect();
+
+    // Remove untracked non-cache files and tracked files absent from `git_ref`.
+    if let Some(status_raw) =
+        run_git_stdout(fork_dir, &["status", "--porcelain", "--untracked-files=all"])
+    {
+        for line in status_raw.lines() {
+            let rel = line.get(3..).unwrap_or("").trim();
+            if rel.is_empty() || is_preserved_cache_path(rel) {
+                continue;
+            }
+            if !valid_files.contains(rel) {
+                let target = fork_dir.join(rel);
+                if target.is_dir() {
+                    let _ = fs::remove_dir_all(&target);
+                } else {
+                    let _ = fs::remove_file(&target);
+                }
+            }
+        }
+    }
+
+    if let Some(head_files) = run_git_stdout(fork_dir, &["ls-files"]) {
+        for rel in head_files.lines().map(str::trim).filter(|s| !s.is_empty()) {
+            if !valid_files.contains(rel) && !is_preserved_cache_path(rel) {
+                let _ = fs::remove_file(fork_dir.join(rel));
+            }
+        }
+    }
+
+    let checkout_out = Command::new("git")
+        .arg("-C")
+        .arg(fork_dir)
+        .args(["checkout", "--force", git_ref, "--", "."])
+        .stdin(Stdio::null())
+        .output()?;
+    if !checkout_out.status.success() {
+        // Empty trees or single-file repos may fail `-- .`; fall back to full branchless checkout.
+        let fallback = Command::new("git")
+            .arg("-C")
+            .arg(fork_dir)
+            .args(["checkout", "--force", "--detach", git_ref])
+            .stdin(Stdio::null())
+            .output()?;
+        if !fallback.status.success() {
+            return Err(AgentError::InvalidWorktree {
+                path: fork_dir.display().to_string(),
+                reason: format!(
+                    "git checkout `{git_ref}` failed: {}",
+                    String::from_utf8_lossy(&fallback.stderr).trim()
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn is_preserved_cache_path(rel: &str) -> bool {
+    let first = rel.split('/').next().unwrap_or("");
+    matches!(
+        first,
+        ".git" | "target" | "node_modules" | ".venv" | "venv" | ".makefast"
+    )
+}
+
+// ---------------------------------------------------------------------------
+// 2. Unified Diff & Changed-Symbol Analysis
+// ---------------------------------------------------------------------------
+
+fn compute_changed_files_and_diff(
+    root_dir: &Path,
+    _base_dir: &Path,
+    cand_dir: &Path,
+    refs: &ResolvedRefs,
+) -> (Vec<DiscoveredChangedFile>, String) {
+    if !refs.is_git_repo {
+        return (Vec::new(), String::new());
+    }
+
+    let diff_args: Vec<&str> = if refs.candidate_ref.eq_ignore_ascii_case("WORKTREE") {
+        vec!["diff", "--no-color", "--unified=3", &refs.baseline_ref]
+    } else {
+        vec![
+            "diff",
+            "--no-color",
+            "--unified=3",
+            &refs.baseline_ref,
+            &refs.candidate_ref,
+        ]
+    };
+
+    let mut raw_diff = Command::new("git")
+        .arg("-C")
+        .arg(root_dir)
+        .args(&diff_args)
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    let mut files_map: BTreeMap<String, DiscoveredChangedFile> =
+        parse_unified_git_diff(&raw_diff);
+
+    // Include brand-new untracked working-tree files when measuring `WORKTREE`.
+    if refs.candidate_ref.eq_ignore_ascii_case("WORKTREE") {
+        if let Some(untracked) =
+            run_git_stdout(root_dir, &["ls-files", "--others", "--exclude-standard"])
+        {
+            for rel in untracked.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                if is_preserved_cache_path(rel) || files_map.contains_key(rel) {
+                    continue;
+                }
+                let full = cand_dir.join(rel);
+                if let Ok(content) = fs::read_to_string(&full) {
+                    let lines_count = content.lines().count();
+                    let syms = extract_symbols_from_lines(content.lines());
+                    if raw_diff.len() < 64 * 1024 {
+                        raw_diff.push_str(&format!("\n--- /dev/null\n+++ b/{rel}\n"));
+                        for l in content.lines().take(120) {
+                            raw_diff.push('+');
+                            raw_diff.push_str(l);
+                            raw_diff.push('\n');
+                        }
+                    }
+                    files_map.insert(
+                        rel.to_string(),
+                        DiscoveredChangedFile {
+                            path: rel.to_string(),
+                            status: "added".to_string(),
+                            added_lines: lines_count,
+                            deleted_lines: 0,
+                            changed_symbols: syms,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    (files_map.into_values().collect(), raw_diff)
+}
+
+/// Parses a standard unified `git diff` into per-file line counts and modified symbols.
+pub fn parse_unified_git_diff(diff_text: &str) -> BTreeMap<String, DiscoveredChangedFile> {
+    let mut out: BTreeMap<String, DiscoveredChangedFile> = BTreeMap::new();
+    let mut current_path: Option<String> = None;
+    let mut symbol_lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for line in diff_text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            if let Some(b_part) = parts.get(1) {
+                let clean = b_part.strip_prefix("b/").unwrap_or(b_part).trim();
+                if !clean.is_empty() && !is_preserved_cache_path(clean) {
+                    current_path = Some(clean.to_string());
+                    out.entry(clean.to_string())
+                        .or_insert_with(|| DiscoveredChangedFile {
+                            path: clean.to_string(),
+                            status: "modified".to_string(),
+                            added_lines: 0,
+                            deleted_lines: 0,
+                            changed_symbols: Vec::new(),
+                        });
+                } else {
+                    current_path = None;
+                }
+            }
+            continue;
+        }
+
+        let Some(ref path) = current_path else {
+            continue;
+        };
+
+        if line.starts_with("new file mode") {
+            if let Some(entry) = out.get_mut(path) {
+                entry.status = "added".to_string();
+            }
+        } else if line.starts_with("deleted file mode") {
+            if let Some(entry) = out.get_mut(path) {
+                entry.status = "deleted".to_string();
+            }
+        } else if line.starts_with("rename from ") || line.starts_with("rename to ") {
+            if let Some(entry) = out.get_mut(path) {
+                entry.status = "renamed".to_string();
+            }
+        } else if let Some(after_hunk) = line.strip_prefix("@@") {
+            if let Some((_, ctx)) = after_hunk.split_once("@@") {
+                let trimmed = ctx.trim();
+                if !trimmed.is_empty() {
+                    symbol_lines
+                        .entry(path.clone())
+                        .or_default()
+                        .push(trimmed.to_string());
+                }
+            }
+        } else if let Some(added) = line.strip_prefix('+') {
+            if !line.starts_with("+++") {
+                if let Some(entry) = out.get_mut(path) {
+                    entry.added_lines += 1;
+                }
+                symbol_lines
+                    .entry(path.clone())
+                    .or_default()
+                    .push(added.to_string());
+            }
+        } else if let Some(removed) = line.strip_prefix('-') {
+            if !line.starts_with("---") {
+                if let Some(entry) = out.get_mut(path) {
+                    entry.deleted_lines += 1;
+                }
+                symbol_lines
+                    .entry(path.clone())
+                    .or_default()
+                    .push(removed.to_string());
+            }
+        }
+    }
+
+    for (path, lines) in symbol_lines {
+        if let Some(entry) = out.get_mut(&path) {
+            entry.changed_symbols = extract_symbols_from_lines(lines.iter().map(String::as_str));
+        }
+    }
+
+    out
+}
+
+fn extract_symbols_from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let re_fn = Regex::new(
+        r"(?:pub\s+)?(?:async\s+)?(?:fn|def|function|func)\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)",
+    )
+    .expect("valid fn regex");
+    let re_type = Regex::new(
+        r"(?:pub\s+)?(?:struct|enum|trait|class|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)",
+    )
+    .expect("valid type regex");
+    let re_sql = Regex::new(
+        r"(?i)(?:CREATE|ALTER|DROP)\s+(?:TABLE|INDEX|VIEW)\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?([A-Za-z0-9_.\x22]+)",
+    )
+    .expect("valid sql regex");
+
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+
+    for raw in lines {
+        for cap in re_fn.captures_iter(raw) {
+            let sym = cap[1].trim();
+            if sym.len() >= 2 && seen.insert(sym.to_string()) {
+                out.push(sym.to_string());
+            }
+        }
+        for cap in re_type.captures_iter(raw) {
+            let sym = cap[1].trim();
+            if sym.len() >= 2 && seen.insert(sym.to_string()) {
+                out.push(sym.to_string());
+            }
+        }
+        for cap in re_sql.captures_iter(raw) {
+            let sym = cap[1].trim_matches('"');
+            if sym.len() >= 2 && seen.insert(sym.to_string()) {
+                out.push(sym.to_string());
+            }
+        }
+        if out.len() >= 16 {
+            break;
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 3. Multi-Framework HTTP Route, Build/Start & TIA Test Discovery
+// ---------------------------------------------------------------------------
+
+fn collect_scannable_files(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    walk_scannable_dir(root, root, &mut out);
+    out
+}
+
+fn walk_scannable_dir(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+    if out.len() >= MAX_SCAN_SOURCE_FILES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    sorted.sort();
+
+    let mut subdirs = Vec::new();
+    for path in sorted {
+        if out.len() >= MAX_SCAN_SOURCE_FILES {
+            return;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if matches!(
+                name,
+                ".git"
+                    | "target"
+                    | "node_modules"
+                    | "dist"
+                    | "build"
+                    | ".next"
+                    | ".venv"
+                    | "venv"
+                    | "__pycache__"
+                    | ".makefast"
+                    | "vendor"
+            ) {
+                continue;
+            }
+            subdirs.push(path);
+        } else if meta.is_file() && meta.len() <= MAX_SCAN_FILE_BYTES {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(
+                ext.as_str(),
+                "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "go" | "sql"
+            ) {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    out.push((rel.to_string_lossy().replace('\\', "/"), path));
+                }
+            }
+        }
+    }
+
+    for sub in subdirs {
+        walk_scannable_dir(root, &sub, out);
+    }
+}
+
+fn concretize_route_path(raw_path: &str) -> String {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    let with_slash = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+
+    let segments: Vec<String> = with_slash
+        .split('/')
+        .map(|seg| {
+            if seg.starts_with(':')
+                || (seg.starts_with('{') && seg.ends_with('}'))
+                || (seg.starts_with('<') && seg.ends_with('>'))
+                || (seg.starts_with('[') && seg.ends_with(']'))
+            {
+                let lower = seg.to_ascii_lowercase();
+                if lower.contains("name") || lower.contains("slug") {
+                    "sample".to_string()
+                } else {
+                    "1".to_string()
+                }
+            } else {
+                seg.to_string()
+            }
+        })
+        .collect();
+
+    let joined = segments.join("/");
+    if joined.is_empty() {
+        "/".to_string()
+    } else {
+        joined
+    }
+}
+
+fn default_json_body_for_method(method: &str) -> Option<(String, BTreeMap<String, String>)> {
+    if matches!(method, "POST" | "PUT" | "PATCH") {
+        let mut headers = BTreeMap::new();
+        headers.insert("content-type".to_string(), "application/json".to_string());
+        Some((
+            r#"{"id":"1","name":"sample","quantity":1}"#.to_string(),
+            headers,
+        ))
+    } else {
+        None
+    }
+}
+
+/// Scans workspace source files, `.makefast/replays/*.json` corpora, and explicit `--endpoint`
+/// overrides to discover HTTP routes and mark those touched by the diff.
+pub fn discover_workspace_http_routes(
+    cand_dir: &Path,
+    state_dir: &Path,
+    changed_files: &[DiscoveredChangedFile],
+    req: &AutoMeasureRequest,
+) -> Vec<DiscoveredHttpRoute> {
+    let changed_paths: BTreeSet<&str> = changed_files.iter().map(|f| f.path.as_str()).collect();
+    let changed_symbols: BTreeSet<&str> = changed_files
+        .iter()
+        .flat_map(|f| f.changed_symbols.iter().map(String::as_str))
+        .collect();
+
+    let mut routes: Vec<DiscoveredHttpRoute> = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+
+    let mut push_route = |route: DiscoveredHttpRoute| {
+        let key = (route.method.to_ascii_uppercase(), route.path.clone());
+        if seen.insert(key) {
+            routes.push(route);
+        }
+    };
+
+    // 0. Explicit extra endpoints supplied on `AutoMeasureRequest`.
+    for raw in &req.extra_endpoints {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (method, path) = match trimmed.split_once(':') {
+            Some((m, p)) if !m.trim().is_empty() && !p.trim().is_empty() => {
+                (m.trim().to_ascii_uppercase(), concretize_route_path(p))
+            }
+            _ => ("GET".to_string(), concretize_route_path(trimmed)),
+        };
+        let (body, headers) = match default_json_body_for_method(&method) {
+            Some((b, h)) => (Some(b), h),
+            None => (None, BTreeMap::new()),
+        };
+        push_route(DiscoveredHttpRoute {
+            method,
+            path,
+            source_file: "request-override".to_string(),
+            line: 1,
+            framework: "explicit".to_string(),
+            touched_by_diff: true,
+            sample_body_utf8: body,
+            headers,
+        });
+    }
+
+    // Regex extractors across Rust, TS/JS, Python, and Go web frameworks.
+    let re_axum = Regex::new(
+        r#"\.route\(\s*"(/[^"]*)"\s*,\s*(get|post|put|delete|patch)\b"#,
+    )
+    .expect("valid axum regex");
+    let re_actix = Regex::new(
+        r#"#\[(get|post|put|delete|patch)\(\s*"(/[^"]*)"\s*\)\]"#,
+    )
+    .expect("valid actix regex");
+    let re_hyper_tuple = Regex::new(
+        r#"Method::(GET|POST|PUT|DELETE|PATCH)\s*,\s*"(/[^"]*)""#,
+    )
+    .expect("valid hyper tuple regex");
+    let re_js_py_decorator = Regex::new(
+        r#"(?:@|\b)(?:app|router|server|fastify|api|bp|r|mux|e)\s*\.\s*(get|post|put|delete|patch|GET|POST|PUT|DELETE|PATCH|HandleFunc)\s*\(\s*['"](/[^'"]*)['"]"#,
+    )
+    .expect("valid router method regex");
+    let re_flask = Regex::new(
+        r#"@(?:app|bp|blueprint)\.route\(\s*['"](/[^'"]*)['"](?:[^)]*methods\s*=\s*\[([^\]]+)\])?"#,
+    )
+    .expect("valid flask regex");
+    let re_path_eq = Regex::new(
+        r#"(?:self\.path|req\.url|url\.pathname|req\.uri\(\)\.path\(\)|path)\s*(?:==|===|\.starts_with\(|startswith\()\s*['"](/[A-Za-z0-9_./:-]*)['"]"#,
+    )
+    .expect("valid path comparison regex");
+    let re_nextjs_export = Regex::new(
+        r#"export\s+(?:async\s+)?function\s+(GET|POST|PUT|DELETE|PATCH)\b"#,
+    )
+    .expect("valid nextjs route handler regex");
+
+    let mut files = collect_scannable_files(cand_dir);
+    // Scan diff-touched files first so their routes claim priority in `seen`.
+    files.sort_by(|a, b| {
+        changed_paths
+            .contains(b.0.as_str())
+            .cmp(&changed_paths.contains(a.0.as_str()))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    for (rel_path, full_path) in &files {
+        // Skip test files during server route extraction so mocked test URLs don't pollute live routes.
+        let lower_rel = rel_path.to_ascii_lowercase();
+        if lower_rel.starts_with("tests/")
+            || lower_rel.contains("/tests/")
+            || lower_rel.contains("/__tests__/")
+            || lower_rel.ends_with("_test.go")
+            || lower_rel.ends_with("_test.py")
+            || lower_rel.ends_with(".test.ts")
+            || lower_rel.ends_with(".test.tsx")
+            || lower_rel.ends_with(".spec.ts")
+        {
+            continue;
+        }
+
+        let Ok(content) = fs::read_to_string(full_path) else {
+            continue;
+        };
+
+        let file_touched = changed_paths.contains(rel_path.as_str())
+            || changed_symbols
+                .iter()
+                .any(|sym| sym.len() >= 3 && content.contains(sym));
+
+        // Next.js App Router: `app/**/route.{ts,tsx,js,jsx}`
+        if (lower_rel.starts_with("app/") || lower_rel.contains("/app/"))
+            && (lower_rel.ends_with("/route.ts")
+                || lower_rel.ends_with("/route.tsx")
+                || lower_rel.ends_with("/route.js")
+                || lower_rel.ends_with("/route.jsx"))
+        {
+            let route_dir = rel_path
+                .split_once("app/")
+                .map(|(_, rest)| rest)
+                .unwrap_or(rel_path.as_str());
+            let clean_dir = route_dir
+                .rsplit_once("/route.")
+                .map(|(prefix, _)| format!("/{prefix}"))
+                .unwrap_or_else(|| "/".to_string());
+            let concrete = concretize_route_path(&clean_dir);
+            for (idx, line) in content.lines().enumerate() {
+                for cap in re_nextjs_export.captures_iter(line) {
+                    let method = cap[1].to_ascii_uppercase();
+                    let (body, headers) = match default_json_body_for_method(&method) {
+                        Some((b, h)) => (Some(b), h),
+                        None => (None, BTreeMap::new()),
+                    };
+                    push_route(DiscoveredHttpRoute {
+                        method,
+                        path: concrete.clone(),
+                        source_file: rel_path.clone(),
+                        line: idx + 1,
+                        framework: "nextjs".to_string(),
+                        touched_by_diff: file_touched,
+                        sample_body_utf8: body,
+                        headers,
+                    });
+                }
+            }
+        }
+
+        // Track active HTTP method context for stdlib handlers (`do_GET`, `do_POST`, etc.)
+        let mut current_py_http_method = "GET";
+
+        for (idx, line) in content.lines().enumerate() {
+            let line_no = idx + 1;
+            let trimmed = line.trim();
+            if trimmed.starts_with("def do_POST") {
+                current_py_http_method = "POST";
+            } else if trimmed.starts_with("def do_PUT") {
+                current_py_http_method = "PUT";
+            } else if trimmed.starts_with("def do_DELETE") {
+                current_py_http_method = "DELETE";
+            } else if trimmed.starts_with("def do_GET") {
+                current_py_http_method = "GET";
+            }
+
+            for cap in re_axum.captures_iter(line) {
+                let method = cap[2].to_ascii_uppercase();
+                let path = concretize_route_path(&cap[1]);
+                let (body, headers) = match default_json_body_for_method(&method) {
+                    Some((b, h)) => (Some(b), h),
+                    None => (None, BTreeMap::new()),
+                };
+                push_route(DiscoveredHttpRoute {
+                    method,
+                    path,
+                    source_file: rel_path.clone(),
+                    line: line_no,
+                    framework: "axum".to_string(),
+                    touched_by_diff: file_touched,
+                    sample_body_utf8: body,
+                    headers,
+                });
+            }
+
+            for cap in re_actix.captures_iter(line) {
+                let method = cap[1].to_ascii_uppercase();
+                let path = concretize_route_path(&cap[2]);
+                let (body, headers) = match default_json_body_for_method(&method) {
+                    Some((b, h)) => (Some(b), h),
+                    None => (None, BTreeMap::new()),
+                };
+                push_route(DiscoveredHttpRoute {
+                    method,
+                    path,
+                    source_file: rel_path.clone(),
+                    line: line_no,
+                    framework: "actix".to_string(),
+                    touched_by_diff: file_touched,
+                    sample_body_utf8: body,
+                    headers,
+                });
+            }
+
+            for cap in re_hyper_tuple.captures_iter(line) {
+                let method = cap[1].to_ascii_uppercase();
+                let path = concretize_route_path(&cap[2]);
+                let (body, headers) = match default_json_body_for_method(&method) {
+                    Some((b, h)) => (Some(b), h),
+                    None => (None, BTreeMap::new()),
+                };
+                push_route(DiscoveredHttpRoute {
+                    method,
+                    path,
+                    source_file: rel_path.clone(),
+                    line: line_no,
+                    framework: "hyper".to_string(),
+                    touched_by_diff: file_touched,
+                    sample_body_utf8: body,
+                    headers,
+                });
+            }
+
+            for cap in re_js_py_decorator.captures_iter(line) {
+                let raw_m = &cap[1];
+                let method = if raw_m == "HandleFunc" {
+                    "GET".to_string()
+                } else {
+                    raw_m.to_ascii_uppercase()
+                };
+                let path = concretize_route_path(&cap[2]);
+                let fw = if lower_rel.ends_with(".py") {
+                    "fastapi"
+                } else if lower_rel.ends_with(".go") {
+                    "go-http"
+                } else {
+                    "express"
+                };
+                let (body, headers) = match default_json_body_for_method(&method) {
+                    Some((b, h)) => (Some(b), h),
+                    None => (None, BTreeMap::new()),
+                };
+                push_route(DiscoveredHttpRoute {
+                    method,
+                    path,
+                    source_file: rel_path.clone(),
+                    line: line_no,
+                    framework: fw.to_string(),
+                    touched_by_diff: file_touched,
+                    sample_body_utf8: body,
+                    headers,
+                });
+            }
+
+            for cap in re_flask.captures_iter(line) {
+                let path = concretize_route_path(&cap[1]);
+                let method = cap
+                    .get(2)
+                    .and_then(|m| {
+                        let s = m.as_str().to_ascii_uppercase();
+                        ["POST", "PUT", "PATCH", "DELETE", "GET"]
+                            .into_iter()
+                            .find(|cand| s.contains(cand))
+                    })
+                    .unwrap_or("GET")
+                    .to_string();
+                let (body, headers) = match default_json_body_for_method(&method) {
+                    Some((b, h)) => (Some(b), h),
+                    None => (None, BTreeMap::new()),
+                };
+                push_route(DiscoveredHttpRoute {
+                    method,
+                    path,
+                    source_file: rel_path.clone(),
+                    line: line_no,
+                    framework: "flask".to_string(),
+                    touched_by_diff: file_touched,
+                    sample_body_utf8: body,
+                    headers,
+                });
+            }
+
+            for cap in re_path_eq.captures_iter(line) {
+                let path = concretize_route_path(&cap[1]);
+                let method = if lower_rel.ends_with(".py") {
+                    current_py_http_method.to_string()
+                } else {
+                    "GET".to_string()
+                };
+                let (body, headers) = match default_json_body_for_method(&method) {
+                    Some((b, h)) => (Some(b), h),
+                    None => (None, BTreeMap::new()),
+                };
+                push_route(DiscoveredHttpRoute {
+                    method,
+                    path,
+                    source_file: rel_path.clone(),
+                    line: line_no,
+                    framework: if lower_rel.ends_with(".py") {
+                        "python-http".to_string()
+                    } else if lower_rel.ends_with(".rs") {
+                        "rust-http".to_string()
+                    } else {
+                        "node-http".to_string()
+                    },
+                    touched_by_diff: file_touched,
+                    sample_body_utf8: body,
+                    headers,
+                });
+            }
+        }
+    }
+
+    // Merge recorded exchanges from `.makefast/replays/*.json` corpora so previously recorded
+    // production/staging endpoints and bodies are always preserved alongside newly discovered routes.
+    for replays_dir in [
+        state_dir.join("replays"),
+        cand_dir.join(".makefast").join("replays"),
+    ] {
+        let Ok(entries) = fs::read_dir(&replays_dir) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for p in paths {
+            if p.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            // Skip previously auto-synthesized corpora when re-measuring so stale deleted routes don't linger.
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("auto-prof-"))
+            {
+                continue;
+            }
+            if let Ok(corpus) = load_corpus(&p) {
+                for ex in corpus.exchanges {
+                    let method = ex
+                        .inbound_request
+                        .method
+                        .unwrap_or_else(|| "GET".to_string())
+                        .to_ascii_uppercase();
+                    let path = ex
+                        .inbound_request
+                        .path
+                        .unwrap_or_else(|| "/".to_string());
+                    let body = if ex.inbound_request.body_utf8.is_empty() {
+                        None
+                    } else {
+                        Some(ex.inbound_request.body_utf8)
+                    };
+                    push_route(DiscoveredHttpRoute {
+                        method,
+                        path,
+                        source_file: format!(
+                            ".makefast/replays/{}",
+                            p.file_name().and_then(|n| n.to_str()).unwrap_or("corpus.json")
+                        ),
+                        line: 1,
+                        framework: "replay-corpus".to_string(),
+                        touched_by_diff: false,
+                        sample_body_utf8: body,
+                        headers: ex.inbound_request.headers,
+                    });
+                }
+            }
+        }
+    }
+
+    routes
+}
+
+fn detect_service_build_and_start(
+    cand_dir: &Path,
+    _config: &MakefastConfig,
+    req: &AutoMeasureRequest,
+) -> DetectedServicePlan {
+    let mut plan = DetectedServicePlan {
+        build_cmd: req
+            .build_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        artifact_rel_path: None,
+        start_cmd: req
+            .start_cmd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        health_path: req
+            .health_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+    };
+
+    // 1. Node / TypeScript (`package.json`)
+    let pkg_json = cand_dir.join("package.json");
+    if pkg_json.is_file() {
+        if let Ok(raw) = fs::read_to_string(&pkg_json) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                let scripts = val.get("scripts").and_then(Value::as_object);
+                if plan.build_cmd.is_none()
+                    && scripts.is_some_and(|s| s.contains_key("build"))
+                {
+                    plan.build_cmd = Some("npm run build".to_string());
+                }
+                if plan.start_cmd.is_none()
+                    && scripts.is_some_and(|s| s.contains_key("start"))
+                {
+                    plan.start_cmd = Some("PORT={port} npm start".to_string());
+                }
+            }
+        }
+    }
+
+    // Standalone Node scripts (`server.js`, `app.js`, `index.js`)
+    if plan.start_cmd.is_none() {
+        for script in ["server.js", "app.js", "src/server.js", "index.js"] {
+            let p = cand_dir.join(script);
+            if p.is_file() {
+                if let Ok(txt) = fs::read_to_string(&p) {
+                    if txt.contains("createServer") || txt.contains(".listen(") {
+                        plan.start_cmd = Some(format!("PORT={{port}} node {script}"));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Python (`server.py`, `app.py`, `main.py`)
+    if plan.start_cmd.is_none() {
+        for py_entry in ["server.py", "app.py", "main.py", "src/server.py", "src/main.py"] {
+            let p = cand_dir.join(py_entry);
+            if p.is_file() {
+                if let Ok(txt) = fs::read_to_string(&p) {
+                    let mod_name = py_entry.trim_end_matches(".py").replace('/', ".");
+                    if txt.contains("FastAPI(") {
+                        plan.start_cmd = Some(format!(
+                            "python3 -m uvicorn {mod_name}:app --host 127.0.0.1 --port {{port}}"
+                        ));
+                        break;
+                    } else if txt.contains("Flask(") && !txt.contains("app.run(") {
+                        plan.start_cmd = Some(format!(
+                            "python3 -m flask --app {py_entry} run --host 127.0.0.1 --port {{port}}"
+                        ));
+                        break;
+                    } else if txt.contains("HTTPServer")
+                        || txt.contains("ThreadingHTTPServer")
+                        || txt.contains("BaseHTTPRequestHandler")
+                        || txt.contains("app.run(")
+                    {
+                        if txt.contains("sys.argv[1]") && !txt.contains("os.environ") {
+                            plan.start_cmd = Some(format!("python3 {py_entry} {{port}}"));
+                        } else {
+                            plan.start_cmd = Some(format!("PORT={{port}} python3 {py_entry}"));
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Go (`go.mod` / `main.go`)
+    if cand_dir.join("go.mod").is_file() || cand_dir.join("main.go").is_file() {
+        if plan.build_cmd.is_none() {
+            plan.build_cmd = Some("go build -o .makefast-go-bin .".to_string());
+            plan.artifact_rel_path = Some(PathBuf::from(".makefast-go-bin"));
+        }
+        if plan.start_cmd.is_none() && cand_dir.join("main.go").is_file() {
+            if let Ok(txt) = fs::read_to_string(cand_dir.join("main.go")) {
+                if txt.contains("ListenAndServe") || txt.contains(".Run(") {
+                    plan.start_cmd = Some("PORT={port} ./.makefast-go-bin".to_string());
+                }
+            }
+        }
+    }
+
+    // 4. Rust (`Cargo.toml`)
+    let cargo_toml = cand_dir.join("Cargo.toml");
+    if cargo_toml.is_file() {
+        if let Ok(raw) = fs::read_to_string(&cargo_toml) {
+            let is_workspace_only = raw.contains("[workspace]") && !raw.contains("[package]");
+            let bin_name = extract_cargo_package_name(&raw);
+            if plan.build_cmd.is_none() && !is_workspace_only {
+                plan.build_cmd = Some("cargo build --quiet".to_string());
+                if let Some(ref bname) = bin_name {
+                    plan.artifact_rel_path = Some(PathBuf::from("target/debug").join(bname));
+                }
+            }
+            if plan.start_cmd.is_none() && !is_workspace_only && cand_dir.join("src/main.rs").is_file()
+            {
+                if let Ok(main_rs) = fs::read_to_string(cand_dir.join("src/main.rs")) {
+                    if (main_rs.contains("TcpListener::bind")
+                        || main_rs.contains("axum::serve")
+                        || main_rs.contains("HttpServer::new"))
+                        && main_rs.contains("PORT")
+                    {
+                        if let Some(bname) = bin_name {
+                            plan.start_cmd =
+                                Some(format!("PORT={{port}} ./target/debug/{bname}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    plan
+}
+
+fn extract_cargo_package_name(cargo_toml: &str) -> Option<String> {
+    let mut in_pkg = false;
+    for line in cargo_toml.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_pkg = trimmed == "[package]";
+            continue;
+        }
+        if in_pkg {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == "name" {
+                    let clean = v.trim().trim_matches('"').trim_matches('\'').trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn discover_test_and_bench_targets(
+    cand_dir: &Path,
+    changed_files: &[DiscoveredChangedFile],
+    _service_plan: &DetectedServicePlan,
+) -> Vec<DiscoveredTestOrBenchTarget> {
+    let mut targets: Vec<DiscoveredTestOrBenchTarget> = Vec::new();
+    let mut seen_names: BTreeSet<String> = BTreeSet::new();
+
+    let changed_paths: Vec<String> = changed_files
+        .iter()
+        .filter(|f| f.status != "deleted")
+        .map(|f| f.path.clone())
+        .collect();
+
+    // 1. Transitive Cross-Language Test Impact Analysis (`mf-rollout::select_impacted_tests`)
+    if !changed_paths.is_empty() {
+        if let Ok(impacted) = select_impacted_tests(cand_dir, &changed_paths) {
+            for rel_test in impacted {
+                if targets.len() >= MAX_BENCH_TEST_TARGETS {
+                    break;
+                }
+                if let Some(target) =
+                    build_test_target_for_file(cand_dir, &rel_test, "tia_impacted")
+                {
+                    if seen_names.insert(target.name.clone()) {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Symbol-matched unit tests inside changed source files (e.g. inline Rust `#[cfg(test)]` modules).
+    for cf in changed_files {
+        if targets.len() >= MAX_BENCH_TEST_TARGETS || cf.status == "deleted" {
+            continue;
+        }
+        let full = cand_dir.join(&cf.path);
+        if cf.path.ends_with(".rs") && full.is_file() {
+            if let Ok(txt) = fs::read_to_string(&full) {
+                if txt.contains("#[test]") || txt.contains("#[tokio::test]") {
+                    let pkg_flag = find_enclosing_cargo_package(cand_dir, &full);
+                    let mut cmd = vec!["cargo".to_string(), "test".to_string(), "--quiet".to_string()];
+                    let label = if let Some(pkg) = pkg_flag {
+                        cmd.push("-p".to_string());
+                        cmd.push(pkg.clone());
+                        format!("cargo-test-{pkg}")
+                    } else {
+                        "cargo-test-lib".to_string()
+                    };
+                    if seen_names.insert(label.clone()) {
+                        targets.push(DiscoveredTestOrBenchTarget {
+                            name: label,
+                            language: "rust".to_string(),
+                            source_file: cf.path.clone(),
+                            command: cmd,
+                            origin: "diff_symbol_match".to_string(),
+                            baseline_duration_ms: None,
+                            candidate_duration_ms: None,
+                            baseline_peak_rss_mb: None,
+                            candidate_peak_rss_mb: None,
+                            delta_ms: None,
+                            passed: true,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback workspace-level test discovery when diff touched no specific TIA file yet.
+    if targets.is_empty() {
+        let files = collect_scannable_files(cand_dir);
+        for (rel, _) in &files {
+            if targets.len() >= 4 {
+                break;
+            }
+            if is_standalone_test_file(rel) {
+                if let Some(target) =
+                    build_test_target_for_file(cand_dir, rel, "workspace_test")
+                {
+                    if seen_names.insert(target.name.clone()) {
+                        targets.push(target);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. SQL migration zero-downtime lock hazard lint if `migrations/*.sql` exists.
+    let mig_dir = cand_dir.join("migrations");
+    if mig_dir.is_dir() && has_sql_files(&mig_dir) && seen_names.insert("sql-migration-lint".to_string()) {
+        targets.push(DiscoveredTestOrBenchTarget {
+            name: "sql-migration-lint".to_string(),
+            language: "sql".to_string(),
+            source_file: "migrations".to_string(),
+            command: vec!["makefast".to_string(), "sql-lint".to_string(), "migrations".to_string()],
+            origin: "sql_migration_lint".to_string(),
+            baseline_duration_ms: None,
+            candidate_duration_ms: None,
+            baseline_peak_rss_mb: None,
+            candidate_peak_rss_mb: None,
+            delta_ms: None,
+            passed: true,
+        });
+    }
+
+    targets
+}
+
+fn is_standalone_test_file(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    let fname = lower.rsplit('/').next().unwrap_or(&lower);
+    lower.starts_with("tests/")
+        || lower.contains("/tests/")
+        || lower.contains("/__tests__/")
+        || fname.starts_with("test_")
+        || fname.ends_with("_test.py")
+        || fname.ends_with("_test.go")
+        || fname.ends_with("_test.rs")
+        || fname.ends_with(".test.ts")
+        || fname.ends_with(".test.tsx")
+        || fname.ends_with(".test.js")
+        || fname.ends_with(".spec.ts")
+}
+
+fn build_test_target_for_file(
+    cand_dir: &Path,
+    rel_path: &str,
+    origin: &str,
+) -> Option<DiscoveredTestOrBenchTarget> {
+    let full = cand_dir.join(rel_path);
+    if !full.is_file() {
+        return None;
+    }
+    let stem = Path::new(rel_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("test");
+
+    if rel_path.ends_with(".rs") {
+        let mut cmd = vec!["cargo".to_string(), "test".to_string(), "--quiet".to_string()];
+        if let Some(pkg) = find_enclosing_cargo_package(cand_dir, &full) {
+            cmd.push("-p".to_string());
+            cmd.push(pkg);
+        }
+        if rel_path.starts_with("tests/") || rel_path.contains("/tests/") {
+            cmd.push("--test".to_string());
+            cmd.push(stem.to_string());
+        }
+        Some(DiscoveredTestOrBenchTarget {
+            name: format!("rust:{stem}"),
+            language: "rust".to_string(),
+            source_file: rel_path.to_string(),
+            command: cmd,
+            origin: origin.to_string(),
+            baseline_duration_ms: None,
+            candidate_duration_ms: None,
+            baseline_peak_rss_mb: None,
+            candidate_peak_rss_mb: None,
+            delta_ms: None,
+            passed: true,
+        })
+    } else if rel_path.ends_with(".py") {
+        let has_pytest = Command::new("python3")
+            .args(["-c", "import pytest"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        let cmd = if has_pytest {
+            vec![
+                "python3".to_string(),
+                "-m".to_string(),
+                "pytest".to_string(),
+                "-q".to_string(),
+                rel_path.to_string(),
+            ]
+        } else {
+            vec![
+                "python3".to_string(),
+                "-m".to_string(),
+                "unittest".to_string(),
+                rel_path.to_string(),
+            ]
+        };
+        Some(DiscoveredTestOrBenchTarget {
+            name: format!("py:{stem}"),
+            language: "python".to_string(),
+            source_file: rel_path.to_string(),
+            command: cmd,
+            origin: origin.to_string(),
+            baseline_duration_ms: None,
+            candidate_duration_ms: None,
+            baseline_peak_rss_mb: None,
+            candidate_peak_rss_mb: None,
+            delta_ms: None,
+            passed: true,
+        })
+    } else if rel_path.ends_with(".go") {
+        let parent = Path::new(rel_path)
+            .parent()
+            .and_then(|p| p.to_str())
+            .filter(|s| !s.is_empty())
+            .map(|d| format!("./{d}"))
+            .unwrap_or_else(|| "./.".to_string());
+        Some(DiscoveredTestOrBenchTarget {
+            name: format!("go:{stem}"),
+            language: "go".to_string(),
+            source_file: rel_path.to_string(),
+            command: vec!["go".to_string(), "test".to_string(), parent],
+            origin: origin.to_string(),
+            baseline_duration_ms: None,
+            candidate_duration_ms: None,
+            baseline_peak_rss_mb: None,
+            candidate_peak_rss_mb: None,
+            delta_ms: None,
+            passed: true,
+        })
+    } else if rel_path.ends_with(".ts")
+        || rel_path.ends_with(".tsx")
+        || rel_path.ends_with(".js")
+        || rel_path.ends_with(".jsx")
+    {
+        let pkg_raw = fs::read_to_string(cand_dir.join("package.json")).unwrap_or_default();
+        let cmd = if pkg_raw.contains("vitest") {
+            vec![
+                "npx".to_string(),
+                "--no-install".to_string(),
+                "vitest".to_string(),
+                "run".to_string(),
+                rel_path.to_string(),
+            ]
+        } else if rel_path.ends_with(".js") && !pkg_raw.contains("jest") {
+            vec![
+                "node".to_string(),
+                "--test".to_string(),
+                rel_path.to_string(),
+            ]
+        } else {
+            vec!["npm".to_string(), "test".to_string()]
+        };
+        Some(DiscoveredTestOrBenchTarget {
+            name: format!("ts:{stem}"),
+            language: "typescript".to_string(),
+            source_file: rel_path.to_string(),
+            command: cmd,
+            origin: origin.to_string(),
+            baseline_duration_ms: None,
+            candidate_duration_ms: None,
+            baseline_peak_rss_mb: None,
+            candidate_peak_rss_mb: None,
+            delta_ms: None,
+            passed: true,
+        })
+    } else {
+        None
+    }
+}
+
+fn find_enclosing_cargo_package(root: &Path, file_path: &Path) -> Option<String> {
+    let mut cur = file_path.parent();
+    while let Some(dir) = cur {
+        let manifest = dir.join("Cargo.toml");
+        if manifest.is_file() {
+            if let Ok(raw) = fs::read_to_string(&manifest) {
+                if let Some(pkg) = extract_cargo_package_name(&raw) {
+                    return Some(pkg);
+                }
+            }
+        }
+        if dir == root {
+            break;
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn has_sql_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// 4. Sandboxed Multi-Turn BYOK LLM Benchmark-Authoring Agent
+// ---------------------------------------------------------------------------
+
+fn resolve_llm_settings(
+    req: &AutoMeasureRequest,
+) -> Option<(String, ModelProvider, String, String)> {
+    let endpoint = req
+        .llm_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("MAKEFAST_LLM_ENDPOINT")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })?;
+
+    let provider_str = req
+        .llm_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| std::env::var("MAKEFAST_LLM_PROVIDER").ok())
+        .unwrap_or_else(|| "openai".to_string());
+
+    let provider = match provider_str.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" => ModelProvider::Anthropic,
+        "bedrock" | "aws_bedrock" => ModelProvider::Bedrock,
+        "vertex" | "gcp_vertex" | "google_vertex" => ModelProvider::Vertex,
+        _ => ModelProvider::OpenAi,
+    };
+
+    let model = req
+        .llm_model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("MAKEFAST_LLM_MODEL")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_else(|| "gpt-4o".to_string());
+
+    let api_key = req
+        .llm_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            for var in ["MAKEFAST_LLM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"] {
+                if let Ok(val) = std::env::var(var) {
+                    if !val.trim().is_empty() {
+                        return Some(val.trim().to_string());
+                    }
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| "local-byok-key".to_string());
+
+    Some((endpoint, provider, model, api_key))
+}
+
+fn benchmark_agent_tool_specs() -> Vec<AgentToolSpec> {
+    vec![
+        AgentToolSpec {
+            name: "list_files".to_string(),
+            description: "Lists repository files inside the isolated candidate CoW fork."
+                .to_string(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "prefix": { "type": "string", "description": "Optional directory prefix." }
+                },
+                "additionalProperties": false
+            }),
+        },
+        AgentToolSpec {
+            name: "read_file".to_string(),
+            description: "Reads a UTF-8 source/schema/test file inside the CoW fork (PII-masked)."
+                .to_string(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative path to inspect." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        },
+        AgentToolSpec {
+            name: "write_benchmark_test".to_string(),
+            description: "Writes a benchmark or regression test file (strictly restricted to test paths like `tests/...` or `*_test.*`; never modifies application source code)."
+                .to_string(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative test file path (e.g. `tests/perf_diff_test.py` or `tests/perf_diff.rs`)." },
+                    "content": { "type": "string", "description": "Full UTF-8 test file contents." }
+                },
+                "required": ["path", "content"],
+                "additionalProperties": false
+            }),
+        },
+        AgentToolSpec {
+            name: "run_sandbox_test".to_string(),
+            description: "Runs an allowlisted test command (`cargo`, `pytest`, `vitest`, `go`, `npm`, etc.) inside Makefast's network-denied OS sandbox to verify the benchmark test compiles and passes."
+                .to_string(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "command": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Allowlisted test binary and arguments."
+                    }
+                },
+                "required": ["command"],
+                "additionalProperties": false
+            }),
+        },
+        AgentToolSpec {
+            name: "submit_measurement_plan".to_string(),
+            description: "Submits synthesized HTTP benchmark requests and verified test commands targeting the changed code paths."
+                .to_string(),
+            parameters_schema: json!({
+                "type": "object",
+                "properties": {
+                    "http_requests": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "method": { "type": "string" },
+                                "path": { "type": "string" },
+                                "headers": { "type": "object" },
+                                "body_utf8": { "type": "string" },
+                                "rationale": { "type": "string" }
+                            },
+                            "required": ["method", "path"]
+                        }
+                    },
+                    "test_commands": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "language": { "type": "string" },
+                                "source_file": { "type": "string" },
+                                "command": {
+                                    "type": "array",
+                                    "items": { "type": "string" }
+                                }
+                            },
+                            "required": ["name", "command"]
+                        }
+                    },
+                    "build_cmd": { "type": "string" },
+                    "start_cmd": { "type": "string" },
+                    "rationale": { "type": "string" }
+                },
+                "required": ["rationale"]
+            }),
+        },
+    ]
+}
+
+fn is_permitted_agent_test_path(rel_path: &str) -> bool {
+    let norm = rel_path.replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    let fname = lower.rsplit('/').next().unwrap_or(&lower);
+    lower.starts_with("tests/")
+        || lower.contains("/tests/")
+        || lower.starts_with("__tests__/")
+        || lower.contains("/__tests__/")
+        || lower.starts_with("benches/")
+        || lower.contains("/benches/")
+        || fname.starts_with("test_")
+        || fname.ends_with("_test.py")
+        || fname.ends_with("_test.go")
+        || fname.ends_with("_test.rs")
+        || fname.ends_with(".test.ts")
+        || fname.ends_with(".test.tsx")
+        || fname.ends_with(".test.js")
+        || fname.ends_with(".spec.ts")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_optional_benchmark_agent(
+    cand_dir: &Path,
+    config: &MakefastConfig,
+    refs: &ResolvedRefs,
+    changed_files: &[DiscoveredChangedFile],
+    raw_diff_text: &str,
+    static_routes: &[DiscoveredHttpRoute],
+    static_tests: &[DiscoveredTestOrBenchTarget],
+    service_plan: &DetectedServicePlan,
+    req: &AutoMeasureRequest,
+) -> Result<AgentSynthesisOutcome, AgentError> {
+    let Some((endpoint, provider, model, api_key)) = resolve_llm_settings(req) else {
+        return Ok(AgentSynthesisOutcome {
+            summary: AutoMeasureAgentSummary {
+                invoked: false,
+                provider: None,
+                model: None,
+                turns_used: 0,
+                synthesized_endpoints: 0,
+                synthesized_tests: 0,
+                rationale:
+                    "No LLM endpoint configured; executed deterministic static diff, route, and TIA explorer."
+                        .to_string(),
+            },
+            ..Default::default()
+        });
+    };
+
+    let gateway = ModelGateway::new(&endpoint, &api_key)?;
+    let masker = ShadowMasker::new(&format!("auto-measure-{}", refs.feature_name));
+    let guard = AgentToolGuard::new(config.project.default_branch.clone());
+    let sandbox_backend: AgentSandboxBackend = default_host_sandbox_backend();
+    let max_turns = req
+        .max_agent_turns
+        .unwrap_or(DEFAULT_MAX_AGENT_TURNS)
+        .clamp(1, 12);
+
+    let truncated_diff = if raw_diff_text.len() > 32 * 1024 {
+        &raw_diff_text[..32 * 1024]
+    } else {
+        raw_diff_text
+    };
+    let (masked_diff, _, _) = masker.mask_str(truncated_diff);
+    let quarantined_diff = quarantine_untrusted_data("git_diff", &masked_diff);
+
+    let static_summary = json!({
+        "baseline_ref": refs.baseline_ref,
+        "candidate_ref": refs.candidate_ref,
+        "changed_files": changed_files,
+        "static_discovered_routes": static_routes,
+        "static_discovered_tests": static_tests,
+        "detected_build_cmd": service_plan.build_cmd,
+        "detected_start_cmd": service_plan.start_cmd,
+    });
+
+    let trusted_system = "\
+You are Makefast's Sandboxed Performance Benchmark Synthesis Agent.\n\
+Your goal is to explore the repository inside this isolated CoW fork, inspect the code paths \
+modified in the quarantined git diff, and design high-coverage HTTP benchmark requests and/or \
+test commands that exercise the exact modified functions, handlers, edge cases, and branches.\n\
+STRICT RULES:\n\
+1. NEVER modify production application files; `write_benchmark_test` may ONLY write test files under `tests/`, `__tests__/`, `benches/`, or `*_test.*` / `*.test.*`.\n\
+2. If you write a test file via `write_benchmark_test`, verify it via `run_sandbox_test` when an allowlisted runner (`cargo`, `pytest`, `vitest`, `go`, `npm`) applies.\n\
+3. Call `submit_measurement_plan` as soon as you have concrete `http_requests` (with realistic paths, headers, and JSON `body_utf8` payloads) and/or `test_commands`."
+        .to_string();
+
+    let mut messages = vec![ChatTurnMessage::User(format!(
+        "Static explorer findings:\n{}\n\nExplore the changed handlers/functions if needed, optionally author & verify a targeted benchmark test, and invoke `submit_measurement_plan`.",
+        serde_json::to_string_pretty(&static_summary).unwrap_or_default()
+    ))];
+    let tools = benchmark_agent_tool_specs();
+
+    let mut authored_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut submitted_plan: Option<AgentSubmittedPlan> = None;
+    let mut turns_used = 0usize;
+
+    for _ in 0..max_turns {
+        turns_used += 1;
+        let turn_out = gateway
+            .chat_turn_with_tools(&ChatTurnRequest {
+                provider,
+                model: model.clone(),
+                trusted_system: trusted_system.clone(),
+                quarantined_inputs: vec![quarantined_diff.clone()],
+                messages: messages.clone(),
+                tools: tools.clone(),
+                max_tokens: 2048,
+            })
+            .await?;
+
+        match turn_out.decision {
+            ModelTurnDecision::FinalAnswer(text) => {
+                // Attempt to parse JSON plan if the model emitted JSON directly instead of tool call.
+                let stripped = text
+                    .trim()
+                    .trim_start_matches("```json")
+                    .trim_start_matches("```")
+                    .trim_end_matches("```")
+                    .trim();
+                if let Ok(parsed) = serde_json::from_str::<AgentSubmittedPlan>(stripped) {
+                    submitted_plan = Some(parsed);
+                } else {
+                    submitted_plan = Some(AgentSubmittedPlan {
+                        rationale: text.trim().to_string(),
+                        ..Default::default()
+                    });
+                }
+                break;
+            }
+            ModelTurnDecision::ToolCalls(calls) => {
+                messages.push(ChatTurnMessage::AssistantToolCalls(calls.clone()));
+                for call in &calls {
+                    let (tool_msg, maybe_plan) = dispatch_benchmark_agent_tool(
+                        call,
+                        cand_dir,
+                        &guard,
+                        &masker,
+                        sandbox_backend,
+                        &mut authored_files,
+                    )
+                    .await;
+                    messages.push(tool_msg);
+                    if let Some(plan) = maybe_plan {
+                        submitted_plan = Some(plan);
+                    }
+                }
+                if submitted_plan.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let plan = submitted_plan.unwrap_or_default();
+    let mut extra_routes = Vec::new();
+    for hr in plan.http_requests {
+        let method = if hr.method.trim().is_empty() {
+            "GET".to_string()
+        } else {
+            hr.method.trim().to_ascii_uppercase()
+        };
+        let path = concretize_route_path(&hr.path);
+        extra_routes.push(DiscoveredHttpRoute {
+            method,
+            path,
+            source_file: "agent-synthesized".to_string(),
+            line: 1,
+            framework: "agent-synthesized".to_string(),
+            touched_by_diff: true,
+            sample_body_utf8: hr.body_utf8.filter(|b| !b.is_empty()),
+            headers: hr.headers,
+        });
+    }
+
+    let mut extra_tests = Vec::new();
+    for tc in plan.test_commands {
+        if tc.command.is_empty() || tc.name.trim().is_empty() {
+            continue;
+        }
+        extra_tests.push(DiscoveredTestOrBenchTarget {
+            name: tc.name.trim().to_string(),
+            language: tc.language.unwrap_or_else(|| "auto".to_string()),
+            source_file: tc
+                .source_file
+                .unwrap_or_else(|| "agent-generated".to_string()),
+            command: tc.command,
+            origin: "agent_generated".to_string(),
+            baseline_duration_ms: None,
+            candidate_duration_ms: None,
+            baseline_peak_rss_mb: None,
+            candidate_peak_rss_mb: None,
+            delta_ms: None,
+            passed: true,
+        });
+    }
+
+    let synth_ep_count = extra_routes.len();
+    let synth_test_count = extra_tests.len().max(authored_files.len());
+    let rationale = if plan.rationale.trim().is_empty() {
+        format!(
+            "Explored candidate CoW fork over {turns_used} turn(s) and synthesized {synth_ep_count} endpoint(s) and {synth_test_count} test target(s)."
+        )
+    } else {
+        plan.rationale.trim().to_string()
+    };
+
+    Ok(AgentSynthesisOutcome {
+        summary: AutoMeasureAgentSummary {
+            invoked: true,
+            provider: Some(provider.gen_ai_system().to_string()),
+            model: Some(model),
+            turns_used,
+            synthesized_endpoints: synth_ep_count,
+            synthesized_tests: synth_test_count,
+            rationale,
+        },
+        extra_routes,
+        extra_tests,
+        authored_files: authored_files.into_iter().collect(),
+        refined_build_cmd: plan.build_cmd.filter(|s| !s.trim().is_empty()),
+        refined_start_cmd: plan.start_cmd.filter(|s| !s.trim().is_empty()),
+    })
+}
+
+async fn dispatch_benchmark_agent_tool(
+    call: &ModelToolCall,
+    cand_dir: &Path,
+    guard: &AgentToolGuard,
+    masker: &ShadowMasker,
+    sandbox_backend: AgentSandboxBackend,
+    authored_files: &mut BTreeMap<String, Vec<u8>>,
+) -> (ChatTurnMessage, Option<AgentSubmittedPlan>) {
+    match call.tool_name.as_str() {
+        "list_files" => {
+            let prefix = call
+                .arguments
+                .get("prefix")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_matches('/');
+            let files: Vec<String> = collect_scannable_files(cand_dir)
+                .into_iter()
+                .map(|(rel, _)| rel)
+                .filter(|rel| prefix.is_empty() || rel.starts_with(prefix))
+                .take(200)
+                .collect();
+            (
+                ChatTurnMessage::ToolResult {
+                    call_id: call.call_id.clone(),
+                    tool_name: call.tool_name.clone(),
+                    content_json: serde_json::to_string(&json!({ "files": files }))
+                        .unwrap_or_default(),
+                    is_error: false,
+                },
+                None,
+            )
+        }
+        "read_file" => {
+            let raw_path = call
+                .arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            match guard.validate_edit_path(cand_dir, raw_path) {
+                Ok(target) => match fs::read_to_string(&target) {
+                    Ok(raw) => {
+                        let capped = if raw.len() > 64 * 1024 {
+                            &raw[..64 * 1024]
+                        } else {
+                            &raw
+                        };
+                        let (masked, _, _) = masker.mask_str(capped);
+                        (
+                            ChatTurnMessage::ToolResult {
+                                call_id: call.call_id.clone(),
+                                tool_name: call.tool_name.clone(),
+                                content_json: serde_json::to_string(&json!({
+                                    "path": raw_path,
+                                    "content": masked,
+                                }))
+                                .unwrap_or_default(),
+                                is_error: false,
+                            },
+                            None,
+                        )
+                    }
+                    Err(e) => (
+                        ChatTurnMessage::ToolResult {
+                            call_id: call.call_id.clone(),
+                            tool_name: call.tool_name.clone(),
+                            content_json: serde_json::to_string(&json!({ "error": e.to_string() }))
+                                .unwrap_or_default(),
+                            is_error: true,
+                        },
+                        None,
+                    ),
+                },
+                Err(e) => (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({ "error": e.to_string() }))
+                            .unwrap_or_default(),
+                        is_error: true,
+                    },
+                    None,
+                ),
+            }
+        }
+        "write_benchmark_test" => {
+            let rel_path = call
+                .arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let content = call
+                .arguments
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !is_permitted_agent_test_path(rel_path) {
+                return (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({
+                            "error": "write_benchmark_test path must reside under tests/, __tests__/, benches/, or match *_test.* / *.test.*"
+                        }))
+                        .unwrap_or_default(),
+                        is_error: true,
+                    },
+                    None,
+                );
+            }
+            match guard.validate_edit_path(cand_dir, rel_path) {
+                Ok(target) => {
+                    if let Some(parent) = target.parent() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    match write_fork_file_cow_safe(&target, content.as_bytes()) {
+                        Ok(()) => {
+                            let clean_rel = target
+                                .strip_prefix(cand_dir)
+                                .unwrap_or(&target)
+                                .to_string_lossy()
+                                .replace('\\', "/");
+                            authored_files.insert(clean_rel.clone(), content.as_bytes().to_vec());
+                            (
+                                ChatTurnMessage::ToolResult {
+                                    call_id: call.call_id.clone(),
+                                    tool_name: call.tool_name.clone(),
+                                    content_json: serde_json::to_string(&json!({
+                                        "status": "written",
+                                        "path": clean_rel,
+                                        "bytes": content.len(),
+                                    }))
+                                    .unwrap_or_default(),
+                                    is_error: false,
+                                },
+                                None,
+                            )
+                        }
+                        Err(e) => (
+                            ChatTurnMessage::ToolResult {
+                                call_id: call.call_id.clone(),
+                                tool_name: call.tool_name.clone(),
+                                content_json: serde_json::to_string(
+                                    &json!({ "error": e.to_string() }),
+                                )
+                                .unwrap_or_default(),
+                                is_error: true,
+                            },
+                            None,
+                        ),
+                    }
+                }
+                Err(e) => (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({ "error": e.to_string() }))
+                            .unwrap_or_default(),
+                        is_error: true,
+                    },
+                    None,
+                ),
+            }
+        }
+        "run_sandbox_test" => {
+            let cmd: Vec<String> = call
+                .arguments
+                .get("command")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Err(e) = guard.validate_verification_command(&cmd) {
+                return (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({ "error": e.to_string() }))
+                            .unwrap_or_default(),
+                        is_error: true,
+                    },
+                    None,
+                );
+            }
+            match run_command_in_sandbox(
+                sandbox_backend,
+                cand_dir,
+                &cmd,
+                &BTreeMap::new(),
+                Duration::from_secs(30),
+            )
+            .await
+            {
+                Ok(res) => {
+                    let ok = res.succeeded();
+                    let (out_m, _, _) = masker.mask_str(&res.stdout_utf8);
+                    let (err_m, _, _) = masker.mask_str(&res.stderr_utf8);
+                    (
+                        ChatTurnMessage::ToolResult {
+                            call_id: call.call_id.clone(),
+                            tool_name: call.tool_name.clone(),
+                            content_json: serde_json::to_string(&json!({
+                                "succeeded": ok,
+                                "exit_code": res.exit_code,
+                                "duration_ms": res.duration_ms,
+                                "stdout": out_m,
+                                "stderr": err_m,
+                            }))
+                            .unwrap_or_default(),
+                            is_error: !ok,
+                        },
+                        None,
+                    )
+                }
+                Err(e) => (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({ "error": e.to_string() }))
+                            .unwrap_or_default(),
+                        is_error: true,
+                    },
+                    None,
+                ),
+            }
+        }
+        "submit_measurement_plan" => {
+            match serde_json::from_value::<AgentSubmittedPlan>(call.arguments.clone()) {
+                Ok(plan) => (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({ "status": "accepted" }))
+                            .unwrap_or_default(),
+                        is_error: false,
+                    },
+                    Some(plan),
+                ),
+                Err(e) => (
+                    ChatTurnMessage::ToolResult {
+                        call_id: call.call_id.clone(),
+                        tool_name: call.tool_name.clone(),
+                        content_json: serde_json::to_string(&json!({ "error": e.to_string() }))
+                            .unwrap_or_default(),
+                        is_error: true,
+                    },
+                    None,
+                ),
+            }
+        }
+        other => (
+            ChatTurnMessage::ToolResult {
+                call_id: call.call_id.clone(),
+                tool_name: call.tool_name.clone(),
+                content_json: serde_json::to_string(&json!({
+                    "error": format!("unknown benchmark tool `{other}`")
+                }))
+                .unwrap_or_default(),
+                is_error: true,
+            },
+            None,
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Dual-Fork A/B Build, Test Target, and Live HTTP Server Profiling
+// ---------------------------------------------------------------------------
+
+fn run_optional_build_profile(
+    label: &str,
+    build_cmd: Option<&str>,
+    artifact_rel: Option<&Path>,
+    work_dir: &Path,
+) -> Option<BuildTimingReport> {
+    let cmd = build_cmd?.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    let argv = vec!["sh".to_string(), "-c".to_string(), cmd.to_string()];
+    #[cfg(not(unix))]
+    let argv = vec!["cmd".to_string(), "/C".to_string(), cmd.to_string()];
+
+    let mut report = measure_command_profile(label, &argv, work_dir, &BTreeMap::new()).ok()?;
+    if let Some(rel) = artifact_rel {
+        let full = work_dir.join(rel);
+        if let Ok(meta) = fs::metadata(&full) {
+            report.artifact_size_bytes = Some(meta.len());
+        }
+    }
+    Some(report)
+}
+
+fn measure_single_target_in_fork(
+    fork_dir: &Path,
+    target: &DiscoveredTestOrBenchTarget,
+    emulate_target: Option<&str>,
+) -> Option<BuildTimingReport> {
+    if target.origin == "sql_migration_lint" {
+        let started = Instant::now();
+        let mig_dir = fork_dir.join(&target.source_file);
+        if !mig_dir.is_dir() {
+            return None;
+        }
+        let ok = lint_migrations_dir(&mig_dir)
+            .map(|rep| rep.findings.is_empty())
+            .unwrap_or(false);
+        let ms = started.elapsed().as_millis() as u64;
+        return Some(BuildTimingReport {
+            label: target.name.clone(),
+            command: target.command.join(" "),
+            duration_ms: ms,
+            peak_rss_mb: 0.0,
+            cpu_user_ms: 0,
+            cpu_sys_ms: 0,
+            exit_code: if ok { 0 } else { 1 },
+            succeeded: ok,
+            artifact_size_bytes: None,
+        });
+    }
+
+    if target.command.is_empty() {
+        return None;
+    }
+
+    let (argv, env) = if let Some(preset) = emulate_target.map(str::trim).filter(|s| !s.is_empty())
+    {
+        if let Ok(plan) = build_constrained_command(preset, &target.command, None) {
+            let mut full = Vec::with_capacity(1 + plan.args.len());
+            full.push(plan.program);
+            full.extend(plan.args);
+            (full, plan.env)
+        } else {
+            (target.command.clone(), BTreeMap::new())
+        }
+    } else {
+        (target.command.clone(), BTreeMap::new())
+    };
+
+    measure_command_profile(&target.name, &argv, fork_dir, &env).ok()
+}
+
+fn measure_test_targets_ab(
+    base_dir: &Path,
+    cand_dir: &Path,
+    targets: &mut [DiscoveredTestOrBenchTarget],
+    emulate_target: Option<&str>,
+    ci_steps: &mut Vec<CiStepReport>,
+) {
+    for target in targets.iter_mut() {
+        let base_exists = target.origin == "sql_migration_lint"
+            || target.source_file == "agent-generated"
+            || base_dir.join(&target.source_file).exists();
+
+        let base_rep = if base_exists {
+            measure_single_target_in_fork(base_dir, target, emulate_target)
+        } else {
+            None
+        };
+        let cand_rep = measure_single_target_in_fork(cand_dir, target, emulate_target);
+
+        if let Some(ref br) = base_rep {
+            if br.succeeded {
+                target.baseline_duration_ms = Some(br.duration_ms);
+                target.baseline_peak_rss_mb = Some(br.peak_rss_mb);
+            }
+        }
+        if let Some(ref cr) = cand_rep {
+            target.candidate_duration_ms = Some(cr.duration_ms);
+            target.candidate_peak_rss_mb = Some(cr.peak_rss_mb);
+            target.passed = cr.succeeded;
+        } else {
+            target.passed = false;
+        }
+
+        if let (Some(b_ms), Some(c_ms)) = (target.baseline_duration_ms, target.candidate_duration_ms)
+        {
+            target.delta_ms = Some((c_ms as i64) - (b_ms as i64));
+        }
+
+        ci_steps.push(CiStepReport {
+            name: target.name.clone(),
+            status: if target.passed {
+                "passed".to_string()
+            } else {
+                "failed".to_string()
+            },
+            duration_ms: target.candidate_duration_ms.unwrap_or(0),
+            detail: Some(match (target.baseline_duration_ms, target.candidate_duration_ms) {
+                (Some(b), Some(c)) => format!("baseline {b}ms -> candidate {c}ms ({})", target.origin),
+                (None, Some(c)) => format!("new target {c}ms ({})", target.origin),
+                _ => target.origin.clone(),
+            }),
+        });
+    }
+}
+
+fn build_http_benchmark_targets(routes: &[DiscoveredHttpRoute]) -> Vec<HttpBenchmarkTarget> {
+    routes
+        .iter()
+        .take(32)
+        .map(|r| {
+            let mut t = HttpBenchmarkTarget::new(&r.method, &r.path);
+            t.headers = r.headers.clone();
+            t.body_utf8 = r.sample_body_utf8.clone();
+            t
+        })
+        .collect()
+}
+
+fn allocate_ephemeral_port() -> Result<u16, AgentError> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    Ok(port)
+}
+
+async fn spawn_ephemeral_fork_server(
+    fork_dir: &Path,
+    start_template: &str,
+    health_path: &str,
+) -> Result<SpawnedServerGuard, AgentError> {
+    let port = allocate_ephemeral_port()?;
+    let port_str = port.to_string();
+    let rendered_cmd = start_template.replace("{port}", &port_str);
+
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(&rendered_cmd)
+        .current_dir(fork_dir)
+        .env("PORT", &port_str)
+        .env("HOST", "127.0.0.1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Isolate the spawned server into its own Unix process group so `SpawnedServerGuard::stop`
+        // cleanly terminates `sh` and all descendant server processes.
+        cmd.process_group(0);
+    }
+
+    let child = cmd.spawn().map_err(|e| {
+        AgentError::InvalidSandboxCommand(format!("failed spawning `{rendered_cmd}`: {e}"))
+    })?;
+    let mut guard = SpawnedServerGuard { child, port };
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .map_err(|e| AgentError::GatewayTransport(e.to_string()))?;
+
+    let probe_path = if health_path.starts_with('/') {
+        health_path.to_string()
+    } else {
+        format!("/{health_path}")
+    };
+    let probe_url = format!("http://127.0.0.1:{port}{probe_path}");
+    let deadline = Instant::now() + SERVER_READY_TIMEOUT;
+
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = guard.child.try_wait() {
+            return Err(AgentError::InvalidSandboxCommand(format!(
+                "server `{rendered_cmd}` exited before becoming ready ({status})"
+            )));
+        }
+        if let Ok(resp) = client.get(&probe_url).send().await {
+            let _ = resp.status();
+            return Ok(guard);
+        }
+        if std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            Duration::from_millis(120),
+        )
+        .is_ok()
+        {
+            return Ok(guard);
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+
+    Err(AgentError::InvalidSandboxCommand(format!(
+        "server `{rendered_cmd}` on port {port} timed out waiting for readiness"
+    )))
+}
+
+fn synthesize_code_bench_workloads(
+    base_dir: &Path,
+    cand_dir: &Path,
+    targets: &[DiscoveredTestOrBenchTarget],
+    emulate_target: Option<&str>,
+    rounds: usize,
+    baseline_wl: &mut WorkloadProfile,
+    candidate_wl: &mut WorkloadProfile,
+) {
+    let extra_rounds = rounds.saturating_sub(1).min(4);
+    let mut base_all_samples: Vec<f64> = Vec::new();
+    let mut cand_all_samples: Vec<f64> = Vec::new();
+    let mut base_peak_rss = 0.0f64;
+    let mut cand_peak_rss = 0.0f64;
+    let mut base_eps = Vec::new();
+    let mut cand_eps = Vec::new();
+    let mut cand_errors = 0u64;
+
+    for target in targets {
+        let route_path = format!("/bench/{}", slugify_label(&target.name));
+
+        // Collect baseline samples across rounds when target exists on baseline.
+        if let Some(first_b) = target.baseline_duration_ms {
+            let mut b_samples = vec![first_b as f64];
+            let mut b_rss = target.baseline_peak_rss_mb.unwrap_or(0.0);
+            for _ in 0..extra_rounds {
+                if let Some(rep) = measure_single_target_in_fork(base_dir, target, emulate_target) {
+                    if rep.succeeded {
+                        b_samples.push(rep.duration_ms as f64);
+                        b_rss = b_rss.max(rep.peak_rss_mb);
+                    }
+                }
+            }
+            base_peak_rss = base_peak_rss.max(b_rss);
+            let (min_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms) =
+                compute_latency_percentiles(&b_samples);
+            let total_s: f64 = b_samples.iter().sum::<f64>() / 1000.0;
+            let rps = if total_s > 0.0 {
+                (b_samples.len() as f64) / total_s
+            } else {
+                100.0
+            };
+            let mut status_codes = BTreeMap::new();
+            status_codes.insert(200, b_samples.len() as u64);
+            base_all_samples.extend(&b_samples);
+            base_eps.push(EndpointLatencyStats {
+                method: "BENCH".to_string(),
+                path: route_path.clone(),
+                requests: b_samples.len() as u64,
+                errors: 0,
+                status_codes,
+                min_ms,
+                p50_ms,
+                p90_ms,
+                p95_ms,
+                p99_ms,
+                max_ms,
+                rps: (rps * 100.0).round() / 100.0,
+                avg_bytes: 0,
+                baseline_status: Some(200),
+                candidate_status: Some(if target.passed { 200 } else { 500 }),
+                body_changed: false,
+                json_diff_summary: None,
+            });
+        }
+
+        // Collect candidate samples across rounds.
+        if let Some(first_c) = target.candidate_duration_ms {
+            let mut c_samples = vec![first_c as f64];
+            let mut c_rss = target.candidate_peak_rss_mb.unwrap_or(0.0);
+            for _ in 0..extra_rounds {
+                if let Some(rep) = measure_single_target_in_fork(cand_dir, target, emulate_target) {
+                    c_samples.push(rep.duration_ms as f64);
+                    c_rss = c_rss.max(rep.peak_rss_mb);
+                }
+            }
+            cand_peak_rss = cand_peak_rss.max(c_rss);
+            let (min_ms, p50_ms, p90_ms, p95_ms, p99_ms, max_ms) =
+                compute_latency_percentiles(&c_samples);
+            let total_s: f64 = c_samples.iter().sum::<f64>() / 1000.0;
+            let rps = if total_s > 0.0 {
+                (c_samples.len() as f64) / total_s
+            } else {
+                100.0
+            };
+            let err_cnt = if target.passed {
+                0
+            } else {
+                c_samples.len() as u64
+            };
+            cand_errors += err_cnt;
+            let status_code = if target.passed { 200 } else { 500 };
+            let mut status_codes = BTreeMap::new();
+            status_codes.insert(status_code, c_samples.len() as u64);
+            cand_all_samples.extend(&c_samples);
+            cand_eps.push(EndpointLatencyStats {
+                method: "BENCH".to_string(),
+                path: route_path,
+                requests: c_samples.len() as u64,
+                errors: err_cnt,
+                status_codes,
+                min_ms,
+                p50_ms,
+                p90_ms,
+                p95_ms,
+                p99_ms,
+                max_ms,
+                rps: (rps * 100.0).round() / 100.0,
+                avg_bytes: 0,
+                baseline_status: target.baseline_duration_ms.map(|_| 200),
+                candidate_status: Some(status_code),
+                body_changed: target.baseline_duration_ms.is_none(),
+                json_diff_summary: if target.baseline_duration_ms.is_none() {
+                    Some("new benchmark target".to_string())
+                } else {
+                    None
+                },
+            });
+        }
+    }
+
+    if !base_all_samples.is_empty() {
+        let (_, p50, _, p95, p99, max_ms) = compute_latency_percentiles(&base_all_samples);
+        let sum_s = base_all_samples.iter().sum::<f64>() / 1000.0;
+        baseline_wl.origin = "fork://baseline-bench".to_string();
+        baseline_wl.total_requests = base_all_samples.len() as u64;
+        baseline_wl.p50_ms = p50;
+        baseline_wl.p95_ms = p95;
+        baseline_wl.p99_ms = p99;
+        baseline_wl.max_ms = max_ms;
+        baseline_wl.throughput_rps = if sum_s > 0.0 {
+            ((base_all_samples.len() as f64 / sum_s) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        baseline_wl.peak_rss_mb = base_peak_rss;
+        baseline_wl.estimated_cpu_cores_used = 1.0;
+        baseline_wl.endpoints = base_eps;
+    }
+
+    if !cand_all_samples.is_empty() {
+        let (_, p50, _, p95, p99, max_ms) = compute_latency_percentiles(&cand_all_samples);
+        let sum_s = cand_all_samples.iter().sum::<f64>() / 1000.0;
+        let total_req = cand_all_samples.len() as u64;
+        candidate_wl.origin = "fork://candidate-bench".to_string();
+        candidate_wl.total_requests = total_req;
+        candidate_wl.total_errors = cand_errors;
+        candidate_wl.error_rate = if total_req > 0 {
+            (cand_errors as f64) / (total_req as f64)
+        } else {
+            0.0
+        };
+        candidate_wl.p50_ms = p50;
+        candidate_wl.p95_ms = p95;
+        candidate_wl.p99_ms = p99;
+        candidate_wl.max_ms = max_ms;
+        candidate_wl.throughput_rps = if sum_s > 0.0 {
+            ((total_req as f64 / sum_s) * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        candidate_wl.peak_rss_mb = cand_peak_rss;
+        candidate_wl.estimated_cpu_cores_used = 1.0;
+        candidate_wl.endpoints = cand_eps;
+    }
+}
+
+fn persist_generated_replay_corpus(
+    root_dir: &Path,
+    state_dir: &Path,
+    profile_id: &str,
+    routes: &[DiscoveredHttpRoute],
+    cand_samples: &BTreeMap<(String, String), EndpointResponseSample>,
+    export_tests_raw: Option<&str>,
+) -> Result<Option<String>, AgentError> {
+    if routes.is_empty() {
+        return Ok(None);
+    }
+
+    let masker = ShadowMasker::new(&format!("corpus-{profile_id}"));
+    let now = now_utc_rfc3339();
+    let mut exchanges = Vec::with_capacity(routes.len());
+
+    for (idx, route) in routes.iter().take(32).enumerate() {
+        let key = (route.method.to_ascii_uppercase(), route.path.clone());
+        let sample = cand_samples.get(&key);
+
+        let req_body = route
+            .sample_body_utf8
+            .as_deref()
+            .map(|b| masker.mask_str(b).0)
+            .unwrap_or_default();
+        let resp_body = sample
+            .and_then(|s| s.body_utf8.as_deref())
+            .map(|b| masker.mask_str(b).0)
+            .unwrap_or_default();
+        let resp_status = sample.and_then(|s| s.status).unwrap_or(200);
+
+        let mut resp_headers = BTreeMap::new();
+        if !resp_body.is_empty() {
+            resp_headers.insert("content-type".to_string(), "application/json".to_string());
+        }
+
+        exchanges.push(RecordedExchange {
+            exchange_id: format!("auto-ex-{:03}", idx + 1),
+            recorded_at_utc: now.clone(),
+            inbound_request: HttpMessage {
+                method: Some(route.method.clone()),
+                path: Some(route.path.clone()),
+                status: None,
+                headers: route.headers.clone(),
+                body_utf8: req_body,
+            },
+            recorded_response: HttpMessage {
+                method: None,
+                path: None,
+                status: Some(resp_status),
+                headers: resp_headers,
+                body_utf8: resp_body,
+            },
+            outbound_calls: Vec::new(),
+            sql_query_count: None,
+        });
+    }
+
+    let corpus = ReplayCorpus {
+        corpus_id: format!("auto-{profile_id}"),
+        created_at_utc: now,
+        pii_scrubbed: true,
+        exchanges,
+    };
+
+    let replays_dir = state_dir.join("replays");
+    fs::create_dir_all(&replays_dir)?;
+    let file_name = format!("auto-{profile_id}.json");
+    let corpus_path = replays_dir.join(&file_name);
+    save_corpus(&corpus_path, &corpus)
+        .map_err(|e| AgentError::Protocol(mf_protocol::ProtocolError::Operation(e.to_string())))?;
+
+    if let Some(export_raw) = export_tests_raw.map(str::trim).filter(|s| !s.is_empty()) {
+        let export_dir = resolve_export_dir(root_dir, export_raw)?;
+        fs::create_dir_all(&export_dir)?;
+        save_corpus(&export_dir.join(&file_name), &corpus).map_err(|e| {
+            AgentError::Protocol(mf_protocol::ProtocolError::Operation(e.to_string()))
+        })?;
+    }
+
+    let rel_display = corpus_path
+        .strip_prefix(root_dir)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| format!(".makefast/replays/{file_name}"));
+    Ok(Some(rel_display))
+}
+
+fn resolve_export_dir(root_dir: &Path, raw: &str) -> Result<PathBuf, AgentError> {
+    let p = Path::new(raw);
+    if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(AgentError::ForbiddenWriteBoundary(format!(
+            "export_tests_dir `{raw}` must not contain `..` parent traversal"
+        )));
+    }
+    if p.is_absolute() {
+        Ok(p.to_path_buf())
+    } else {
+        Ok(root_dir.join(p))
+    }
+}
+
+fn write_fork_file_cow_safe(target_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let seq = AUTO_FORK_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".mf-auto-tmp-{}-{}-{seq}",
+        std::process::id(),
+        target_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+    );
+    let tmp_path = parent.join(tmp_name);
+    {
+        let mut f = fs::File::create(&tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    if let Err(e) = fs::rename(&tmp_path, target_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn empty_workload(label: &str, origin: &str) -> WorkloadProfile {
+    WorkloadProfile {
+        label: label.to_string(),
+        origin: origin.to_string(),
+        total_requests: 0,
+        total_errors: 0,
+        error_rate: 0.0,
+        p50_ms: 0.0,
+        p95_ms: 0.0,
+        p99_ms: 0.0,
+        max_ms: 0.0,
+        throughput_rps: 0.0,
+        peak_rss_mb: 0.0,
+        estimated_cpu_cores_used: 0.0,
+        sql_queries_total: 0,
+        endpoints: Vec::new(),
+        aws_edge_metrics: None,
+    }
+}

@@ -448,6 +448,90 @@ export interface FeatureComparisonDelta {
   summary: string;
 }
 
+export interface DiscoveredChangedFile {
+  path: string;
+  status: string;
+  added_lines: number;
+  deleted_lines: number;
+  changed_symbols?: string[];
+}
+
+export interface DiscoveredHttpRoute {
+  method: string;
+  path: string;
+  source_file: string;
+  line: number;
+  framework: string;
+  touched_by_diff: boolean;
+  sample_body_utf8?: string | null;
+  headers?: Record<string, string>;
+}
+
+export interface DiscoveredTestOrBenchTarget {
+  name: string;
+  language: string;
+  source_file: string;
+  command: string[];
+  origin: string;
+  baseline_duration_ms?: number | null;
+  candidate_duration_ms?: number | null;
+  baseline_peak_rss_mb?: number | null;
+  candidate_peak_rss_mb?: number | null;
+  delta_ms?: number | null;
+  passed: boolean;
+}
+
+export interface AutoMeasureAgentSummary {
+  invoked: boolean;
+  provider?: string | null;
+  model?: string | null;
+  turns_used: number;
+  synthesized_endpoints: number;
+  synthesized_tests: number;
+  rationale: string;
+}
+
+export interface AutoMeasureDiscoveryReport {
+  mode: string;
+  baseline_ref: string;
+  candidate_ref: string;
+  changed_files: DiscoveredChangedFile[];
+  discovered_routes: DiscoveredHttpRoute[];
+  measured_test_targets: DiscoveredTestOrBenchTarget[];
+  detected_build_cmd?: string | null;
+  detected_start_cmd?: string | null;
+  generated_corpus_path?: string | null;
+  exported_tests_dir?: string | null;
+  agent: AutoMeasureAgentSummary;
+  coverage_notes: string[];
+}
+
+export interface AutoMeasureRequest {
+  app_name?: string | null;
+  feature_name?: string | null;
+  baseline_ref?: string | null;
+  candidate_ref?: string | null;
+  rounds?: number | null;
+  warmup_rounds?: number | null;
+  concurrency?: number | null;
+  emulate_target?: string | null;
+  export_tests_dir?: string | null;
+  build_cmd?: string | null;
+  start_cmd?: string | null;
+  health_path?: string | null;
+  extra_endpoints?: string[];
+  llm_endpoint?: string | null;
+  llm_provider?: string | null;
+  llm_model?: string | null;
+  llm_api_key?: string | null;
+  max_agent_turns?: number | null;
+}
+
+export interface AutoMeasureResponse {
+  profile: FeatureComparisonProfile;
+  discovery: AutoMeasureDiscoveryReport;
+}
+
 export interface FeatureComparisonProfile {
   profile_id: string;
   created_at_utc: string;
@@ -467,6 +551,7 @@ export interface FeatureComparisonProfile {
   receipt_id?: string | null;
   receipt_verified?: boolean;
   emulated_target?: EmulatedTargetSpec | null;
+  discovery?: AutoMeasureDiscoveryReport | null;
 }
 
 export interface MetricDistributionStats {

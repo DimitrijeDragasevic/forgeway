@@ -1,7 +1,7 @@
 //! Stateless `2026-07-28` Model Context Protocol (MCP) server over JSON-RPC 2.0
 //! (line-delimited stdio and Streamable HTTP without stateful session IDs),
 //! supporting constant-time Bearer token authentication, tool invocation audit hooks,
-//! and all 16 typed Makefast platform tools.
+//! and all 17 typed Makefast platform tools.
 
 use std::convert::Infallible;
 use std::io::{BufRead, Read, Write};
@@ -18,9 +18,9 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    CanarySloEvaluation, CloudProvider, DashboardSnapshot, DriftAndImportReport, ForkSpec,
-    IncidentReport, MakefastOperations, ProofBundleInput, ProtocolError, SignedAuditReceipt,
-    StackComponentEntry,
+    AutoMeasureRequest, AutoMeasureResponse, CanarySloEvaluation, CloudProvider,
+    DashboardSnapshot, DriftAndImportReport, ForkSpec, IncidentReport, MakefastOperations,
+    ProofBundleInput, ProtocolError, SignedAuditReceipt, StackComponentEntry,
 };
 use mf_telemetry::ActiveAlarm;
 use serde::{Deserialize, Serialize};
@@ -76,9 +76,9 @@ pub struct OAuthProtectedResourceMetadata {
 }
 
 /// Extended platform operations expanding [`McpServer`] from 6 core proof tools to all
-/// 16 typed Makefast platform tools (`status_snapshot`, `alarm_list`, `alarm_ack`,
+/// 17 typed Makefast platform tools (`status_snapshot`, `alarm_list`, `alarm_ack`,
 /// `incident_list`, `changelog_list`, `pr_approve`, `stack_audit`, `policy_eval`,
-/// `drift_detect`, and `canary_eval`).
+/// `drift_detect`, `canary_eval`, and `profile_auto_measure`).
 pub trait MakefastPlatformExtensions: Send + Sync {
     /// Collects the live fleet [`DashboardSnapshot`] (`status_snapshot`).
     fn status_snapshot(&self) -> Result<DashboardSnapshot, ProtocolError>;
@@ -145,6 +145,17 @@ pub trait MakefastPlatformExtensions: Send + Sync {
         let window: mf_rollout::CanaryTelemetryWindow = serde_json::from_str(window_json)
             .map_err(|e| ProtocolError::Serialization(format!("invalid window_json: {e}")))?;
         Ok(mf_rollout::evaluate_canary_slo(&window))
+    }
+
+    /// Automatically explores git diffs, discovers HTTP routes & impacted TIA tests, optionally
+    /// launches a sandboxed benchmark-synthesis agent, and runs dual-fork A/B profiling (`profile_auto_measure`).
+    fn profile_auto_measure(
+        &self,
+        _req: AutoMeasureRequest,
+    ) -> Result<AutoMeasureResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "profile_auto_measure requires a live MakefastEngine workspace".to_string(),
+        ))
     }
 }
 
@@ -647,6 +658,17 @@ impl<O: MakefastOperations> McpServer<O> {
                 Ok(ext
                     .canary_eval(&args.window_json)
                     .and_then(|eval| to_value_or_protocol_err(&eval)))
+            }
+            "profile_auto_measure" => {
+                let req: AutoMeasureRequest = if raw_args.is_null() {
+                    AutoMeasureRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'profile_auto_measure': {e}"))?
+                };
+                Ok(ext
+                    .profile_auto_measure(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
             }
             unknown => Err(format!("Unknown tool: {unknown}")),
         }
@@ -1380,6 +1402,34 @@ fn platform_extension_tool_definitions() -> Vec<Value> {
                     "window_json": { "type": "string", "description": "CanaryTelemetryWindow JSON payload" }
                 },
                 "required": ["window_json"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "profile_auto_measure",
+            "description": "Explore repository git diff, discover HTTP routes and impacted tests (plus optional sandboxed BYOK LLM benchmark synthesis), and run ephemeral dual-fork A/B performance & capacity profiling.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app_name": { "type": ["string", "null"] },
+                    "feature_name": { "type": ["string", "null"] },
+                    "baseline_ref": { "type": ["string", "null"], "description": "Baseline git ref (auto-detected if omitted)" },
+                    "candidate_ref": { "type": ["string", "null"], "description": "Candidate git ref or WORKTREE (auto-detected if omitted)" },
+                    "rounds": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
+                    "warmup_rounds": { "type": ["integer", "null"], "minimum": 0, "maximum": 20 },
+                    "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
+                    "emulate_target": { "type": ["string", "null"], "description": "Optional cloud target preset (e.g. aws-fargate-nano, aws-t4g-micro)" },
+                    "export_tests_dir": { "type": ["string", "null"] },
+                    "build_cmd": { "type": ["string", "null"] },
+                    "start_cmd": { "type": ["string", "null"] },
+                    "health_path": { "type": ["string", "null"] },
+                    "extra_endpoints": { "type": "array", "items": { "type": "string" } },
+                    "llm_endpoint": { "type": ["string", "null"] },
+                    "llm_provider": { "type": ["string", "null"] },
+                    "llm_model": { "type": ["string", "null"] },
+                    "llm_api_key": { "type": ["string", "null"] },
+                    "max_agent_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 12 }
+                },
                 "additionalProperties": false
             }
         }),

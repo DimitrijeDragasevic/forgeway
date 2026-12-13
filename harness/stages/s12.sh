@@ -6,6 +6,7 @@
 # CHECK: S12-02 new — makefast profile compare benchmarks live Baseline vs Feature X servers + build commands with PID RSS/CPU sampling and emulated target, signs verified Ed25519 DSSE receipt, emits 4 monotonic machine-capacity tiers, and persists to profile list
 # CHECK: S12-03 new — makefast ui self-test enforces 401 unauthenticated fail-closed, serves persisted profiles, replay sessions, and SSE events with Bearer token, rejects cross-port Origin CSRF with 403, and shuts down cleanly
 # CHECK: S12-04 new — makefast profile sandbox-run injects cheapest-AWS target env caps and reports enforced=false for advisory process-heap-and-thread-cap vs enforced=true for Linux/Lima cgroup v2 modes
+# CHECK: S12-05 new — makefast profile auto explores a real git diff, discovers HTTP routes + TIA unit tests + SQL migrations, auto-boots ephemeral baseline and candidate CoW forks without dirtying git status, writes .makefast/replays/auto-*.json, signs a verified DSSE receipt, and serves POST /api/v1/profiles/auto-measure over makefast ui
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -308,4 +309,131 @@ if [ "$S12_SANDBOX_RC" -eq 0 ] && [ "$S12_SANDBOX_JSON_RC" -eq 0 ] && [ "$S12_SA
   pass_check "S12-04" "profile sandbox-run applied aws-fargate-nano caps with honest enforcement (host mode=${sb_mode}, enforced=${sb_enforced}; lima-vm-cgroup-v2 enforced=true)"
 else
   fail_check "S12-04" "profile sandbox-run failed (rc=$S12_SANDBOX_RC json_rc=$S12_SANDBOX_JSON_RC lima_rc=$S12_SANDBOX_LIMA_RC out=${S12_SANDBOX_OUT:0:220})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-05: Automatic Diff-Exploring & Dual-Fork A/B Measurement (CLI + UI API)
+# ---------------------------------------------------------------------------
+AUTO_REPO="$S12_DIR/auto-repo"
+mkdir -p "$AUTO_REPO/tests" "$AUTO_REPO/migrations"
+printf '[project]\nname = "s12-auto-svc"\ndefault_branch = "main"\n\n[approval]\nmode = "ask"\n' > "$AUTO_REPO/makefast.toml"
+printf "SET lock_timeout = '2s';\nCREATE TABLE IF NOT EXISTS widgets (id BIGINT PRIMARY KEY);\n" > "$AUTO_REPO/migrations/001_widgets.sql"
+
+cat > "$AUTO_REPO/server.py" <<'PY'
+import http.server, json, os
+def list_widgets():
+    return [1, 2, 3]
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            st, body = 200, {"ok": True, "v": 1}
+        elif self.path == "/api/widgets":
+            st, body = 200, {"v": 1, "widgets": list_widgets()}
+        else:
+            st, body = 404, {"error": "not_found"}
+        raw = json.dumps(body).encode()
+        self.send_response(st)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def log_message(self, *args): pass
+if __name__ == "__main__":
+    p = int(os.environ.get("PORT", "8080"))
+    http.server.ThreadingHTTPServer(("127.0.0.1", p), H).serve_forever()
+PY
+
+cat > "$AUTO_REPO/tests/test_widgets.py" <<'PY'
+import unittest, server
+class WidgetTest(unittest.TestCase):
+    def test_count(self):
+        self.assertEqual(len(server.list_widgets()), 3)
+PY
+
+git -C "$AUTO_REPO" init -q -b main
+git -C "$AUTO_REPO" config user.name "Harness"
+git -C "$AUTO_REPO" config user.email "harness@makefast.local"
+git -C "$AUTO_REPO" add .
+git -C "$AUTO_REPO" commit -q -m "Baseline widgets service"
+
+git -C "$AUTO_REPO" checkout -q -b feat/fast-summary
+cat > "$AUTO_REPO/server.py" <<'PY'
+import http.server, json, os
+def list_widgets():
+    return [1, 2, 3]
+def widget_summary():
+    return {"count": 3, "fast": True}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/health":
+            st, body = 200, {"ok": True, "v": 2}
+        elif self.path == "/api/widgets":
+            st, body = 200, {"v": 2, "widgets": list_widgets(), "fast": True}
+        elif self.path == "/api/summary":
+            st, body = 200, widget_summary()
+        else:
+            st, body = 404, {"error": "not_found"}
+        raw = json.dumps(body).encode()
+        self.send_response(st)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+    def log_message(self, *args): pass
+if __name__ == "__main__":
+    p = int(os.environ.get("PORT", "8080"))
+    http.server.ThreadingHTTPServer(("127.0.0.1", p), H).serve_forever()
+PY
+git -C "$AUTO_REPO" add server.py
+git -C "$AUTO_REPO" commit -q -m "Add /api/summary route"
+
+run_cmd S12_AUTO "$MAKEFAST_BIN" --root "$AUTO_REPO" --json profile auto --rounds 2 --warmup-rounds 0 --concurrency 2
+
+AUTO_DIRTY="$(git -C "$AUTO_REPO" status --porcelain | grep -v '\.makefast' || true)"
+AUTO_CORPUS_REL="$(jq -r '.discovery.generated_corpus_path // ""' <<<"$S12_AUTO_OUT" 2>/dev/null || true)"
+
+AUTO_UI_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+AUTO_UI_TOK="s12-auto-ui-tok"
+"$MAKEFAST_BIN" --root "$AUTO_REPO" ui --bind "127.0.0.1:${AUTO_UI_PORT}" --token "$AUTO_UI_TOK" >"$S12_DIR/auto-ui.log" 2>&1 &
+UI_PID=$!
+auto_ui_ready=0
+for _ in $(seq 1 40); do
+  if curl -fsS "http://127.0.0.1:${AUTO_UI_PORT}/healthz" >/dev/null 2>&1; then
+    auto_ui_ready=1
+    break
+  fi
+  sleep 0.1
+done
+
+auto_api_code="$(curl -sS -o "$S12_DIR/auto-api.json" -w '%{http_code}' \
+  -X POST \
+  -H "Authorization: Bearer ${AUTO_UI_TOK}" \
+  -H "Content-Type: application/json" \
+  -d '{"rounds":2,"warmup_rounds":0}' \
+  "http://127.0.0.1:${AUTO_UI_PORT}/api/v1/profiles/auto-measure" || true)"
+
+kill -TERM "$UI_PID" 2>/dev/null || true
+wait "$UI_PID" 2>/dev/null || true
+UI_PID=""
+
+if [ "$S12_AUTO_RC" -eq 0 ] && [ -z "$AUTO_DIRTY" ] && \
+   [ -n "$AUTO_CORPUS_REL" ] && [ -f "$AUTO_REPO/$AUTO_CORPUS_REL" ] && \
+   [ "$auto_ui_ready" -eq 1 ] && [ "$auto_api_code" = "200" ] && \
+   jq -e '
+     (.profile.receipt_verified == true) and
+     (.discovery.baseline_ref == "main") and
+     (.discovery.candidate_ref == "HEAD") and
+     (.discovery.changed_files | any(.path == "server.py")) and
+     (.discovery.discovered_routes | any(.path == "/api/summary" and .touched_by_diff == true)) and
+     (.discovery.measured_test_targets | length >= 2) and
+     (.profile.delta.endpoints_added >= 1) and
+     (.profile.recommendations | length == 4)
+   ' <<<"$S12_AUTO_OUT" >/dev/null 2>&1 && \
+   jq -e '.profile.receipt_verified == true and (.discovery.discovered_routes | length >= 3)' "$S12_DIR/auto-api.json" >/dev/null 2>&1; then
+  auto_pid="$(jq -r '.profile.profile_id' <<<"$S12_AUTO_OUT")"
+  auto_routes="$(jq -r '.discovery.discovered_routes | length' <<<"$S12_AUTO_OUT")"
+  auto_tests="$(jq -r '.discovery.measured_test_targets | length' <<<"$S12_AUTO_OUT")"
+  pass_check "S12-05" "profile auto & POST /api/v1/profiles/auto-measure discovered git diff, ${auto_routes} routes, and ${auto_tests} test targets across isolated CoW forks (${auto_pid}, worktree clean)"
+else
+  fail_check "S12-05" "profile auto failed (rc=$S12_AUTO_RC dirty=${AUTO_DIRTY} ui=$auto_ui_ready/$auto_api_code corpus=${AUTO_CORPUS_REL} out=${S12_AUTO_OUT:0:240})"
 fi

@@ -6,6 +6,8 @@ import { FeatureProfileView } from '../components/FeatureProfileView';
 import { ObservabilityView } from '../components/ObservabilityView';
 import { ProofRunsView } from '../components/ProofRunsView';
 import type {
+  AutoMeasureDiscoveryReport,
+  AutoMeasureResponse,
   ConsoleExtendedSnapshot,
   FeatureComparisonProfile,
   ProofRunSummary,
@@ -855,6 +857,424 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     );
     expect(screen.getByTestId('test-fork-replay-panel')).toHaveTextContent(
       'Replay "Tri-Fork HTTP Replay" on CoW Fork'
+    );
+  });
+
+  it('opens Auto-Measure workbench from empty state, posts omitted-empty payload to /api/v1/profiles/auto-measure, and immediately renders the profile and Codebase & Diff Discovery report', async () => {
+    const sampleDiscovery: AutoMeasureDiscoveryReport = {
+      mode: 'full_hybrid_agent',
+      baseline_ref: 'main@a1b2c3d',
+      candidate_ref: 'WORKTREE@e4f5a6b',
+      changed_files: [
+        {
+          path: 'src/ledger/cache.rs',
+          status: 'modified',
+          added_lines: 84,
+          deleted_lines: 19,
+          changed_symbols: ['LedgerCache::lookup', 'checkout_handler'],
+        },
+        {
+          path: 'src/routes/cache_stats.rs',
+          status: 'added',
+          added_lines: 42,
+          deleted_lines: 0,
+          changed_symbols: ['get_cache_stats'],
+        },
+      ],
+      discovered_routes: [
+        {
+          method: 'POST',
+          path: '/api/v1/checkout',
+          source_file: 'src/routes/checkout.rs',
+          line: 48,
+          framework: 'axum',
+          touched_by_diff: true,
+        },
+        {
+          method: 'GET',
+          path: '/api/v1/ledger/cache-stats',
+          source_file: 'agent_synthesized/probes.json',
+          line: 1,
+          framework: 'agent_synthesized',
+          touched_by_diff: false,
+        },
+      ],
+      measured_test_targets: [
+        {
+          name: 'ledger::tests::zero_copy_hit',
+          language: 'rust',
+          source_file: 'src/ledger/cache.rs',
+          command: ['cargo', 'test', 'ledger::tests::zero_copy_hit'],
+          origin: 'tia_impacted',
+          baseline_duration_ms: 14.2,
+          candidate_duration_ms: 8.6,
+          baseline_peak_rss_mb: 42.0,
+          candidate_peak_rss_mb: 38.5,
+          delta_ms: -5.6,
+          passed: true,
+        },
+        {
+          name: 'synth_bench_concurrent_cache_eviction',
+          language: 'rust',
+          source_file: '.makefast/synthesized/cache_bench.rs',
+          command: ['cargo', 'test', 'synth_bench_concurrent_cache_eviction'],
+          origin: 'agent_generated',
+          baseline_duration_ms: 31.0,
+          candidate_duration_ms: 21.5,
+          baseline_peak_rss_mb: 54.2,
+          candidate_peak_rss_mb: 49.0,
+          delta_ms: -9.5,
+          passed: true,
+        },
+      ],
+      detected_build_cmd: 'cargo build --release -p checkout-service',
+      detected_start_cmd: './target/release/checkout-service --port $PORT',
+      generated_corpus_path: '.makefast/auto-corpus/checkout-v2.jsonl',
+      exported_tests_dir: '.makefast/synthesized',
+      agent: {
+        invoked: true,
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        turns_used: 2,
+        synthesized_endpoints: 1,
+        synthesized_tests: 1,
+        rationale:
+          'Synthesized cache-stats probe and concurrent eviction microbenchmark covering modified LedgerCache symbols.',
+      },
+      coverage_notes: ['2/2 modified symbols covered by HTTP replay + TIA targets'],
+    };
+
+    const createdProfile = makeSampleProfile({
+      profile_id: 'prof-auto-001',
+      feature_name: 'Auto: Zero-Copy Ledger Cache',
+      candidate_ref: 'WORKTREE@e4f5a6b',
+      // Omit discovery directly on profile to verify FeatureProfileView attaches resp.discovery cleanly
+      discovery: undefined,
+    });
+
+    let capturedUrl = '';
+    let capturedHeaders: Record<string, string> = {};
+    let capturedBody: Record<string, unknown> | null = null;
+    let resolveAutoMeasure!: (resp: Response) => void;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((resolve) => {
+            capturedUrl = typeof input === 'string' ? input : input.toString();
+            capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+            capturedBody =
+              typeof init?.body === 'string'
+                ? (JSON.parse(init.body) as Record<string, unknown>)
+                : null;
+            resolveAutoMeasure = resolve;
+          })
+      )
+    );
+
+    const onProfileCreated = vi.fn();
+    render(
+      <FeatureProfileView
+        profiles={[]}
+        bearerToken="tok-auto-measure-99"
+        onProfileCreated={onProfileCreated}
+      />
+    );
+
+    expect(
+      screen.getByText('No benchmarks or test profiles recorded yet.')
+    ).toBeInTheDocument();
+    expect(screen.getByText('makefast profile auto')).toBeInTheDocument();
+
+    // Open Auto-Measure workbench from empty state
+    fireEvent.click(screen.getByTestId('toggle-auto-measure-btn'));
+    const workbench = screen.getByTestId('auto-measure-workbench');
+    expect(workbench).toBeInTheDocument();
+
+    // Fill subset of inputs while leaving Baseline ref & Candidate ref blank ("") to test clean omission
+    fireEvent.change(within(workbench).getByLabelText('Feature name'), {
+      target: { value: '  Auto: Zero-Copy Ledger Cache  ' },
+    });
+    fireEvent.change(within(workbench).getByLabelText('Target machine preset'), {
+      target: { value: 'aws-fargate-nano' },
+    });
+    fireEvent.change(within(workbench).getByLabelText('Benchmark rounds'), {
+      target: { value: '7' },
+    });
+
+    fireEvent.click(screen.getByTestId('run-auto-measure-btn'));
+
+    // Verify in-flight loading state
+    expect(screen.getByTestId('run-auto-measure-btn')).toBeDisabled();
+    expect(screen.getByTestId('run-auto-measure-btn')).toHaveTextContent(
+      'Exploring Diff & Measuring Forks…'
+    );
+
+    expect(capturedUrl).toBe('/api/v1/profiles/auto-measure');
+    expect(capturedHeaders['Authorization']).toBe('Bearer tok-auto-measure-99');
+    expect(capturedHeaders['Content-Type']).toBe('application/json');
+    expect(capturedBody).toEqual({
+      feature_name: 'Auto: Zero-Copy Ledger Cache',
+      emulate_target: 'aws-fargate-nano',
+      rounds: 7,
+    });
+    expect('baseline_ref' in (capturedBody ?? {})).toBe(false);
+    expect('candidate_ref' in (capturedBody ?? {})).toBe(false);
+
+    const autoResponse: AutoMeasureResponse = {
+      profile: createdProfile,
+      discovery: sampleDiscovery,
+    };
+    resolveAutoMeasure(
+      new Response(JSON.stringify(autoResponse), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    // Newly created profile and Codebase & Diff Discovery section render immediately without waiting for parent snapshot refresh
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-measure-discovery-section')).toBeInTheDocument();
+    });
+
+    expect(onProfileCreated).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('ship-verdict')).toHaveTextContent('Ship Ready');
+    expect(screen.getByTestId('toggle-auto-measure-btn')).toBeInTheDocument();
+
+    const discoveryCard = screen.getByTestId('auto-measure-discovery-section');
+    expect(discoveryCard).toHaveTextContent('Codebase & Diff Discovery');
+    expect(discoveryCard).toHaveTextContent('FULL HYBRID + AGENT');
+    expect(discoveryCard).toHaveTextContent('main@a1b2c3d → WORKTREE@e4f5a6b');
+
+    const agentBanner = screen.getByTestId('discovery-agent-summary');
+    expect(agentBanner).toHaveTextContent('anthropic / claude-sonnet-4-5');
+    expect(agentBanner).toHaveTextContent('2 turns');
+    expect(agentBanner).toHaveTextContent('+1 endpoints');
+    expect(agentBanner).toHaveTextContent('+1 tests');
+    expect(agentBanner).toHaveTextContent(
+      'Synthesized cache-stats probe and concurrent eviction microbenchmark'
+    );
+
+    const filesPane = screen.getByTestId('discovery-changed-files');
+    expect(filesPane).toHaveTextContent('src/ledger/cache.rs');
+    expect(filesPane).toHaveTextContent('+84 / -19');
+    expect(filesPane).toHaveTextContent('LedgerCache::lookup');
+    expect(filesPane).toHaveTextContent('checkout_handler');
+
+    const routesPane = screen.getByTestId('discovery-routes');
+    expect(routesPane).toHaveTextContent('POST');
+    expect(routesPane).toHaveTextContent('/api/v1/checkout');
+    expect(routesPane).toHaveTextContent('src/routes/checkout.rs:48');
+    expect(routesPane).toHaveTextContent('axum');
+    expect(routesPane).toHaveTextContent('DIFF');
+    expect(routesPane).toHaveTextContent('/api/v1/ledger/cache-stats');
+    expect(routesPane).toHaveTextContent('AGENT');
+
+    const targetsPane = screen.getByTestId('discovery-test-targets');
+    expect(targetsPane).toHaveTextContent('ledger::tests::zero_copy_hit');
+    expect(targetsPane).toHaveTextContent('tia_impacted');
+    expect(targetsPane).toHaveTextContent('RUST');
+    expect(targetsPane).toHaveTextContent('14.2ms → 8.6ms');
+    expect(targetsPane).toHaveTextContent('-5.6ms');
+    expect(targetsPane).toHaveTextContent('42.0 → 38.5 MB');
+    expect(targetsPane).toHaveTextContent('PASS');
+    expect(targetsPane).toHaveTextContent('synth_bench_concurrent_cache_eviction');
+    expect(targetsPane).toHaveTextContent('agent_generated');
+
+    const cmdStrip = screen.getByTestId('discovery-commands-strip');
+    expect(cmdStrip).toHaveTextContent('cargo build --release -p checkout-service');
+    expect(cmdStrip).toHaveTextContent('./target/release/checkout-service --port $PORT');
+    expect(cmdStrip).toHaveTextContent('.makefast/auto-corpus/checkout-v2.jsonl');
+  });
+
+  it('surfaces inline error banner when /api/v1/profiles/auto-measure fails and renders STATIC + TIA badge when agent is not invoked', async () => {
+    let postedBody: Record<string, unknown> | null = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        postedBody =
+          typeof init?.body === 'string'
+            ? (JSON.parse(init.body) as Record<string, unknown>)
+            : null;
+        return new Response(
+          JSON.stringify({
+            error: 'Candidate build failed: cargo build exited with status 101',
+          }),
+          { status: 422, headers: { 'Content-Type': 'application/json' } }
+        );
+      })
+    );
+
+    const { unmount } = render(<FeatureProfileView profiles={[]} />);
+
+    fireEvent.click(screen.getByTestId('toggle-auto-measure-btn'));
+    fireEvent.click(screen.getByTestId('run-auto-measure-btn'));
+
+    const alertBanner = await screen.findByTestId('auto-measure-error');
+    expect(alertBanner).toHaveAttribute('role', 'alert');
+    expect(alertBanner).toHaveTextContent(
+      'Candidate build failed: cargo build exited with status 101'
+    );
+    expect(postedBody).toEqual({ rounds: 5 });
+    expect(screen.getByTestId('run-auto-measure-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('run-auto-measure-btn')).toHaveTextContent(
+      '▶ Run Auto-Measure'
+    );
+
+    unmount();
+
+    // Verify STATIC + TIA discovery badge when agent.invoked is false
+    const staticProfile = makeSampleProfile({
+      discovery: {
+        mode: 'static_and_tia',
+        baseline_ref: 'main',
+        candidate_ref: 'HEAD',
+        changed_files: [
+          {
+            path: 'src/lib.rs',
+            status: 'modified',
+            added_lines: 5,
+            deleted_lines: 2,
+            changed_symbols: ['parse_header'],
+          },
+        ],
+        discovered_routes: [],
+        measured_test_targets: [
+          {
+            name: 'tests::parse_header_regression',
+            language: 'rust',
+            source_file: 'src/lib.rs',
+            command: ['cargo', 'test', 'parse_header_regression'],
+            origin: 'diff_symbol_match',
+            baseline_duration_ms: 4.0,
+            candidate_duration_ms: 6.5,
+            delta_ms: 2.5,
+            passed: false,
+          },
+        ],
+        agent: {
+          invoked: false,
+          turns_used: 0,
+          synthesized_endpoints: 0,
+          synthesized_tests: 0,
+          rationale: 'No LLM credentials configured; ran deterministic static AST + TIA.',
+        },
+        coverage_notes: [],
+      },
+    });
+
+    render(<FeatureProfileView profiles={[staticProfile]} />);
+    const staticCard = screen.getByTestId('auto-measure-discovery-section');
+    expect(staticCard).toHaveTextContent('STATIC + TIA');
+    expect(screen.queryByTestId('discovery-agent-summary')).toBeNull();
+    expect(screen.getByTestId('discovery-test-targets')).toHaveTextContent('FAIL');
+  });
+
+  it('wires onProfileCreated in App.tsx to focus the newly created profile and refresh extended snapshot', async () => {
+    const createdProfile = makeSampleProfile({
+      profile_id: 'prof-app-auto-77',
+      feature_name: 'App Auto-Measured Feature',
+      discovery: {
+        mode: 'static_and_tia',
+        baseline_ref: 'main',
+        candidate_ref: 'WORKTREE',
+        changed_files: [
+          {
+            path: 'src/handler.rs',
+            status: 'modified',
+            added_lines: 12,
+            deleted_lines: 3,
+            changed_symbols: ['handle_charge'],
+          },
+        ],
+        discovered_routes: [
+          {
+            method: 'POST',
+            path: '/api/v1/checkout',
+            source_file: 'src/handler.rs',
+            line: 22,
+            framework: 'axum',
+            touched_by_diff: true,
+          },
+        ],
+        measured_test_targets: [],
+        agent: {
+          invoked: false,
+          turns_used: 0,
+          synthesized_endpoints: 0,
+          synthesized_tests: 0,
+          rationale: '',
+        },
+        coverage_notes: [],
+      },
+    });
+
+    let snapshotCalls = 0;
+    let hasCreated = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === '/api/extended-snapshot') {
+          snapshotCalls += 1;
+          const snap: ConsoleExtendedSnapshot = {
+            snapshot: {
+              project_name: 'checkout-service',
+              approval_mode: 'ask',
+              cloud: 'aws',
+              public_key_hex: '11223344'.repeat(8),
+              active_forks: [],
+              recent_runs: [],
+              recent_receipts: [],
+              recent_incidents: [],
+              queued_jobs: [],
+            },
+            active_alarms: [],
+            dashboards: [],
+            changelog: [],
+            push_subscriptions_count: 0,
+            feature_profiles: hasCreated ? [createdProfile] : [],
+          };
+          return new Response(JSON.stringify(snap), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url === '/api/v1/profiles/auto-measure' && init?.method === 'POST') {
+          hasCreated = true;
+          const resp: AutoMeasureResponse = {
+            profile: createdProfile,
+            discovery: createdProfile.discovery!,
+          };
+          return new Response(JSON.stringify(resp), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+      })
+    );
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('checkout-service')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    const callsBeforeAuto = snapshotCalls;
+
+    fireEvent.click(screen.getByTestId('toggle-auto-measure-btn'));
+    fireEvent.click(screen.getByTestId('run-auto-measure-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('auto-measure-discovery-section')).toHaveTextContent(
+        'src/handler.rs'
+      );
+    });
+    expect(snapshotCalls).toBeGreaterThan(callsBeforeAuto);
+    expect(screen.getByTestId('console-toast')).toHaveTextContent(
+      'Auto-measured checkout-service / App Auto-Measured Feature'
     );
   });
 });

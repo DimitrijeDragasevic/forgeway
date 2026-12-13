@@ -3,6 +3,8 @@ import type {
   AckAlarmResponse,
   ApprovePrRequest,
   ApprovePrResponse,
+  AutoMeasureRequest,
+  AutoMeasureResponse,
   ConsoleExtendedSnapshot,
   DashboardSnapshot,
   DestroyForkRequest,
@@ -199,6 +201,18 @@ export async function replayTestOnFork(
     body: JSON.stringify(req),
   });
   return parseJsonOrError<TestReplayResult>(res);
+}
+
+export async function runAutoMeasure(
+  req: AutoMeasureRequest,
+  bearerToken?: string
+): Promise<AutoMeasureResponse> {
+  const res = await fetch('/api/v1/profiles/auto-measure', {
+    method: 'POST',
+    headers: buildHeaders(bearerToken, true),
+    body: JSON.stringify(req),
+  });
+  return parseJsonOrError<AutoMeasureResponse>(res);
 }
 
 export async function fetchVapidPublicKey(token?: string): Promise<VapidPublicKeyResponse> {
