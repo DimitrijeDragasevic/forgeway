@@ -14,8 +14,29 @@ function airGapBundleSanitizer(): Plugin {
   };
 }
 
+const backendTarget = process.env.MAKEFAST_BACKEND_URL || 'http://127.0.0.1:8789';
+const vitePort = Number(process.env.MAKEFAST_VITE_PORT || 5173);
+
 export default defineConfig({
   plugins: [react(), airGapBundleSanitizer()],
+  server: {
+    host: '127.0.0.1',
+    port: Number.isFinite(vitePort) && vitePort > 0 ? vitePort : 5173,
+    strictPort: true,
+    proxy: {
+      '/api': {
+        target: backendTarget,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on('proxyReq', (proxyReq) => {
+            if (proxyReq.getHeader('origin')) {
+              proxyReq.setHeader('origin', backendTarget);
+            }
+          });
+        },
+      },
+    },
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
