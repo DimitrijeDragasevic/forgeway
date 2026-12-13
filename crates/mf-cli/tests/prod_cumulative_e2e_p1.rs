@@ -761,7 +761,7 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
     .await;
     assert_eq!(mcp_ok, 200);
     let mcp_val: Value = serde_json::from_str(&mcp_resp).unwrap();
-    assert_eq!(mcp_val["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(mcp_val["result"]["tools"].as_array().unwrap().len(), 18);
 
     // Rotate IdP to publish `idp-ec-2` (`ES256`) and verify `ControlPlaneServer` `/api/v1/audit` auto-refreshes JWKS!
     rotated.store(true, Ordering::Relaxed);

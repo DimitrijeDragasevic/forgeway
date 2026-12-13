@@ -138,6 +138,25 @@ fn confine_workflow_rel_path(
         )));
     }
 
+    // Inspect raw `/` segments before `Path::components()`, because Rust's `Path::components()`
+    // silently strips interior `/./` segments instead of yielding `Component::CurDir`.
+    let stripped_leading = trimmed
+        .strip_prefix("./")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if stripped_leading.is_empty() || stripped_leading == "." {
+        return Err(RunnerError::WorkflowParse(
+            "workflow path resolved to empty path".to_string(),
+        ));
+    }
+    for raw_seg in stripped_leading.split('/') {
+        if raw_seg.is_empty() || raw_seg == "." || raw_seg == ".." {
+            return Err(RunnerError::WorkflowParse(format!(
+                "invalid path segment `{raw_seg}` in workflow path `{raw_rel}`"
+            )));
+        }
+    }
+
     let mut parts = Vec::new();
     for comp in p.components() {
         match comp {
@@ -169,6 +188,19 @@ fn confine_workflow_rel_path(
         return Err(RunnerError::WorkflowParse(format!(
             "workflow path `{raw_rel}` cannot target `{}`",
             parts[0]
+        )));
+    }
+    let last_lower = parts
+        .last()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !(last_lower.ends_with(".yml") || last_lower.ends_with(".yaml"))
+        || last_lower == ".yml"
+        || last_lower == ".yaml"
+        || last_lower.starts_with(".env")
+    {
+        return Err(RunnerError::WorkflowParse(format!(
+            "workflow path `{raw_rel}` must target a `.yml` or `.yaml` workflow file"
         )));
     }
 
@@ -843,19 +875,29 @@ fn render_optimized_workflow_yaml(
         lint_steps.push(("Static & Lint Checks".to_string(), stack.lint_cmd.clone()));
     }
 
+    let yaml_quote = |s: &str| -> String { format!("'{}'", s.replace('\'', "''")) };
+
     let format_run_steps = |items: &[(String, String)]| -> String {
         items
             .iter()
             .map(|(n, cmd)| {
-                if cmd.contains('\n') {
+                let qn = yaml_quote(n);
+                let needs_block = cmd.contains('\n')
+                    || cmd.contains(": ")
+                    || cmd.contains('#')
+                    || cmd.starts_with('\'')
+                    || cmd.starts_with('"')
+                    || cmd.starts_with('{')
+                    || cmd.starts_with('[');
+                if needs_block {
                     let indented = cmd
                         .lines()
                         .map(|l| format!("          {l}"))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    format!("      - name: {n}\n        run: |\n{indented}")
+                    format!("      - name: {qn}\n        run: |\n{indented}")
                 } else {
-                    format!("      - name: {n}\n        run: {cmd}")
+                    format!("      - name: {qn}\n        run: {cmd}")
                 }
             })
             .collect::<Vec<_>>()
@@ -1030,8 +1072,9 @@ fn render_optimized_workflow_yaml(
         setup = stack.setup_step_yaml,
     ));
 
+    let quoted_wf_name = yaml_quote(&wf_name);
     let rendered = format!(
-        "name: {wf_name}\n\
+        "name: {quoted_wf_name}\n\
          \n\
          on:\n\
          \x20 pull_request:\n\
