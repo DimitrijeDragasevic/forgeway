@@ -6,7 +6,8 @@
 //! The console, chat and PWA link to it and can record a decision, but the pull request
 //! holds the record."*
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::Mutex;
 
 use bytes::Bytes;
@@ -26,7 +27,11 @@ type HmacSha256 = Hmac<Sha256>;
 
 const DEFAULT_SLACK_REPLAY_CACHE_CAPACITY: usize = 4_096;
 
-type SlackReplayCacheState = (HashMap<String, i64>, VecDeque<(String, i64)>);
+type SlackReplayCacheState = (
+    HashMap<String, i64>,
+    BinaryHeap<Reverse<(i64, u64, String)>>,
+    u64,
+);
 
 /// Bounded, thread-safe replay cache for verified Slack `(timestamp, signature)` pairs within
 /// the configured `max_skew_secs` window.
@@ -47,7 +52,7 @@ impl SlackReplayGuard {
     pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
-            seen: Mutex::new((HashMap::new(), VecDeque::new())),
+            seen: Mutex::new((HashMap::new(), BinaryHeap::new(), 0)),
         }
     }
 
@@ -75,17 +80,26 @@ impl SlackReplayGuard {
         let Ok(ts) = timestamp.parse::<i64>() else {
             return false;
         };
-        let key = sha256_hex(format!("{timestamp}:{}", signature_header.trim()).as_bytes());
+        // Canonicalize signature casing so hex-case variants (e.g. `A-F` vs `a-f`)
+        // cannot bypass replay detection for an already-accepted signature.
+        let key = sha256_hex(
+            format!(
+                "{timestamp}:{}",
+                signature_header.trim().to_ascii_lowercase()
+            )
+            .as_bytes(),
+        );
         let Ok(mut guard) = self.seen.lock() else {
             return false;
         };
-        let (map, order) = &mut *guard;
+        let (map, order, next_seq) = &mut *guard;
 
-        // Evict expired entries outside `max_skew_secs`.
+        // Evict all expired entries outside `max_skew_secs` (min-heap ordered by timestamp
+        // ensures out-of-order timestamps never block expiry of older entries).
         let cutoff = now_epoch_secs.saturating_sub(max_skew_secs);
-        while let Some((_, oldest_ts)) = order.front() {
+        while let Some(Reverse((oldest_ts, _, _))) = order.peek() {
             if *oldest_ts < cutoff {
-                if let Some((expired_key, expired_ts)) = order.pop_front() {
+                if let Some(Reverse((expired_ts, _, expired_key))) = order.pop() {
                     if map.get(&expired_key).copied() == Some(expired_ts) {
                         map.remove(&expired_key);
                     }
@@ -100,7 +114,7 @@ impl SlackReplayGuard {
         }
 
         while map.len() >= self.max_entries {
-            if let Some((evict_key, evict_ts)) = order.pop_front() {
+            if let Some(Reverse((evict_ts, _, evict_key))) = order.pop() {
                 if map.get(&evict_key).copied() == Some(evict_ts) {
                     map.remove(&evict_key);
                 }
@@ -109,8 +123,10 @@ impl SlackReplayGuard {
             }
         }
 
+        let seq = *next_seq;
+        *next_seq = next_seq.wrapping_add(1);
         map.insert(key.clone(), ts);
-        order.push_back((key, ts));
+        order.push(Reverse((ts, seq, key)));
         true
     }
 }

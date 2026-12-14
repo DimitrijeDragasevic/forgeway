@@ -1727,18 +1727,66 @@ impl ActionAuditStore {
     }
 
     /// Verifies the full chronological hash chain and Ed25519 signatures of every entry stored
-    /// in `action_audit_log` against `pubkey_hex`.
+    /// in `action_audit_log` against `pubkey_hex`, including consistency between indexed SQLite
+    /// columns and the signed `entry_json` payload.
     pub fn verify_chain(&self, pubkey_hex: &str) -> Result<bool, ControlError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT entry_json
+            "SELECT audit_id, timestamp_utc, surface, actor, action, target, allowed,
+                    detail_json, payload_sha256, key_id, signature_hex, entry_json
              FROM action_audit_log
              ORDER BY seq ASC",
         )?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+            ))
+        })?;
         let mut chronological = Vec::new();
         for row in rows {
-            chronological.push(serde_json::from_str::<SignedActionAuditEntry>(&row?)?);
+            let (
+                col_audit_id,
+                col_timestamp_utc,
+                col_surface,
+                col_actor,
+                col_action,
+                col_target,
+                col_allowed,
+                col_detail_json,
+                col_payload_sha256,
+                col_key_id,
+                col_signature_hex,
+                entry_json,
+            ) = row?;
+            let Ok(entry) = serde_json::from_str::<SignedActionAuditEntry>(&entry_json) else {
+                return Ok(false);
+            };
+            if col_audit_id != entry.audit_id
+                || col_timestamp_utc != entry.timestamp_utc
+                || col_surface != entry.surface.as_str()
+                || col_actor != entry.actor
+                || col_action != entry.action
+                || col_target != entry.target
+                || col_allowed != i64::from(entry.allowed)
+                || col_detail_json != entry.detail_json
+                || col_payload_sha256 != entry.payload_sha256
+                || col_key_id != entry.key_id
+                || col_signature_hex != entry.signature_hex
+            {
+                return Ok(false);
+            }
+            chronological.push(entry);
         }
         verify_action_audit_chain(&chronological, pubkey_hex)
     }

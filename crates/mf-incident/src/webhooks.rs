@@ -2,7 +2,7 @@
 //! normalization for PagerDuty v3, Datadog Monitor Webhooks, OpenTelemetry
 //! Alert Envelopes, and direct [`IncidentAlert`] JSON payloads.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -23,12 +23,16 @@ const DEFAULT_WEBHOOK_REPLAY_CAPACITY: usize = 8_192;
 /// Accepts `v1=<hex>` (PagerDuty v3, including comma-separated rotation lists),
 /// `sha256=<hex>`, or raw `<hex>` SHA-256 digests.
 pub fn verify_webhook_hmac(secret: &[u8], header_value: &str, body: &[u8]) -> bool {
+    verify_webhook_hmac_digest(secret, header_value, body).is_some()
+}
+
+fn verify_webhook_hmac_digest(secret: &[u8], header_value: &str, body: &[u8]) -> Option<String> {
     if secret.is_empty() || header_value.trim().is_empty() {
-        return false;
+        return None;
     }
 
     let Ok(mut mac) = HmacSha256::new_from_slice(secret) else {
-        return false;
+        return None;
     };
     mac.update(body);
     let expected = mac.finalize().into_bytes();
@@ -48,7 +52,7 @@ pub fn verify_webhook_hmac(secret: &[u8], header_value: &str, body: &[u8]) -> bo
         }
     }
 
-    bool::from(matched)
+    bool::from(matched).then(|| hex::encode(expected))
 }
 
 fn parse_webhook_timestamp_epoch(raw: &str) -> Option<i64> {
@@ -85,7 +89,12 @@ pub fn verify_webhook_hmac_with_freshness(
     verify_webhook_hmac(secret, signature_header, body)
 }
 
-type WebhookReplayCacheState = (HashMap<String, i64>, VecDeque<(String, i64)>);
+#[derive(Default)]
+struct WebhookReplayCacheState {
+    seen: HashMap<String, (i64, u64)>,
+    by_expiry: BTreeSet<(i64, u64, String)>,
+    next_seq: u64,
+}
 
 /// Thread-safe bounded replay cache preventing re-processing of captured inbound alert webhooks
 /// within the configured timestamp freshness window.
@@ -113,12 +122,12 @@ impl WebhookReplayGuard {
     pub fn new(max_entries: usize) -> Self {
         Self {
             max_entries: max_entries.max(1),
-            seen: Mutex::new((HashMap::new(), VecDeque::new())),
+            seen: Mutex::new(WebhookReplayCacheState::default()),
         }
     }
 
     /// Verifies timestamp freshness + HMAC signature and rejects any replayed
-    /// `(timestamp, signature)` pair already accepted within `max_skew_secs`.
+    /// canonical `(timestamp_epoch, hmac_digest)` pair already accepted within `max_skew_secs`.
     pub fn verify_and_record(
         &self,
         secret: &[u8],
@@ -128,56 +137,50 @@ impl WebhookReplayGuard {
         max_skew_secs: i64,
         now_epoch_secs: i64,
     ) -> bool {
-        if !verify_webhook_hmac_with_freshness(
-            secret,
-            timestamp_header,
-            signature_header,
-            body,
-            max_skew_secs,
-            now_epoch_secs,
-        ) {
-            return false;
-        }
         let Some(ts) = parse_webhook_timestamp_epoch(timestamp_header) else {
             return false;
         };
-        let key = sha256_hex(
-            format!("{}:{}", timestamp_header.trim(), signature_header.trim()).as_bytes(),
-        );
-        let Ok(mut guard) = self.seen.lock() else {
+        let skew = max_skew_secs.max(0);
+        if (now_epoch_secs.saturating_sub(ts)).abs() > skew {
+            return false;
+        }
+        let Some(canonical_digest) = verify_webhook_hmac_digest(secret, signature_header, body)
+        else {
             return false;
         };
-        let (map, order) = &mut *guard;
 
-        let cutoff = now_epoch_secs.saturating_sub(max_skew_secs.max(0));
-        while let Some((_, oldest_ts)) = order.front() {
+        let key = sha256_hex(format!("{ts}:{canonical_digest}").as_bytes());
+        let Ok(mut state) = self.seen.lock() else {
+            return false;
+        };
+
+        let cutoff = now_epoch_secs.saturating_sub(skew);
+        while let Some((oldest_ts, _, _)) = state.by_expiry.first() {
             if *oldest_ts < cutoff {
-                if let Some((expired_key, expired_ts)) = order.pop_front() {
-                    if map.get(&expired_key).copied() == Some(expired_ts) {
-                        map.remove(&expired_key);
-                    }
+                if let Some((_, _, expired_key)) = state.by_expiry.pop_first() {
+                    state.seen.remove(&expired_key);
                 }
             } else {
                 break;
             }
         }
 
-        if map.contains_key(&key) {
+        if state.seen.contains_key(&key) {
             return false;
         }
 
-        while map.len() >= self.max_entries {
-            if let Some((evict_key, evict_ts)) = order.pop_front() {
-                if map.get(&evict_key).copied() == Some(evict_ts) {
-                    map.remove(&evict_key);
-                }
+        while state.seen.len() >= self.max_entries {
+            if let Some((_, _, evict_key)) = state.by_expiry.pop_first() {
+                state.seen.remove(&evict_key);
             } else {
                 break;
             }
         }
 
-        map.insert(key.clone(), ts);
-        order.push_back((key, ts));
+        let seq = state.next_seq;
+        state.next_seq = state.next_seq.wrapping_add(1);
+        state.seen.insert(key.clone(), (ts, seq));
+        state.by_expiry.insert((ts, seq, key));
         true
     }
 }
