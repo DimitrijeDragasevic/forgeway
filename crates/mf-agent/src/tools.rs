@@ -12,10 +12,48 @@ use crate::AgentError;
 /// Allowed prefixes for agent-proposed Git branches.
 const ALLOWED_AGENT_BRANCH_PREFIXES: &[&str] = &["makefast/", "fix/", "feat/"];
 
-/// Hard-blocked cloud, cluster, infrastructure, and network binaries.
+/// Hard-blocked cloud, cluster, infrastructure, database, escalation, and network binaries.
 const FORBIDDEN_INFRA_BINARIES: &[&str] = &[
-    "kubectl", "aws", "gcloud", "gsutil", "az", "helm", "pulumi", "argocd", "flux", "eksctl",
-    "vault", "flyctl", "doctl", "ssh", "scp", "curl", "wget",
+    "kubectl",
+    "aws",
+    "gcloud",
+    "gsutil",
+    "az",
+    "helm",
+    "pulumi",
+    "argocd",
+    "flux",
+    "eksctl",
+    "vault",
+    "flyctl",
+    "doctl",
+    "ssh",
+    "scp",
+    "curl",
+    "wget",
+    "psql",
+    "mysql",
+    "redis-cli",
+    "rsync",
+    "sftp",
+    "ftp",
+    "nc",
+    "ncat",
+    "netcat",
+    "socat",
+    "telnet",
+    "gh",
+    "glab",
+    "sandbox-exec",
+    "bwrap",
+    "launchctl",
+    "chroot",
+    "nsenter",
+    "unshare",
+    "pkexec",
+    "run0",
+    "dzdo",
+    "pfexec",
 ];
 
 /// Hard-blocked shell, interpreter, and execution wrapper binaries that must never

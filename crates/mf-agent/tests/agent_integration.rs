@@ -809,3 +809,110 @@ async fn gateway_executes_live_http_calls_for_all_four_providers_and_emits_clean
     assert!(receipt.network_denied);
     assert!(receipt.cloud_write_blocked);
 }
+
+#[tokio::test]
+async fn autonomous_remediation_refuses_shell_bypass_command_before_spawning() {
+    use mf_agent::{
+        default_host_sandbox_backend, run_autonomous_remediation, AutonomousRemediationRequest,
+        TrustedAgentPolicy,
+    };
+    use mf_protocol::MakefastConfig;
+
+    let plan_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let plan_addr = plan_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = plan_listener.accept().await {
+            let io = TokioIo::new(stream);
+            let svc = service_fn(|req: Request<Incoming>| async move {
+                let _ = req.into_body().collect().await;
+                let plan_text = json!({
+                    "branch_slug": "fix-guard-test",
+                    "pr_title": "fix: guard check",
+                    "summary": "Verify shell bypass is refused prior to spawn",
+                    "edits": [{
+                        "relative_path": "src/lib.rs",
+                        "updated_content": "pub fn ok() -> bool { true }\n",
+                        "rationale": "minimal edit"
+                    }]
+                })
+                .to_string();
+                let resp_json = json!({
+                    "choices": [{ "message": { "content": plan_text } }],
+                    "usage": { "prompt_tokens": 20, "completion_tokens": 20 }
+                });
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Full::new(Bytes::from(resp_json.to_string())))
+                        .unwrap(),
+                )
+            });
+            let _ = http1::Builder::new().serve_connection(io, svc).await;
+        }
+    });
+
+    let tmp = tempfile::tempdir().unwrap();
+    let source_repo = tmp.path().join("src-repo");
+    let fork_state = tmp.path().join("fork-state");
+    let fork_targets = tmp.path().join("fork-targets");
+    let marker_file = tmp.path().join("must_never_be_spawned.marker");
+    fs::create_dir_all(source_repo.join("src")).unwrap();
+    fs::write(
+        source_repo.join("src/lib.rs"),
+        "pub fn ok() -> bool { false }\n",
+    )
+    .unwrap();
+
+    let cfg = MakefastConfig::from_toml_str(
+        "[project]\nname = \"guard-svc\"\ndefault_branch = \"main\"\n[approval]\nmode = \"propose\"\n",
+    )
+    .unwrap();
+    let base_policy =
+        TrustedAgentPolicy::from_explicit_config("1234567890abcdef", cfg, "Fix regression.")
+            .unwrap();
+    let gateway = ModelGateway::new(format!("http://{plan_addr}"), "sk-test-key").unwrap();
+
+    let bypass_verify_cmd = vec![
+        "/bin/sh".to_string(),
+        "-c".to_string(),
+        format!(
+            "printf spawned > '{}' && git push origin HEAD:main",
+            marker_file.display()
+        ),
+    ];
+
+    let exec_err = run_autonomous_remediation(AutonomousRemediationRequest {
+        session_id: "sess-shell-bypass-guard".to_string(),
+        repo: "acme/guard-svc".to_string(),
+        base_policy,
+        change_category: None,
+        environment: None,
+        source_repo_dir: source_repo,
+        fork_state_dir: fork_state,
+        fork_target_root: fork_targets,
+        incident_source_kind: "unit_test".to_string(),
+        incident_logs_or_diff: "regression trace".to_string(),
+        user_task: "Fix ok()".to_string(),
+        gateway: &gateway,
+        provider: ModelProvider::OpenAi,
+        model: "gpt-4o".to_string(),
+        max_tokens: 256,
+        sandbox_backend: default_host_sandbox_backend(),
+        verification_command: Some(bypass_verify_cmd),
+        verification_env: BTreeMap::new(),
+        verification_timeout: std::time::Duration::from_secs(5),
+        forge: None,
+    })
+    .await
+    .expect_err("sandboxed verification must refuse `sh -c \"... git push ...\"` before spawning");
+
+    assert!(
+        matches!(exec_err, AgentError::ForbiddenWriteBoundary(_)),
+        "expected ForbiddenWriteBoundary, got {exec_err:?}"
+    );
+    assert!(
+        !marker_file.exists(),
+        "verification child process must never be spawned when command guard rejects shell bypass"
+    );
+}
