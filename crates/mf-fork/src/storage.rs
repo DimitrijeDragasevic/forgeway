@@ -593,6 +593,12 @@ pub fn remove_fork_storage_with_zfs_meta(
             .map(Path::to_path_buf)
             .unwrap_or_else(|| default_host_zfs_meta_path(fork_dir));
         destroy_zfs_from_host_meta(&meta_path)?;
+        if fork_dir.exists() {
+            let fallback_meta = default_host_zfs_meta_path(fork_dir);
+            if fallback_meta != meta_path {
+                destroy_zfs_from_host_meta(&fallback_meta)?;
+            }
+        }
         if !fork_dir.exists() {
             return Ok(());
         }

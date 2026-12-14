@@ -546,16 +546,10 @@ pub fn sanitize_deployment_for_fork(dep: &mut Value) {
         });
     }
 
-    let pod_sc = pod_spec
-        .entry("securityContext".to_string())
-        .or_insert_with(|| json!({}));
-    if let Some(sc_map) = pod_sc.as_object_mut() {
-        sc_map.insert("runAsNonRoot".to_string(), json!(true));
-        sc_map
-            .entry("seccompProfile".to_string())
-            .or_insert_with(|| json!({ "type": "RuntimeDefault" }));
-    }
-
+    // Infer a non-root UID/GID when containers use images whose default USER is root
+    // (e.g., `postgres:16-alpine` -> 70, Debian `postgres` -> 999, generic images -> 1000)
+    // so Pod Security Admission `restricted` (`runAsNonRoot: true`) succeeds at kubelet start.
+    let mut inferred_pod_uid: Option<u64> = None;
     for container_field in ["containers", "initContainers", "ephemeralContainers"] {
         if let Some(containers) = pod_spec
             .get_mut(container_field)
@@ -574,6 +568,23 @@ pub fn sanitize_deployment_for_fork(dep: &mut Value) {
                             });
                         }
                     }
+                    let image = c_obj
+                        .get("image")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    let default_uid: u64 = if image.contains("postgres") {
+                        if image.contains("alpine") {
+                            70
+                        } else {
+                            999
+                        }
+                    } else {
+                        1000
+                    };
+                    if inferred_pod_uid.is_none() || image.contains("postgres") {
+                        inferred_pod_uid = Some(default_uid);
+                    }
                     let sc = c_obj
                         .entry("securityContext".to_string())
                         .or_insert_with(|| json!({}));
@@ -581,6 +592,16 @@ pub fn sanitize_deployment_for_fork(dep: &mut Value) {
                         sc_obj.remove("privileged");
                         sc_obj.insert("allowPrivilegeEscalation".to_string(), json!(false));
                         sc_obj.insert("runAsNonRoot".to_string(), json!(true));
+                        let has_nonzero_uid = sc_obj
+                            .get("runAsUser")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|u| u > 0);
+                        if !has_nonzero_uid {
+                            sc_obj.insert("runAsUser".to_string(), json!(default_uid));
+                            sc_obj
+                                .entry("runAsGroup".to_string())
+                                .or_insert_with(|| json!(default_uid));
+                        }
                         sc_obj.insert("capabilities".to_string(), json!({ "drop": ["ALL"] }));
                         sc_obj.insert(
                             "seccompProfile".to_string(),
@@ -590,6 +611,30 @@ pub fn sanitize_deployment_for_fork(dep: &mut Value) {
                 }
             }
         }
+    }
+
+    let pod_uid = inferred_pod_uid.unwrap_or(1000);
+    let pod_sc = pod_spec
+        .entry("securityContext".to_string())
+        .or_insert_with(|| json!({}));
+    if let Some(sc_map) = pod_sc.as_object_mut() {
+        sc_map.insert("runAsNonRoot".to_string(), json!(true));
+        let has_nonzero_uid = sc_map
+            .get("runAsUser")
+            .and_then(Value::as_u64)
+            .is_some_and(|u| u > 0);
+        if !has_nonzero_uid {
+            sc_map.insert("runAsUser".to_string(), json!(pod_uid));
+            sc_map
+                .entry("runAsGroup".to_string())
+                .or_insert_with(|| json!(pod_uid));
+        }
+        sc_map
+            .entry("fsGroup".to_string())
+            .or_insert_with(|| json!(pod_uid));
+        sc_map
+            .entry("seccompProfile".to_string())
+            .or_insert_with(|| json!({ "type": "RuntimeDefault" }));
     }
 }
 

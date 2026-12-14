@@ -497,7 +497,25 @@ pub async fn run_unix_to_tcp_bridge(
         UnixListener::bind(unix_socket_path).map_err(|e| ForkError::io_at(unix_socket_path, e))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // Keep the bridge socket strictly owner-only (0o600). When this bridge runs as root
+        // inside `sudo ip netns exec`, align socket ownership with the user-owned parent
+        // `run_dir` so the unprivileged host-side `tcp-to-unix` bridge can connect cleanly.
+        if unsafe { libc::geteuid() } == 0 {
+            if let Some(parent) = unix_socket_path.parent() {
+                if let Ok(pmeta) = fs::metadata(parent) {
+                    let uid = pmeta.uid();
+                    let gid = pmeta.gid();
+                    if uid != 0 {
+                        if let Ok(c_path) = CString::new(unix_socket_path.as_os_str().as_bytes()) {
+                            let _ = unsafe { libc::chown(c_path.as_ptr(), uid, gid) };
+                        }
+                    }
+                }
+            }
+        }
         fs::set_permissions(unix_socket_path, fs::Permissions::from_mode(0o600))
             .map_err(|e| ForkError::io_at(unix_socket_path, e))?;
     }

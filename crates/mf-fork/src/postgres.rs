@@ -329,6 +329,56 @@ impl PostgresBackupBarrier {
 }
 
 fn sync_pg_wal_files(source_pgdata: &Path, fork_pgdata: &Path) -> Result<(), ForkError> {
+    #[cfg(target_os = "linux")]
+    if is_linux_postgres_owned(source_pgdata) || is_linux_postgres_owned(fork_pgdata) {
+        let src_wal = source_pgdata.join("pg_wal").to_string_lossy().into_owned();
+        let dst_wal = fork_pgdata.join("pg_wal").to_string_lossy().into_owned();
+        let script = r#"
+set -euo pipefail
+src="$1"
+dst="$2"
+[ -d "$src" ] && [ -d "$dst" ] || exit 0
+for f in "$src"/*; do
+  [ -f "$f" ] || continue
+  base="$(basename "$f")"
+  tmp="$dst/.mf-wal-sync.$$.$base"
+  cp -p "$f" "$tmp"
+  mv -f "$tmp" "$dst/$base"
+done
+"#;
+        let mut cmd = if crate::isolation::is_effective_root() {
+            let mut c = Command::new("su");
+            c.args([
+                "-s",
+                "/bin/bash",
+                "postgres",
+                "-c",
+                script,
+                "--",
+                &src_wal,
+                &dst_wal,
+            ]);
+            c
+        } else {
+            let mut c = Command::new("sudo");
+            c.args([
+                "-n", "-u", "postgres", "bash", "-c", script, "--", &src_wal, &dst_wal,
+            ]);
+            c
+        };
+        let out = cmd.output().map_err(|e| ForkError::PostgresConfig {
+            path: dst_wal.clone(),
+            reason: format!("failed syncing postgres-owned pg_wal: {e}"),
+        })?;
+        if !out.status.success() {
+            return Err(ForkError::PostgresConfig {
+                path: dst_wal,
+                reason: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            });
+        }
+        return Ok(());
+    }
+
     let src_wal = source_pgdata.join("pg_wal");
     let dst_wal = fork_pgdata.join("pg_wal");
     if !src_wal.is_dir() || !dst_wal.is_dir() {

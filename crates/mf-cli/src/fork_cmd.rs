@@ -12,15 +12,15 @@ use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use mf_cli::MakefastEngine;
 use mf_fork::{
-    allocate_free_loopback_port, clone_directory_cow, create_and_verify_sealed_network,
-    create_cluster_fork, destroy_cluster_fork, detect_filesystem_type, is_pgdata_dir,
-    launch_fork_service, mask_postgres_instance_in_fork_with_password,
-    mask_sqlite_databases_in_fork, measure_cow_storage_bytes, probe_fork_isolation,
-    probe_postgres_ready_with_retry, remove_fork_storage, resolve_app_runtime,
-    start_detached_postgres, start_standin_server, stop_detached_postgres, stop_pid_gracefully,
-    teardown_sealed_network, validate_fork_id, wait_for_http_health, ClusterForkRequest,
-    ComputeLaunchSpec, FirecrackerDriver, NeonBranchClient, PostgresBackupBarrier, ShadowMasker,
-    StandinServerConfig,
+    allocate_free_loopback_port, clone_directory_cow_with_zfs_meta,
+    create_and_verify_sealed_network, create_cluster_fork, destroy_cluster_fork,
+    detect_filesystem_type, is_pgdata_dir, launch_fork_service,
+    mask_postgres_instance_in_fork_with_password, mask_sqlite_databases_in_fork,
+    measure_cow_storage_bytes_with_zfs_meta, probe_fork_isolation, probe_postgres_ready_with_retry,
+    remove_fork_storage_with_zfs_meta, resolve_app_runtime, start_detached_postgres,
+    start_standin_server, stop_detached_postgres, stop_pid_gracefully, teardown_sealed_network,
+    validate_fork_id, wait_for_http_health, ClusterForkRequest, ComputeLaunchSpec,
+    FirecrackerDriver, NeonBranchClient, PostgresBackupBarrier, ShadowMasker, StandinServerConfig,
 };
 use mf_protocol::{
     now_utc_rfc3339, CloudProvider, ForkCommandRecord, ForkComputeMode, ForkDatabaseEndpoint,
@@ -655,7 +655,13 @@ async fn create_laptop_fork(
     };
 
     // 2. Strict Copy-on-Write clone (fails loudly on ext4 / cross-device / unsupported FS).
-    let clone_res = clone_directory_cow(&source_path, &fork_dir, backend_pref);
+    let zfs_meta_path = engine.fork_manager().fork_zfs_meta_path(&args.fork_id);
+    let clone_res = clone_directory_cow_with_zfs_meta(
+        &source_path,
+        &fork_dir,
+        backend_pref,
+        Some(&zfs_meta_path),
+    );
     let (backend_used, _, _) = match clone_res {
         Ok(v) => v,
         Err(err) => {
@@ -1018,13 +1024,17 @@ async fn create_laptop_fork(
     let (masking, active_db_port) = match setup_res {
         Ok(v) => v,
         Err(err) => {
-            rollback_laptop_fork(&fork_dir, backend_used, &run_dir, &runtime);
+            rollback_laptop_fork(&fork_dir, backend_used, &zfs_meta_path, &run_dir, &runtime);
             return Err(err);
         }
     };
 
-    let (logical_bytes, computed_delta) =
-        measure_cow_storage_bytes(&source_path, &fork_dir, backend_used)?;
+    let (logical_bytes, computed_delta) = measure_cow_storage_bytes_with_zfs_meta(
+        &source_path,
+        &fork_dir,
+        backend_used,
+        Some(&zfs_meta_path),
+    )?;
     let physical_delta_bytes = if backend_pref == StorageBackendPreference::Copy {
         logical_bytes
     } else {
@@ -1056,6 +1066,7 @@ async fn create_laptop_fork(
 fn rollback_laptop_fork(
     fork_dir: &Path,
     backend_used: StorageBackendKind,
+    zfs_meta_path: &Path,
     run_dir: &Path,
     runtime: &ForkRuntimeStatus,
 ) {
@@ -1089,7 +1100,7 @@ fn rollback_laptop_fork(
         runtime.netns_name.as_deref(),
         runtime.seatbelt_profile.as_deref().map(Path::new),
     );
-    let _ = remove_fork_storage(fork_dir, backend_used);
+    let _ = remove_fork_storage_with_zfs_meta(fork_dir, backend_used, Some(zfs_meta_path));
     let _ = fs::remove_dir_all(run_dir);
 }
 
