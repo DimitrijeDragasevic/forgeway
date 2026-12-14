@@ -35,11 +35,25 @@ const GIT_HARDENING_ARGS: &[&str] = &[
     "-c",
     "core.fsmonitor=false",
     "-c",
+    "core.untrackedCache=false",
+    "-c",
     "core.sshCommand=/bin/false",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.editor=false",
+    "-c",
+    "protocol.allow=user",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "tag.gpgSign=false",
     "-c",
     "diff.external=",
     "-c",
-    "protocol.ext.allow=never",
+    "credential.helper=",
 ];
 
 /// Strips any accidental `Co-Authored-By:` or `Generated with ...` attribution trailer lines.
@@ -251,7 +265,7 @@ impl GitBranchDriver {
         let range = format!("{clean_base}..HEAD");
         self.run_git(
             Path::new(&canonical_wt),
-            &["diff", "--no-ext-diff", &range, "--"],
+            &["diff", "--no-ext-diff", "--no-textconv", &range, "--"],
             &[],
         )
         .await
@@ -324,6 +338,7 @@ impl GitBranchDriver {
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_ATTR_NOSYSTEM", "1")
             .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

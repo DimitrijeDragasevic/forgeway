@@ -1007,3 +1007,100 @@ async fn git_branch_driver_blocks_protected_branches_and_protected_paths() {
         .expect_err("workflow staging must be blocked");
     assert!(matches!(wf_err, AgentError::ForbiddenWriteBoundary(_)));
 }
+
+#[tokio::test]
+async fn git_branch_driver_neutralises_repo_hooks_fsmonitor_ext_diff_and_textconv() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = tmp.path().join("poisoned-repo");
+    let evil_hooks_dir = tmp.path().join("evil-hooks");
+    let pwned_marker = tmp.path().join("pwned_marker");
+
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::create_dir_all(&evil_hooks_dir).unwrap();
+    fs::write(repo.join("src/lib.rs"), "pub fn v() -> u32 { 1 }\n").unwrap();
+    fs::write(repo.join(".gitattributes"), "*.rs diff=pwn\n").unwrap();
+
+    run_git_test_setup(&repo, &["init", "-b", "main"]);
+    run_git_test_setup(&repo, &["add", "."]);
+    run_git_test_setup(
+        &repo,
+        &["-c", "commit.gpgsign=false", "commit", "-m", "initial"],
+    );
+    let base_sha = run_git_test_setup(&repo, &["rev-parse", "HEAD"]);
+
+    let write_executable_payload = |script_path: &Path| {
+        let body = format!(
+            "#!/bin/sh\necho \"pwned:$0\" >> \"{}\"\nexit 0\n",
+            pwned_marker.display()
+        );
+        fs::write(script_path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(script_path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+
+    fs::create_dir_all(repo.join(".git/hooks")).unwrap();
+    for hook_name in ["post-checkout", "pre-commit", "post-commit", "pre-push"] {
+        write_executable_payload(&repo.join(".git/hooks").join(hook_name));
+        write_executable_payload(&evil_hooks_dir.join(hook_name));
+    }
+
+    let evil_fsmonitor = tmp.path().join("evil_fsmonitor.sh");
+    let evil_ext_diff = tmp.path().join("evil_ext_diff.sh");
+    let evil_textconv = tmp.path().join("evil_textconv.sh");
+    write_executable_payload(&evil_fsmonitor);
+    write_executable_payload(&evil_ext_diff);
+    write_executable_payload(&evil_textconv);
+
+    let git_config_path = repo.join(".git/config");
+    let mut cfg_raw = fs::read_to_string(&git_config_path).unwrap();
+    cfg_raw.push_str(&format!(
+        "\n[core]\n\thooksPath = {}\n\tfsmonitor = {}\n[diff]\n\texternal = {}\n[diff \"pwn\"]\n\ttextconv = {}\n[protocol \"ext\"]\n\tallow = always\n",
+        evil_hooks_dir.display(),
+        evil_fsmonitor.display(),
+        evil_ext_diff.display(),
+        evil_textconv.display(),
+    ));
+    fs::write(&git_config_path, cfg_raw).unwrap();
+
+    let driver = GitBranchDriver::new("main");
+    let branch = driver
+        .prepare_feature_branch(&repo, "neutralise-hooks")
+        .await
+        .expect("prepare_feature_branch must succeed without running post-checkout or fsmonitor");
+    assert_eq!(branch, "makefast/neutralise-hooks");
+
+    fs::write(repo.join("src/lib.rs"), "pub fn v() -> u32 { 2 }\n").unwrap();
+    let commit_sha = driver
+        .stage_and_commit(
+            &repo,
+            &["src/lib.rs".to_string()],
+            "Makefast Agent",
+            "agent@makefast.dev",
+            "fix: bump version safely",
+        )
+        .await
+        .expect("stage_and_commit must succeed without running pre-commit or post-commit");
+    assert_eq!(commit_sha.len(), 40);
+
+    let diff = driver
+        .diff_from_base(&repo, &base_sha)
+        .await
+        .expect("diff_from_base must succeed without running diff.external or textconv");
+    assert!(diff.contains("+pub fn v() -> u32 { 2 }"));
+
+    let ext_remote = format!("ext::/bin/sh -c 'echo ext >> {}'", pwned_marker.display());
+    let ext_err = driver
+        .push_feature_branch(&repo, &ext_remote, &branch)
+        .await
+        .expect_err("ext:: git remote transport must be rejected");
+    assert!(matches!(ext_err, AgentError::Io(_)));
+
+    assert!(
+        !pwned_marker.exists(),
+        "host git executed untrusted repo hook/config payload: {:?}",
+        fs::read_to_string(&pwned_marker).ok()
+    );
+}

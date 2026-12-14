@@ -280,7 +280,7 @@ pub fn build_sandbox_command_with_policy(
             env.insert("TEMP".to_string(), "/tmp".to_string());
 
             let git_host_path = format!("{canonical_wt}/.git");
-            let git_ro_flag = if Path::new(&git_host_path).exists() {
+            let git_ro_flag = if fs::symlink_metadata(&git_host_path).is_ok() {
                 "--ro-bind"
             } else {
                 "--ro-bind-try"
