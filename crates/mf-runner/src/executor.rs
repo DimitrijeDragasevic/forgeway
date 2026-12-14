@@ -116,12 +116,21 @@ pub(crate) async fn execute_workflow_job_with_context(
     fs::create_dir_all(snapshot_root)?;
 
     if start_step > 0 {
-        let prev_snapshot = snapshot_root.join(format!("step-{}", start_step - 1));
-        if !prev_snapshot.exists() || !prev_snapshot.is_dir() {
-            return Err(RunnerError::MissingSnapshot(
-                prev_snapshot.display().to_string(),
-            ));
-        }
+        // Walk backwards from `start_step - 1` to find the most recent executed step snapshot,
+        // so resuming after a conditionally skipped step (`if: failure()`, `if: false`, etc.)
+        // restores the exact workspace state left by the last step that actually ran.
+        let prev_snapshot = (0..start_step)
+            .rev()
+            .map(|idx| snapshot_root.join(format!("step-{idx}")))
+            .find(|p| p.exists() && p.is_dir())
+            .ok_or_else(|| {
+                RunnerError::MissingSnapshot(
+                    snapshot_root
+                        .join(format!("step-{}", start_step - 1))
+                        .display()
+                        .to_string(),
+                )
+            })?;
         restore_workspace_preserving_control_dirs(&prev_snapshot, workspace_dir)?;
     } else {
         fs::create_dir_all(workspace_dir)?;

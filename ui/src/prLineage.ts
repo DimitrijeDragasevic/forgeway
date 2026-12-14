@@ -215,7 +215,13 @@ export function buildPortfolioGraphLineage(
   hoveredRow?: FeatureAggregateRow | null
 ): GraphLineageContext {
   if (hoveredRow) {
-    const forkMs = hoveredRow.fork_latency_ms ?? Math.round(aggregate.fork_latency_ms.p50 || 11);
+    const rawForkMs =
+      hoveredRow.fork_latency_ms != null && Number.isFinite(hoveredRow.fork_latency_ms)
+        ? hoveredRow.fork_latency_ms
+        : Number.isFinite(aggregate.fork_latency_ms.p50) && aggregate.fork_latency_ms.p50 > 0
+          ? aggregate.fork_latency_ms.p50
+          : 11;
+    const forkMs = Math.round(rawForkMs);
     return {
       pr: `F${String(hoveredRow.index).padStart(2, '0')} · ${aggregate.app_name} (${shortRef(hoveredRow.candidate_ref)} ← ${shortRef(hoveredRow.baseline_ref)})`,
       environment: `AWS Sizing (${aggregate.tiers.length || 4} tiers) · Sealed HTTP 599 Replay`,
@@ -225,7 +231,11 @@ export function buildPortfolioGraphLineage(
     };
   }
 
-  const medianForkMs = Math.round(aggregate.fork_latency_ms.p50 || 11);
+  const medianForkMs = Math.round(
+    Number.isFinite(aggregate.fork_latency_ms.p50) && aggregate.fork_latency_ms.p50 > 0
+      ? aggregate.fork_latency_ms.p50
+      : 11
+  );
   return {
     pr: `${aggregate.total_features} PR Branches Tested on ${aggregate.app_name} (${aggregate.ship_ready_count} pass · ${aggregate.blocked_regression_count} blocked)`,
     environment: `Hardware-Normalized Sandbox + ${aggregate.tiers.length || 4} AWS Traffic Tiers · Sealed HTTP 599`,
@@ -631,7 +641,7 @@ export function buildPrTestMatrixRows(data: ConsoleExtendedSnapshot): PrTestMatr
       metricParts.push(
         `p99 ${formatDurationMs(profile.candidate_workload.p99_ms)} (${formatDeltaPct(profile.delta.p99_delta_pct)})`
       );
-    } else if (run.tri_fork_p99_delta_ms != null) {
+    } else if (run.tri_fork_p99_delta_ms != null && Number.isFinite(run.tri_fork_p99_delta_ms)) {
       const s = run.tri_fork_p99_delta_ms > 0 ? '+' : '';
       metricParts.push(`p99 Δ ${s}${run.tri_fork_p99_delta_ms.toFixed(1)}ms`);
     }

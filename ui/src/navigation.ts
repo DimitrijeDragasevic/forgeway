@@ -130,7 +130,8 @@ export function escapePromqlLabelValue(raw: string): string {
   return raw
     .replace(/\\/g, '\\\\')
     .replace(/"/g, '\\"')
-    .replace(/\r?\n/g, '\\n');
+    .replace(/\r?\n/g, '\\n')
+    .replace(/\r/g, '\\r');
 }
 
 export function sortProfilesNewestFirst(
@@ -179,31 +180,114 @@ export function buildRouteP99Promql(
   return `histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{service="${safeSvc}",route="${safeRoute}"}[${windowRange}]))) * 1000`;
 }
 
+function findFirstUnquotedSelectorSpan(query: string): { openIdx: number; closeIdx: number } | null {
+  let quote: '"' | "'" | '`' | null = null;
+  let openIdx = -1;
+  for (let i = 0; i < query.length; i += 1) {
+    const ch = query[i];
+    if (quote !== null) {
+      if (quote !== '`' && ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{' && openIdx === -1) {
+      openIdx = i;
+    } else if (ch === '}' && openIdx !== -1) {
+      return { openIdx, closeIdx: i };
+    }
+  }
+  return null;
+}
+
+function selectorHasLabelMatcher(inside: string, labelName: string): boolean {
+  let i = 0;
+  while (i < inside.length) {
+    while (i < inside.length && /[\s,]/.test(inside[i])) {
+      i += 1;
+    }
+    if (i >= inside.length) break;
+    const start = i;
+    while (i < inside.length && /[a-zA-Z0-9_]/.test(inside[i])) {
+      i += 1;
+    }
+    const name = inside.slice(start, i);
+    while (i < inside.length && /\s/.test(inside[i])) {
+      i += 1;
+    }
+    const op2 = inside.slice(i, i + 2);
+    const hasOp = op2 === '=~' || op2 === '!=' || op2 === '!~' || inside[i] === '=';
+    if (hasOp && name === labelName) {
+      return true;
+    }
+    if (op2 === '=~' || op2 === '!=' || op2 === '!~') {
+      i += 2;
+    } else if (inside[i] === '=') {
+      i += 1;
+    }
+    while (i < inside.length && /\s/.test(inside[i])) {
+      i += 1;
+    }
+    // Skip quoted matcher value so commas/labels inside string values are ignored.
+    const q = inside[i];
+    if (q === '"' || q === "'" || q === '`') {
+      i += 1;
+      while (i < inside.length) {
+        if (q !== '`' && inside[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (inside[i] === q) {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+    } else {
+      while (i < inside.length && inside[i] !== ',') {
+        i += 1;
+      }
+    }
+  }
+  return false;
+}
+
 export function insertPromqlLabelMatcher(query: string, labelName: string): string {
-  const cleanLabel = labelName.replace(/[^a-zA-Z0-9_]/g, '');
+  const cleanLabel = labelName.replace(/[^a-zA-Z0-9_]/g, '').replace(/^[0-9]+/, '');
   if (!cleanLabel) return query;
   const trimmed = query.trim();
   if (!trimmed) {
     return `{${cleanLabel}=~".+"}`;
   }
-  // If label is already present as a matcher, don't duplicate it.
-  const existingMatcher = new RegExp(`[{,]\\s*${cleanLabel}\\s*=~?`);
-  if (existingMatcher.test(trimmed)) {
-    return trimmed;
-  }
-  // Insert safely inside the first metric selector braces `{...}` if present.
-  const braceIdx = trimmed.indexOf('{');
-  if (braceIdx !== -1) {
-    const closeIdx = trimmed.indexOf('}', braceIdx);
-    if (closeIdx !== -1) {
-      const inside = trimmed.slice(braceIdx + 1, closeIdx).trim();
-      const nextInside = inside ? `${inside},${cleanLabel}=~".+"` : `${cleanLabel}=~".+"`;
-      return `${trimmed.slice(0, braceIdx + 1)}${nextInside}${trimmed.slice(closeIdx)}`;
+  // Insert safely inside the first unquoted metric selector braces `{...}` if present.
+  const span = findFirstUnquotedSelectorSpan(trimmed);
+  if (span !== null) {
+    const inside = trimmed.slice(span.openIdx + 1, span.closeIdx).trim();
+    if (selectorHasLabelMatcher(inside, cleanLabel)) {
+      return trimmed;
     }
+    const normalizedInside = inside.replace(/,\s*$/, '');
+    const nextInside = normalizedInside
+      ? `${normalizedInside},${cleanLabel}=~".+"`
+      : `${cleanLabel}=~".+"`;
+    return `${trimmed.slice(0, span.openIdx + 1)}${nextInside}${trimmed.slice(span.closeIdx)}`;
   }
   // Bare metric identifier without braces -> attach selector cleanly.
   if (/^[a-zA-Z_:][a-zA-Z0-9_:]*$/.test(trimmed)) {
     return `${trimmed}{${cleanLabel}=~".+"}`;
+  }
+  // Avoid double-wrapping if already aggregated by this exact label.
+  const alreadyWrapped = new RegExp(`^sum\\s+by\\s*\\(\\s*${cleanLabel}\\s*\\)\\s*\\(`);
+  if (alreadyWrapped.test(trimmed)) {
+    return trimmed;
   }
   // Safe fallback: wrap in sum by (label) aggregation.
   return `sum by (${cleanLabel}) (${trimmed})`;

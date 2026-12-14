@@ -57,6 +57,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 opentelemetry-proto.workspace = true
 p256.workspace = true
+proptest.workspace = true
 prost.workspace = true
 rcgen.workspace = true
 rsa.workspace = true
