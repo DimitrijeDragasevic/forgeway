@@ -225,6 +225,10 @@ pub fn create_cluster_fork(
 
                 sanitize_deployment_for_fork(&mut cloned);
 
+                if is_postgres && needs_pg_seed {
+                    ensure_postgres_subdir_pgdata(&mut cloned);
+                }
+
                 if !is_postgres {
                     inject_standin_env(&mut cloned);
                 }
@@ -635,6 +639,51 @@ pub fn sanitize_deployment_for_fork(dep: &mut Value) {
         sc_map
             .entry("seccompProfile".to_string())
             .or_insert_with(|| json!({ "type": "RuntimeDefault" }));
+    }
+}
+
+/// Ensures PostgreSQL containers bootstrapping onto a fresh local-path PVC under
+/// `runAsNonRoot: true` initialize inside a writable subdirectory (`/var/lib/postgresql/data/pgdata`)
+/// rather than attempting `chmod 0700` on the root-owned PVC mountpoint itself.
+fn ensure_postgres_subdir_pgdata(dep: &mut Value) {
+    let Some(containers) = dep
+        .pointer_mut("/spec/template/spec/containers")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for c in containers {
+        let is_pg = c
+            .get("image")
+            .and_then(Value::as_str)
+            .is_some_and(|img| img.to_ascii_lowercase().contains("postgres"));
+        if !is_pg {
+            continue;
+        }
+        let mount_path = c
+            .get("volumeMounts")
+            .and_then(Value::as_array)
+            .and_then(|mounts| {
+                mounts
+                    .iter()
+                    .filter_map(|m| m.get("mountPath").and_then(Value::as_str))
+                    .find(|p| p.contains("postgresql"))
+            })
+            .unwrap_or("/var/lib/postgresql/data")
+            .trim_end_matches('/')
+            .to_string();
+        let subdir = format!("{mount_path}/pgdata");
+        if let Some(c_obj) = c.as_object_mut() {
+            let env_arr = c_obj.entry("env".to_string()).or_insert_with(|| json!([]));
+            if let Some(arr) = env_arr.as_array_mut() {
+                let has_pgdata = arr
+                    .iter()
+                    .any(|e| e.get("name").and_then(Value::as_str) == Some("PGDATA"));
+                if !has_pgdata {
+                    arr.push(json!({ "name": "PGDATA", "value": subdir }));
+                }
+            }
+        }
     }
 }
 
