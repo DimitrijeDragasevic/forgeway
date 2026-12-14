@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="CoW Filesystem Comparison and Compute Scaling Metrics">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="gEmerald" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="gBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#A78BFA"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="958" height="388" rx="16" fill="url(#bg3)" stroke="#1F2937" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="40" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">Storage Backends, Compute Density &amp; Network Pooling</text>
+  <text x="32" y="61" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5">Measured trade-offs across Copy-on-Write filesystems, snapshot runtimes, and pre-warmed network namespaces</text>
+
+  <!-- LEFT PANEL: CoW Filesystems -->
+  <rect x="28" y="80" width="444" height="266" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="46" y="106" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14.5" font-weight="700">CoW Filesystems (1 GB PG Fork Latency)</text>
+  <text x="46" y="124" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Linear scale · Initial disk allocation at fork is 0.6–1.1 MiB across all</text>
+
+  <!-- btrfs_snap: 41.4 ms (max 304.9 -> scale 408px = 320ms -> 1.275 px/ms) -->
+  <text x="46" y="154" fill="#6EE7B7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="700">Btrfs snapshot</text>
+  <text x="454" y="154" text-anchor="end" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">41.4 ms  (0.6 MiB)</text>
+  <rect x="46" y="161" width="408" height="13" rx="4" fill="#1E293B"/>
+  <rect x="46" y="161" width="53" height="13" rx="4" fill="url(#gEmerald)"/>
+
+  <!-- zfs128k: 60.5 ms -->
+  <text x="46" y="196" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">ZFS clone (128 KiB record)</text>
+  <text x="454" y="196" text-anchor="end" fill="#7DD3FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">60.5 ms  (1.0 MiB)</text>
+  <rect x="46" y="203" width="408" height="13" rx="4" fill="#1E293B"/>
+  <rect x="46" y="203" width="77" height="13" rx="4" fill="url(#gBlue)"/>
+
+  <!-- zfs8k: 66.4 ms -->
+  <text x="46" y="238" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">ZFS clone (8 KiB record)</text>
+  <text x="454" y="238" text-anchor="end" fill="#7DD3FC" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">66.4 ms  (0.8 MiB)</text>
+  <rect x="46" y="245" width="408" height="13" rx="4" fill="#1E293B"/>
+  <rect x="46" y="245" width="85" height="13" rx="4" fill="url(#gBlue)"/>
+
+  <!-- xfs: 83.3 ms -->
+  <text x="46" y="280" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">XFS reflink copy</text>
+  <text x="454" y="280" text-anchor="end" fill="#CBD5E1" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">83.3 ms  (1.1 MiB)</text>
+  <rect x="46" y="287" width="408" height="13" rx="4" fill="#1E293B"/>
+  <rect x="46" y="287" width="106" height="13" rx="4" fill="url(#gBlue)"/>
+
+  <!-- btrfs_reflink: 304.9 ms -->
+  <text x="46" y="322" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12">Btrfs reflink copy</text>
+  <text x="454" y="322" text-anchor="end" fill="#FBBF24" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">304.9 ms  (1.0 MiB)</text>
+  <rect x="46" y="329" width="408" height="13" rx="4" fill="#1E293B"/>
+  <rect x="46" y="329" width="389" height="13" rx="4" fill="url(#gAmber)"/>
+
+  <!-- RIGHT PANEL: 3 Metric Cards -->
+  <!-- Card 1: Firecracker Restore vs Cold Boot -->
+  <rect x="488" y="80" width="444" height="82" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="506" y="103" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">FIRECRACKER MICROVM (GO SERVICE)</text>
+  <rect x="822" y="88" width="94" height="22" rx="11" fill="#064E3B" stroke="#10B981" stroke-width="0.8"/>
+  <text x="869" y="103" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">60× faster</text>
+  <text x="506" y="131" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700">192 ms</text>
+  <text x="596" y="131" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13">restore vs. 11,615 ms cold boot</text>
+  <text x="506" y="151" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Snapshot load API call returns in 6 ms; full state preserved</text>
+
+  <!-- Card 2: Memory Density -->
+  <rect x="488" y="172" width="444" height="82" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="506" y="195" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">MEMORY PER EXTRA COPY (4 GiB VM)</text>
+  <rect x="814" y="180" width="102" height="22" rx="11" fill="#1E1B4B" stroke="#8B5CF6" stroke-width="0.8"/>
+  <text x="865" y="195" text-anchor="middle" fill="#C4B5FD" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">47× denser</text>
+  <text x="506" y="223" fill="#38BDF8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700">4.3 MiB</text>
+  <text x="604" y="223" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13">Firecracker (50 copies)</text>
+  <text x="506" y="243" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Podman + CRIU adds 202.4 MiB per copy and caps at 13–14 copies</text>
+
+  <!-- Card 3: Prepared Network Pool -->
+  <rect x="488" y="264" width="444" height="82" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="506" y="287" fill="#94A3B8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">ISOLATED NETWORK NAMESPACE CLAIM</text>
+  <rect x="802" y="272" width="114" height="22" rx="11" fill="#064E3B" stroke="#10B981" stroke-width="0.8"/>
+  <text x="859" y="287" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">2,479× faster</text>
+  <text x="506" y="315" fill="#A78BFA" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="700">0.01 ms</text>
+  <text x="604" y="315" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13">pooled vs. 24.79 ms cold setup</text>
+  <text x="506" y="335" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Pre-warmed netns + tap + DNAT removes 25 ms from every restore</text>
+
+  <!-- Footer -->
+  <text x="32" y="370" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Source: measurements/fork-filesystems, compute-fork, and restore-network (Apple M4 Max, Lima Linux arm64 VM).</text>
+</svg>

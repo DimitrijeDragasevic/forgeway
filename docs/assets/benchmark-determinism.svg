@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Replay and Browser Determinism Scorecard">
+  <defs>
+    <linearGradient id="bg4" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="okBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="warnBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#FBBF24"/>
+    </linearGradient>
+    <linearGradient id="badBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#DC2626"/>
+      <stop offset="100%" stop-color="#F87171"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="1" y="1" width="958" height="358" rx="16" fill="url(#bg4)" stroke="#1F2937" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="40" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">Replay &amp; Browser Determinism Scorecard</text>
+  <text x="32" y="61" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5">What repeats identically across runs—and the measured limits where concurrency or recording overhead still bite</text>
+
+  <!-- Card 1 (Top-Left): Browser Visual Determinism -->
+  <rect x="28" y="80" width="444" height="118" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="46" y="104" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13.5" font-weight="700">Browser Determinism (Real Next.js Pages)</text>
+  <text x="454" y="104" text-anchor="end" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">100 / 100</text>
+
+  <text x="46" y="128" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Uncontrolled Chrome (Mode 1): 7%–23% identical screenshots</text>
+  <rect x="46" y="135" width="408" height="10" rx="5" fill="#1E293B"/>
+  <rect x="46" y="135" width="76" height="10" rx="5" fill="url(#badBar)"/>
+
+  <text x="46" y="166" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Virtual time + fixed RNG (Modes 4 &amp; 5): 16/16 cells identical</text>
+  <rect x="46" y="173" width="408" height="10" rx="5" fill="#1E293B"/>
+  <rect x="46" y="173" width="408" height="10" rx="5" fill="url(#okBar)"/>
+
+  <!-- Card 2 (Top-Right): Real App Session Replay -->
+  <rect x="488" y="80" width="444" height="118" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="506" y="104" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13.5" font-weight="700">Real App Session Replay (60 Steps)</text>
+  <text x="914" y="104" text-anchor="end" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">50 / 60 exact</text>
+
+  <text x="506" y="128" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">No clock control OR no DB fork: 0/60 identical</text>
+  <rect x="506" y="135" width="408" height="10" rx="5" fill="#1E293B"/>
+  <rect x="506" y="135" width="6" height="10" rx="3" fill="url(#badBar)"/>
+
+  <text x="506" y="166" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Fresh fork + clock control: 50/60 exact (0 unexplained diffs)</text>
+  <rect x="506" y="173" width="408" height="10" rx="5" fill="#1E293B"/>
+  <rect x="506" y="173" width="340" height="10" rx="5" fill="url(#okBar)"/>
+
+  <!-- Card 3 (Bottom-Left): Single-Client Backend Replay -->
+  <rect x="28" y="210" width="444" height="108" rx="12" fill="#111827" stroke="#1F2937"/>
+  <text x="46" y="234" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13.5" font-weight="700">Backend Single-Client Replay (Python, c=1)</text>
+  <text x="454" y="234" text-anchor="end" fill="#34D399" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">100 / 100</text>
+  <rect x="46" y="246" width="408" height="12" rx="6" fill="#1E293B"/>
+  <rect x="46" y="246" width="408" height="12" rx="6" fill="url(#okBar)"/>
+  <text x="46" y="278" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Byte-identical HTTP response bodies &amp; database state across 100 runs.</text>
+  <text x="46" y="296" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5">Recording cost: 2,602 → 1,531 rps (-41%) on Python; 17.4k → 10.2k on Go.</text>
+
+  <!-- Card 4 (Bottom-Right): Known Limits -->
+  <rect x="488" y="210" width="444" height="108" rx="12" fill="#14131D" stroke="#3B2F14"/>
+  <text x="506" y="234" fill="#FBBF24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="13.5" font-weight="700">Honest Limits (Measured, Not Hidden)</text>
+  <text x="506" y="258" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">• 16-client &amp; Go replays: 0/100 byte-identical ordering</text>
+  <text x="506" y="276" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">  → Makefast verifies concurrent runs via multiset DB equivalence.</text>
+  <text x="506" y="296" fill="#CBD5E1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">• Perf benchmarks always run unperturbed on Plane 2 (no proxy).</text>
+
+  <!-- Footer -->
+  <text x="32" y="340" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11">Source: measurements/browser-determinism, record-replay, replay-concurrency, and real-app Stages C &amp; D.</text>
+</svg>

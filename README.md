@@ -1,54 +1,113 @@
-# Makefast (`v1.0.0`)
+# Makefast
 
-Production Copy-on-Write (CoW) stateful system fork, deterministic L7/browser/CI replay, asymmetric PR risk gate + live 3-role AI Review Council, Bazel REAPI v2 remote build cache, OS-sandboxed multi-turn autonomous remediation agent, incident auto-reproduction, OIDC/JWKS + PostgreSQL control plane, TLS 1.3 dial-out VPC worker, `wasmtime` WASI policy + OCI registry + multi-cloud discovery, `flagd` OFREP progressive rollouts + FinOps FOCUS 1.2, binary OTLP Protobuf/gRPC + ClickHouse + PromQL + 9-service AWS emulator, OpenTofu (`MPL-2.0`) AWS/GCP/Azure cloud generator, and embedded air-gapped React 19 + TypeScript + Vite Web Console + VAPID Web Push in one workspace.
+**Fork a running application and its database in milliseconds, replay real traffic against it, and verify every change with measured before-and-after proof before it merges.**
 
-## Workspace Architecture (17 Rust Crates + `ui/` React 19 / TypeScript / Vite Console)
+Makefast is a single Rust binary (with an embedded local Web Console) that gives pull requests, local development, and AI coding agents isolated Copy-on-Write copies of your real stack. Every fork is sealed off from the internet and real customers, so you can test migrations, API behavior, browser pixels, and performance safely on your laptop or in CI.
 
-| Component | Responsibility |
-|---|---|
-| `crates/mf-protocol` | Shared `makefast.toml` parser, AWS/GCP/Azure domain contracts, DSSE receipt & proof models, and `MakefastOperations` trait |
-| `crates/mf-fork` | Copy-on-Write clone engine (`APFS`, `Btrfs`, `ZFS`, `XFS reflink`), relational PK/FK-preserving `ShadowMasker`, `FirecrackerDriver` & `CloudHypervisorDriver` Unix-socket microVM snapshot restore, `CriuCheckpointDriver`, `PreparedNetnsPool`, `LimaVmDriver`, `NeonBranchClient` TLS API v2, and `PostgresForkDaemon` |
-| `crates/mf-replay` | Live HTTP/1.1 recording proxy, network-sealed outbound egress stub server (`HTTP 599` on unrecorded egress), Tri-Fork (`Base-A` / `Base-B` / `Candidate`) noise-subtracting proof engine, and live concurrent SQLite migration lock prover |
-| `crates/mf-browser` | `#![forbid(unsafe_code)]` pure-Rust RFC 1950/1951/2083 PNG codec & heatmap diff, supervised stock Headless Chrome CDP controller, Mode-5 5 ms network replayer, Twin-Fork `DeFlaker`, and `@playwright/test` `.spec.ts` exporter |
-| `crates/mf-gate` | OpenTofu/Terraform `plan.json` blast-radius & SKU cost scorer, PostgreSQL/MySQL expand-contract (`pgroll`/`gh-ost`) governance, static + live 3-role concurrent HTTPS BYOK AI Review Council (`evaluate_ai_council_live`), Ed25519 DSSE (`in-toto` v1) receipts, and `SignedChangeLogEntry` |
-| `crates/mf-forge-mcp` | SQLite WAL state/approval/changelog store, `reqwest` (`rustls-tls`) GitHub REST v3 + GitHub App `RS256` installation auth & GitLab REST v4 single-comment proof upserts/checks/merges, GitHub pull request reads and marked-comment upserts that read every comment page, Slack `v0` HMAC + HTTPS Block Kit ChatOps, and `2026-07-28` 18-tool MCP server with RFC 9728 OAuth Protected Resource Metadata |
-| `crates/mf-incident` | PagerDuty v3 / Datadog / OpenTelemetry alert webhook verifier & parser, pre-incident CoW snapshot selector, deterministic crash reproducer, and proven-fix PR generator |
-| `crates/mf-control` | Async HTTP/SSE control plane, OpenAPI `3.1.0` (`/openapi.json`), live OIDC discovery + `RS256`/`ES256`/`EdDSA` JWKS rotation (`OidcJwksVerifier`), `PostgresControlStore` (`tokio-postgres` `FOR UPDATE SKIP LOCKED`) + SQLite queues, and Ed25519 `ActionAuditStore` (`/api/v1/audit`) |
-| `crates/mf-worker` | Outbound-only TLS 1.3 (`rustls`) VPC Cluster Agent daemon verifying Ed25519 `SignedJobEnvelope`s and executing isolated multi-fork proof & incident jobs |
-| `crates/mf-runner` | GitHub Actions workflow YAML/JSON parser, `${{ }}` expression evaluator, deterministic CI workflow bootstrapper (`makefast ci init`) & empirical Dual-Fork CI pipeline speed optimizer (`makefast ci optimize`), CoW step-snapshot mid-job resume, `RecordedWorkflowBundle` deterministic replay, Bazel REAPI v2 CAS + ActionCache server (`ReapiCacheServer` with untrusted PR `403` guard), and SLSA v1.0 provenance |
-| `crates/mf-agent` | Live macOS Seatbelt (`sandbox-exec`) & Linux `bubblewrap` network-denied execution, multi-turn tool-calling autonomous agent (`run_multiturn_autonomous_agent`), automatic diff-exploring & sandboxed benchmark-synthesizing dual-fork A/B profiler (`run_auto_measure_pipeline` / `makefast profile auto`), real `/usr/bin/git` `GitBranchDriver`, `GitInject` quarantine, and TLS 1.3 + AWS Bedrock SigV4 `ModelGateway` |
-| `crates/mf-drift` | Live read-only AWS SigV4, GCP Cloud Asset/Compute, Azure Resource Graph, and Kubernetes discovery clients, `0-diff` OpenTofu `import` HCL codifier, digest-pinned Stack Catalogue, CEL policy engine, `#![forbid(unsafe_code)]` `wasmtime` 49 + `wasmtime-wasi` 49 check runtime, and TLS 1.3 OCI Distribution v1.1 registry + air-gapped `.tar.gz` bundles |
-| `crates/mf-rollout` | Canary SLO analyzer (`Argo Rollouts` `provider.web` + KEDA), `flagd`-compatible JSONLogic/`fractional`/`sem_ver` evaluator & OpenFeature OFREP server (`start_flagd_ofrep_server`), bisecting Speculative Merge Queue, cross-language TIA, `FlakyTestStore`, and FinOps FOCUS 1.2 cost reconciler |
-| `crates/mf-telemetry` | OTLP HTTP/JSON, binary Protobuf (`opentelemetry-proto` + `gzip`/`zstd` 32 MiB bomb guard), and 5-byte gRPC gateway, live TLS 1.3 `ClickHouseClient`, `promql-parser` PromQL engine, Perses dashboards & `AlarmEngine`, and 9-service local AWS emulator (`Aes256Gcm` KMS, Secrets Manager, SSM, IAM, EventBridge, S3, SQS, DynamoDB, STS) |
-| `crates/mf-ui` & `ui/` | Air-gapped React 19 + TypeScript 5 + Vite Web Console + offline PWA embedded via `rust-embed` (`ConsoleDistAssets`), RFC 8291 `aes128gcm` + RFC 8292 `VAPID` `ES256` Web Push (`WebPushClient`), and interactive/headless `ratatui` Terminal UI (`makefast tui`) |
-| `crates/mf-cloud` | Validated OpenTofu (`MPL-2.0`) AWS, GCP, and Azure BYOC Fork-Pool, OIDC, K8s Node Autoscaling & Flux OCI GitOps generator (`makefast up`), live `tofu`/`terraform` `IacWorkspaceDriver`, and `.terraform.lock.hcl` `zh:` SHA-256 & tar-bomb verifier |
-| `crates/mf-cli` | Unified `makefast` v1.0 single-binary CLI (`clap` + `inquire` + `indicatif` + `--no-prompt`) and `MakefastEngine` orchestrator |
+![Makefast Split-Plane Architecture](docs/assets/architecture-flow.svg)
 
-## Empirical Benchmark Suites in This Repository
+---
 
-- `measurements/` — Multi-slice fork, replay, concurrency, filesystem, and real-app measurements
+## Why Makefast Exists
+
+Testing a real change usually forces an ugly trade-off:
+- **Mocked unit tests** are fast, but miss SQL lock hazards, real query plans, broken UI states, and latency regressions.
+- **Full staging / `pg_restore` environments** catch real bugs, but take minutes to spin up, cost gigabytes per copy, and get shared or clobbered by concurrent PRs.
+
+Makefast removes that trade-off by combining three primitives:
+
+1. **Fork (Copy-on-Write).** Clones your running service and database (`APFS`, `Btrfs`, `ZFS`, `XFS`, or Neon) while sharing untouched blocks. PII is masked automatically, and outbound traffic is sealed so forks can never hit real customers or third-party APIs.
+2. **Replay & Measure (Split-Plane).** Correctness tests run with deterministic clocks, browser virtual time, and noise-subtracted Tri-Fork HTTP diffs. Performance benchmarks run separately on real multi-core hardware (`A-B-B-A` paired trials) so tracing never distorts latency or throughput.
+3. **Gate (Signed Proof).** Every run produces a tamper-evident `Ed25519` (`in-toto` DSSE) receipt rendered directly in your GitHub/GitLab PR comment, local Web Console, Terminal UI, or MCP client.
+
+---
+
+## Measured Performance
+
+All figures below are real medians measured on an Apple M4 Max (inside a Lima Linux arm64 VM). Full methodology, ranges, and honest limits are in [docs/benchmarks.md](docs/benchmarks.md) and [measurements/](measurements/README.md).
+
+![Fork Latency: Database and Full Running App](docs/assets/benchmark-fork-latency.svg)
+
+| What was measured | Traditional baseline | Makefast (CoW / Snapshot) | Speedup / Impact |
+| :--- | :--- | :--- | :--- |
+| **10 GB PostgreSQL fork** (time to first query) | `60.65 s` (`pg_dump \| pg_restore`) | **`33.1 ms`** (Btrfs snapshot) | **1,832× faster** |
+| **Full app fork** (Next.js + Postgres 16, signed in) | `10,112 ms` (`dump` + cold start) | **`214 ms`** (`snap` + CRIU) | **47× faster**, `0.4 MB` disk vs `1.2 GB` |
+| **MicroVM compute restore** (Firecracker, Go) | `11,615 ms` (cold boot) | **`192 ms`** (snapshot restore) | **60× faster**, `4.3 MiB` RAM/copy |
+| **Isolated network setup** (netns + tap + DNAT) | `24.79 ms` (cold setup) | **`0.01 ms`** (pre-warmed pool) | **2,479× faster** |
+| **Browser visual repeatability** (real Next.js pages) | `7%–23%` identical (stock Chrome) | **`100%`** (`16/16` cells, `100/100` runs) | Zero screenshot flake |
+
+---
 
 ## Quick Start
 
+### 1. Build from source
+
+Requires Rust `1.88+` (and Node.js `20+` if building the Web Console frontend).
+
 ```bash
-# Run full 17-crate Rust + React/TypeScript Vite verification
-./scripts/cargo-safe.sh clippy --workspace --all-targets -- -D warnings
+# Build the CLI (uses cargo-safe.sh to cap memory/jobs safely)
+./scripts/cargo-safe.sh build --release -p mf-cli
+
+# Or run the full verification suite (Rust workspace + React/TypeScript UI)
 ./scripts/cargo-safe.sh test --workspace
 (cd ui && npm ci && npm run typecheck && npm test && npm run build)
-
-# Write makefast.toml for a repository (docs/init.md); show an engine plan (docs/plan.md)
-./target/debug/makefast --root ./my-service init
-./target/debug/makefast --root ./my-service plan
-
-# Start Control Plane (Postgres + OIDC JWKS), VPC Worker, Web Console, Flagd OFREP, REAPI Cache, or OTLP/ClickHouse Gateway
-./target/debug/makefast serve --bind 127.0.0.1:8788 --database-url "$DATABASE_URL" --oidc-issuer "$OIDC_ISSUER" --oidc-audience makefast-cp --oidc-jwks-discovery
-./target/debug/makefast worker --control-plane https://cp.internal:8788 --token "$AGENT_TOKEN"
-./target/debug/makefast ui --bind 127.0.0.1:8789
-./target/debug/makefast rollout flagd-serve --bind 127.0.0.1:8016 --flags-path ./flags.json
-./target/debug/makefast reapi-cache --bind 127.0.0.1:8980
-./target/debug/makefast telemetry gateway --bind 127.0.0.1:4318 --clickhouse-url https://ch.internal:8443
 ```
+
+### 2. Initialize a repository and inspect changes
+
+```bash
+# Scan the repo (IaC, Dockerfiles, Compose) and write a minimal makefast.toml
+makefast --root ./my-service init
+
+# Preview an OpenTofu/Terraform plan with automatic secret redaction
+makefast --root ./my-service plan
+
+# Automatically explore git diffs and run an isolated dual-fork A/B profile
+makefast --root ./my-service profile auto
+```
+
+### 3. Open the local Web Console
+
+Makefast ships an offline-capable React Web Console embedded directly inside the binary:
+
+```bash
+# Production embedded console on http://127.0.0.1:8789
+makefast ui --bind 127.0.0.1:8789
+
+# Or local development stack (Backend API + Vite HMR + optional AWS emulator)
+./scripts/dev-start.sh --with-emulator
+./scripts/dev-stop.sh
+```
+
+### 4. Gate pull requests in GitHub Actions
+
+Use the composite action in [`action.yml`](action.yml) to run dual-fork A/B checks and block regressions automatically:
+
+```yaml
+- name: Makefast Dual-Fork Proof Gate
+  uses: ./
+  with:
+    rounds: "5"
+    concurrency: "4"
+    optimize-ci: "true"
+```
+
+---
+
+## Documentation
+
+| Guide | What you will find |
+| :--- | :--- |
+| **[Architecture](docs/architecture.md)** | How the Split-Plane engine works, the isolation model, and how the 17 crates fit together. |
+| **[Benchmarks & Metrics](docs/benchmarks.md)** | Visual charts, filesystem/runtime comparisons, determinism scorecard, and known limits. |
+| **[CLI Reference](docs/cli.md)** | Task-oriented command cheat sheet for setup, forks, replay, profiling, CI, and operations. |
+| **[`makefast init`](docs/init.md)** | Exact repository detection rules, compose overrides, and `makefast.toml` schema. |
+| **[`makefast plan`](docs/plan.md)** | OpenTofu/Terraform plan runner, secret redaction rules, and PR comment updates. |
+| **[Harness](harness/README.md)** | End-to-end verification harness (`harness/run-proven.sh`) and stage coverage maps. |
+| **[Raw Measurements](measurements/README.md)** | Full raw data, scripts, and per-slice reports behind every chart in this repo. |
+
+---
 
 ## License
 
-Apache-2.0 (`LICENSE`).
+Apache-2.0 — see [LICENSE](LICENSE).
