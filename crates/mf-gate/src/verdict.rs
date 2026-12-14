@@ -18,16 +18,17 @@ pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateD
     let mut checks_passed = true;
     let mut reasons = Vec::new();
 
-    // Fail closed when zero proof signals are supplied so an empty bundle can never auto-merge.
-    let has_any_proof_signal = input.tri_fork.is_some()
+    // Fail closed when zero primary verification signals are supplied so an empty or
+    // external-signals-only bundle can never report Low risk or auto-merge.
+    let has_primary_evidence = input.tri_fork.is_some()
         || input.browser.is_some()
         || input.iac.is_some()
-        || input.sql_lint.is_some()
-        || !input.external_signals.is_empty();
-    if !has_any_proof_signal {
+        || input.sql_lint.is_some();
+    if !has_primary_evidence {
+        computed_risk = computed_risk.max(RiskLevel::High);
         checks_passed = false;
         reasons.push(
-            "Proof bundle contains zero proof signals; failing closed to prevent unverified merge"
+            "No primary verification evidence (iac, sql_lint, tri_fork, or browser) was provided; refusing fail-open Low risk"
                 .to_string(),
         );
     }
@@ -446,5 +447,81 @@ production = "ask"
         let prod_decision = evaluate_gate(&cfg, &bundle);
         assert_eq!(prod_decision.effective_mode, ApprovalMode::Ask);
         assert_eq!(prod_decision.action, GateAction::AwaitHumanApproval);
+    }
+
+    #[test]
+    fn bundle_with_no_evidence_is_never_low_risk_or_auto_merge_allowed() {
+        use crate::{evaluate_ai_council, AiReviewInput};
+
+        let modes = [
+            ("auto", ApprovalMode::Auto),
+            ("ask", ApprovalMode::Ask),
+            ("propose", ApprovalMode::Propose),
+            ("shadow", ApprovalMode::Shadow),
+        ];
+
+        for (mode_str, expected_mode) in modes {
+            let cfg = sample_config(&format!(
+                "[approval]\nmode = \"{mode_str}\"\nrequire_distinct_approver = true\n"
+            ));
+
+            for approver in [None, Some("distinct-human-reviewer".to_string())] {
+                let mut empty = ProofBundleInput {
+                    repo: "acme/payments-core".to_string(),
+                    pr_number: Some(42),
+                    base_commit: "1111111".to_string(),
+                    candidate_commit: "2222222".to_string(),
+                    change_category: None,
+                    environment: None,
+                    triggering_actor: "claude-agent".to_string(),
+                    approving_actor: approver.clone(),
+                    tri_fork: None,
+                    browser: None,
+                    iac: None,
+                    sql_lint: None,
+                    external_signals: Vec::new(),
+                };
+
+                let plain_decision = evaluate_gate(&cfg, &empty);
+                assert_eq!(plain_decision.effective_mode, expected_mode);
+                assert_ne!(plain_decision.computed_risk, RiskLevel::Low);
+                assert!(plain_decision.computed_risk >= RiskLevel::High);
+                assert!(!plain_decision.checks_passed);
+                assert_ne!(plain_decision.action, GateAction::AutoMergeAllowed);
+                if expected_mode == ApprovalMode::Shadow {
+                    assert_eq!(plain_decision.action, GateAction::ShadowReportOnly);
+                } else {
+                    assert_eq!(plain_decision.action, GateAction::BlockedFailedChecks);
+                }
+
+                // Passing external signals and a passing AI Council verdict recommending Low
+                // must never turn an evidence-free bundle into Low risk or AutoMergeAllowed.
+                let council = evaluate_ai_council(&AiReviewInput::new(&empty));
+                assert!(council.passed);
+                assert_eq!(council.max_severity, RiskLevel::Low);
+
+                empty.external_signals.push(ExternalCheckSignal {
+                    source: "ci-green".to_string(),
+                    passed: true,
+                    raised_risk: Some(RiskLevel::Low),
+                    summary: "All external checks green".to_string(),
+                });
+                empty
+                    .external_signals
+                    .push(council.to_external_check_signal());
+
+                let sig_decision = evaluate_gate(&cfg, &empty);
+                assert_eq!(sig_decision.effective_mode, expected_mode);
+                assert_ne!(sig_decision.computed_risk, RiskLevel::Low);
+                assert!(sig_decision.computed_risk >= RiskLevel::High);
+                assert!(!sig_decision.checks_passed);
+                assert_ne!(sig_decision.action, GateAction::AutoMergeAllowed);
+                if expected_mode == ApprovalMode::Shadow {
+                    assert_eq!(sig_decision.action, GateAction::ShadowReportOnly);
+                } else {
+                    assert_eq!(sig_decision.action, GateAction::BlockedFailedChecks);
+                }
+            }
+        }
     }
 }

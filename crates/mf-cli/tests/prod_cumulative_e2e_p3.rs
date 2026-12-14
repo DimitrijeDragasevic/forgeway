@@ -33,7 +33,9 @@ use mf_control::{
 };
 use mf_drift::{execute_wasm_check, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL};
 use mf_forge_mcp::{GitHubAppCredentials, PrApprovalRecord, PROOF_COMMENT_MARKER};
-use mf_protocol::{sha256_hex, GateAction, ProofBundleInput};
+use mf_protocol::{
+    sha256_hex, GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport,
+};
 use mf_telemetry::{
     encode_grpc_frame, generate_service_observability, AlarmEngine, AwsEmulatorServer,
     ClickHouseClient, ClickHouseConfig, TelemetryGatewayServer, GRPC_METRICS_EXPORT_PATH,
@@ -724,7 +726,13 @@ async fn prod_cumulative_p3_otlp_protobuf_grpc_clickhouse_promql_aws9_and_p1_p2(
         tri_fork: None,
         browser: None,
         iac: None,
-        sql_lint: None,
+        sql_lint: Some(SqlMigrationLintReport {
+            files_checked: 1,
+            statements_checked: 2,
+            findings: Vec::new(),
+            risk_floor: RiskLevel::Low,
+            passed: true,
+        }),
         external_signals: vec![mf_protocol::ExternalCheckSignal {
             source: "p3-telemetry-and-aws-checks".to_string(),
             passed: true,

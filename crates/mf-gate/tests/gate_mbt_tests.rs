@@ -557,14 +557,17 @@ impl GateLifecycleOracle {
     fn expected(&self) -> (ApprovalMode, RiskLevel, bool, bool, GateAction) {
         let mode = self.resolve_mode();
 
-        let has_any = self.iac.is_some()
+        let has_primary = self.iac.is_some()
             || self.sql_lint.is_some()
             || self.tri_fork.is_some()
-            || self.browser.is_some()
-            || !self.external_signals.is_empty();
+            || self.browser.is_some();
 
-        let mut risk = RiskLevel::Low;
-        let mut passed = has_any;
+        let mut risk = if has_primary {
+            RiskLevel::Low
+        } else {
+            RiskLevel::High
+        };
+        let mut passed = has_primary;
 
         for (r, p) in [self.iac, self.sql_lint, self.tri_fork, self.browser]
             .into_iter()
@@ -1744,11 +1747,10 @@ proptest! {
                     raised_risk,
                 } => {
                     let prev_decision = evaluate_gate(&config, &bundle);
-                    let had_signals = bundle.iac.is_some()
+                    let has_primary = bundle.iac.is_some()
                         || bundle.sql_lint.is_some()
                         || bundle.tri_fork.is_some()
-                        || bundle.browser.is_some()
-                        || !bundle.external_signals.is_empty();
+                        || bundle.browser.is_some();
 
                     bundle.external_signals.push(ExternalCheckSignal {
                         source,
@@ -1761,8 +1763,13 @@ proptest! {
                     let next_decision = evaluate_gate(&config, &bundle);
                     // Strict asymmetry: external signal can never downgrade computed risk.
                     prop_assert!(next_decision.computed_risk >= prev_decision.computed_risk);
-                    if had_signals && !prev_decision.checks_passed {
+                    if !prev_decision.checks_passed {
                         prop_assert!(!next_decision.checks_passed);
+                    }
+                    if !has_primary {
+                        prop_assert!(next_decision.computed_risk >= RiskLevel::High);
+                        prop_assert!(!next_decision.checks_passed);
+                        prop_assert_ne!(next_decision.action, GateAction::AutoMergeAllowed);
                     }
                 }
 

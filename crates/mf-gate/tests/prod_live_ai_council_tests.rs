@@ -26,7 +26,9 @@ use mf_gate::{
     evaluate_ai_council, evaluate_ai_council_live, evaluate_gate, lint_sql_migrations,
     AiCouncilLlmConfig, AiCouncilProviderKind, AiReviewInput, ReviewerRole,
 };
-use mf_protocol::{GateAction, MakefastConfig, ProofBundleInput, RiskLevel};
+use mf_protocol::{
+    GateAction, MakefastConfig, ProofBundleInput, RiskLevel, SqlMigrationLintReport,
+};
 use rcgen::CertifiedKey;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use serde_json::{json, Value};
@@ -69,7 +71,13 @@ fn minimal_clean_bundle() -> ProofBundleInput {
         tri_fork: None,
         browser: None,
         iac: None,
-        sql_lint: None,
+        sql_lint: Some(SqlMigrationLintReport {
+            files_checked: 1,
+            statements_checked: 2,
+            findings: Vec::new(),
+            risk_floor: RiskLevel::Low,
+            passed: true,
+        }),
         external_signals: Vec::new(),
     }
 }

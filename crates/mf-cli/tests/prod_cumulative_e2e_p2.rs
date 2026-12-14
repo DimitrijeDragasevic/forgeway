@@ -34,7 +34,9 @@ use mf_drift::{
     WASM_MAGIC_BYTES, WASM_VERSION_1_BYTES,
 };
 use mf_forge_mcp::{GitHubAppCredentials, PrApprovalRecord, PROOF_COMMENT_MARKER};
-use mf_protocol::{sha256_hex, GateAction, ProofBundleInput};
+use mf_protocol::{
+    sha256_hex, GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport,
+};
 use mf_rollout::{
     start_flagd_ofrep_server, FlagEvaluationResult, FlagEvaluator, OfrepBulkEvaluationResponse,
 };
@@ -1050,7 +1052,13 @@ async fn prod_cumulative_p2_wasmtime_wasi_oci_tls_sigv4_cloud_flagd_and_p1_oidc_
         tri_fork: None,
         browser: None,
         iac: None,
-        sql_lint: None,
+        sql_lint: Some(SqlMigrationLintReport {
+            files_checked: 1,
+            statements_checked: 2,
+            findings: Vec::new(),
+            risk_floor: RiskLevel::Low,
+            passed: true,
+        }),
         external_signals: vec![mf_protocol::ExternalCheckSignal {
             source: "p2-policy-and-drift-checks".to_string(),
             passed: true,
