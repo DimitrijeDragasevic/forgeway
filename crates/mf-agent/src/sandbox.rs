@@ -245,14 +245,16 @@ pub fn build_sandbox_command_with_policy(
 
     match backend {
         AgentSandboxBackend::MacosSeatbelt => {
-            let sensitive_homes = collect_sensitive_home_dirs(raw_env);
-            let extra_read_dirs = collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
+            let sensitive_homes = collect_sensitive_home_dirs(&canonical_wt, raw_env);
+            let (extra_read_dirs, cargo_homes) =
+                collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
             let private_tmp = allocate_seatbelt_private_tmp_path()?;
             normalize_seatbelt_temp_env(&mut env, &private_tmp);
             let profile = render_seatbelt_profile_with_policy(
                 &canonical_wt,
                 &private_tmp,
                 &extra_read_dirs,
+                &cargo_homes,
                 &sensitive_homes,
                 policy,
             );
@@ -431,15 +433,39 @@ fn is_safe_sbpl_path(path: &str) -> bool {
             .any(|c| matches!(c, '"' | '\\' | '\n' | '\r' | '\0'))
 }
 
-fn collect_sensitive_home_dirs(raw_env: &BTreeMap<String, String>) -> Vec<String> {
+const SENSITIVE_HOME_REL_PATHS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".kube",
+    ".gnupg",
+    ".docker",
+    ".netrc",
+    ".gitconfig",
+    "Library/Keychains",
+];
+
+const DISALLOWED_TOOLCHAIN_HOME_REL_PATHS: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".kube",
+    ".gnupg",
+    ".docker",
+    ".config",
+    ".makefast",
+    ".netrc",
+    ".gitconfig",
+    "Library/Keychains",
+];
+
+fn collect_sensitive_home_dirs(
+    canonical_wt: &str,
+    raw_env: &BTreeMap<String, String>,
+) -> Vec<String> {
     let mut homes = Vec::new();
-    for candidate in [std::env::var("HOME").ok(), raw_env.get("HOME").cloned()]
-        .into_iter()
-        .flatten()
-    {
-        let trimmed = candidate.trim().trim_end_matches('/');
+    let mut register = |raw: &str| {
+        let trimmed = raw.trim().trim_end_matches('/');
         if !is_safe_sbpl_path(trimmed) || trimmed == "/" {
-            continue;
+            return;
         }
         let resolved = fs::canonicalize(trimmed)
             .ok()
@@ -449,20 +475,78 @@ fn collect_sensitive_home_dirs(raw_env: &BTreeMap<String, String>) -> Vec<String
         if !homes.contains(&resolved) {
             homes.push(resolved);
         }
-        if trimmed != homes.last().map(String::as_str).unwrap_or("")
-            && !homes.iter().any(|h| h == trimmed)
-        {
+        if !homes.iter().any(|h| h == trimmed) {
             homes.push(trimmed.to_string());
         }
+    };
+
+    for candidate in [std::env::var("HOME").ok(), raw_env.get("HOME").cloned()]
+        .into_iter()
+        .flatten()
+    {
+        register(&candidate);
     }
+
+    // Derive `/Users/<username>` from `canonical_wt` so overriding `HOME` cannot un-protect
+    // the real macOS user home directory.
+    let wt_parts: Vec<&str> = canonical_wt
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .collect();
+    if wt_parts.len() >= 2 && wt_parts[0] == "Users" && !wt_parts[1].is_empty() {
+        register(&format!("/Users/{}", wt_parts[1]));
+    }
+
     homes
+}
+
+fn is_disallowed_toolchain_dir(clean: &str, homes: &[String]) -> bool {
+    if matches!(
+        clean,
+        "/" | "/Users"
+            | "/private"
+            | "/var"
+            | "/private/var"
+            | "/var/folders"
+            | "/private/var/folders"
+            | "/tmp"
+            | "/private/tmp"
+            | "/etc"
+            | "/private/etc"
+    ) {
+        return true;
+    }
+
+    let cand_path = Path::new(clean);
+    for home in homes {
+        let home_path = Path::new(home);
+        // Reject `$HOME` itself or any ancestor of `$HOME` (e.g. `/Users`).
+        if cand_path == home_path || home_path.starts_with(cand_path) {
+            return true;
+        }
+        for rel in DISALLOWED_TOOLCHAIN_HOME_REL_PATHS {
+            let forbidden = home_path.join(rel);
+            if cand_path == forbidden || cand_path.starts_with(&forbidden) {
+                return true;
+            }
+        }
+    }
+
+    clean.contains("/.ssh")
+        || clean.contains("/.aws")
+        || clean.contains("/.kube")
+        || clean.contains("/.gnupg")
+        || clean.contains("/.docker")
+        || clean.contains("/.makefast")
+        || clean.contains("/Library/Keychains")
 }
 
 fn collect_safe_toolchain_read_dirs(
     env: &BTreeMap<String, String>,
     homes: &[String],
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let mut candidates = Vec::new();
+    let mut cargo_candidates = Vec::new();
     for key in [
         "CARGO_HOME",
         "RUSTUP_HOME",
@@ -473,11 +557,30 @@ fn collect_safe_toolchain_read_dirs(
         "VIRTUAL_ENV",
     ] {
         if let Some(val) = env.get(key) {
-            candidates.push(val.trim().to_string());
+            if key == "GOPATH" {
+                for entry in std::env::split_paths(val) {
+                    if let Some(s) = entry.to_str() {
+                        let trimmed = s.trim();
+                        if !trimmed.is_empty() {
+                            candidates.push(trimmed.to_string());
+                        }
+                    }
+                }
+            } else {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    candidates.push(trimmed.to_string());
+                    if key == "CARGO_HOME" {
+                        cargo_candidates.push(trimmed.to_string());
+                    }
+                }
+            }
         }
     }
     for home in homes {
-        candidates.push(format!("{home}/.cargo"));
+        let cargo_dir = format!("{home}/.cargo");
+        candidates.push(cargo_dir.clone());
+        cargo_candidates.push(cargo_dir);
         candidates.push(format!("{home}/.rustup"));
         candidates.push(format!("{home}/.pyenv"));
         candidates.push(format!("{home}/.nvm"));
@@ -490,8 +593,11 @@ fn collect_safe_toolchain_read_dirs(
             if !trimmed.is_empty() {
                 candidates.push(trimmed.to_string());
                 if let Some(parent) = Path::new(trimmed).parent().and_then(Path::to_str) {
-                    if !parent.is_empty() && parent != "/" {
-                        candidates.push(parent.to_string());
+                    let parent_clean = parent.trim_end_matches('/');
+                    if !parent_clean.is_empty()
+                        && !is_disallowed_toolchain_dir(parent_clean, homes)
+                    {
+                        candidates.push(parent_clean.to_string());
                     }
                 }
             }
@@ -510,22 +616,30 @@ fn collect_safe_toolchain_read_dirs(
             continue;
         };
         let clean = canon_str.trim_end_matches('/');
-        if !is_safe_sbpl_path(clean)
-            || clean == "/"
-            || homes.iter().any(|h| h == clean)
-            || clean.contains("/.ssh")
-            || clean.contains("/.aws")
-            || clean.contains("/.kube")
-            || clean.contains("/.gnupg")
-            || clean.contains("/.makefast")
-        {
+        if !is_safe_sbpl_path(clean) || is_disallowed_toolchain_dir(clean, homes) {
             continue;
         }
         if !out.iter().any(|existing| existing == clean) {
             out.push(clean.to_string());
         }
     }
-    out
+
+    let mut cargo_homes = Vec::new();
+    for cand in cargo_candidates {
+        let resolved = fs::canonicalize(&cand)
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .unwrap_or(cand);
+        let clean = resolved.trim_end_matches('/');
+        if is_safe_sbpl_path(clean)
+            && !is_disallowed_toolchain_dir(clean, homes)
+            && !cargo_homes.iter().any(|existing| existing == clean)
+        {
+            cargo_homes.push(clean.to_string());
+        }
+    }
+
+    (out, cargo_homes)
 }
 
 pub(crate) fn validate_and_canonicalize_worktree(
@@ -642,6 +756,7 @@ pub(crate) fn render_seatbelt_profile_with_policy(
     canonical_worktree: &str,
     private_tmp: &str,
     extra_read_dirs: &[String],
+    cargo_homes: &[String],
     sensitive_homes: &[String],
     policy: SandboxNetworkPolicy,
 ) -> String {
@@ -651,14 +766,21 @@ pub(crate) fn render_seatbelt_profile_with_policy(
         "  (subpath \"/bin\")".to_string(),
         "  (subpath \"/sbin\")".to_string(),
         "  (subpath \"/System\")".to_string(),
-        "  (subpath \"/Library\")".to_string(),
+        "  (subpath \"/Library/Apple\")".to_string(),
+        "  (subpath \"/Library/Preferences\")".to_string(),
+        "  (subpath \"/Library/Frameworks\")".to_string(),
+        "  (subpath \"/Library/Developer\")".to_string(),
         "  (subpath \"/Applications/Xcode.app\")".to_string(),
         "  (subpath \"/opt/homebrew\")".to_string(),
+        "  (subpath \"/opt/local\")".to_string(),
+        "  (subpath \"/nix\")".to_string(),
         "  (subpath \"/usr/local\")".to_string(),
         "  (subpath \"/dev\")".to_string(),
         "  (subpath \"/private/etc\")".to_string(),
         "  (literal \"/etc\")".to_string(),
         "  (subpath \"/private/var/db/dyld\")".to_string(),
+        "  (subpath \"/private/var/db/timezone\")".to_string(),
+        "  (subpath \"/private/var/db/mds\")".to_string(),
         "  (subpath \"/private/var/select\")".to_string(),
         format!("  (subpath \"{canonical_worktree}\")"),
         format!("  (subpath \"{private_tmp}\")"),
@@ -669,8 +791,20 @@ pub(crate) fn render_seatbelt_profile_with_policy(
 
     let mut read_deny_rules = Vec::new();
     for home in sensitive_homes {
-        for sensitive in [".ssh", ".aws", ".kube", ".gnupg"] {
+        for sensitive in SENSITIVE_HOME_REL_PATHS {
             read_deny_rules.push(format!("  (subpath \"{home}/{sensitive}\")"));
+        }
+        read_deny_rules.push(format!("  (literal \"{home}/.cargo/credentials\")"));
+        read_deny_rules.push(format!("  (literal \"{home}/.cargo/credentials.toml\")"));
+    }
+    for ch in cargo_homes {
+        let lit_plain = format!("  (literal \"{ch}/credentials\")");
+        let lit_toml = format!("  (literal \"{ch}/credentials.toml\")");
+        if !read_deny_rules.contains(&lit_plain) {
+            read_deny_rules.push(lit_plain);
+        }
+        if !read_deny_rules.contains(&lit_toml) {
+            read_deny_rules.push(lit_toml);
         }
     }
     read_deny_rules.push(format!(
@@ -680,6 +814,11 @@ pub(crate) fn render_seatbelt_profile_with_policy(
     read_deny_rules.push("  (regex #\"^.*/\\.aws(/.*)?$\")".to_string());
     read_deny_rules.push("  (regex #\"^.*/\\.kube(/.*)?$\")".to_string());
     read_deny_rules.push("  (regex #\"^.*/\\.gnupg(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.docker(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.netrc$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.gitconfig$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/Library/Keychains(/.*)?$\")".to_string());
+    read_deny_rules.push("  (regex #\"^.*/\\.cargo/credentials(\\.toml)?$\")".to_string());
     read_deny_rules.push("  (regex #\"^.*/\\.makefast/signing\\.seed$\")".to_string());
 
     let loopback_rules = match policy {
@@ -719,4 +858,82 @@ pub(crate) fn render_seatbelt_profile_with_policy(
         read_allow = read_allow_rules.join("\n"),
         read_deny = read_deny_rules.join("\n"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seatbelt_profile_blocks_cargo_credentials_sensitive_home_paths_and_toolchain_smuggling() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_home = fs::canonicalize(tmp.path()).expect("canon");
+        let fake_home_str = fake_home.to_string_lossy().to_string();
+        let fake_cargo = fake_home.join(".cargo");
+        let fake_ssh = fake_home.join(".ssh");
+        let fake_docker = fake_home.join(".docker");
+        fs::create_dir_all(&fake_cargo).unwrap();
+        fs::create_dir_all(&fake_ssh).unwrap();
+        fs::create_dir_all(&fake_docker).unwrap();
+
+        let mut env = BTreeMap::new();
+        env.insert("HOME".to_string(), fake_home_str.clone());
+        env.insert(
+            "CARGO_HOME".to_string(),
+            fake_cargo.to_string_lossy().to_string(),
+        );
+        // Attempt toolchain env-var smuggling for `/Users`, `$HOME`, `$HOME/.ssh`, `$HOME/.docker`.
+        env.insert("GOROOT".to_string(), "/Users".to_string());
+        env.insert("RUSTUP_HOME".to_string(), fake_ssh.to_string_lossy().to_string());
+        env.insert(
+            "VIRTUAL_ENV".to_string(),
+            fake_docker.to_string_lossy().to_string(),
+        );
+        env.insert(
+            "GOPATH".to_string(),
+            format!("{fake_home_str}:/private/var/folders"),
+        );
+
+        let homes = collect_sensitive_home_dirs("/Users/testdev/projects/wt", &env);
+        assert!(homes.iter().any(|h| h == "/Users/testdev"));
+        assert!(homes.iter().any(|h| h == &fake_home_str));
+
+        let (extra_read_dirs, cargo_homes) = collect_safe_toolchain_read_dirs(&env, &homes);
+        assert!(!extra_read_dirs.iter().any(|d| d == "/Users"));
+        assert!(!extra_read_dirs.iter().any(|d| d == &fake_home_str));
+        assert!(!extra_read_dirs.iter().any(|d| d.ends_with("/.ssh")));
+        assert!(!extra_read_dirs.iter().any(|d| d.ends_with("/.docker")));
+        assert!(extra_read_dirs.iter().any(|d| d.ends_with("/.cargo")));
+
+        let profile = render_seatbelt_profile_with_policy(
+            "/Users/testdev/projects/wt",
+            "/private/tmp/mf-sandbox-0123456789abcdef",
+            &extra_read_dirs,
+            &cargo_homes,
+            &homes,
+            SandboxNetworkPolicy::DenyAll,
+        );
+        assert!(!profile.contains("(allow file-read*)"));
+        assert!(!profile.contains("(subpath \"/Library\")"));
+        assert!(profile.contains("(subpath \"/Library/Developer\")"));
+        assert!(profile.contains(&format!("(literal \"{fake_home_str}/.cargo/credentials\")")));
+        assert!(profile.contains(&format!(
+            "(literal \"{fake_home_str}/.cargo/credentials.toml\")"
+        )));
+        for denied in [
+            ".ssh",
+            ".aws",
+            ".kube",
+            ".gnupg",
+            ".docker",
+            ".netrc",
+            ".gitconfig",
+            "Library/Keychains",
+        ] {
+            assert!(
+                profile.contains(&format!("(subpath \"/Users/testdev/{denied}\")")),
+                "missing deny for {denied} in:\n{profile}"
+            );
+        }
+    }
 }

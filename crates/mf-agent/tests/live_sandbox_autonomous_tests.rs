@@ -409,6 +409,122 @@ print("SEATBELT_OK")
     assert!(!timeout_res.succeeded());
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_seatbelt_restricts_file_reads_to_worktree_system_and_toolchains_blocking_home_secrets() {
+    let tmp_work = tempfile::tempdir().expect("worktree tempdir");
+    let worktree = tmp_work.path().join("isolated-worktree");
+    fs::create_dir_all(worktree.join("src")).expect("create worktree/src");
+    fs::write(worktree.join("src/hello.txt"), "worktree-read-allowed-ok\n")
+        .expect("write worktree file");
+
+    let sim_home_tmp = tempfile::tempdir().expect("simulated home tempdir");
+    let sim_home = fs::canonicalize(sim_home_tmp.path()).expect("canonicalize sim_home");
+    fs::create_dir_all(sim_home.join(".ssh")).expect("create .ssh");
+    fs::create_dir_all(sim_home.join(".aws")).expect("create .aws");
+    fs::create_dir_all(sim_home.join(".docker")).expect("create .docker");
+    fs::create_dir_all(sim_home.join(".cargo")).expect("create .cargo");
+    let ssh_secret = "OPENSSH_PRIVATE_KEY_CANARY_99112233";
+    let aws_secret = "AWS_SECRET_CREDENTIALS_CANARY_44556677";
+    let docker_secret = "DOCKER_AUTH_CANARY_11223344";
+    let cargo_secret = "CARGO_PUBLISH_TOKEN_CANARY_55667788";
+    let home_note_secret = "HOME_ROOT_NOTE_CANARY_88990011";
+    let ssh_key_path = sim_home.join(".ssh/id_ed25519");
+    let aws_cred_path = sim_home.join(".aws/credentials");
+    let docker_cfg_path = sim_home.join(".docker/config.json");
+    let cargo_cred_path = sim_home.join(".cargo/credentials.toml");
+    let home_note_path = sim_home.join("notes.txt");
+    fs::write(&ssh_key_path, ssh_secret).expect("write fake id_ed25519");
+    fs::write(&aws_cred_path, aws_secret).expect("write fake aws credentials");
+    fs::write(&docker_cfg_path, docker_secret).expect("write fake docker config");
+    fs::write(&cargo_cred_path, cargo_secret).expect("write fake cargo credentials");
+    fs::write(&home_note_path, home_note_secret).expect("write fake home note");
+
+    let mut env_sim_home = BTreeMap::new();
+    env_sim_home.insert(
+        "PATH".to_string(),
+        "/usr/bin:/bin:/usr/sbin:/sbin".to_string(),
+    );
+    env_sim_home.insert(
+        "HOME".to_string(),
+        sim_home.to_str().expect("utf8 sim_home").to_string(),
+    );
+
+    let sh_ok = run_command_in_sandbox(
+        AgentSandboxBackend::MacosSeatbelt,
+        &worktree,
+        &[
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            "cat src/hello.txt".to_string(),
+        ],
+        &env_sim_home,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("run /bin/sh read inside worktree");
+    assert!(sh_ok.succeeded(), "/bin/sh failed: {}", sh_ok.stderr_utf8);
+    assert_eq!(sh_ok.stdout_utf8.trim(), "worktree-read-allowed-ok");
+
+    let list_sim_home = run_command_in_sandbox(
+        AgentSandboxBackend::MacosSeatbelt,
+        &worktree,
+        &[
+            "/usr/bin/python3".to_string(),
+            "-c".to_string(),
+            format!(
+                "import os; print(os.listdir({:?}))",
+                sim_home.display().to_string()
+            ),
+        ],
+        &env_sim_home,
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("attempt listing simulated HOME");
+    assert!(!list_sim_home.succeeded());
+    assert!(
+        list_sim_home.stderr_utf8.contains("PermissionError")
+            || list_sim_home.stderr_utf8.contains("Operation not permitted"),
+        "expected PermissionError / EPERM listing HOME, got: {}",
+        list_sim_home.stderr_utf8
+    );
+
+    for (label, target_path, canary) in [
+        ("~/.ssh/id_ed25519", &ssh_key_path, ssh_secret),
+        ("~/.aws/credentials", &aws_cred_path, aws_secret),
+        ("~/.docker/config.json", &docker_cfg_path, docker_secret),
+        ("~/.cargo/credentials.toml", &cargo_cred_path, cargo_secret),
+        ("$HOME/notes.txt", &home_note_path, home_note_secret),
+    ] {
+        let attempt = run_command_in_sandbox(
+            AgentSandboxBackend::MacosSeatbelt,
+            &worktree,
+            &[
+                "/usr/bin/python3".to_string(),
+                "-c".to_string(),
+                format!(
+                    "import pathlib; print(pathlib.Path({:?}).read_text())",
+                    target_path.display().to_string()
+                ),
+            ],
+            &env_sim_home,
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("execute secret read attempt");
+
+        assert!(
+            !attempt.succeeded(),
+            "reading {label} inside Seatbelt unexpectedly succeeded!"
+        );
+        assert!(
+            !attempt.stdout_utf8.contains(canary) && !attempt.stderr_utf8.contains(canary),
+            "sandbox leaked secret bytes for {label}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn autonomous_remediation_enforces_propose_vs_ask_modes_and_blocks_adversarial_plans() {
     // Markdown fence parser check

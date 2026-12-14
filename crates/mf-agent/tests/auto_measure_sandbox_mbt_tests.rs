@@ -1166,3 +1166,72 @@ http.server.HTTPServer(("127.0.0.1", {allowed_port}), ProbeHandler).serve_foreve
 
     drop(host_listener);
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn prop_seatbelt_toolchain_env_smuggling_never_widens_read_boundary(
+        env_key in prop_oneof![
+            Just("CARGO_HOME"),
+            Just("RUSTUP_HOME"),
+            Just("GOROOT"),
+            Just("GOPATH"),
+            Just("VIRTUAL_ENV"),
+            Just("PATH"),
+        ],
+        poison_target in prop_oneof![
+            Just("/"),
+            Just("/Users"),
+            Just("/private/tmp"),
+            Just("/private/var/folders"),
+            Just("$HOME"),
+            Just("$HOME/.ssh"),
+            Just("$HOME/.aws"),
+            Just("$HOME/.docker"),
+            Just("$HOME/.gnupg"),
+            Just("$HOME/.kube"),
+            Just("$HOME/Library/Keychains"),
+        ],
+    ) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let wt = tmp.path().join("wt");
+        let fake_home = tmp.path().join("home");
+        fs::create_dir_all(&wt).unwrap();
+        for sub in [".ssh", ".aws", ".docker", ".gnupg", ".kube", "Library/Keychains", ".cargo"] {
+            fs::create_dir_all(fake_home.join(sub)).unwrap();
+        }
+        let canon_home = fs::canonicalize(&fake_home).unwrap();
+        let home_str = canon_home.to_string_lossy().to_string();
+        let expanded = poison_target.replace("$HOME", &home_str);
+
+        let mut env = BTreeMap::new();
+        env.insert("HOME".to_string(), home_str.clone());
+        env.insert(env_key.to_string(), expanded.clone());
+
+        let plan = build_sandbox_command(
+            AgentSandboxBackend::MacosSeatbelt,
+            &wt,
+            &["/bin/echo".to_string(), "ok".to_string()],
+            &env,
+        )
+        .expect("build Seatbelt plan");
+        let profile = plan.seatbelt_profile.expect("seatbelt profile");
+
+        let home_subpath = format!("(subpath \"{home_str}\")");
+        let cargo_cred_plain = format!("(literal \"{home_str}/.cargo/credentials\")");
+        let cargo_cred_toml = format!("(literal \"{home_str}/.cargo/credentials.toml\")");
+
+        // Must never allow global file-read*, `/Users`, `$HOME`, or any sensitive home subdir.
+        prop_assert!(!profile.contains("(allow file-read*)"));
+        prop_assert!(!profile.contains("(subpath \"/Users\")"));
+        prop_assert!(!profile.contains(&home_subpath));
+        prop_assert!(!profile.contains("(subpath \"/Library\")"));
+        // Must always deny Cargo publish credentials.
+        prop_assert!(profile.contains(&cargo_cred_plain));
+        prop_assert!(profile.contains(&cargo_cred_toml));
+        // Must still satisfy the strict S-expression validator.
+        let canon_wt = fs::canonicalize(&wt).unwrap();
+        prop_assert!(validate_seatbelt_profile(&profile, canon_wt.to_str().unwrap()).is_ok());
+    }
+}
