@@ -830,8 +830,8 @@ impl<'de> Deserialize<'de> for HttpMessage {
     {
         let wire = HttpMessageWire::deserialize(deserializer)?;
         let mut headers = wire.headers.into_owned();
+        strip_internal_replay_headers(&mut headers);
         if let Some(b64) = wire.body_base64 {
-            strip_internal_replay_headers(&mut headers);
             headers.insert(INTERNAL_BODY_BASE64_HEADER.to_string(), b64.into_owned());
         }
         Ok(Self {
@@ -953,8 +953,8 @@ impl<'de> Deserialize<'de> for OutboundCall {
     {
         let wire = OutboundCallWire::deserialize(deserializer)?;
         let mut response_headers = wire.response_headers.into_owned();
+        strip_internal_replay_headers(&mut response_headers);
         if let Some(b64) = wire.response_body_base64 {
-            strip_internal_replay_headers(&mut response_headers);
             response_headers.insert(INTERNAL_BODY_BASE64_HEADER.to_string(), b64.into_owned());
         }
         Ok(Self {

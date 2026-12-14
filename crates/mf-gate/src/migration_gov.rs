@@ -1217,8 +1217,27 @@ fn is_concurrent_index_ddl(tokens: &[GovToken]) -> bool {
 }
 
 fn is_destructive_table_ddl(tokens: &[GovToken]) -> bool {
-    (tokens.len() >= 2 && tokens[0].is_kw("DROP") && tokens[1].is_kw("TABLE"))
-        || tokens.first().is_some_and(|t| t.is_kw("TRUNCATE"))
+    if tokens.len() >= 2
+        && tokens[0].is_kw("DROP")
+        && tokens[1].is_any_kw(&["TABLE", "SCHEMA", "DATABASE"])
+    {
+        return true;
+    }
+    if tokens.len() >= 2 && tokens[0].is_kw("RENAME") && tokens[1].is_kw("TABLE") {
+        return true;
+    }
+    if tokens.first().is_some_and(|t| t.is_kw("TRUNCATE")) {
+        return true;
+    }
+    if tokens.len() >= 3 && tokens[0].is_kw("ALTER") && tokens[1].is_kw("TABLE") {
+        if let Some((_, actions_start)) = parse_alter_table_header(tokens) {
+            let tail = &tokens[actions_start..];
+            if tail.len() >= 3 && tail[0].is_kw("RENAME") && tail[1].is_kw("TO") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn split_top_level_commas(tokens: &[GovToken]) -> Vec<&[GovToken]> {
