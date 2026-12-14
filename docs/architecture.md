@@ -1,81 +1,73 @@
-# Architecture
+# How Makefast Works
 
-Makefast is built around a simple rule: **Git is the source of truth, forks are cheap and sealed, and correctness is measured separately from performance.**
+Makefast follows three simple rules:
+1. **Your Git repo is the source of truth** — no hidden platform lock-in.
+2. **Every test copy is instant and safe** — real user data is scrubbed, and the copy has no internet access.
+3. **Correctness and speed are tested separately** — so tracking tools never skew your performance numbers.
 
-![Makefast Split-Plane Architecture](assets/architecture-flow.svg)
-
----
-
-## Why Split-Plane Verification?
-
-Early measurements in [`measurements/`](../measurements/README.md) exposed a core conflict: you cannot measure both **exact determinism** and **real performance** in the same execution mode.
-
-- Serializing requests (`c=1`) makes single-client replay `100/100` exact, but collapses Go 16-client throughput by **91%** and inflates p99 latency by **512%**.
-- Syscall trapping (`ptrace` / gVisor) cuts throughput by **63%**.
-- Recording traffic through an intercepting proxy reduces throughput by **41%–42%**.
-
-Makefast solves this by splitting verification into two independent planes over the same CoW fork:
-
-| Plane | Goal | How it runs | What it proves |
-| :--- | :--- | :--- | :--- |
-| **Plane 1: Correctness** | Catch functional, data, and visual bugs | Controlled clocks, sealed egress stubs, Tri-Fork (`Base-A` / `Base-B` / `Candidate`) noise subtraction, stock headless Chrome with virtual time + fixed RNG | Changed HTTP responses, SQL migration lock hazards (`pg_locks`), pixel/DOM regressions |
-| **Plane 2: Performance** | Measure real speed and resource cost | Unperturbed multi-core execution (zero `ptrace`, zero virtual clocks), interleaved `A-B-B-A` trials on identical CoW topology | Real p50/p95/p99 latency, throughput, peak RSS, build timing, and machine sizing |
-
-Both planes feed into a single **Ed25519 DSSE (`in-toto` v1) signed receipt** that can be verified offline (`makefast receipt-verify`) and posted to pull requests, the Web Console, or MCP clients.
+![How Makefast Tests a Change Before You Merge](assets/architecture-flow.svg)
 
 ---
 
-## Security & Isolation Boundaries
+## Why Test Correctness and Speed Separately?
 
-1. **Sealed Egress.** Forks have no route to production or third-party APIs. Outbound HTTP requests are answered from recorded stubs (returning `HTTP 599` on unrecorded egress) or the built-in local AWS emulator.
-2. **PII Masking.** Relational databases are masked with primary-key and foreign-key preservation (`ShadowMasker`) inside the fork before tests or agents touch them.
-3. **Sandboxed Execution.** Autonomous remediation and benchmark synthesis run inside OS sandboxes (macOS Seatbelt `sandbox-exec` / Linux `bubblewrap`) with network access disabled, and never push directly to protected branches (`main`, `master`, `trunk`, `production`, `prod`).
-4. **Plain Code, Customer-Owned AI.** Generated infrastructure is standard OpenTofu/Terraform HCL and workflow YAML in your repository. AI review and remediation calls use your own keys/endpoints (BYOK).
+When we benchmarked recording and replaying real apps (see [`measurements/`](../measurements/README.md)), we hit a basic physics problem: **anything that makes a program 100% repeatable also makes it much slower.**
+
+- Running requests one at a time makes replay 100% identical, but cuts multi-user throughput by **91%**.
+- Watching every system call cuts throughput by **63%**.
+- Even just recording HTTP traffic through a proxy cuts throughput by **41%–42%**.
+
+So Makefast splits every check into two separate runs on identical copies of your app:
+
+| Check | What it answers | How it runs |
+| :--- | :--- | :--- |
+| **1. Correctness** | *"Did I break anything?"* | Freezes clocks and random numbers, replays recorded requests, checks database migrations for table locks, and compares browser screenshots pixel-by-pixel. |
+| **2. Speed** | *"Did I make it slower or heavier?"* | Turns off all tracers and proxies. Runs the old code and new code side-by-side at full native speed, measuring real response times, memory usage, and server sizing. |
+
+Both checks combine into one **signed proof receipt** (using `Ed25519` cryptographic signing so results can't be faked or edited) that posts to your pull request and local dashboard.
 
 ---
 
-## Deployment Modes
+## How Copies Stay Safe
 
-Makefast runs from the same binary in two topologies:
-
-- **Local / Single-Node (default):** Runs directly on a developer laptop or CI runner with an embedded SQLite WAL store, local CoW forks, embedded Web Console (`makefast ui`), Terminal UI (`makefast tui`), and local MCP server (`makefast mcp`).
-- **Team / Fleet Mode:** Adds the HTTP/SSE Control Plane (`makefast serve` backed by PostgreSQL + OIDC/JWKS) and outbound-only TLS 1.3 VPC workers (`makefast worker`) that dial out to the control plane and verify Ed25519-signed job envelopes without opening inbound VPC ports.
+- **Cut off from the outside world:** Copies have no route to the internet. Outbound API calls are answered from saved recordings or a built-in local AWS simulator (so tests can never charge a real card or email a real user).
+- **Private user data scrubbed:** Before any test or AI agent touches a database copy, Makefast replaces sensitive user fields with realistic fake values while keeping table relationships intact.
+- **Sandboxed agents:** When Makefast runs automated fixes or benchmarks, it locks them inside your OS's built-in sandbox (macOS Seatbelt / Linux `bubblewrap`) with no network access, and never lets them push to `main` or `production`.
+- **Your own AI keys:** Any AI code review or agent step uses your own API keys—never a locked-in vendor model.
 
 ---
 
-## Workspace Crates (Grouped by Layer)
+## Two Ways to Run It
 
-The workspace contains 17 Rust crates plus the React/TypeScript frontend in [`ui/`](../ui/). Instead of memorizing all 17 crates, think of them in four layers:
+- **On your laptop or CI (default):** Just run the `makefast` binary. Everything is stored locally in SQLite, with a built-in web dashboard (`makefast ui`), terminal UI (`makefast tui`), and tool server for AI coding assistants (`makefast mcp`).
+- **Across a team / cloud fleet:** Run `makefast serve` (central server backed by PostgreSQL) and `makefast worker` inside your private cloud. Workers only dial *out* to the server, so you never have to open inbound firewall ports.
 
-### 1. Core Contracts & Entrypoints
-| Crate | Role |
-| :--- | :--- |
-| `mf-protocol` | Shared `makefast.toml` schema, domain models, DSSE receipt types, and core traits. |
-| `mf-cli` | Unified `makefast` binary (`clap` CLI, interactive prompts, `--json` mode) and engine orchestrator. |
-| `mf-ui` & `ui/` | React 19 + TypeScript + Vite Web Console (embedded via `rust-embed` for offline use), Web Push, and `ratatui` TUI. |
+---
 
-### 2. Fork, Replay & Proof Engine
-| Crate | Role |
-| :--- | :--- |
-| `mf-fork` | Copy-on-Write storage (`APFS`, `Btrfs`, `ZFS`, `XFS`), PK/FK-preserving PII masker, CRIU & Firecracker snapshot drivers, pre-warmed netns pool, and Neon branching. |
-| `mf-replay` | HTTP/1.1 recording proxy, network-sealed egress stub server, Tri-Fork noise-subtracting proof engine, and concurrent SQL migration lock prover. |
-| `mf-browser` | Pure-Rust PNG diff & heatmap generator, headless Chrome CDP controller, virtual-time/fixed-RNG deterministic runner, and Playwright `.spec.ts` exporter. |
-| `mf-gate` | OpenTofu/Terraform `plan.json` blast-radius scorer, expand-contract SQL migration governance (`pgroll`/`gh-ost`), optional BYOK AI Review Council, and Ed25519 DSSE receipts. |
+## How the Codebase Is Organized
 
-### 3. CI, Agents & Incident Reproduction
-| Crate | Role |
-| :--- | :--- |
-| `mf-runner` | Local GitHub Actions workflow executor with CoW step-snapshots, CI workflow generator/optimizer (`ci init`, `ci optimize`), Bazel REAPI v2 build cache, and SLSA v1.0 provenance. |
-| `mf-agent` | OS-sandboxed autonomous agent (`sandbox-exec` / `bubblewrap`), diff-exploring `profile auto` pipeline, git branch isolation, and `GitInject` quarantine. |
-| `mf-incident` | PagerDuty/Datadog/OTel alert webhook parser, pre-incident snapshot selector, deterministic crash reproducer, and proven-fix PR generator. |
-| `mf-forge-mcp` | GitHub & GitLab PR comment/check/merge clients, Slack ChatOps approvals, SQLite state store, and the MCP server for external AI coding agents. |
+The repository has 17 Rust packages (`crates/`) plus the React web dashboard (`ui/`), grouped into four areas:
 
-### 4. Cloud, Rollouts, Telemetry & Control Plane
-| Crate | Role |
-| :--- | :--- |
-| `mf-cloud` | OpenTofu/Terraform runner (`makefast plan`), AWS/GCP/Azure BYOC fork-pool & Kubernetes autoscaling generator (`makefast up`, `autoscale`), and lockfile verification. |
-| `mf-drift` | Read-only AWS/GCP/Azure/K8s drift discovery, `0-diff` OpenTofu `import` generator, CEL & `wasmtime` WASI policy engine, and OCI registry client. |
-| `mf-rollout` | Canary SLO analysis, `flagd`/OFREP feature-flag server, bisecting speculative merge queue, test impact analysis (TIA), flaky test quarantine, and FinOps FOCUS 1.2 reconciler. |
-| `mf-telemetry` | Hardware-aware A/B profiler, OTLP HTTP/gRPC gateway, ClickHouse client, PromQL engine, Perses dashboards/alarms, and 9-service local AWS emulator. |
-| `mf-control` | Team control plane server (OpenAPI 3.1, OIDC/JWKS auth, PostgreSQL `SKIP LOCKED` job queue, Ed25519 action audit log). |
-| `mf-worker` | Outbound-only TLS 1.3 VPC worker daemon executing signed proof and incident jobs. |
+### 1. App Entrypoints & UI
+- `mf-cli` — The `makefast` command-line tool.
+- `mf-protocol` — Shared config (`makefast.toml`) and data formats used everywhere.
+- `mf-ui` & `ui/` — The offline web dashboard (bundled inside the binary) and terminal UI.
+
+### 2. Cloning, Replaying & Checking
+- `mf-fork` — Fast disk copies (`APFS`, `Btrfs`, `ZFS`, `XFS`), data scrubbing, and instant app/VM resume (`CRIU`, `Firecracker`, Neon).
+- `mf-replay` — Records real HTTP traffic, replays it against copies, filters out random noise, and tests database migrations for locks.
+- `mf-browser` — Runs headless Chrome with frozen clocks/randomness to catch visual regressions and export Playwright tests.
+- `mf-gate` — Scores infrastructure risk, checks migration safety, runs optional AI code review, and signs proof receipts.
+
+### 3. CI, Automation & Developer Tools
+- `mf-runner` — Runs GitHub Actions workflows locally, speeds up slow CI pipelines (`ci optimize`), and provides a shared build cache.
+- `mf-agent` — Sandboxed code exploration, automated before/after profiling (`profile auto`), and fix generation.
+- `mf-incident` — Replays production alerts on pre-crash snapshots to reproduce bugs and verify fixes.
+- `mf-forge-mcp` — Posts PR comments on GitHub/GitLab, handles Slack approvals, and connects Makefast to AI tools like Claude Code or Cursor (`mcp`).
+
+### 4. Cloud, Telemetry & Team Server
+- `mf-cloud` — Runs OpenTofu/Terraform plans safely and generates cloud setup files (`makefast up`).
+- `mf-drift` — Finds cloud resources that drifted from your code and runs custom policy checks.
+- `mf-rollout` — Safe canary rollouts, feature flags, flaky test tracking, and smart merge queues.
+- `mf-telemetry` — Hardware-aware speed profiler, metrics/logs collector, alarms, and local AWS simulator.
+- `mf-control` & `mf-worker` — Optional central server and private-network workers for larger teams.

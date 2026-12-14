@@ -1,110 +1,103 @@
 # Makefast
 
-**Fork a running application and its database in milliseconds, replay real traffic against it, and verify every change with measured before-and-after proof before it merges.**
+**Test every code change on a real, private copy of your app and database in milliseconds—before you merge.**
 
-Makefast is a single Rust binary (with an embedded local Web Console) that gives pull requests, local development, and AI coding agents isolated Copy-on-Write copies of your real stack. Every fork is sealed off from the internet and real customers, so you can test migrations, API behavior, browser pixels, and performance safely on your laptop or in CI.
+Git lets you branch your code in a split second. Makefast does the same thing for your **running app and database**. It spins up a safe, throwaway copy, replays real traffic and browser sessions against it, measures whether your change made things faster or slower, and posts clear before-and-after proof on your pull request.
 
-![Makefast Split-Plane Architecture](docs/assets/architecture-flow.svg)
-
----
-
-## Why Makefast Exists
-
-Testing a real change usually forces an ugly trade-off:
-- **Mocked unit tests** are fast, but miss SQL lock hazards, real query plans, broken UI states, and latency regressions.
-- **Full staging / `pg_restore` environments** catch real bugs, but take minutes to spin up, cost gigabytes per copy, and get shared or clobbered by concurrent PRs.
-
-Makefast removes that trade-off by combining three primitives:
-
-1. **Fork (Copy-on-Write).** Clones your running service and database (`APFS`, `Btrfs`, `ZFS`, `XFS`, or Neon) while sharing untouched blocks. PII is masked automatically, and outbound traffic is sealed so forks can never hit real customers or third-party APIs.
-2. **Replay & Measure (Split-Plane).** Correctness tests run with deterministic clocks, browser virtual time, and noise-subtracted Tri-Fork HTTP diffs. Performance benchmarks run separately on real multi-core hardware (`A-B-B-A` paired trials) so tracing never distorts latency or throughput.
-3. **Gate (Signed Proof).** Every run produces a tamper-evident `Ed25519` (`in-toto` DSSE) receipt rendered directly in your GitHub/GitLab PR comment, local Web Console, Terminal UI, or MCP client.
+![How Makefast Tests a Change Before You Merge](docs/assets/architecture-flow.svg)
 
 ---
 
-## Measured Performance
+## The Problem Makefast Solves
 
-All figures below are real medians measured on an Apple M4 Max (inside a Lima Linux arm64 VM). Full methodology, ranges, and honest limits are in [docs/benchmarks.md](docs/benchmarks.md) and [measurements/](measurements/README.md).
+Normally, testing a change forces an annoying choice:
+- **Mocked tests** are fast, but they miss real-world bugs: slow SQL queries, database locks that cause downtime, broken UI layouts, and memory spikes.
+- **Full staging environments** catch real bugs, but restoring a database takes minutes, eats gigabytes of disk space, and breaks whenever two teammates test at the same time.
 
-![Fork Latency: Database and Full Running App](docs/assets/benchmark-fork-latency.svg)
+Makefast gives you real environments at unit-test speed:
 
-| What was measured | Traditional baseline | Makefast (CoW / Snapshot) | Speedup / Impact |
+1. **Instant Copies.** Instead of copying an entire 10 GB database file by file, Makefast shares untouched disk blocks with the original (called *Copy-on-Write*) and only stores what your test changes. Real user data is automatically replaced with fake data, and the copy is cut off from the internet so it can never email a real customer or hit a real payment API.
+2. **Honest Checks (Correctness + Speed).** Correctness tests run with a frozen clock and fixed randomness so flaky tests disappear. Speed tests run separately at full native speed so tracking tools never distort your latency numbers.
+3. **Clear Proof on Every PR.** Every run creates a tamper-proof summary you can read right inside your GitHub/GitLab pull request, the built-in local web dashboard, or your terminal.
+
+---
+
+## Real Numbers
+
+All benchmarks below were measured on an Apple M4 Max running Linux inside a VM (no fake or mocked numbers). See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown and honest limits.
+
+![How Long It Takes to Clone a Database or Live App](docs/assets/benchmark-fork-latency.svg)
+
+| Task | Old way | With Makefast | Difference |
 | :--- | :--- | :--- | :--- |
-| **10 GB PostgreSQL fork** (time to first query) | `60.65 s` (`pg_dump \| pg_restore`) | **`33.1 ms`** (Btrfs snapshot) | **1,832× faster** |
-| **Full app fork** (Next.js + Postgres 16, signed in) | `10,112 ms` (`dump` + cold start) | **`214 ms`** (`snap` + CRIU) | **47× faster**, `0.4 MB` disk vs `1.2 GB` |
-| **MicroVM compute restore** (Firecracker, Go) | `11,615 ms` (cold boot) | **`192 ms`** (snapshot restore) | **60× faster**, `4.3 MiB` RAM/copy |
-| **Isolated network setup** (netns + tap + DNAT) | `24.79 ms` (cold setup) | **`0.01 ms`** (pre-warmed pool) | **2,479× faster** |
-| **Browser visual repeatability** (real Next.js pages) | `7%–23%` identical (stock Chrome) | **`100%`** (`16/16` cells, `100/100` runs) | Zero screenshot flake |
+| **Clone a 10 GB database** | `60.7 s` (backup & restore) | **`33 ms`** (instant disk snapshot) | **1,832× faster** |
+| **Clone a live app + DB** (users stay signed in) | `10.1 s` (`1.2 GB` disk) | **`214 ms`** (`0.4 MB` disk) | **47× faster**, 3,000× less disk |
+| **Start a micro-VM copy** | `11.6 s` (fresh boot) | **`192 ms`** (resume saved state) | **60× faster**, `4.3 MB` RAM/copy |
+| **Repeat a browser screenshot test** | `7%–23%` match (normal Chrome) | **`100%`** match (`100/100` runs) | Zero flaky screenshots |
 
 ---
 
 ## Quick Start
 
-### 1. Build from source
+Makefast is a single binary built in Rust (requires Rust `1.88+`, plus Node.js `20+` if you want to build the web dashboard from source).
 
-Requires Rust `1.88+` (and Node.js `20+` if building the Web Console frontend).
+### 1. Build Makefast
 
 ```bash
-# Build the CLI (uses cargo-safe.sh to cap memory/jobs safely)
 ./scripts/cargo-safe.sh build --release -p mf-cli
-
-# Or run the full verification suite (Rust workspace + React/TypeScript UI)
-./scripts/cargo-safe.sh test --workspace
-(cd ui && npm ci && npm run typecheck && npm test && npm run build)
 ```
 
-### 2. Initialize a repository and inspect changes
+### 2. Set up your project & test a change
 
 ```bash
-# Scan the repo (IaC, Dockerfiles, Compose) and write a minimal makefast.toml
+# Scan your repo (Docker, Compose, Terraform/OpenTofu) and create makefast.toml
 makefast --root ./my-service init
 
-# Preview an OpenTofu/Terraform plan with automatic secret redaction
+# Preview infrastructure changes safely (secrets are hidden automatically)
 makefast --root ./my-service plan
 
-# Automatically explore git diffs and run an isolated dual-fork A/B profile
+# Compare your current branch against main on two isolated copies
 makefast --root ./my-service profile auto
 ```
 
-### 3. Open the local Web Console
+### 3. Open the local Web Dashboard
 
-Makefast ships an offline-capable React Web Console embedded directly inside the binary:
+Makefast includes a full web dashboard built right into the binary (works completely offline):
 
 ```bash
-# Production embedded console on http://127.0.0.1:8789
+# Start the dashboard at http://127.0.0.1:8789
 makefast ui --bind 127.0.0.1:8789
 
-# Or local development stack (Backend API + Vite HMR + optional AWS emulator)
+# Or run the full local dev setup (Dashboard + API + local AWS simulator)
 ./scripts/dev-start.sh --with-emulator
 ./scripts/dev-stop.sh
 ```
 
-### 4. Gate pull requests in GitHub Actions
+### 4. Add it to GitHub Actions
 
-Use the composite action in [`action.yml`](action.yml) to run dual-fork A/B checks and block regressions automatically:
+Drop this into your workflow to automatically block slow or broken PRs (uses [`action.yml`](action.yml)):
 
 ```yaml
-- name: Makefast Dual-Fork Proof Gate
+- name: Makefast PR Check
   uses: ./
   with:
     rounds: "5"
     concurrency: "4"
-    optimize-ci: "true"
 ```
 
 ---
 
-## Documentation
+## Guides
 
-| Guide | What you will find |
+| Guide | What it explains |
 | :--- | :--- |
-| **[Architecture](docs/architecture.md)** | How the Split-Plane engine works, the isolation model, and how the 17 crates fit together. |
-| **[Benchmarks & Metrics](docs/benchmarks.md)** | Visual charts, filesystem/runtime comparisons, determinism scorecard, and known limits. |
-| **[CLI Reference](docs/cli.md)** | Task-oriented command cheat sheet for setup, forks, replay, profiling, CI, and operations. |
-| **[`makefast init`](docs/init.md)** | Exact repository detection rules, compose overrides, and `makefast.toml` schema. |
-| **[`makefast plan`](docs/plan.md)** | OpenTofu/Terraform plan runner, secret redaction rules, and PR comment updates. |
-| **[Harness](harness/README.md)** | End-to-end verification harness (`harness/run-proven.sh`) and stage coverage maps. |
-| **[Raw Measurements](measurements/README.md)** | Full raw data, scripts, and per-slice reports behind every chart in this repo. |
+| **[How It Works](docs/architecture.md)** | Plain-English tour of the design, safety rules, and how the codebase is organized. |
+| **[Benchmarks & Limits](docs/benchmarks.md)** | Charts, real measurements, and an honest list of what still has limits. |
+| **[Command Cheat Sheet](docs/cli.md)** | Quick reference of every `makefast` command grouped by what you want to do. |
+| **[`makefast init` Details](docs/init.md)** | Exactly how `init` scans your repo and writes `makefast.toml`. |
+| **[`makefast plan` Details](docs/plan.md)** | How infrastructure previews work, including secret hiding and PR comments. |
+| **[Verification Harness](harness/README.md)** | How Makefast tests itself end-to-end (`harness/run-proven.sh`). |
+| **[Raw Benchmark Data](measurements/README.md)** | Every raw script, log, and CSV behind the numbers on this page. |
 
 ---
 

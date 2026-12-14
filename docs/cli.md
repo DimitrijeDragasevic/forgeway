@@ -1,73 +1,74 @@
-# CLI Reference
+# Command Cheat Sheet
 
-Every command supports `--root <dir>` (target repository), `--no-prompt` (CI/headless), and `--json` (machine-readable output).
-
----
-
-## 1. Setup & Infrastructure Plans
-
-| Command | What it does |
-| :--- | :--- |
-| `makefast init [--ci] [--force]` | Scans the repo for IaC, Dockerfiles, and Compose files, then writes a minimal `makefast.toml`. Pass `--ci` to also generate `.github/workflows/makefast.yml`. See [docs/init.md](init.md). |
-| `makefast plan [--dir <path>] [--github-pr <n>]` | Runs OpenTofu or Terraform (`-lock=false`), redacts sensitive values and copies, and optionally posts/updates a single PR comment. See [docs/plan.md](plan.md). |
-| `makefast status` | Prints active forks, recent proof verdicts, open incidents, queued jobs, and the local Ed25519 public key. |
+Every command accepts:
+- `--root <folder>` — which project folder to run against (defaults to current folder)
+- `--no-prompt` — never ask interactive questions (handy for CI)
+- `--json` — print machine-readable JSON instead of human text
 
 ---
 
-## 2. Fork, Replay & Correctness Proof
+## Everyday Commands (Start Here)
 
 | Command | What it does |
 | :--- | :--- |
-| `makefast fork create <id> [--compute auto\|process\|criu\|firecracker]` | Creates an isolated CoW fork of your database and/or service with automatic PII masking and sealed egress. |
-| `makefast fork list` / `makefast fork destroy <id>` | Lists active forks or tears down a fork and reclaims its CoW storage. |
-| `makefast record --upstream <url> --corpus-out <file>` | Runs a scrubbing HTTP reverse proxy to capture real traffic into a replay corpus. |
-| `makefast replay --corpus <file> --target <url> [--runs 3]` | Replays a recorded HTTP corpus against a fork to verify repeatable responses. |
-| `makefast prove [--corpus <file>] [--migrations <dir>] [--github-pr <n>]` | Runs Tri-Fork noise-subtracted replay, SQL lock checks, optional AI Review Council, signs an Ed25519 DSSE receipt, and renders the PR proof. |
-| `makefast receipt-verify <receipt.json>` | Verifies an Ed25519 DSSE (`in-toto` v1) audit receipt offline. |
-| `makefast sql-lint <path>` | Lints PostgreSQL migrations for zero-downtime lock hazards. |
-| `makefast migration-gov <path>` | Generates expand-contract (`pgroll` / `gh-ost`) migration plans. |
-| `makefast browser-prove --base <url> --candidate <url>` | Runs headless Chrome with virtual time + fixed RNG to generate pixel-accurate visual diffs. |
-| `makefast browser-export-playwright <session.json>` | Converts a recorded browser session into a runnable `@playwright/test` `.spec.ts` file. |
+| `makefast init` | Scans your project (Docker, Compose, Terraform/OpenTofu) and writes a starter `makefast.toml`. Add `--ci` to also create a GitHub Actions workflow. ([Full guide](init.md)) |
+| `makefast plan` | Previews your Terraform/OpenTofu infrastructure changes safely without locking state, hides secrets, and can post a clean summary to a PR with `--github-pr <num>`. ([Full guide](plan.md)) |
+| `makefast profile auto` | Looks at your Git diff, finds the affected routes and tests, and compares your branch against `main` on two isolated copies (speed, memory, and build time). |
+| `makefast ui` | Opens the built-in local web dashboard at `http://127.0.0.1:8789`. Works completely offline. |
+| `makefast tui` | Opens a live terminal dashboard inside your shell. |
+| `makefast status` | Shows running copies, recent test verdicts, open alerts, and queued jobs. |
 
 ---
 
-## 3. Performance Profiling & CI Optimization
+## Cloning, Replaying & Testing
 
 | Command | What it does |
 | :--- | :--- |
-| `makefast profile auto [--rounds 5] [--concurrency 4]` | Explores your git diff, discovers affected routes/tests, and runs an isolated dual-fork A/B latency, RSS, and build comparison. |
-| `makefast profile compare ...` | Runs a manual baseline-vs-candidate A/B profile with hardware calibration and machine-sizing recommendations. |
-| `makefast profile hardware` | Detects host CPU, RAM, disk, load average, and normalized compute index. |
-| `makefast profile sandbox-run --target <preset> -- <cmd>` | Benchmarks a command under constrained target presets (e.g. `aws-fargate-nano`, `aws-t4g-small`, or `<vcpus>:<ram_mb>`). |
-| `makefast ci init [--provider github\|gitlab] [--write]` | Generates a parallelized, cached CI workflow wired with `profile auto` and DSSE proof gating. |
-| `makefast ci optimize [--verify] [--write]` | Analyzes an existing CI workflow's critical path, synthesizes a faster parallel/cached version (keeping 100% of tests), and optionally verifies the speedup across dual CoW forks. |
-| `makefast run-workflow ...` / `makefast replay-workflow <bundle>` | Runs GitHub Actions workflows locally with CoW step snapshots and deterministic replay. |
+| `makefast fork create <name>` | Creates a safe, isolated copy of your database and/or running app (private data scrubbed, internet blocked). |
+| `makefast fork list` / `destroy <name>` | Lists active copies or deletes a copy and frees its disk space. |
+| `makefast record --upstream <url> --corpus-out <file>` | Records real HTTP requests through a local proxy into a replay file (sensitive headers scrubbed). |
+| `makefast replay --corpus <file> --target <url>` | Replays saved requests against a copy to make sure responses match. |
+| `makefast prove` | Runs a full PR check (replay diffs, database lock check, optional AI review) and signs a tamper-proof receipt. |
+| `makefast receipt-verify <file>` | Verifies a signed proof receipt offline. |
+| `makefast sql-lint <path>` | Checks SQL migration files for statements that could lock tables and cause downtime. |
+| `makefast browser-prove --base <url> --candidate <url>` | Takes pixel-repeatable screenshots of old vs. new pages and highlights visual differences. |
+| `makefast browser-export-playwright <session.json>` | Turns a recorded browser session into a standard Playwright test file (`.spec.ts`). |
 
 ---
 
-## 4. Interfaces, Agents & Local Services
+## Speed & CI Optimization
 
 | Command | What it does |
 | :--- | :--- |
-| `makefast ui [--bind 127.0.0.1:8789]` | Serves the embedded offline-capable React Web Console + PWA. |
-| `makefast tui [--tab overview\|forks\|runs\|incidents\|receipts]` | Launches the live `ratatui` Terminal UI (add `--once` for a single snapshot frame). |
-| `makefast mcp [--http <addr>]` | Starts the MCP server over stdio (default) or HTTP so Claude Code, Cursor, or Codex can run forks and proofs directly. |
-| `makefast aws-emulator [--bind 127.0.0.1:4566]` | Starts the local 9-service AWS emulator (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`). |
-| `makefast agent ...` | Runs OS-sandboxed autonomous remediation or `GitInject` input quarantine. |
-| `makefast incident ...` | Reproduces PagerDuty/Datadog/OTel alerts on pre-incident CoW snapshots and generates proven fixes. |
+| `makefast profile compare ...` | Manually compares a baseline and candidate command/URL with hardware-calibrated sizing advice. |
+| `makefast profile hardware` | Prints your machine's CPU, RAM, disk, and speed score. |
+| `makefast profile sandbox-run --target <size> -- <cmd>` | Runs a command inside a simulated smaller server (e.g. `aws-fargate-nano` or `1:512` for 1 CPU / 512 MB RAM). |
+| `makefast ci init [--provider github\|gitlab] --write` | Creates a fast, cached CI workflow wired up with Makefast PR checks. |
+| `makefast ci optimize [--verify] [--write]` | Finds bottlenecks in your existing CI workflow, generates a faster parallel version (keeping 100% of tests), and can test the speedup on two copies. |
+| `makefast run-workflow ...` | Runs a GitHub Actions workflow locally on your machine with step snapshots so you can resume mid-job. |
 
 ---
 
-## 5. Cloud, Fleet & Operations
+## AI Tools, Local AWS & Incident Debugging
 
 | Command | What it does |
 | :--- | :--- |
-| `makefast serve --bind <addr> --database-url <pg>` | Starts the team HTTP/SSE Control Plane (PostgreSQL job queue, OIDC/JWKS auth, OpenAPI 3.1, signed audit log). |
-| `makefast worker --control-plane <url> --token <tok>` | Starts an outbound-only TLS 1.3 VPC worker daemon. |
-| `makefast up ...` / `makefast autoscale --cloud aws\|gcp\|azure` | Generates OpenTofu BYOC fork-pool, OIDC, Flux GitOps, and Kubernetes node autoscaling manifests. |
-| `makefast drift ...` | Detects cloud drift across AWS/GCP/Azure/K8s and emits `0-diff` OpenTofu `import` HCL. |
-| `makefast policy` / `makefast wasm-check` | Evaluates CEL or fuel-metered WebAssembly (`wasmtime`) policy checks. |
-| `makefast rollout ...` | Canary SLO analysis, `flagd`/OFREP feature-flag server, bisecting merge queue, TIA, and flaky quarantine. |
-| `makefast telemetry gateway` | Starts the OTLP HTTP/gRPC gateway with ClickHouse export, PromQL queries, and alarms. |
-| `makefast reapi-cache [--bind 127.0.0.1:8980]` | Starts the Bazel REAPI v2 content-addressable build cache server. |
-| `makefast audit` / `makefast changelog` | Inspects and verifies tamper-evident Ed25519-signed operator and change logs. |
+| `makefast mcp` | Starts the tool server so AI coding tools (Claude Code, Cursor, Codex) can create forks and run checks directly. |
+| `makefast aws-emulator` | Starts a local simulator for 9 AWS services (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`) on port `4566`. |
+| `makefast incident ...` | Replays a production alert (PagerDuty, Datadog, or OpenTelemetry) on a pre-crash copy to reproduce the bug and test a fix. |
+| `makefast agent ...` | Runs sandboxed automated fixes with no internet access. |
+
+---
+
+## Cloud & Team Operations (Optional)
+
+| Command | What it does |
+| :--- | :--- |
+| `makefast serve` / `makefast worker` | Runs the optional team server (PostgreSQL + login auth) and private-network workers. |
+| `makefast up` / `makefast autoscale` | Generates OpenTofu and Kubernetes autoscaling files for AWS, GCP, or Azure. |
+| `makefast drift` | Finds cloud resources that don't match your repo and generates clean `import` code. |
+| `makefast policy` / `makefast wasm-check` | Runs custom safety rules against plans or proof bundles. |
+| `makefast rollout` | Canary health checks, feature flags, flaky test tracking, and smart merge queues. |
+| `makefast telemetry gateway` | Collects traces/metrics/logs locally or forwards them to ClickHouse. |
+| `makefast reapi-cache` | Starts a shared remote build cache server. |
+| `makefast audit` / `makefast changelog` | Views and verifies signed operator and change logs. |

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="Makefast Split-Plane Architecture: Fork, Replay, Measure, Gate">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="How Makefast Works: Copy, Check, and Share Proof">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#050506"/>
@@ -35,95 +35,95 @@
   <rect x="1" y="1" width="958" height="398" rx="16" fill="url(#bg)" stroke="#26272c" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="42" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.3">How Makefast Works: Split-Plane Empirical Proof</text>
-  <text x="32" y="64" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">Fork a running app + database in milliseconds, verify correctness and multi-core speed separately, and gate merges with signed proof.</text>
+  <text x="32" y="42" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.3">How Makefast Tests a Change Before You Merge</text>
+  <text x="32" y="64" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">Clone your running app and database in milliseconds, run correctness and speed checks separately, and post clear proof on your PR.</text>
 
-  <!-- Step 1: Repo & Infra -->
+  <!-- Step 1: Your Project -->
   <rect x="32" y="96" width="176" height="252" rx="12" fill="#111216" stroke="#28292e" stroke-width="1.2"/>
   <rect x="32" y="96" width="176" height="3.5" rx="2" fill="url(#accentAlabaster)"/>
-  <text x="48" y="124" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">01 · INPUT</text>
-  <text x="48" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Repo &amp; Infra</text>
+  <text x="48" y="124" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 1</text>
+  <text x="48" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Your Project</text>
 
   <rect x="48" y="164" width="144" height="32" rx="8" fill="#181a20" stroke="#262830"/>
   <text x="60" y="184" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11.5">makefast.toml</text>
 
   <rect x="48" y="206" width="144" height="32" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="60" y="226" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">OpenTofu / Terraform</text>
+  <text x="60" y="226" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">App &amp; Database</text>
 
   <rect x="48" y="248" width="144" height="32" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="60" y="268" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Docker / Compose</text>
+  <text x="60" y="268" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Cloud Config Files</text>
 
   <rect x="48" y="290" width="144" height="40" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="60" y="308" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Base vs. PR Branch</text>
-  <text x="60" y="323" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Git is source of truth</text>
+  <text x="60" y="308" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Old vs. New Code</text>
+  <text x="60" y="323" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">From your Git branch</text>
 
   <!-- Arrow 1 -> 2 -->
   <line x1="208" y1="222" x2="238" y2="222" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow)"/>
 
-  <!-- Step 2: Sealed CoW Fork -->
+  <!-- Step 2: Safe Instant Copy -->
   <rect x="242" y="96" width="194" height="252" rx="12" fill="#111216" stroke="#28292e" stroke-width="1.2"/>
   <rect x="242" y="96" width="194" height="3.5" rx="2" fill="url(#accentEmerald)"/>
-  <text x="258" y="124" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">02 · ISOLATED TWIN</text>
-  <text x="258" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Sealed CoW Fork</text>
+  <text x="258" y="124" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 2</text>
+  <text x="258" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Safe Instant Copy</text>
 
   <rect x="254" y="164" width="170" height="46" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="266" y="183" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">CoW Storage Clone</text>
-  <text x="266" y="200" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="9.5">APFS · Btrfs · ZFS · XFS</text>
+  <text x="266" y="183" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Instant Data Clone</text>
+  <text x="266" y="200" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Shares unchanged disk blocks</text>
 
   <rect x="254" y="220" width="170" height="46" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="266" y="239" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Compute Snapshot</text>
-  <text x="266" y="256" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="9.5">CRIU · Firecracker · Proc</text>
+  <text x="266" y="239" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Instant App Resume</text>
+  <text x="266" y="256" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Skips slow cold boot times</text>
 
   <rect x="254" y="276" width="170" height="54" rx="8" fill="#111d15" stroke="#1f4d2d"/>
-  <text x="266" y="295" fill="#30d158" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Zero-Leak Boundary</text>
-  <text x="266" y="311" fill="#a7e6b7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">PII masked · Egress sealed</text>
-  <text x="266" y="324" fill="#a7e6b7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Local AWS emulator stand-in</text>
+  <text x="266" y="295" fill="#30d158" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Private &amp; Cut Off</text>
+  <text x="266" y="311" fill="#a7e6b7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Real user data scrubbed</text>
+  <text x="266" y="324" fill="#a7e6b7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">No internet or real API calls</text>
 
-  <!-- Split Arrows 2 -> Plane 1 & Plane 2 -->
+  <!-- Split Arrows 2 -> Check A & Check B -->
   <path d="M 436 200 C 454 200, 454 156, 474 156" fill="none" stroke="#30d158" stroke-width="1.6" marker-end="url(#arrowEmerald)"/>
   <path d="M 436 244 C 454 244, 454 288, 474 288" fill="none" stroke="#f5c518" stroke-width="1.6" marker-end="url(#arrowGold)"/>
 
-  <!-- Plane 1: Correctness -->
+  <!-- Check A: Does It Work? -->
   <rect x="478" y="96" width="236" height="118" rx="12" fill="#111216" stroke="#28292e" stroke-width="1.2"/>
   <rect x="478" y="96" width="236" height="3.5" rx="2" fill="url(#accentEmerald)"/>
-  <text x="494" y="121" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">PLANE 1 · CORRECTNESS</text>
-  <text x="494" y="141" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Deterministic Replay</text>
-  <text x="494" y="162" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Tri-Fork HTTP replay (noise-subtracted)</text>
-  <text x="494" y="180" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Browser pixel diff (100/100 virtual time)</text>
-  <text x="494" y="198" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Live SQL migration lock check</text>
+  <text x="494" y="121" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">CHECK A · CORRECTNESS</text>
+  <text x="494" y="141" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Does It Still Work?</text>
+  <text x="494" y="162" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Replays real requests, flags diffs</text>
+  <text x="494" y="180" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Compares screenshots pixel by pixel</text>
+  <text x="494" y="198" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Catches unsafe database migrations</text>
 
-  <!-- Plane 2: Performance -->
+  <!-- Check B: Is It Fast? -->
   <rect x="478" y="230" width="236" height="118" rx="12" fill="#111216" stroke="#3d3418" stroke-width="1.2"/>
   <rect x="478" y="230" width="236" height="3.5" rx="2" fill="url(#accentGold)"/>
-  <text x="494" y="255" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">PLANE 2 · PERFORMANCE</text>
-  <text x="494" y="275" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Unperturbed A/B Profile</text>
-  <text x="494" y="296" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Real multi-core execution (no ptrace)</text>
-  <text x="494" y="314" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Interleaved Base vs. Candidate trials</text>
-  <text x="494" y="332" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Real RSS, p95/p99, &amp; machine sizing</text>
+  <text x="494" y="255" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">CHECK B · SPEED</text>
+  <text x="494" y="275" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Is It Faster or Slower?</text>
+  <text x="494" y="296" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Runs at full speed (no slow tracers)</text>
+  <text x="494" y="314" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Compares old vs. new side by side</text>
+  <text x="494" y="332" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Measures memory, latency &amp; sizing</text>
 
   <!-- Merge Arrows -> Step 3 -->
   <path d="M 714 156 C 734 156, 734 200, 750 200" fill="none" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow)"/>
   <path d="M 714 288 C 734 288, 734 244, 750 244" fill="none" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow)"/>
 
-  <!-- Step 3: Signed Proof & Surfaces -->
+  <!-- Step 3: Clear Report -->
   <rect x="754" y="96" width="174" height="252" rx="12" fill="#111216" stroke="#362345" stroke-width="1.2"/>
   <rect x="754" y="96" width="174" height="3.5" rx="2" fill="url(#accentViolet)"/>
-  <text x="770" y="124" fill="#bf5af2" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">03 · VERDICT</text>
-  <text x="770" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Signed Proof</text>
+  <text x="770" y="124" fill="#bf5af2" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 3</text>
+  <text x="770" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Clear Proof</text>
 
   <rect x="770" y="164" width="142" height="42" rx="8" fill="#1c1424" stroke="#4d2666"/>
-  <text x="781" y="182" fill="#f5f5f7" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600">Ed25519 DSSE</text>
-  <text x="781" y="198" fill="#bf5af2" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">in-toto v1 receipt</text>
+  <text x="781" y="182" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5" font-weight="600">Signed Receipt</text>
+  <text x="781" y="198" fill="#bf5af2" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Tamper-proof results</text>
 
   <rect x="770" y="216" width="142" height="28" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="782" y="234" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">GitHub / GitLab PR</text>
+  <text x="782" y="234" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">PR Summary Comment</text>
 
   <rect x="770" y="252" width="142" height="28" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="782" y="270" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Web Console &amp; TUI</text>
+  <text x="782" y="270" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Local Web Dashboard</text>
 
   <rect x="770" y="288" width="142" height="28" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="782" y="306" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">MCP (AI Agents)</text>
+  <text x="782" y="306" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">AI Coding Tools</text>
 
   <!-- Footer -->
-  <text x="32" y="378" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Why split-plane? Running performance tests under virtual clocks or syscall tracing distorts throughput by 63%–91%. Separating planes keeps both signals true.</text>
+  <text x="32" y="378" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Why two separate checks? Tracking every click and clock tick slows an app down by 40%–90%. Splitting them keeps both answers honest.</text>
 </svg>

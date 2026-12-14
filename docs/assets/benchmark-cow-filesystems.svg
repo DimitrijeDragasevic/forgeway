@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="CoW Filesystem Comparison and Compute Scaling Metrics">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="Disk, Memory, and Network Scaling">
   <defs>
     <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#050506"/>
@@ -26,72 +26,72 @@
   <rect x="1" y="1" width="958" height="388" rx="16" fill="url(#bg3)" stroke="#26272c" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="40" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">Storage Backends, Compute Density &amp; Network Pooling</text>
-  <text x="32" y="61" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Measured trade-offs across Copy-on-Write filesystems, snapshot runtimes, and pre-warmed network namespaces</text>
+  <text x="32" y="40" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Many Copies Fit on One Machine?</text>
+  <text x="32" y="61" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Measured disk, memory, and networking costs when running dozens of isolated copies at once</text>
 
-  <!-- LEFT PANEL: CoW Filesystems -->
+  <!-- LEFT PANEL: Filesystems -->
   <rect x="28" y="80" width="444" height="266" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="46" y="106" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">CoW Filesystems (1 GB PG Fork Latency)</text>
-  <text x="46" y="124" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Linear scale · Initial disk allocation at fork is 0.6–1.1 MiB across all</text>
+  <text x="46" y="106" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Disk Type Speed (1 GB Database Clone)</text>
+  <text x="46" y="124" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Extra disk used at clone time is ~1 MB or less on every option</text>
 
-  <!-- btrfs_snap: 41.4 ms -->
+  <!-- btrfs_snap -->
   <text x="46" y="154" fill="#30d158" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="700">Btrfs snapshot</text>
-  <text x="454" y="154" text-anchor="end" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">41.4 ms  (0.6 MiB)</text>
+  <text x="454" y="154" text-anchor="end" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">41 ms  (0.6 MB)</text>
   <rect x="46" y="161" width="408" height="13" rx="4" fill="#1c1d22"/>
   <rect x="46" y="161" width="53" height="13" rx="4" fill="url(#gEmerald)"/>
 
-  <!-- zfs128k: 60.5 ms -->
-  <text x="46" y="196" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">ZFS clone (128 KiB record)</text>
-  <text x="454" y="196" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">60.5 ms  (1.0 MiB)</text>
+  <!-- zfs128k -->
+  <text x="46" y="196" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">ZFS clone (128 KB blocks)</text>
+  <text x="454" y="196" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">61 ms  (1.0 MB)</text>
   <rect x="46" y="203" width="408" height="13" rx="4" fill="#1c1d22"/>
   <rect x="46" y="203" width="77" height="13" rx="4" fill="url(#gGold)"/>
 
-  <!-- zfs8k: 66.4 ms -->
-  <text x="46" y="238" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">ZFS clone (8 KiB record)</text>
-  <text x="454" y="238" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">66.4 ms  (0.8 MiB)</text>
+  <!-- zfs8k -->
+  <text x="46" y="238" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">ZFS clone (8 KB blocks)</text>
+  <text x="454" y="238" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">66 ms  (0.8 MB)</text>
   <rect x="46" y="245" width="408" height="13" rx="4" fill="#1c1d22"/>
   <rect x="46" y="245" width="85" height="13" rx="4" fill="url(#gGold)"/>
 
-  <!-- xfs: 83.3 ms -->
-  <text x="46" y="280" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">XFS reflink copy</text>
-  <text x="454" y="280" text-anchor="end" fill="#f5f5f7" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">83.3 ms  (1.1 MiB)</text>
+  <!-- xfs -->
+  <text x="46" y="280" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">XFS fast file copy</text>
+  <text x="454" y="280" text-anchor="end" fill="#f5f5f7" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">83 ms  (1.1 MB)</text>
   <rect x="46" y="287" width="408" height="13" rx="4" fill="#1c1d22"/>
   <rect x="46" y="287" width="106" height="13" rx="4" fill="url(#gTitanium)"/>
 
-  <!-- btrfs_reflink: 304.9 ms -->
-  <text x="46" y="322" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Btrfs reflink copy</text>
-  <text x="454" y="322" text-anchor="end" fill="#ff6961" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">304.9 ms  (1.0 MiB)</text>
+  <!-- btrfs_reflink -->
+  <text x="46" y="322" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Btrfs fast file copy</text>
+  <text x="454" y="322" text-anchor="end" fill="#ff6961" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">305 ms  (1.0 MB)</text>
   <rect x="46" y="329" width="408" height="13" rx="4" fill="#1c1d22"/>
   <rect x="46" y="329" width="389" height="13" rx="4" fill="url(#gRose)"/>
 
   <!-- RIGHT PANEL: 3 Metric Cards -->
-  <!-- Card 1: Firecracker Restore vs Cold Boot -->
+  <!-- Card 1: Micro-VM Resume -->
   <rect x="488" y="80" width="444" height="82" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="506" y="103" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">FIRECRACKER MICROVM (GO SERVICE)</text>
+  <text x="506" y="103" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">MICRO-VM RESUME VS. COLD BOOT</text>
   <rect x="822" y="88" width="94" height="22" rx="11" fill="#112416" stroke="#30d158" stroke-width="0.8"/>
   <text x="869" y="103" text-anchor="middle" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">60× faster</text>
   <text x="506" y="131" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="22" font-weight="700">192 ms</text>
-  <text x="596" y="131" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">restore vs. 11,615 ms cold boot</text>
-  <text x="506" y="151" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Snapshot load API call returns in 6 ms; full state preserved</text>
+  <text x="596" y="131" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">resume vs. 11.6 s fresh boot</text>
+  <text x="506" y="151" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Resumes a saved Firecracker micro-VM with all memory intact</text>
 
   <!-- Card 2: Memory Density -->
   <rect x="488" y="172" width="444" height="82" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="506" y="195" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">MEMORY PER EXTRA COPY (4 GiB VM)</text>
+  <text x="506" y="195" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">EXTRA RAM PER COPY (4 GB MACHINE)</text>
   <rect x="814" y="180" width="102" height="22" rx="11" fill="#241e0c" stroke="#f5c518" stroke-width="0.8"/>
-  <text x="865" y="195" text-anchor="middle" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">47× denser</text>
-  <text x="506" y="223" fill="#f5c518" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="22" font-weight="700">4.3 MiB</text>
-  <text x="604" y="223" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">Firecracker (50 copies)</text>
-  <text x="506" y="243" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Podman + CRIU adds 202.4 MiB per copy and caps at 13–14 copies</text>
+  <text x="865" y="195" text-anchor="middle" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">47× lighter</text>
+  <text x="506" y="223" fill="#f5c518" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="22" font-weight="700">4.3 MB</text>
+  <text x="596" y="223" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">per micro-VM (50 copies fit)</text>
+  <text x="506" y="243" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Container resume (CRIU) uses 202 MB each and stops at 14 copies</text>
 
-  <!-- Card 3: Prepared Network Pool -->
+  <!-- Card 3: Network Setup -->
   <rect x="488" y="264" width="444" height="82" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="506" y="287" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">ISOLATED NETWORK NAMESPACE CLAIM</text>
+  <text x="506" y="287" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">ISOLATED NETWORK SETUP TIME</text>
   <rect x="802" y="272" width="114" height="22" rx="11" fill="#21132b" stroke="#bf5af2" stroke-width="0.8"/>
   <text x="859" y="287" text-anchor="middle" fill="#bf5af2" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">2,479× faster</text>
   <text x="506" y="315" fill="#bf5af2" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="22" font-weight="700">0.01 ms</text>
-  <text x="604" y="315" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">pooled vs. 24.79 ms cold setup</text>
-  <text x="506" y="335" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Pre-warmed netns + tap + DNAT removes 25 ms from every restore</text>
+  <text x="604" y="315" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">ready pool vs. 25 ms from scratch</text>
+  <text x="506" y="335" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Keeps spare private networks ready so forks start immediately</text>
 
   <!-- Footer -->
-  <text x="32" y="370" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Source: measurements/fork-filesystems, compute-fork, and restore-network (Apple M4 Max, Lima Linux arm64 VM).</text>
+  <text x="32" y="370" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Raw data: measurements/fork-filesystems, compute-fork, and restore-network (Apple M4 Max, Linux VM).</text>
 </svg>
