@@ -6447,17 +6447,32 @@ table tbody tr:hover {
   background: rgba(25, 229, 166, 0.04);
 }
 
-.filter-pill-active {
+.filter-pill-active,
+.filter-pill-active:hover:not(:disabled) {
   color: #041610;
   background: #19e5a6;
   border-color: #19e5a6;
   font-weight: 650;
 }
 
-[data-theme='light'] .filter-pill-active {
+.filter-pill-active:hover:not(:disabled) {
+  background: #33ebb3;
+  border-color: #33ebb3;
+}
+
+.filter-pill-active .pill-count {
+  color: rgba(4, 22, 16, 0.72);
+}
+
+[data-theme='light'] .filter-pill-active,
+[data-theme='light'] .filter-pill-active:hover:not(:disabled) {
   color: #ffffff;
   background: #0d8a64;
   border-color: #0d8a64;
+}
+
+[data-theme='light'] .filter-pill-active .pill-count {
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .replay-timecode {
@@ -6825,7 +6840,7 @@ input.explorer-search {
 }
 
 .trace-search-input {
-  width: 220px;
+  width: 248px;
 }
 
 .trace-stepper {
@@ -7128,6 +7143,15 @@ input.explorer-search {
 .trace-kv-val {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+
+.trace-empty-body-note {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px dashed rgba(255, 255, 255, 0.09);
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 @media (max-width: 980px) {

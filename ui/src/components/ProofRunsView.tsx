@@ -579,7 +579,9 @@ export function ProofRunsView({
             >
               {sessions.map((s) => (
                 <option key={s.session_id} value={s.session_id}>
-                  {`${s.title} (${s.hops.length} spans)`}
+                  {/\(\d+\s+spans?\)\s*$/i.test(s.title)
+                    ? s.title
+                    : `${s.title} (${s.hops.length} spans)`}
                 </option>
               ))}
             </select>
@@ -886,21 +888,6 @@ export function ProofRunsView({
                         </div>
                       )}
 
-                      <div className="trace-payloads-stack">
-                        <div className="trace-code-section">
-                          <div className="trace-code-label mono">Request Payload</div>
-                          <pre className="trace-code-block mono">
-                            {tryPrettyJson(activeHop.request_preview)}
-                          </pre>
-                        </div>
-                        <div className="trace-code-section">
-                          <div className="trace-code-label mono">Response Payload</div>
-                          <pre className="trace-code-block mono">
-                            {tryPrettyJson(activeHop.response_preview)}
-                          </pre>
-                        </div>
-                      </div>
-
                       {(reqHeaderEntries.length > 0 || respHeaderEntries.length > 0) && (
                         <div className="trace-code-section" data-testid="replay-headers-strip">
                           <div className="trace-code-label mono">Headers &amp; Span Attributes</div>
@@ -924,6 +911,31 @@ export function ProofRunsView({
                               </tbody>
                             </table>
                           </div>
+                        </div>
+                      )}
+
+                      {activeHop.request_preview || activeHop.response_preview ? (
+                        <div className="trace-payloads-stack">
+                          {activeHop.request_preview && (
+                            <div className="trace-code-section">
+                              <div className="trace-code-label mono">Request Payload</div>
+                              <pre className="trace-code-block mono">
+                                {tryPrettyJson(activeHop.request_preview)}
+                              </pre>
+                            </div>
+                          )}
+                          {activeHop.response_preview && (
+                            <div className="trace-code-section">
+                              <div className="trace-code-label mono">Response Payload</div>
+                              <pre className="trace-code-block mono">
+                                {tryPrettyJson(activeHop.response_preview)}
+                              </pre>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="trace-empty-body-note mono">
+                          No request or response body captured for this span.
                         </div>
                       )}
                     </>
@@ -993,7 +1005,7 @@ export function ProofRunsView({
             </div>
             <input
               type="search"
-              className="explorer-search"
+              className="explorer-search trace-search-input"
               aria-label="Search proof runs"
               placeholder="Search run, repo, PR, or commit…"
               value={query}
