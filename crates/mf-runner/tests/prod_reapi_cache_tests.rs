@@ -447,3 +447,80 @@ async fn recording_http_proxy_captures_live_upstream_and_replays_offline() {
 
     replay_handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn reapi_redacts_write_token_in_debug_and_blocks_header_spoofing_poisoning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let secret_tok = "reapi-super-secret-write-token-777";
+    let cfg = ReapiCacheConfig::new(tmp.path()).with_write_auth_token(format!("  {secret_tok}  "));
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains(secret_tok), "Debug output leaked token: {dbg}");
+    assert!(dbg.contains("[REDACTED]"));
+
+    let handle = ReapiCacheServer::new(cfg)
+        .start("127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("start authenticated reapi server");
+    let base = handle.base_url();
+    let client = reqwest::Client::new();
+
+    let legit = b"trusted-artifact-v1";
+    let legit_hash = sha256_hex(legit);
+    let put_ok = client
+        .put(format!("{base}/v2/default/cas/{legit_hash}/{}", legit.len()))
+        .header("Authorization", format!("Bearer {secret_tok}"))
+        .body(legit.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_ok.status(), StatusCode::OK);
+
+    // Spoofing `X-Makefast-Untrusted-Trigger: false` without a valid Bearer token MUST still fail with 401!
+    let poison = b"spoofed-header-poison";
+    let poison_hash = sha256_hex(poison);
+    let spoofed_cas = client
+        .put(format!("{base}/v2/default/cas/{poison_hash}/{}", poison.len()))
+        .header(UNTRUSTED_TRIGGER_HEADER, "false")
+        .body(poison.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spoofed_cas.status(), StatusCode::UNAUTHORIZED);
+
+    let spoofed_batch = client
+        .post(format!("{base}/v2/default/cas:batchUpdateBlobs"))
+        .header(UNTRUSTED_TRIGGER_HEADER, "false")
+        .json(&BatchUpdateBlobsRequest {
+            requests: vec![BatchUpdateBlobRequestEntry {
+                digest: ReapiDigest {
+                    hash: poison_hash.clone(),
+                    size_bytes: poison.len() as u64,
+                },
+                data_base64: BASE64_STANDARD.encode(poison),
+            }],
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spoofed_batch.status(), StatusCode::UNAUTHORIZED);
+
+    let spoofed_ac = client
+        .put(format!("{base}/v2/default/ac/{legit_hash}/12"))
+        .header(UNTRUSTED_TRIGGER_HEADER, "false")
+        .json(&ReapiActionResult::default())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(spoofed_ac.status(), StatusCode::UNAUTHORIZED);
+
+    // Unauthenticated reads of the trusted artifact remain intact.
+    let read_ok = client
+        .get(format!("{base}/v2/default/cas/{legit_hash}/{}", legit.len()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read_ok.status(), StatusCode::OK);
+    assert_eq!(read_ok.bytes().await.unwrap().as_ref(), legit);
+
+    handle.shutdown().await;
+}

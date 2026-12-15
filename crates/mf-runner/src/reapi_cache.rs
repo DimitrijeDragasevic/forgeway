@@ -162,7 +162,7 @@ pub struct BatchUpdateBlobsResponse {
 }
 
 /// Configuration for [`ReapiCacheServer`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ReapiCacheConfig {
     pub storage_root: PathBuf,
     pub read_only_for_untrusted: bool,
@@ -171,6 +171,19 @@ pub struct ReapiCacheConfig {
     /// listener without proxy-forwarding or untrusted-trigger headers; non-loopback or proxied
     /// mutations always fail closed with `403 Forbidden` unless a valid `write_auth_token` is set.
     pub write_auth_token: Option<String>,
+}
+
+impl std::fmt::Debug for ReapiCacheConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReapiCacheConfig")
+            .field("storage_root", &self.storage_root)
+            .field("read_only_for_untrusted", &self.read_only_for_untrusted)
+            .field(
+                "write_auth_token",
+                &self.write_auth_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl ReapiCacheConfig {
@@ -205,8 +218,13 @@ impl ReapiCacheConfig {
 
     /// Requires `Authorization: Bearer <token>` on every cache mutation (`PUT` / `POST`).
     pub fn with_write_auth_token(mut self, token: impl Into<String>) -> Self {
-        let t = token.into();
-        self.write_auth_token = if t.trim().is_empty() { None } else { Some(t) };
+        let raw = token.into();
+        let trimmed = raw.trim();
+        self.write_auth_token = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
         self
     }
 }
