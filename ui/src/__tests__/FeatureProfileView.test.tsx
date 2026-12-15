@@ -393,8 +393,8 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     // Headline Delta Strip
     const deltaStrip = screen.getByTestId('measure-delta-strip');
     expect(deltaStrip).toHaveTextContent('29.1ms');
-    expect(deltaStrip).toHaveTextContent('1,185 req/s');
-    expect(deltaStrip).toHaveTextContent('232.0 MB');
+    expect(deltaStrip).toHaveTextContent('4 routes');
+    expect(deltaStrip).toHaveTextContent('232 MB RSS');
     expect(deltaStrip).toHaveTextContent('16.90s');
 
     // Hardware & Emulated Target Context
@@ -406,14 +406,18 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(sandboxBanner).toHaveTextContent('45.3%');
     expect(sandboxBanner).toHaveTextContent('OOM Safe');
 
-    // Precision SVG Charts & CI Waterfall
-    expect(screen.getByTestId('latency-comparison-chart').querySelector('svg')).toBeInTheDocument();
-    expect(screen.getByTestId('build-profile-chart')).toHaveTextContent('16.90s');
+    // Checks & Tests lens (default): CI Waterfall renders cleanly
     const waterfall = screen.getByTestId('ci-waterfall-chart');
     expect(waterfall).toHaveTextContent('4/4 passed');
     expect(waterfall).toHaveTextContent('Tri-Fork HTTP Replay');
 
-    // Endpoint Diff Explorer: filter Added, Changed, Regressed + search
+    // Performance & Build lens: Precision SVG Charts
+    fireEvent.click(screen.getByTestId('lens-perf'));
+    expect(screen.getByTestId('latency-comparison-chart').querySelector('svg')).toBeInTheDocument();
+    expect(screen.getByTestId('build-profile-chart')).toHaveTextContent('16.90s');
+
+    // Route Diffs lens: Endpoint Diff Explorer (filter Added, Changed, Regressed + search)
+    fireEvent.click(screen.getByTestId('lens-routes'));
     const explorer = screen.getByTestId('endpoint-diff-explorer');
     expect(explorer).toHaveTextContent('/api/v1/ledger/cache-stats');
     expect(explorer).toHaveTextContent('404 → 200');
@@ -438,7 +442,8 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(explorer).toHaveTextContent('/api/v1/health');
     expect(explorer).not.toHaveTextContent('/api/v1/checkout');
 
-    // Machine & Database Capacity Sizing Table (zero dollar/Vercel pricing columns)
+    // Capacity & Benchmarks lens: Machine & Database Capacity Sizing Table (zero dollar/Vercel pricing columns)
+    fireEvent.click(screen.getByTestId('lens-sizing'));
     const sizingTable = screen.getByTestId('machine-sizing-table');
     expect(sizingTable).toHaveTextContent('t4g.small ×2');
     expect(sizingTable).toHaveTextContent('4 vCPU · 4 GiB');
@@ -610,9 +615,9 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
 
     const { container } = render(<App />);
 
-    // Auto-focuses Measure when feature_profiles exist and active_forks is empty
+    // Auto-focuses Branch & PR when feature_profiles exist
     await waitFor(() => {
-      expect(screen.getByText(/Feature X: Zero-Copy Ledger Cache/)).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: /Feature X: Zero-Copy Ledger Cache/ })).toBeInTheDocument();
     });
 
     const initialCount = snapshotFetchCount;
@@ -799,16 +804,7 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       />
     );
 
-    // Compact LatencyComparisonChart viewBox (760x172)
-    const latSvg = screen.getByTestId('latency-comparison-chart').querySelector('svg')!;
-    expect(latSvg.getAttribute('viewBox')).toBe('0 0 760 172');
-    expect(latSvg.classList.contains('latency-compact-svg')).toBe(true);
-
-    // BuildProfileChart omits fake 0.00ms CPU row and duplicate external Compiler Peak RSS, and formats '(external)' cleanly
-    const buildCard = screen.getByTestId('build-profile-chart');
-    expect(buildCard).not.toHaveTextContent('CPU Time (User + Sys)');
-    expect(buildCard).not.toHaveTextContent('Compiler Peak RSS');
-    expect(buildCard).toHaveTextContent('Recorded build timing');
+    // Checks & Tests lens (default): Build speed card & CI Waterfall
     expect(screen.getByTestId('measure-test-build-speed')).toHaveTextContent(
       'Recorded build timing'
     );
@@ -858,6 +854,18 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(screen.getByTestId('test-fork-replay-panel')).toHaveTextContent(
       'Replay "Tri-Fork HTTP Replay" on CoW Fork'
     );
+
+    // Performance & Build lens: Compact LatencyComparisonChart & BuildProfileChart
+    fireEvent.click(screen.getByTestId('lens-perf'));
+    const latSvg = screen.getByTestId('latency-comparison-chart').querySelector('svg')!;
+    expect(latSvg.getAttribute('viewBox')).toBe('0 0 760 172');
+    expect(latSvg.classList.contains('latency-compact-svg')).toBe(true);
+
+    // BuildProfileChart omits fake 0.00ms CPU row and duplicate external Compiler Peak RSS, and formats '(external)' cleanly
+    const buildCard = screen.getByTestId('build-profile-chart');
+    expect(buildCard).not.toHaveTextContent('CPU Time (User + Sys)');
+    expect(buildCard).not.toHaveTextContent('Compiler Peak RSS');
+    expect(buildCard).toHaveTextContent('Recorded build timing');
   });
 
   it('opens Auto-Measure workbench from empty state, posts omitted-empty payload to /api/v1/profiles/auto-measure, and immediately renders the profile and Codebase & Diff Discovery report', async () => {
@@ -1261,7 +1269,7 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       expect(screen.getByText('checkout-service')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Branch & PR' }));
     const callsBeforeAuto = snapshotCalls;
 
     fireEvent.click(screen.getByTestId('toggle-auto-measure-btn'));

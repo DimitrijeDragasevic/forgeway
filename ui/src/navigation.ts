@@ -107,22 +107,22 @@ export interface ConsoleNavigator {
 
 export function tabLabel(tab: ConsoleTabId): string {
   switch (tab) {
-    case 'forks':
-      return 'Fork';
-    case 'runs':
-      return 'Replay';
     case 'profiles':
-      return 'Measure';
-    case 'aws':
-      return 'Cloud & Emulator';
-    case 'overview':
-      return 'Overview';
-    case 'alarms':
-      return 'Alarms';
+      return 'Branch & PR';
+    case 'runs':
+      return 'Runs & Replay';
+    case 'forks':
+      return 'Forks';
     case 'approvals':
       return 'Approvals';
+    case 'aws':
+      return 'Cloud & Sizing';
+    case 'alarms':
+      return 'Alarms';
     case 'observability':
       return 'Metrics';
+    case 'overview':
+      return 'Overview';
   }
 }
 

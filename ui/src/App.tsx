@@ -65,18 +65,20 @@ const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
 };
 
 const PRIMARY_TABS: Array<{ id: ConsoleTabId; label: string }> = [
-  { id: 'forks', label: 'Fork' },
-  { id: 'runs', label: 'Replay' },
-  { id: 'profiles', label: 'Measure' },
+  { id: 'profiles', label: 'Branch & PR' },
+  { id: 'runs', label: 'Runs & Replay' },
+  { id: 'forks', label: 'Forks' },
   { id: 'approvals', label: 'Approvals' },
 ];
 
 const OPS_TABS: Array<{ id: ConsoleTabId; label: string; short: string }> = [
-  { id: 'overview', label: 'Overview', short: 'Overview' },
-  { id: 'aws', label: 'Cloud & Emulator', short: 'Cloud' },
+  { id: 'aws', label: 'Cloud & Sizing', short: 'Cloud' },
   { id: 'alarms', label: 'Alarms', short: 'Alarms' },
   { id: 'observability', label: 'Metrics', short: 'Metrics' },
+  { id: 'overview', label: 'Overview', short: 'Overview' },
 ];
+
+const OPS_TAB_IDS = new Set<ConsoleTabId>(OPS_TABS.map((t) => t.id));
 
 const ALL_TABS: Array<{ id: ConsoleTabId; label: string }> = [
   ...PRIMARY_TABS,
@@ -183,12 +185,16 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
     case 'profiles':
       return (
         <svg viewBox="0 0 20 20" className="nav-svg" aria-hidden="true">
+          <circle cx="5.5" cy="5" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="5.5" cy="15" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="14.5" cy="15" r="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
           <path
-            d="M3 15.5h14M5.5 12.5V8.5M10 12.5V4.5M14.5 12.5V6.5"
+            d="M5.5 7v6M11.5 5h1.5a1.5 1.5 0 0 1 1.5 1.5V13M11.5 5l1.6-1.6M11.5 5l1.6 1.6"
             fill="none"
             stroke="currentColor"
-            strokeWidth="1.7"
+            strokeWidth="1.6"
             strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       );
@@ -257,7 +263,7 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
 
 export function App() {
   const [navState, dispatchNav] = useReducer(navReducer, {
-    activeTab: 'forks',
+    activeTab: 'profiles',
     activeIntent: null,
     history: [],
     reason: null,
@@ -352,10 +358,10 @@ export function App() {
       }
 
       if (!userPickedTabRef.current) {
-        if (next.snapshot.active_forks.length > 0) {
-          dispatchNav({ type: 'auto_focus_tab', tab: 'forks' });
-        } else if (Array.isArray(next.feature_profiles) && next.feature_profiles.length > 0) {
+        if (Array.isArray(next.feature_profiles) && next.feature_profiles.length > 0) {
           dispatchNav({ type: 'auto_focus_tab', tab: 'profiles' });
+        } else if (next.snapshot.active_forks.length > 0) {
+          dispatchNav({ type: 'auto_focus_tab', tab: 'forks' });
         } else if (
           (Array.isArray(next.replay_sessions) && next.replay_sessions.length > 0) ||
           next.snapshot.recent_runs.length > 0
@@ -414,13 +420,17 @@ export function App() {
 
   const selectTab = useCallback((tab: ConsoleTabId) => {
     userPickedTabRef.current = true;
-    setOpsOpen(false);
+    if (OPS_TAB_IDS.has(tab)) {
+      setOpsOpen(true);
+    }
     dispatchNav({ type: 'select_tab', tab });
   }, []);
 
   const navigateWithIntent = useCallback((intent: ConsoleJourneyIntent) => {
     userPickedTabRef.current = true;
-    setOpsOpen(false);
+    if (OPS_TAB_IDS.has(intent.tab)) {
+      setOpsOpen(true);
+    }
     if (intent.tab === 'profiles' && intent.profileId) {
       setSelectedProfileId(intent.profileId);
     }
@@ -761,8 +771,8 @@ export function App() {
           <button
             type="button"
             className="brand-home-btn"
-            aria-label="Go to Fork Topology"
-            onClick={() => selectTab('forks')}
+            aria-label="Go to Branch & PR"
+            onClick={() => selectTab('profiles')}
           >
             <svg
               viewBox="0 0 64 64"
@@ -793,6 +803,10 @@ export function App() {
             </svg>
             <span className="brand-title">{snapshot.project_name}</span>
           </button>
+          <span className="topbar-crumb-sep" aria-hidden="true">
+            /
+          </span>
+          <span className="topbar-active-crumb">{tabLabel(activeTab)}</span>
           <button
             type="button"
             className="pill-btn-reset"
@@ -805,91 +819,6 @@ export function App() {
             </span>
           </button>
         </div>
-
-        {/* Unified centered navigation bar: Fork · Replay · Measure · Approvals · Ops ▾ */}
-        <nav
-          className="flat-primary-nav"
-          role="tablist"
-          aria-label="Makefast Console Views"
-        >
-          {PRIMARY_TABS.map((tab) => {
-            const isSelected = activeTab === tab.id;
-            const count = tabCount(tab.id);
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-label={tab.label}
-                aria-selected={isSelected}
-                className={`flat-nav-tab ${isSelected ? 'flat-nav-tab-active' : ''}`}
-                onClick={() => selectTab(tab.id)}
-              >
-                <NavIcon id={tab.id} />
-                <span>{tab.label}</span>
-                {count !== null && <span className="rail-count tabular">{count}</span>}
-              </button>
-            );
-          })}
-
-          <span className="flat-nav-sep" aria-hidden="true" />
-
-          <div className="advanced-menu-wrap">
-            <button
-              type="button"
-              aria-expanded={opsOpen}
-              aria-haspopup="menu"
-              aria-label="Operations Views"
-              data-testid="ops-nav-toggle"
-              className={`flat-nav-tab flat-nav-ops-trigger ${activeOpsTab || opsOpen ? 'flat-nav-tab-active' : ''}`}
-              onClick={() => setOpsOpen((prev) => !prev)}
-            >
-              <span>{activeOpsTab ? `Ops · ${activeOpsTab.short}` : 'Ops'}</span>
-              {firingCount > 0 && (
-                <span className="rail-count rail-count-err tabular">{firingCount}</span>
-              )}
-              <span aria-hidden="true" className="advanced-caret">
-                ▾
-              </span>
-            </button>
-
-            <div
-              className={`advanced-dropdown-menu ${
-                opsOpen ? 'advanced-dropdown-open' : 'advanced-dropdown-collapsed'
-              }`}
-              role="group"
-              aria-label="Operations Views"
-            >
-              {OPS_TABS.map((tab) => {
-                const count = tabCount(tab.id);
-                const isSel = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-label={tab.label}
-                    aria-selected={isSel}
-                    className={`advanced-menu-item ${isSel ? 'advanced-menu-item-active' : ''}`}
-                    onClick={() => selectTab(tab.id)}
-                  >
-                    <NavIcon id={tab.id} />
-                    <span>{tab.label}</span>
-                    {count !== null && (
-                      <span
-                        className={`rail-count tabular ${
-                          tab.id === 'alarms' ? 'rail-count-err' : ''
-                        }`}
-                      >
-                        {count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </nav>
 
         <div className="controls">
           <button
@@ -980,7 +909,7 @@ export function App() {
               <button
                 type="button"
                 className="pill-btn-reset"
-                title="Open Cloud & Emulator topology"
+                title="Open Cloud & Sizing topology"
                 onClick={() => selectTab('aws')}
               >
                 <Badge label={`CLOUD: ${cloudUpper}`} />
@@ -1008,7 +937,122 @@ export function App() {
         </div>
       </header>
 
-      <main className="main-stage main-stage-centered">
+      <div className="console-body">
+        <aside className="swe-sidebar" aria-label="Workspace Navigation">
+          <nav
+            className="flat-primary-nav swe-sidebar-nav"
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="Makefast Console Views"
+          >
+            <div className="sidebar-section">
+              <span className="sidebar-section-label">Workspace</span>
+              <div className="sidebar-tab-list">
+                {PRIMARY_TABS.map((tab) => {
+                  const isSelected = activeTab === tab.id;
+                  const count = tabCount(tab.id);
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-label={tab.label}
+                      aria-selected={isSelected}
+                      className={`flat-nav-tab sidebar-nav-item ${isSelected ? 'flat-nav-tab-active' : ''}`}
+                      onClick={() => selectTab(tab.id)}
+                    >
+                      <NavIcon id={tab.id} />
+                      <span className="sidebar-nav-label">{tab.label}</span>
+                      {count !== null && <span className="rail-count tabular">{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="sidebar-divider" aria-hidden="true" />
+
+            <div className="sidebar-section sidebar-infra-section">
+              <button
+                type="button"
+                aria-expanded={opsOpen}
+                aria-label="Infrastructure Views"
+                data-testid="ops-nav-toggle"
+                className={`sidebar-section-toggle ${activeOpsTab ? 'sidebar-section-toggle-active' : ''}`}
+                onClick={() => setOpsOpen((prev) => !prev)}
+              >
+                <span className="sidebar-section-label">Infrastructure</span>
+                <span className="sidebar-toggle-right">
+                  {firingCount > 0 && (
+                    <span className="rail-count rail-count-err tabular">{firingCount}</span>
+                  )}
+                  <span aria-hidden="true" className="sidebar-caret">
+                    {opsOpen ? '▾' : '▸'}
+                  </span>
+                </span>
+              </button>
+
+              <div
+                className={`sidebar-infra-list ${
+                  opsOpen ? 'sidebar-infra-open' : 'sidebar-infra-collapsed'
+                }`}
+                role="group"
+                aria-label="Infrastructure Views"
+              >
+                {OPS_TABS.map((tab) => {
+                  const count = tabCount(tab.id);
+                  const isSel = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-label={tab.label}
+                      aria-selected={isSel}
+                      className={`flat-nav-tab sidebar-nav-item sidebar-infra-item ${isSel ? 'flat-nav-tab-active' : ''}`}
+                      onClick={() => selectTab(tab.id)}
+                    >
+                      <NavIcon id={tab.id} />
+                      <span className="sidebar-nav-label">{tab.label}</span>
+                      {count !== null && (
+                        <span
+                          className={`rail-count tabular ${
+                            tab.id === 'alarms' ? 'rail-count-err' : ''
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </nav>
+
+          <div className="sidebar-footer">
+            <div className="sidebar-footer-row">
+              <span className="sidebar-meta-label">Gate</span>
+              <span className="mono sidebar-meta-val">{modeUpper}</span>
+            </div>
+            <div className="sidebar-footer-row">
+              <span className="sidebar-meta-label">Target</span>
+              <span className="mono sidebar-meta-val">{cloudUpper}</span>
+            </div>
+            {snapshot.public_key_hex && (
+              <button
+                type="button"
+                className="sidebar-key-btn mono"
+                title="Copy Ed25519 Verifying Key"
+                onClick={() => copyText(snapshot.public_key_hex, 'Ed25519 Verifying Key')}
+              >
+                {`DSSE ${snapshot.public_key_hex.slice(0, 8)}…`}
+              </button>
+            )}
+          </div>
+        </aside>
+
+        <main className="main-stage main-stage-workspace">
         <FiringAlarmBanner
           alarms={data.active_alarms}
           audibleEnabled={audibleEnabled}
@@ -1151,7 +1195,8 @@ export function App() {
             />
           )}
         </div>
-      </main>
+        </main>
+      </div>
 
       <ReceiptInspectorModal
         receiptId={inspectedReceipt?.receiptId ?? null}

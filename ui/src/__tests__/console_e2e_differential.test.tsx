@@ -453,7 +453,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(screen.getByText('inc-303')).toBeInTheDocument();
     expect(screen.getByText('FixProven')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Replay' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Runs & Replay' }));
     expect(screen.getByText('run-901')).toBeInTheDocument();
     expect(screen.getByText('run-902')).toBeInTheDocument();
     expect(screen.getByText('PASS')).toBeInTheDocument();
@@ -533,7 +533,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       expect(screen.getByText('checkout-platform')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Fork' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-201');
     expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(1);
 
@@ -672,7 +672,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       status: 500,
       body: { error: 'apfs volume busy' },
     };
-    fireEvent.click(screen.getByRole('tab', { name: 'Fork' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
     await waitFor(() => {

@@ -567,7 +567,7 @@ interface OracleHistoryEntry {
 }
 
 class ConsoleUiOracle {
-  activeTab: ConsoleTabId = 'forks';
+  activeTab: ConsoleTabId = 'profiles';
   navHistory: OracleHistoryEntry[] = [];
   journeyReason: string | null = null;
   alarms: ActiveAlarm[];
@@ -794,12 +794,12 @@ function assertDomMatchesOracle(oracle: ConsoleUiOracle, uncaughtErrors: unknown
     expect(alarmBanner).toBeNull();
   }
 
-  // 5. Fork tab badge count invariant
-  const forkTab = screen.getByRole('tab', { name: 'Fork' });
+  // 5. Forks tab badge count invariant
+  const forkTab = screen.getByRole('tab', { name: 'Forks' });
   if (oracle.forks.length > 0) {
     expect(forkTab).toHaveTextContent(String(oracle.forks.length));
   } else {
-    expect(forkTab.textContent?.trim()).toBe('Fork');
+    expect(forkTab.textContent?.trim()).toBe('Forks');
   }
 
   // 6. JourneyContextBar back-trail invariant
@@ -984,7 +984,7 @@ async function executeConsoleActionSequence(actions: readonly ConsoleAction[]): 
     render(<App />);
     await waitFor(() => {
       expect(screen.getByText('payments-core')).toBeInTheDocument();
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
     assertDomMatchesOracle(oracle, uncaughtErrors);
 
@@ -1143,7 +1143,7 @@ async function executeConsoleActionSequence(actions: readonly ConsoleAction[]): 
         case 'destroy_fork': {
           const targetFork = oracle.forks[0];
           if (!targetFork) break;
-          fireEvent.click(screen.getByRole('tab', { name: 'Fork' }));
+          fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
           oracle.selectTab('forks');
           if (action.injectStatus !== 200) {
             overrides['POST /api/actions/destroy-fork'] = {
@@ -1209,7 +1209,7 @@ async function executeConsoleActionSequence(actions: readonly ConsoleAction[]): 
               emitSse('fork.created');
             });
             await waitFor(() => {
-              expect(screen.getByRole('tab', { name: 'Fork' })).toHaveTextContent(
+              expect(screen.getByRole('tab', { name: 'Forks' })).toHaveTextContent(
                 String(oracle.forks.length)
               );
             });

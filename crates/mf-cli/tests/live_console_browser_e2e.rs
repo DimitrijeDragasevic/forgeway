@@ -341,8 +341,10 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
     };
 
     let (repo, queued_job_id) = setup_populated_console_repo();
-    let (mut daemon_guard, addr) =
-        spawn_makefast_daemon_and_wait_addr(repo.path(), &["serve", "--bind", "127.0.0.1:0"]);
+    let (mut daemon_guard, addr) = spawn_makefast_daemon_and_wait_addr(
+        repo.path(),
+        &["serve", "--bind", "127.0.0.1:0", "--insecure-no-auth"],
+    );
     let origin = format!("http://{addr}/");
 
     let mut browser = BrowserSupervisor::spawn(Some(&chrome_bin), (1728, 1117))
@@ -487,17 +489,17 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         "Fork object visualizer must maintain equal card heights and zero hover layout shift at 1728x1117 @ 2x Retina: {layout_stability}"
     );
 
-    // 3. Click across primary flat tabs (Fork, Replay, Measure, Approvals) and Ops views, asserting real DOM updates.
+    // 3. Click across primary workspace tabs (Runs & Replay, Branch & PR, Approvals, Forks) and Infrastructure views, asserting real DOM updates.
     let tab_expectations: &[(&str, bool, &str)] = &[
-        ("Replay", false, "Replay Flow"),
-        ("Measure", false, "Measure"),
+        ("Runs & Replay", false, "Replay Flow"),
+        ("Branch & PR", false, "Branch & PR"),
         ("Approvals", false, "PR #404"),
-        ("Fork", false, "Fork Topology"),
+        ("Forks", false, "Fork Topology"),
         ("Overview", true, "Queued VPC Control Plane Jobs"),
         ("Alarms", true, "Active SLO Alarms"),
         ("Metrics", true, "PromQL Query Builder Preview"),
         (
-            "Cloud & Emulator",
+            "Cloud & Sizing",
             true,
             "Zero-Cloud-Spend Local AWS Sandbox Matrix",
         ),
@@ -552,7 +554,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         )
         .await;
 
-        if tab_label == "Replay" {
+        if tab_label == "Runs & Replay" {
             let replay_check = eval_js_value(
                 &cdp,
                 r#"(() => {
@@ -603,7 +605,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             );
         }
 
-        if tab_label == "Cloud & Emulator" {
+        if tab_label == "Cloud & Sizing" {
             let emu_check = eval_js_value(
                 &cdp,
                 r#"(() => {
@@ -660,8 +662,10 @@ async fn live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e() {
     };
 
     let (repo, _queued_job_id) = setup_populated_console_repo();
-    let (mut daemon_guard, addr) =
-        spawn_makefast_daemon_and_wait_addr(repo.path(), &["ui", "--bind", "127.0.0.1:0"]);
+    let (mut daemon_guard, addr) = spawn_makefast_daemon_and_wait_addr(
+        repo.path(),
+        &["ui", "--bind", "127.0.0.1:0", "--insecure-no-auth"],
+    );
     let origin = format!("http://{addr}/");
 
     let mut browser = BrowserSupervisor::spawn(Some(&chrome_bin), (1280, 800))

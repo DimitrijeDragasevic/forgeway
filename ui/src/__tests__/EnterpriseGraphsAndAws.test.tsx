@@ -364,7 +364,8 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
     const profile = makeProfile();
     render(<FeatureProfileView profiles={[profile]} />);
 
-    // Live AWS Edge Telemetry Card
+    // Performance & Build lens -> Live AWS Edge Telemetry Card
+    fireEvent.click(screen.getByTestId('lens-perf'));
     const edgeCard = screen.getByTestId('aws-edge-telemetry-card');
     expect(edgeCard).toHaveTextContent('CloudFront');
     expect(edgeCard).toHaveTextContent('HTTP/3');
@@ -375,7 +376,8 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
     expect(edgeCard).toHaveTextContent('11.3ms');
     expect(edgeCard).toHaveTextContent('8.4ms');
 
-    // Removed baseline-only endpoint appears with Removed filter
+    // Route Diffs lens -> Removed baseline-only endpoint appears with Removed filter
+    fireEvent.click(screen.getByTestId('lens-routes'));
     const explorer = screen.getByTestId('endpoint-diff-explorer');
     expect(explorer).toHaveTextContent('/api/v1/legacy-session');
     fireEvent.click(within(explorer).getByRole('button', { name: /Removed/i }));
@@ -390,7 +392,8 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
     );
     expect(screen.getByTestId('endpoint-chart-tooltip')).toHaveTextContent('21.0ms');
 
-    // Machine Sizing Table renders tiers cleanly without USD pricing
+    // Capacity & Benchmarks lens -> Machine Sizing Table renders tiers cleanly without USD pricing
+    fireEvent.click(screen.getByTestId('lens-sizing'));
     const sizingTable = screen.getByTestId('machine-sizing-table');
     expect(sizingTable).toHaveTextContent('Peak 5x');
     expect(sizingTable).toHaveTextContent('30,000 rpm');
@@ -523,9 +526,9 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
     fireEvent.change(screen.getByLabelText('Jump to view or action'), {
-      target: { value: 'Cloud & Emulator' },
+      target: { value: 'Cloud & Sizing' },
     });
-    fireEvent.click(screen.getByRole('option', { name: /Cloud & Emulator/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Cloud & Sizing/i }));
 
     expect(screen.getByTestId('aws-live-stack-card')).toHaveTextContent('999888777666');
     expect(screen.getByTestId('aws-emulator-panel')).toHaveTextContent('EMULATOR RUNNING');

@@ -266,14 +266,14 @@ describe('Makefast Air-Gapped React Console', () => {
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-108');
     expect(screen.getAllByText('ApfsClone').length).toBeGreaterThan(0);
 
-    // Switch to Replay -> renders timeline editor + run-501
-    fireEvent.click(screen.getByRole('tab', { name: 'Replay' }));
+    // Switch to Runs & Replay -> renders timeline editor + run-501
+    fireEvent.click(screen.getByRole('tab', { name: 'Runs & Replay' }));
     expect(screen.getByTestId('replay-timeline-editor')).toBeInTheDocument();
     expect(screen.getByText('run-501')).toBeInTheDocument();
     expect(screen.getByText('0 px')).toBeInTheDocument();
 
-    // Switch to Measure -> shows test breakdown matrix from recorded run & changelog
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    // Switch to Branch & PR -> shows test breakdown matrix from recorded run & changelog
+    fireEvent.click(screen.getByRole('tab', { name: 'Branch & PR' }));
     expect(screen.getByTestId('measure-tests-matrix')).toHaveTextContent('acme/payments#108');
 
     // Switch to Ops views: Overview, Alarms, Approvals, Metrics
@@ -361,7 +361,7 @@ describe('Makefast Air-Gapped React Console', () => {
     });
 
     // Tear down CoW fork (2-click safe confirmation)
-    fireEvent.click(screen.getByRole('tab', { name: 'Fork' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-108');
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
     expect(calls.some((c) => c.url === '/api/actions/destroy-fork')).toBe(false);

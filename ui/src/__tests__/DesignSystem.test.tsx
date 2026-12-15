@@ -246,7 +246,7 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     const { container } = render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     // Zero nested sliders or heavy 3D canvases
@@ -257,16 +257,20 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     const primaryNav = container.querySelector('.flat-primary-nav')!;
     const primaryTabs = within(primaryNav as HTMLElement).getAllByRole('tab');
     expect(primaryTabs.map((t) => t.getAttribute('aria-label'))).toEqual([
-      'Fork',
-      'Replay',
-      'Measure',
+      'Branch & PR',
+      'Runs & Replay',
+      'Forks',
       'Approvals',
-      'Overview',
-      'Cloud & Emulator',
+      'Cloud & Sizing',
       'Alarms',
       'Metrics',
+      'Overview',
     ]);
-    expect(within(primaryNav as HTMLElement).getByTestId('ops-nav-toggle')).toBeInTheDocument();
+    const infraToggle = within(primaryNav as HTMLElement).getByTestId('ops-nav-toggle');
+    expect(infraToggle).toBeInTheDocument();
+    expect(infraToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(infraToggle);
+    expect(infraToggle).toHaveAttribute('aria-expanded', 'true');
 
     const rightControls = container.querySelector('.topbar > .controls')!;
     expect(within(rightControls as HTMLElement).queryByTestId('ops-nav-toggle')).toBeNull();
@@ -527,21 +531,31 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
-    await waitFor(() => {
-      expect(screen.getByTestId('latency-comparison-chart')).toBeInTheDocument();
-    });
+    // Checks & Tests lens (default): CI Waterfall carries full PR x Env x Fork x DB lineage
+    const ciCard = screen.getByTestId('ci-waterfall-chart');
+    const ciStrip = ciCard.querySelector('[data-testid="graph-context-strip"]');
+    expect(ciStrip, 'ci-waterfall-chart must contain graph-context-strip').not.toBeNull();
+    expect(ciStrip?.textContent).toContain('PR #108');
+    expect(ciStrip?.textContent).toContain('eu-central-1');
+    expect(ciStrip?.textContent).toContain('fork-pr-108');
+    expect(ciStrip?.textContent).toContain('PostgreSQL :15432');
 
-    const graphIdsOnMeasure = [
-      'latency-comparison-chart',
-      'endpoint-latency-delta-chart',
-      'build-profile-chart',
-      'ci-waterfall-chart',
-    ];
-    for (const gid of graphIdsOnMeasure) {
+    // Route Diffs lens: Endpoint Latency Delta chart carries full lineage
+    fireEvent.click(screen.getByTestId('lens-routes'));
+    const epCard = screen.getByTestId('endpoint-latency-delta-chart');
+    const epStrip = epCard.querySelector('[data-testid="graph-context-strip"]');
+    expect(epStrip, 'endpoint-latency-delta-chart must contain graph-context-strip').not.toBeNull();
+    expect(epStrip?.textContent).toContain('PR #108');
+    expect(epStrip?.textContent).toContain('eu-central-1');
+    expect(epStrip?.textContent).toContain('fork-pr-108');
+    expect(epStrip?.textContent).toContain('PostgreSQL :15432');
+
+    // Performance & Build lens: Latency Comparison & Build Profile carry full lineage
+    fireEvent.click(screen.getByTestId('lens-perf'));
+    for (const gid of ['latency-comparison-chart', 'build-profile-chart']) {
       const card = screen.getByTestId(gid);
       const strip = card.querySelector('[data-testid="graph-context-strip"]');
       expect(strip, `${gid} must contain graph-context-strip`).not.toBeNull();

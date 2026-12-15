@@ -479,7 +479,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     // 1. From global Firing Alarm Banner, jump directly into Live PromQL (auto-executes query!)
@@ -490,7 +490,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
     });
     expect(calls.some((c) => c.url.startsWith('/api/v1/query_range'))).toBe(true);
-    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Fork');
+    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Branch & PR');
     expect(screen.getByTestId('journey-reason')).toHaveTextContent('alm-burn-01');
 
     // 2. Open metric labels tray and insert a label, then change window to 24h (auto-reruns query!)
@@ -536,13 +536,9 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
-    await waitFor(() => {
-      expect(screen.getByText(/Zero-Copy Ledger Cache/)).toBeInTheDocument();
-    });
+    expect(screen.getByRole('heading', { name: /Zero-Copy Ledger Cache/ })).toBeInTheDocument();
 
     // 1. Click DSSE Verified pill directly in Measure header -> opens global Receipt Inspector Modal
     fireEvent.click(screen.getByRole('button', { name: /Ed25519 DSSE Verified \(rcpt-501\)/i }));
@@ -589,10 +585,10 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTitle('Open Cloud & Emulator topology'));
+    fireEvent.click(screen.getByTitle('Open Cloud & Sizing topology'));
     expect(screen.getByTestId('aws-live-stack-card')).toBeInTheDocument();
 
     // Click S3 card in 9-service emulator grid -> opens inline Emulator Service Inspector
@@ -617,13 +613,13 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
     expect(screen.getByTestId('fleet-health-distribution')).toBeInTheDocument();
 
-    // Click Active Forks KPI card -> Fork view
+    // Click Active Forks KPI card -> Forks view
     fireEvent.click(screen.getByRole('button', { name: /Active Forks/i }));
     expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
 
@@ -636,8 +632,8 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.getByTestId('dsse-receipt-modal')).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('dsse-receipt-modal')).getByRole('button', { name: 'Close' }));
 
-    // Filter empty-state recovery in Replay Runs (never stuck!)
-    fireEvent.click(screen.getByRole('tab', { name: 'Replay' }));
+    // Filter empty-state recovery in Runs & Replay (never stuck!)
+    fireEvent.click(screen.getByRole('tab', { name: 'Runs & Replay' }));
     fireEvent.change(screen.getByLabelText('Search proof runs'), {
       target: { value: 'nonexistent-xyz' },
     });
@@ -682,7 +678,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
@@ -708,7 +704,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     const banner = screen.getByRole('alert');
@@ -738,10 +734,10 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    fireEvent.click(screen.getByTestId('lens-routes'));
     const explorer = await screen.findByTestId('endpoint-diff-explorer');
     fireEvent.click(within(explorer).getByRole('button', { name: 'Diff' }));
     expect(screen.getByText('+$.cache_hit: true')).toBeInTheDocument();
@@ -761,10 +757,9 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Approve & Ship PR →' }));
     await waitFor(() => {
       expect(screen.getByTestId('selected-pr-inspector')).toBeInTheDocument();
@@ -781,7 +776,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
@@ -807,7 +802,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
@@ -952,9 +947,8 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
     fireEvent.click(await screen.findByTestId('back-to-portfolio-btn'));
     expect(screen.getByTestId('feature-portfolio-view')).toBeInTheDocument();
 
@@ -966,7 +960,13 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     await waitFor(() => {
       expect(screen.queryByTestId('feature-portfolio-view')).not.toBeInTheDocument();
-      expect(screen.getByTestId('endpoint-diff-explorer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toHaveTextContent('Zero-Copy Ledger Cache');
+    });
+
+    // 1-click Copy PR Proof button copies GitHub-ready Markdown proof & shows toast
+    fireEvent.click(screen.getByTestId('copy-pr-proof-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('console-toast')).toHaveTextContent('Copied PR Proof Markdown');
     });
 
     fireEvent.click(screen.getByRole('button', { name: /Ed25519 DSSE Verified \(rcpt-501\)/i }));
@@ -984,15 +984,19 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
+    expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
 
     // Click SOURCE node in Fork object visualizer -> updates inspector with source path
     const srcNode = screen.getByTestId('fork-object-node-src:/golden/main');
     fireEvent.click(srcNode);
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('/golden/main');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Measure' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Branch & PR' }));
+    fireEvent.click(screen.getByTestId('lens-perf'));
     const latencyChart = await screen.findByTestId('latency-comparison-chart');
     const p99Group = within(latencyChart).getByRole('button', { name: /P99:/i });
     fireEvent.click(p99Group);

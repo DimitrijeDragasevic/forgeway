@@ -1779,6 +1779,55 @@ export function AwsEdgeTelemetryCard({
   );
 }
 
+type BranchHubLens = 'checks' | 'routes' | 'perf' | 'sizing';
+
+function formatShortTime(iso: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
+  return d.toISOString().slice(5, 16).replace('T', ' ') + 'Z';
+}
+
+function buildPrProofMarkdown(
+  profile: FeatureComparisonProfile,
+  passedTests: number,
+  totalTests: number,
+  endpointCounts: Record<EndpointFilter, number>
+): string {
+  const verdict = verdictDisplay(profile.delta.verdict).label;
+  const lines = [
+    `### Makefast Branch Proof — ${profile.feature_name}`,
+    '',
+    `- **Verdict:** \`${verdict}\` (\`${profile.candidate_ref}\` ← \`${profile.baseline_ref}\`)`,
+    `- **Checks & Tests:** ${passedTests}/${totalTests} passed`,
+    `- **p99 Latency:** ${formatDurationMs(profile.candidate_workload.p99_ms)} (${formatDeltaMs(profile.delta.p99_delta_ms)}, ${formatDeltaPct(profile.delta.p99_delta_pct)})`,
+    `- **Throughput:** ${formatRps(profile.candidate_workload.throughput_rps)} (${formatDeltaPct(profile.delta.rps_delta_pct)})`,
+    `- **Peak Memory:** ${profile.candidate_workload.peak_rss_mb.toFixed(1)} MB (${profile.delta.peak_rss_delta_mb >= 0 ? '+' : ''}${profile.delta.peak_rss_delta_mb.toFixed(1)} MB)`,
+  ];
+  if (endpointCounts.all > 0) {
+    lines.push(
+      `- **Route Diffs:** ${endpointCounts.all} total (${endpointCounts.regressed} regressed, ${endpointCounts.changed} changed, ${endpointCounts.added} added)`
+    );
+  }
+  if (profile.candidate_build) {
+    lines.push(
+      `- **Build Time:** ${formatDurationMs(profile.candidate_build.duration_ms)} (${formatDeltaMs(profile.delta.build_duration_delta_ms)})`
+    );
+  }
+  lines.push(
+    `- **Host:** ${profile.hardware.cpu_model} (${profile.hardware.physical_cores}c / ${profile.hardware.total_ram_gib.toFixed(0)} GiB)`
+  );
+  if (profile.receipt_id) {
+    lines.push(
+      `- **DSSE Receipt:** \`${profile.receipt_id}\` (${profile.receipt_verified ? 'Ed25519 verified' : 'recorded'})`
+    );
+  }
+  if (profile.delta.summary) {
+    lines.push('', `> ${profile.delta.summary}`);
+  }
+  return lines.join('\n');
+}
+
 export function FeatureProfileView({
   profiles,
   featureAggregate = null,
@@ -1838,6 +1887,7 @@ export function FeatureProfileView({
     selectedProfileId ?? profiles[0]?.profile_id ?? null
   );
   const [viewMode, setViewMode] = useState<'single' | 'portfolio'>('single');
+  const [activeLens, setActiveLens] = useState<BranchHubLens>('checks');
   const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>('all');
   const [endpointQuery, setEndpointQuery] = useState('');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
@@ -1886,11 +1936,22 @@ export function FeatureProfileView({
     }
     if (intent.endpointFilter) {
       setEndpointFilter(intent.endpointFilter);
+      setActiveLens('routes');
     }
     if (intent.tierName) {
       setSelectedTierName(intent.tierName);
+      setActiveLens('sizing');
     }
     if (intent.focusSection) {
+      const nextLens: BranchHubLens =
+        intent.focusSection === 'endpoints'
+          ? 'routes'
+          : intent.focusSection === 'sizing'
+            ? 'sizing'
+            : intent.focusSection === 'build' || intent.focusSection === 'latency'
+              ? 'perf'
+              : 'checks';
+      setActiveLens(nextLens);
       const targetEl =
         intent.focusSection === 'endpoints'
           ? 'measure-endpoints-section'
@@ -1901,7 +1962,7 @@ export function FeatureProfileView({
               : intent.focusSection === 'latency'
                 ? 'measure-latency-section'
                 : 'measure-tests-section';
-      scrollToElementId(targetEl);
+      window.setTimeout(() => scrollToElementId(targetEl), 0);
     }
     navigator?.consumeIntent(intent.seq);
   }, [intent, navigator, onSelectProfile]);
@@ -2030,10 +2091,10 @@ export function FeatureProfileView({
     ];
 
     return (
-      <section aria-label="Measure" className="view-stack">
+      <section aria-label="Branch & PR" className="view-stack">
         <div className="compact-view-bar">
           <div className="compact-view-title-group">
-            <h2 className="compact-view-title">Measure</h2>
+            <h2 className="compact-view-title">Branch &amp; PR</h2>
             <Badge label={`${fallbackChecks.length} checks`} tone="info" />
           </div>
           <div className="meta-pills">
@@ -2148,10 +2209,10 @@ export function FeatureProfileView({
 
   if (viewMode === 'portfolio' && featureAggregate && featureAggregate.total_features > 1) {
     return (
-      <section aria-label="Measure Portfolio" className="view-stack">
+      <section aria-label="Branch & PR Portfolio" className="view-stack">
         <div className="compact-view-bar">
           <div className="compact-view-title-group">
-            <h2 className="compact-view-title">Measure</h2>
+            <h2 className="compact-view-title">All Branch Benchmarks</h2>
             <Badge label={`${featureAggregate.total_features} benchmarks`} tone="info" />
           </div>
           <div className="meta-pills">
@@ -2170,7 +2231,7 @@ export function FeatureProfileView({
               data-testid="back-to-single-btn"
               onClick={() => setViewMode('single')}
             >
-              ← Single Benchmark
+              ← Back to Branch Hub
             </button>
           </div>
         </div>
@@ -2209,113 +2270,144 @@ export function FeatureProfileView({
     null;
 
   const hasBuilds = Boolean(profile.baseline_build || profile.candidate_build);
-  const pairLatencyWithBuild = endpointChartData.length === 0 && hasBuilds;
+  const totalCiDurationMs = profile.ci_steps.reduce((acc, s) => acc + s.duration_ms, 0);
+  const routeDiffCount =
+    endpointCounts.added +
+    endpointCounts.changed +
+    endpointCounts.regressed +
+    endpointCounts.removed;
 
   return (
-    <section aria-label="Measure" className="view-stack">
-      {/* Compact Header & Selector Bar */}
-      <div className="compact-view-bar" data-testid="verdict-hero">
-        <div className="compact-view-title-group">
-          <h2 className="compact-view-title">Measure</h2>
-          <span data-testid="ship-verdict">
-            <Badge label={verdict.label} tone={verdict.tone} />
-          </span>
-          <Badge
-            label={`${passedTestsCount}/${testCards.length} passed`}
-            tone={passedTestsCount === testCards.length ? 'ok' : 'warn'}
-          />
-          <span className="muted-text mono tabular" data-testid="hardware-telemetry-card">
-            {`${profile.hardware.cpu_model} · ${profile.hardware.physical_cores}c · ${profile.hardware.total_ram_gib.toFixed(0)} GiB`}
-          </span>
-          {profile.emulated_target && (
-            <span data-testid="emulated-target-banner">
-              <Badge
-                label={`${profile.emulated_target.preset_name} · ${profile.emulated_target.target_vcpus} vCPU / ${profile.emulated_target.target_ram_mb} MiB · ${profile.emulated_target.enforcement_mode} · ${profile.emulated_target.memory_utilization_pct.toFixed(1)}% (${profile.emulated_target.oom_safe ? 'OOM Safe' : 'Near OOM'})`}
-                tone={profile.emulated_target.oom_safe ? 'ok' : 'err'}
-              />
-            </span>
-          )}
-        </div>
+    <section aria-label="Branch & PR" className="view-stack">
+      {/* Focused SWE Branch & PR Verdict Header */}
+      <div className="panel-card branch-hub-hero" data-testid="verdict-hero">
+        <div className="branch-hub-hero-top">
+          <div className="branch-hub-identity">
+            <div className="branch-hub-eyebrow-row">
+              <span className="eyebrow-tag">BRANCH &amp; PR VERDICT</span>
+              <span className="muted-text mono tabular" data-testid="hardware-telemetry-card">
+                {`${profile.hardware.cpu_model} · ${profile.hardware.physical_cores}c · ${profile.hardware.total_ram_gib.toFixed(0)} GiB`}
+              </span>
+              {profile.emulated_target && (
+                <span data-testid="emulated-target-banner">
+                  <Badge
+                    label={`${profile.emulated_target.preset_name} · ${profile.emulated_target.target_vcpus} vCPU / ${profile.emulated_target.target_ram_mb} MiB · ${profile.emulated_target.enforcement_mode} · ${profile.emulated_target.memory_utilization_pct.toFixed(1)}% (${profile.emulated_target.oom_safe ? 'OOM Safe' : 'Near OOM'})`}
+                    tone={profile.emulated_target.oom_safe ? 'ok' : 'err'}
+                  />
+                </span>
+              )}
+            </div>
 
-        <div className="meta-pills">
-          <button
-            type="button"
-            className={autoMeasureOpen ? 'btn-accent' : 'btn-ghost-sm'}
-            data-testid="toggle-auto-measure-btn"
-            aria-expanded={autoMeasureOpen}
-            onClick={() => setAutoMeasureOpen((prev) => !prev)}
-          >
-            ⚡ Auto-Measure Changes
-          </button>
-          {mergedProfiles.length > 1 && (
-            <select
-              aria-label="Select feature profile"
-              value={profile.profile_id}
-              onChange={(e) => {
-                setInternalProfileId(e.target.value);
-                onSelectProfile?.(e.target.value);
-                setSelectedTestCard(null);
-              }}
-            >
-              {mergedProfiles.map((p) => (
-                <option key={p.profile_id} value={p.profile_id}>
-                  {`${p.app_name} / ${p.feature_name} (${p.candidate_ref} ← ${p.baseline_ref})`}
-                </option>
-              ))}
-            </select>
-          )}
-          {featureAggregate && featureAggregate.total_features > 1 && (
+            <div className="branch-hub-title-row">
+              <h2 className="branch-hub-title">{profile.feature_name}</h2>
+              <span className="branch-ref-pill mono">
+                {`${profile.candidate_ref} ← ${profile.baseline_ref}`}
+              </span>
+              <span data-testid="ship-verdict">
+                <Badge label={verdict.label} tone={verdict.tone} />
+              </span>
+              <Badge
+                label={`${passedTestsCount}/${testCards.length} checks`}
+                tone={passedTestsCount === testCards.length ? 'ok' : 'warn'}
+              />
+            </div>
+
+            {profile.delta.summary && (
+              <p className="branch-hub-summary">{profile.delta.summary}</p>
+            )}
+          </div>
+
+          <div className="branch-hub-actions">
+            {mergedProfiles.length > 1 && (
+              <select
+                aria-label="Select feature profile"
+                className="branch-profile-select"
+                value={profile.profile_id}
+                onChange={(e) => {
+                  setInternalProfileId(e.target.value);
+                  onSelectProfile?.(e.target.value);
+                  setSelectedTestCard(null);
+                }}
+              >
+                {mergedProfiles.map((p) => (
+                  <option key={p.profile_id} value={p.profile_id}>
+                    {`${p.app_name} / ${p.feature_name} (${p.candidate_ref} ← ${p.baseline_ref})`}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
-              className="btn-ghost-sm"
-              data-testid="back-to-portfolio-btn"
-              onClick={() => setViewMode('portfolio')}
+              className={autoMeasureOpen ? 'btn-accent' : 'btn-ghost-sm'}
+              data-testid="toggle-auto-measure-btn"
+              aria-expanded={autoMeasureOpen}
+              onClick={() => setAutoMeasureOpen((prev) => !prev)}
             >
-              {`All ${featureAggregate.total_features} Benchmarks`}
+              ⚡ Auto-Measure Changes
             </button>
-          )}
-          {profile.receipt_id && (
-            <button
-              type="button"
-              className="btn-ghost-sm mono"
-              disabled={!navigator}
-              onClick={() =>
-                navigator?.openReceipt(
-                  profile.receipt_id!,
-                  `${profile.app_name} / ${profile.feature_name}`
-                )
-              }
-            >
-              {profile.receipt_verified
-                ? `Ed25519 DSSE Verified (${profile.receipt_id})`
-                : `Receipt (${profile.receipt_id})`}
-            </button>
-          )}
-          {navigator && (
-            <button
-              type="button"
-              className="btn-accent"
-              onClick={() => {
-                const prefill =
-                  linkedRun && linkedRun.pr_number !== null
-                    ? {
-                        repo: linkedRun.repo,
-                        prNumber: linkedRun.pr_number,
-                        commitSha: linkedRun.candidate_commit,
-                        sourceLabel: `${profile.app_name} / ${profile.feature_name}`,
-                        runId: linkedRun.run_id,
-                      }
-                    : undefined;
-                navigator.navigate({
-                  tab: 'approvals',
-                  prefill,
-                  reason: `Measure ${profile.feature_name} → Approvals`,
-                });
-              }}
-            >
-              Approve &amp; Ship PR →
-            </button>
-          )}
+            {navigator && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                data-testid="copy-pr-proof-btn"
+                onClick={() =>
+                  navigator.copyText(
+                    buildPrProofMarkdown(
+                      profile,
+                      passedTestsCount,
+                      testCards.length,
+                      endpointCounts
+                    ),
+                    'PR Proof Markdown'
+                  )
+                }
+              >
+                Copy PR Proof
+              </button>
+            )}
+            {profile.receipt_id && (
+              <button
+                type="button"
+                className="btn-ghost-sm mono"
+                disabled={!navigator}
+                onClick={() =>
+                  navigator?.openReceipt(
+                    profile.receipt_id!,
+                    `${profile.app_name} / ${profile.feature_name}`
+                  )
+                }
+              >
+                {profile.receipt_verified
+                  ? `Ed25519 DSSE Verified (${profile.receipt_id})`
+                  : `Receipt (${profile.receipt_id})`}
+              </button>
+            )}
+            {navigator && (
+              <button
+                type="button"
+                className="btn-accent"
+                onClick={() => {
+                  const prefill =
+                    linkedRun && linkedRun.pr_number !== null
+                      ? {
+                          repo: linkedRun.repo,
+                          prNumber: linkedRun.pr_number,
+                          commitSha: linkedRun.candidate_commit,
+                          sourceLabel: `${profile.app_name} / ${profile.feature_name}`,
+                          runId: linkedRun.run_id,
+                        }
+                      : undefined;
+                  navigator.navigate({
+                    tab: 'approvals',
+                    prefill,
+                    reason: `Branch ${profile.feature_name} → Approvals`,
+                  });
+                }}
+              >
+                Approve &amp; Ship PR →
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -2334,9 +2426,35 @@ export function FeatureProfileView({
         />
       )}
 
-      {/* Headline Delta Strip (Numbers Only — Zero Paragraphs) */}
+      {/* Scannable 4-Tile SWE Verdict Strip */}
       <div className="kpi-grid measure-kpi-strip" data-testid="measure-delta-strip">
-        <div className="card">
+        <button
+          type="button"
+          className={`card kpi-card-interactive ${activeLens === 'checks' ? 'kpi-card-focused' : ''}`}
+          onClick={() => setActiveLens('checks')}
+        >
+          <div className="kpi-label">Checks &amp; Tests</div>
+          <div className="kpi-value mono tabular">
+            {`${passedTestsCount}/${testCards.length}`}
+          </div>
+          <div
+            className={`mono tabular ${
+              passedTestsCount === testCards.length ? 'delta-ok' : 'delta-warn'
+            }`}
+          >
+            {totalCiDurationMs > 0
+              ? `CI ${formatDurationMs(totalCiDurationMs)}`
+              : passedTestsCount === testCards.length
+                ? 'All gates green'
+                : `${testCards.length - passedTestsCount} need review`}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          className={`card kpi-card-interactive ${activeLens === 'perf' ? 'kpi-card-focused' : ''}`}
+          onClick={() => setActiveLens('perf')}
+        >
           <div className="kpi-label">p99 Latency</div>
           <div className="kpi-value mono tabular">
             {formatDurationMs(profile.candidate_workload.p99_ms)}
@@ -2348,373 +2466,235 @@ export function FeatureProfileView({
           >
             {`${formatDeltaMs(profile.delta.p99_delta_ms)} (${formatDeltaPct(profile.delta.p99_delta_pct)})`}
           </div>
-        </div>
+        </button>
 
-        <div className="card">
-          <div className="kpi-label">Throughput</div>
+        <button
+          type="button"
+          className={`card kpi-card-interactive ${activeLens === 'routes' ? 'kpi-card-focused' : ''}`}
+          onClick={() => setActiveLens('routes')}
+        >
+          <div className="kpi-label">Route Diffs</div>
           <div className="kpi-value mono tabular">
-            {formatRps(profile.candidate_workload.throughput_rps)}
+            {classifiedEndpoints.length > 0 ? `${classifiedEndpoints.length} routes` : 'No HTTP'}
           </div>
           <div
             className={`mono tabular ${
-              profile.delta.rps_delta_pct >= 0 ? 'delta-ok' : 'delta-warn'
+              endpointCounts.regressed > 0
+                ? 'delta-warn'
+                : routeDiffCount > 0
+                  ? 'delta-ok'
+                  : 'muted-text'
             }`}
           >
-            {formatDeltaPct(profile.delta.rps_delta_pct)}
+            {classifiedEndpoints.length > 0
+              ? `${endpointCounts.regressed} regressed · ${endpointCounts.changed} changed · ${endpointCounts.added} added`
+              : `${formatRps(profile.candidate_workload.throughput_rps)} throughput`}
           </div>
-        </div>
+        </button>
 
-        <div className="card">
-          <div className="kpi-label">Peak Memory</div>
+        <button
+          type="button"
+          className={`card kpi-card-interactive ${activeLens === 'perf' ? 'kpi-card-focused' : ''}`}
+          onClick={() => setActiveLens('perf')}
+        >
+          <div className="kpi-label">{profile.candidate_build ? 'Build & Memory' : 'Peak Memory'}</div>
           <div className="kpi-value mono tabular">
-            {`${profile.candidate_workload.peak_rss_mb.toFixed(1)} MB`}
+            {profile.candidate_build
+              ? formatDurationMs(profile.candidate_build.duration_ms)
+              : `${profile.candidate_workload.peak_rss_mb.toFixed(1)} MB`}
           </div>
           <div
             className={`mono tabular ${
               profile.delta.peak_rss_delta_mb <= 0 ? 'delta-ok' : 'delta-warn'
             }`}
           >
-            {`${profile.delta.peak_rss_delta_mb >= 0 ? '+' : ''}${profile.delta.peak_rss_delta_mb.toFixed(1)} MB`}
-          </div>
-        </div>
-
-        <div className="card">
-          <div className="kpi-label">Build Time</div>
-          <div className="kpi-value mono tabular">
             {profile.candidate_build
-              ? formatDurationMs(profile.candidate_build.duration_ms)
-              : '—'}
+              ? `${formatDeltaMs(profile.delta.build_duration_delta_ms)} · ${profile.candidate_workload.peak_rss_mb.toFixed(0)} MB RSS`
+              : `${profile.delta.peak_rss_delta_mb >= 0 ? '+' : ''}${profile.delta.peak_rss_delta_mb.toFixed(1)} MB · ${formatDeltaPct(profile.delta.rps_delta_pct)} RPS`}
           </div>
-          <div className="mono tabular muted-text">
-            {profile.candidate_build
-              ? formatDeltaMs(profile.delta.build_duration_delta_ms)
-              : 'not measured'}
-          </div>
-        </div>
+        </button>
       </div>
 
-      {profile.discovery && (
-        <AutoMeasureDiscoverySection
-          profileId={profile.profile_id}
-          discovery={profile.discovery}
-          bearerToken={bearerToken}
-        />
-      )}
+      {/* Focused Sub-View Lens Bar (Eliminates Vertical Scroll Wall) */}
+      <div className="branch-lens-bar-wrap">
+        <div
+          className="branch-lens-bar"
+          role="group"
+          aria-label="Branch inspection lenses"
+          data-testid="branch-hub-lens-bar"
+        >
+          <button
+            type="button"
+            className={`branch-lens-btn ${activeLens === 'checks' ? 'branch-lens-btn-active' : ''}`}
+            aria-pressed={activeLens === 'checks'}
+            data-testid="lens-checks"
+            onClick={() => setActiveLens('checks')}
+          >
+            <span>Checks &amp; Tests</span>
+            <span className="pill-count mono tabular">{`${passedTestsCount}/${testCards.length}`}</span>
+          </button>
 
-      {/* 1. Interactive Test & Proof Breakdown: Click Any Card to Inspect Source & Replay on Fork */}
-      <div id="measure-tests-section" className="panel-card">
-        <div className="panel-card-header">
-          <div>
-            <span className="eyebrow-tag">
-              TESTS &amp; PROOFS EXECUTED (CLICK ANY TEST TO INSPECT CODE &amp; REPLAY ON FORK)
-            </span>
-            <h3 className="panel-card-title">
-              {`${profile.app_name} / ${profile.feature_name} (${profile.candidate_ref} ← ${profile.baseline_ref})`}
-            </h3>
-          </div>
-          <Badge
-            label={`${passedTestsCount} of ${testCards.length} passed`}
-            tone={passedTestsCount === testCards.length ? 'ok' : 'warn'}
-          />
-        </div>
-
-        <div className="measure-tests-grid" data-testid="measure-tests-matrix">
-          {testCards.map((card) => {
-            const isSelected = selectedTestCard?.id === card.id;
-            return (
-              <div
-                key={card.id}
-                role="button"
-                tabIndex={0}
-                aria-pressed={isSelected}
-                className={`measure-test-card measure-test-${card.status} measure-test-interactive ${isSelected ? 'measure-test-selected' : ''}`}
-                data-testid={`measure-test-${card.id}`}
-                onClick={() =>
-                  setSelectedTestCard((prev) => (prev?.id === card.id ? null : card))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    setSelectedTestCard((prev) => (prev?.id === card.id ? null : card));
-                  }
-                }}
+          <button
+            type="button"
+            className={`branch-lens-btn ${activeLens === 'routes' ? 'branch-lens-btn-active' : ''}`}
+            aria-pressed={activeLens === 'routes'}
+            data-testid="lens-routes"
+            onClick={() => setActiveLens('routes')}
+          >
+            <span>Route Diffs</span>
+            {classifiedEndpoints.length > 0 && (
+              <span
+                className={`pill-count mono tabular ${
+                  endpointCounts.regressed > 0 ? 'rail-count-err' : ''
+                }`}
               >
-                <div className="measure-test-head">
-                  <span className="strong">{card.name}</span>
-                  <div className="meta-pills">
-                    <span className="test-card-action-chip mono">Code &amp; Replay →</span>
-                    <Badge
-                      label={card.status.toUpperCase()}
-                      tone={
-                        card.status === 'pass'
-                          ? 'ok'
-                          : card.status === 'warn'
-                            ? 'warn'
-                            : 'err'
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="measure-test-rows">
-                  <div className="measure-kv">
-                    <span>Tested</span>
-                    <strong className="mono">{card.tested}</strong>
-                  </div>
-                  <div className="measure-kv">
-                    <span>Why</span>
-                    <strong>{card.why}</strong>
-                  </div>
-                  <div className="measure-kv">
-                    <span>Benefit</span>
-                    <strong className="mono tabular">{card.benefit}</strong>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
+                {classifiedEndpoints.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className={`branch-lens-btn ${activeLens === 'perf' ? 'branch-lens-btn-active' : ''}`}
+            aria-pressed={activeLens === 'perf'}
+            data-testid="lens-perf"
+            onClick={() => setActiveLens('perf')}
+          >
+            <span>Performance &amp; Build</span>
+            <span className="pill-count mono tabular">
+              {formatDeltaPct(profile.delta.p99_delta_pct)}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className={`branch-lens-btn ${activeLens === 'sizing' ? 'branch-lens-btn-active' : ''}`}
+            aria-pressed={activeLens === 'sizing'}
+            data-testid="lens-sizing"
+            onClick={() => setActiveLens('sizing')}
+          >
+            <span>Capacity &amp; Benchmarks</span>
+            {(profile.recommendations.length > 0 || mergedProfiles.length > 1) && (
+              <span className="pill-count mono tabular">
+                {profile.recommendations.length > 0
+                  ? `${profile.recommendations.length} tiers`
+                  : `${mergedProfiles.length}`}
+              </span>
+            )}
+          </button>
         </div>
 
-        {selectedTestCard && (
-          <TestCodeReplayWorkbench
-            card={selectedTestCard}
-            profile={profile}
-            allProfiles={mergedProfiles}
-            linkedRun={linkedRun}
-            recentRuns={recentRuns}
-            activeForks={activeForks}
-            replaySessions={replaySessions}
-            bearerToken={bearerToken}
-            navigator={navigator}
-            onClose={() => setSelectedTestCard(null)}
-          />
+        {featureAggregate && featureAggregate.total_features > 1 && (
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            data-testid="back-to-portfolio-btn"
+            onClick={() => setViewMode('portfolio')}
+          >
+            {`All ${featureAggregate.total_features} Benchmarks →`}
+          </button>
         )}
       </div>
 
-      {/* 2. Visual Latency & Endpoint / Build Diffs (Paired Side-by-Side so Zero Oversized Single Charts) */}
-      <div id="measure-latency-section" className="charts-two-col">
-        <LatencyComparisonChart
-          baseline={profile.baseline_workload}
-          candidate={profile.candidate_workload}
-          lineage={lineage}
-          navigator={navigator}
-        />
-        {pairLatencyWithBuild ? (
-          <BuildProfileChart
-            baselineBuild={profile.baseline_build ?? null}
-            candidateBuild={profile.candidate_build ?? null}
-            baselinePeakRssMb={profile.baseline_workload.peak_rss_mb}
-            candidatePeakRssMb={profile.candidate_workload.peak_rss_mb}
-            lineage={lineage}
-            navigator={navigator}
-          />
-        ) : (
-          <EndpointLatencyDeltaChart
-            endpoints={endpointChartData}
-            lineage={lineage}
-            navigator={navigator}
-            onSelectEndpoint={(key) => {
-              setExpandedEndpoints((prev) => ({ ...prev, [key]: true }));
-              scrollToElementId('measure-endpoints-section');
-            }}
-          />
-        )}
-      </div>
+      {/* LENS 1: Checks & Tests (Default SWE Landing View) */}
+      {activeLens === 'checks' && (
+        <div className="view-stack" data-testid="lens-panel-checks">
+          {profile.discovery && (
+            <AutoMeasureDiscoverySection
+              profileId={profile.profile_id}
+              discovery={profile.discovery}
+              bearerToken={bearerToken}
+            />
+          )}
 
-      {/* Endpoint Diff Table */}
-      {classifiedEndpoints.length > 0 && (
-        <div id="measure-endpoints-section" className="panel-card" data-testid="endpoint-diff-explorer">
-          <div className="panel-card-header">
-            <div>
-              <span className="eyebrow-tag">API ROUTES</span>
-              <h3 className="panel-card-title">Endpoint Diffs</h3>
-            </div>
-            <div className="meta-pills">
-              <div className="filter-pills" role="group" aria-label="Filter endpoints by diff kind">
-                {(
-                  [
-                    { id: 'all', label: 'All' },
-                    { id: 'added', label: 'Added' },
-                    { id: 'changed', label: 'Changed' },
-                    { id: 'regressed', label: 'Regressed' },
-                    { id: 'removed', label: 'Removed' },
-                    { id: 'identical', label: 'Identical' },
-                  ] as const
-                ).map((f) => {
-                  if (f.id !== 'all' && endpointCounts[f.id] === 0) return null;
-                  return (
-                    <button
-                      key={f.id}
-                      type="button"
-                      className={`filter-pill ${endpointFilter === f.id ? 'filter-pill-active' : ''}`}
-                      aria-pressed={endpointFilter === f.id}
-                      onClick={() => setEndpointFilter(f.id)}
-                    >
-                      <span>{f.label}</span>
-                      <span className="pill-count mono tabular">{endpointCounts[f.id]}</span>
-                    </button>
-                  );
-                })}
+          <div id="measure-tests-section" className="panel-card">
+            <div className="panel-card-header">
+              <div>
+                <span className="eyebrow-tag">
+                  TESTS &amp; VERIFICATION GATES (CLICK ANY CARD TO INSPECT CODE &amp; REPLAY ON FORK)
+                </span>
+                <h3 className="panel-card-title">Executed Checks &amp; Proof Gates</h3>
               </div>
-              <input
-                type="search"
-                className="explorer-search"
-                aria-label="Search endpoints"
-                placeholder="Filter routes…"
-                value={endpointQuery}
-                onChange={(e) => setEndpointQuery(e.target.value)}
+              <Badge
+                label={`${passedTestsCount} of ${testCards.length} passed`}
+                tone={passedTestsCount === testCards.length ? 'ok' : 'warn'}
               />
             </div>
-          </div>
 
-          <div className="table-wrap table-wrap-flush">
-            <table>
-              <thead>
-                <tr>
-                  <th>Endpoint</th>
-                  <th>Diff</th>
-                  <th>Status</th>
-                  <th>Base p99</th>
-                  <th>Cand p99</th>
-                  <th>Δ p99</th>
-                  <th>Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleEndpoints.map((item) => {
-                  const ep = item.endpoint;
-                  const baseStatus =
-                    ep.baseline_status ??
-                    (item.baselineEndpoint ? pickPrimaryStatus(item.baselineEndpoint) : null);
-                  const candStatus =
-                    ep.candidate_status ??
-                    (item.candidateEndpoint ? pickPrimaryStatus(item.candidateEndpoint) : null);
-                  const isExpanded = Boolean(expandedEndpoints[item.key]);
-                  const hasDetail = Boolean(ep.json_diff_summary || ep.body_changed);
+            <div className="measure-tests-grid" data-testid="measure-tests-matrix">
+              {testCards.map((card) => {
+                const isSelected = selectedTestCard?.id === card.id;
+                return (
+                  <div
+                    key={card.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    className={`measure-test-card measure-test-${card.status} measure-test-interactive ${isSelected ? 'measure-test-selected' : ''}`}
+                    data-testid={`measure-test-${card.id}`}
+                    onClick={() =>
+                      setSelectedTestCard((prev) => (prev?.id === card.id ? null : card))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedTestCard((prev) => (prev?.id === card.id ? null : card));
+                      }
+                    }}
+                  >
+                    <div className="measure-test-head">
+                      <span className="strong">{card.name}</span>
+                      <div className="meta-pills">
+                        <span className="test-card-action-chip mono">Code &amp; Replay →</span>
+                        <Badge
+                          label={card.status.toUpperCase()}
+                          tone={
+                            card.status === 'pass'
+                              ? 'ok'
+                              : card.status === 'warn'
+                                ? 'warn'
+                                : 'err'
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="measure-test-rows">
+                      <div className="measure-kv">
+                        <span>Tested</span>
+                        <strong className="mono">{card.tested}</strong>
+                      </div>
+                      <div className="measure-kv">
+                        <span>Why</span>
+                        <strong>{card.why}</strong>
+                      </div>
+                      <div className="measure-kv">
+                        <span>Benefit</span>
+                        <strong className="mono tabular">{card.benefit}</strong>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
 
-                  return (
-                    <Fragment key={item.key}>
-                      <tr className={item.category === 'regressed' ? 'row-regressed' : ''}>
-                        <td>
-                          <div className="endpoint-cell">
-                            <span className={methodBadgeClass(ep.method)}>
-                              {ep.method.toUpperCase()}
-                            </span>
-                            <span className="mono endpoint-path">{ep.path}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <Badge
-                            label={item.category.toUpperCase()}
-                            tone={categoryBadgeTone(item.category)}
-                          />
-                        </td>
-                        <td className="mono tabular">
-                          {baseStatus !== null && candStatus !== null && baseStatus !== candStatus
-                            ? `${baseStatus} → ${candStatus}`
-                            : String(candStatus ?? baseStatus ?? 200)}
-                        </td>
-                        <td className="mono tabular">
-                          {item.baselineEndpoint
-                            ? formatDurationMs(item.baselineEndpoint.p99_ms)
-                            : '—'}
-                        </td>
-                        <td className="mono tabular strong">
-                          {item.candidateEndpoint
-                            ? formatDurationMs(item.candidateEndpoint.p99_ms)
-                            : '—'}
-                        </td>
-                        <td
-                          className={`mono tabular ${
-                            (item.p99DeltaMs ?? 0) <= 0 ? 'delta-ok' : 'delta-warn'
-                          }`}
-                        >
-                          {item.p99DeltaMs !== null
-                            ? `${formatDeltaMs(item.p99DeltaMs)} (${formatDeltaPct(item.p99DeltaPct ?? 0)})`
-                            : 'new'}
-                        </td>
-                        <td>
-                          <div className="row-actions-inline">
-                            {hasDetail && (
-                              <button
-                                type="button"
-                                className="btn-ghost-sm"
-                                aria-expanded={isExpanded}
-                                onClick={() =>
-                                  setExpandedEndpoints((prev) => ({
-                                    ...prev,
-                                    [item.key]: !prev[item.key],
-                                  }))
-                                }
-                              >
-                                {isExpanded ? 'Hide' : 'Diff'}
-                              </button>
-                            )}
-                            {navigator && (
-                              <button
-                                type="button"
-                                className="btn-ghost-sm"
-                                onClick={() =>
-                                  navigator.navigate({
-                                    tab: 'observability',
-                                    service: profile.app_name,
-                                    promqlQuery: buildRouteP99Promql(profile.app_name, ep.path),
-                                    unitHint: 'ms',
-                                    autoRun: true,
-                                    reason: `Measure ${ep.method} ${ep.path} → PromQL`,
-                                  })
-                                }
-                              >
-                                PromQL
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                      {isExpanded && hasDetail && (
-                        <tr className="diff-drawer-row">
-                          <td colSpan={7}>
-                            <div className="diff-drawer mono">
-                              {ep.json_diff_summary ?? 'Response payload body modified'}
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* 3. Build & CI Critical-Path Section */}
-      {pairLatencyWithBuild ? (
-        profile.ci_steps.length > 0 && (
-          <div id="measure-build-section">
-            <CiWaterfallChart
-              steps={profile.ci_steps}
-              lineage={lineage}
-              navigator={navigator}
-              onSelectStage={handleSelectCiStage}
-              onOptimizePipeline={() => setCiOptimizerOpen((v) => !v)}
-            />
-          </div>
-        )
-      ) : (
-        (hasBuilds || profile.ci_steps.length > 0) && (
-          <div id="measure-build-section" className="charts-two-col">
-            {hasBuilds && (
-              <BuildProfileChart
-                baselineBuild={profile.baseline_build ?? null}
-                candidateBuild={profile.candidate_build ?? null}
-                baselinePeakRssMb={profile.baseline_workload.peak_rss_mb}
-                candidatePeakRssMb={profile.candidate_workload.peak_rss_mb}
-                lineage={lineage}
+            {selectedTestCard && (
+              <TestCodeReplayWorkbench
+                card={selectedTestCard}
+                profile={profile}
+                allProfiles={mergedProfiles}
+                linkedRun={linkedRun}
+                recentRuns={recentRuns}
+                activeForks={activeForks}
+                replaySessions={replaySessions}
+                bearerToken={bearerToken}
                 navigator={navigator}
+                onClose={() => setSelectedTestCard(null)}
               />
             )}
-            {profile.ci_steps.length > 0 && (
+          </div>
+
+          {profile.ci_steps.length > 0 && (
+            <div id="measure-ci-section">
               <CiWaterfallChart
                 steps={profile.ci_steps}
                 lineage={lineage}
@@ -2722,73 +2702,390 @@ export function FeatureProfileView({
                 onSelectStage={handleSelectCiStage}
                 onOptimizePipeline={() => setCiOptimizerOpen((v) => !v)}
               />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* LENS 2: Route Diffs */}
+      {activeLens === 'routes' && (
+        <div className="view-stack" data-testid="lens-panel-routes">
+          {classifiedEndpoints.length > 0 ? (
+            <>
+              <div
+                id="measure-endpoints-section"
+                className="panel-card"
+                data-testid="endpoint-diff-explorer"
+              >
+                <div className="panel-card-header">
+                  <div>
+                    <span className="eyebrow-tag">API ROUTES &amp; PAYLOAD DIFFS</span>
+                    <h3 className="panel-card-title">Endpoint Diffs</h3>
+                  </div>
+                  <div className="meta-pills">
+                    <div className="filter-pills" role="group" aria-label="Filter endpoints by diff kind">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'added', label: 'Added' },
+                          { id: 'changed', label: 'Changed' },
+                          { id: 'regressed', label: 'Regressed' },
+                          { id: 'removed', label: 'Removed' },
+                          { id: 'identical', label: 'Identical' },
+                        ] as const
+                      ).map((f) => {
+                        if (f.id !== 'all' && endpointCounts[f.id] === 0) return null;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            className={`filter-pill ${endpointFilter === f.id ? 'filter-pill-active' : ''}`}
+                            aria-pressed={endpointFilter === f.id}
+                            onClick={() => setEndpointFilter(f.id)}
+                          >
+                            <span>{f.label}</span>
+                            <span className="pill-count mono tabular">{endpointCounts[f.id]}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <input
+                      type="search"
+                      className="explorer-search"
+                      aria-label="Search endpoints"
+                      placeholder="Filter routes…"
+                      value={endpointQuery}
+                      onChange={(e) => setEndpointQuery(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="table-wrap table-wrap-flush">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Endpoint</th>
+                        <th>Diff</th>
+                        <th>Status</th>
+                        <th>Base p99</th>
+                        <th>Cand p99</th>
+                        <th>Δ p99</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleEndpoints.map((item) => {
+                        const ep = item.endpoint;
+                        const baseStatus =
+                          ep.baseline_status ??
+                          (item.baselineEndpoint ? pickPrimaryStatus(item.baselineEndpoint) : null);
+                        const candStatus =
+                          ep.candidate_status ??
+                          (item.candidateEndpoint
+                            ? pickPrimaryStatus(item.candidateEndpoint)
+                            : null);
+                        const isExpanded = Boolean(expandedEndpoints[item.key]);
+                        const hasDetail = Boolean(ep.json_diff_summary || ep.body_changed);
+
+                        return (
+                          <Fragment key={item.key}>
+                            <tr className={item.category === 'regressed' ? 'row-regressed' : ''}>
+                              <td>
+                                <div className="endpoint-cell">
+                                  <span className={methodBadgeClass(ep.method)}>
+                                    {ep.method.toUpperCase()}
+                                  </span>
+                                  <span className="mono endpoint-path">{ep.path}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <Badge
+                                  label={item.category.toUpperCase()}
+                                  tone={categoryBadgeTone(item.category)}
+                                />
+                              </td>
+                              <td className="mono tabular">
+                                {baseStatus !== null &&
+                                candStatus !== null &&
+                                baseStatus !== candStatus
+                                  ? `${baseStatus} → ${candStatus}`
+                                  : String(candStatus ?? baseStatus ?? 200)}
+                              </td>
+                              <td className="mono tabular">
+                                {item.baselineEndpoint
+                                  ? formatDurationMs(item.baselineEndpoint.p99_ms)
+                                  : '—'}
+                              </td>
+                              <td className="mono tabular strong">
+                                {item.candidateEndpoint
+                                  ? formatDurationMs(item.candidateEndpoint.p99_ms)
+                                  : '—'}
+                              </td>
+                              <td
+                                className={`mono tabular ${
+                                  (item.p99DeltaMs ?? 0) <= 0 ? 'delta-ok' : 'delta-warn'
+                                }`}
+                              >
+                                {item.p99DeltaMs !== null
+                                  ? `${formatDeltaMs(item.p99DeltaMs)} (${formatDeltaPct(item.p99DeltaPct ?? 0)})`
+                                  : 'new'}
+                              </td>
+                              <td>
+                                <div className="row-actions-inline">
+                                  {hasDetail && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      aria-expanded={isExpanded}
+                                      onClick={() =>
+                                        setExpandedEndpoints((prev) => ({
+                                          ...prev,
+                                          [item.key]: !prev[item.key],
+                                        }))
+                                      }
+                                    >
+                                      {isExpanded ? 'Hide' : 'Diff'}
+                                    </button>
+                                  )}
+                                  {navigator && (
+                                    <button
+                                      type="button"
+                                      className="btn-ghost-sm"
+                                      onClick={() =>
+                                        navigator.navigate({
+                                          tab: 'observability',
+                                          service: profile.app_name,
+                                          promqlQuery: buildRouteP99Promql(
+                                            profile.app_name,
+                                            ep.path
+                                          ),
+                                          unitHint: 'ms',
+                                          autoRun: true,
+                                          reason: `Branch ${ep.method} ${ep.path} → PromQL`,
+                                        })
+                                      }
+                                    >
+                                      PromQL
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                            {isExpanded && hasDetail && (
+                              <tr className="diff-drawer-row">
+                                <td colSpan={7}>
+                                  <div className="diff-drawer mono">
+                                    {ep.json_diff_summary ?? 'Response payload body modified'}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <EndpointLatencyDeltaChart
+                endpoints={endpointChartData}
+                lineage={lineage}
+                navigator={navigator}
+                onSelectEndpoint={(key) => {
+                  setExpandedEndpoints((prev) => ({ ...prev, [key]: true }));
+                  scrollToElementId('measure-endpoints-section');
+                }}
+              />
+            </>
+          ) : (
+            <div className="panel-card empty-state-card" id="measure-endpoints-section">
+              <div className="empty">No HTTP route diffs recorded for this profile.</div>
+              <div className="empty-cli-row">
+                <span className="muted-text">Run live differential traffic with</span>
+                <code className="mono">
+                  {`makefast profile compare --baseline-url ${['http', ':'].join('')}//127.0.0.1:4101 --candidate-url ${['http', ':'].join('')}//127.0.0.1:4102`}
+                </code>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* LENS 3: Performance & Build */}
+      {activeLens === 'perf' && (
+        <div className="view-stack" data-testid="lens-panel-perf">
+          <div id="measure-latency-section" className="charts-two-col">
+            <LatencyComparisonChart
+              baseline={profile.baseline_workload}
+              candidate={profile.candidate_workload}
+              lineage={lineage}
+              navigator={navigator}
+            />
+            {hasBuilds ? (
+              <div id="measure-build-section">
+                <BuildProfileChart
+                  baselineBuild={profile.baseline_build ?? null}
+                  candidateBuild={profile.candidate_build ?? null}
+                  baselinePeakRssMb={profile.baseline_workload.peak_rss_mb}
+                  candidatePeakRssMb={profile.candidate_workload.peak_rss_mb}
+                  lineage={lineage}
+                  navigator={navigator}
+                />
+              </div>
+            ) : (
+              endpointChartData.length > 0 && (
+                <EndpointLatencyDeltaChart
+                  endpoints={endpointChartData}
+                  lineage={lineage}
+                  navigator={navigator}
+                  onSelectEndpoint={(key) => {
+                    setActiveLens('routes');
+                    setExpandedEndpoints((prev) => ({ ...prev, [key]: true }));
+                  }}
+                />
+              )
             )}
           </div>
-        )
+
+          {edgeTelemetry && (
+            <AwsEdgeTelemetryCard
+              edge={edgeTelemetry}
+              sourceLabel={awsLive?.region}
+              lineage={lineage}
+              navigator={navigator}
+            />
+          )}
+        </div>
       )}
 
-      {edgeTelemetry && (
-        <AwsEdgeTelemetryCard
-          edge={edgeTelemetry}
-          sourceLabel={awsLive?.region}
-          lineage={lineage}
-          navigator={navigator}
-        />
-      )}
-
-      {/* 4. Hardware-Normalized Machine Capacity Sizing (Zero Cost / Zero Pricing Clutter) */}
-      {profile.recommendations.length > 0 && (
-        <div id="measure-sizing-section" className="panel-card" data-testid="machine-sizing-table">
-          <div className="panel-card-header">
-            <div>
-              <span className="eyebrow-tag">CAPACITY SIZING</span>
-              <h3 className="panel-card-title">Machine &amp; Database Sizing by Traffic Tier</h3>
-            </div>
-          </div>
-          <div className="table-wrap table-wrap-flush">
-            <table>
-              <thead>
-                <tr>
-                  <th>Traffic Tier</th>
-                  <th>Target RPM</th>
-                  <th>Compute Instance</th>
-                  <th>Capacity</th>
-                  <th>Database</th>
-                  <th>CI Runner</th>
-                  <th>Proj. p99</th>
-                  <th>Headroom</th>
-                </tr>
-              </thead>
-              <tbody>
-                {profile.recommendations.map((rec: TrafficTierRecommendation) => {
-                  const isFocused = selectedTierName === rec.tier_name;
-                  return (
-                    <tr
-                      key={rec.tier_name}
-                      className={isFocused ? 'row-highlighted' : ''}
-                      onClick={() => setSelectedTierName(rec.tier_name)}
-                    >
-                      <td className="strong">{rec.tier_name}</td>
-                      <td className="mono tabular">{`${formatNumber(rec.target_rpm)} rpm`}</td>
-                      <td className="mono">{`${rec.compute_instance} ×${rec.replicas}`}</td>
-                      <td className="mono tabular">
-                        {`${rec.compute_vcpus * rec.replicas} vCPU · ${formatRamGib(rec.compute_ram_gib * rec.replicas)} GiB`}
-                      </td>
-                      <td className="mono">{rec.database_instance}</td>
-                      <td className="mono">{`${rec.ci_runner_class} (${rec.projected_ci_build_secs.toFixed(0)}s)`}</td>
-                      <td className="mono tabular">{formatDurationMs(rec.projected_p99_ms)}</td>
-                      <td>
-                        <Badge
-                          label={`${rec.headroom_pct.toFixed(0)}%`}
-                          tone={rec.headroom_pct >= 25 ? 'ok' : 'warn'}
-                        />
-                      </td>
+      {/* LENS 4: Capacity Sizing & Benchmarks */}
+      {activeLens === 'sizing' && (
+        <div className="view-stack" data-testid="lens-panel-sizing">
+          {profile.recommendations.length > 0 ? (
+            <div id="measure-sizing-section" className="panel-card" data-testid="machine-sizing-table">
+              <div className="panel-card-header">
+                <div>
+                  <span className="eyebrow-tag">CAPACITY SIZING</span>
+                  <h3 className="panel-card-title">Machine &amp; Database Sizing by Traffic Tier</h3>
+                </div>
+              </div>
+              <div className="table-wrap table-wrap-flush">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Traffic Tier</th>
+                      <th>Target RPM</th>
+                      <th>Compute Instance</th>
+                      <th>Capacity</th>
+                      <th>Database</th>
+                      <th>CI Runner</th>
+                      <th>Proj. p99</th>
+                      <th>Headroom</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {profile.recommendations.map((rec: TrafficTierRecommendation) => {
+                      const isFocused = selectedTierName === rec.tier_name;
+                      return (
+                        <tr
+                          key={rec.tier_name}
+                          className={isFocused ? 'row-highlighted' : ''}
+                          onClick={() => setSelectedTierName(rec.tier_name)}
+                        >
+                          <td className="strong">{rec.tier_name}</td>
+                          <td className="mono tabular">{`${formatNumber(rec.target_rpm)} rpm`}</td>
+                          <td className="mono">{`${rec.compute_instance} ×${rec.replicas}`}</td>
+                          <td className="mono tabular">
+                            {`${rec.compute_vcpus * rec.replicas} vCPU · ${formatRamGib(rec.compute_ram_gib * rec.replicas)} GiB`}
+                          </td>
+                          <td className="mono">{rec.database_instance}</td>
+                          <td className="mono">{`${rec.ci_runner_class} (${rec.projected_ci_build_secs.toFixed(0)}s)`}</td>
+                          <td className="mono tabular">{formatDurationMs(rec.projected_p99_ms)}</td>
+                          <td>
+                            <Badge
+                              label={`${rec.headroom_pct.toFixed(0)}%`}
+                              tone={rec.headroom_pct >= 25 ? 'ok' : 'warn'}
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div className="panel-card empty-state-card" id="measure-sizing-section">
+              <div className="empty">No machine sizing tiers computed for this profile.</div>
+            </div>
+          )}
+
+          {mergedProfiles.length > 1 && (
+            <div className="panel-card">
+              <div className="panel-card-header">
+                <div>
+                  <span className="eyebrow-tag">HISTORY</span>
+                  <h3 className="panel-card-title">{`Recent Branch Profiles (${mergedProfiles.length})`}</h3>
+                </div>
+                {featureAggregate && featureAggregate.total_features > 1 && (
+                  <button
+                    type="button"
+                    className="btn-ghost-sm"
+                    onClick={() => setViewMode('portfolio')}
+                  >
+                    Open Full Portfolio Matrix →
+                  </button>
+                )}
+              </div>
+              <div className="table-wrap table-wrap-flush">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Branch / Feature</th>
+                      <th>Refs</th>
+                      <th>Verdict</th>
+                      <th>p99 Δ</th>
+                      <th>Recorded</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mergedProfiles.slice(0, 12).map((p) => {
+                      const v = verdictDisplay(p.delta.verdict);
+                      const isCurrent = p.profile_id === profile.profile_id;
+                      return (
+                        <tr
+                          key={p.profile_id}
+                          className={isCurrent ? 'row-highlighted' : ''}
+                          style={{ cursor: 'pointer' }}
+                          onClick={() => {
+                            setInternalProfileId(p.profile_id);
+                            onSelectProfile?.(p.profile_id);
+                            setSelectedTestCard(null);
+                            setActiveLens('checks');
+                          }}
+                        >
+                          <td className="strong">{p.feature_name}</td>
+                          <td className="mono">{`${p.candidate_ref} ← ${p.baseline_ref}`}</td>
+                          <td>
+                            <Badge label={v.label} tone={v.tone} />
+                          </td>
+                          <td
+                            className={`mono tabular ${
+                              p.delta.p99_delta_ms <= 0 ? 'delta-ok' : 'delta-warn'
+                            }`}
+                          >
+                            {`${formatDeltaMs(p.delta.p99_delta_ms)} (${formatDeltaPct(p.delta.p99_delta_pct)})`}
+                          </td>
+                          <td className="mono muted-text">{formatShortTime(p.created_at_utc)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>
