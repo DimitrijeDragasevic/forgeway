@@ -50,6 +50,10 @@ import type {
   TestSourceInspection,
   TrafficTierRecommendation,
 } from '../types';
+import {
+  BranchCockpitBento,
+  type CockpitLensTarget,
+} from './BranchCockpitBento';
 import { BuildProfileChart } from './charts/BuildProfileChart';
 import { CiWaterfallChart } from './charts/CiWaterfallChart';
 import {
@@ -1779,7 +1783,7 @@ export function AwsEdgeTelemetryCard({
   );
 }
 
-type BranchHubLens = 'checks' | 'routes' | 'perf' | 'sizing';
+type BranchHubLens = CockpitLensTarget;
 
 function formatShortTime(iso: string): string {
   if (!iso) return '—';
@@ -1887,7 +1891,7 @@ export function FeatureProfileView({
     selectedProfileId ?? profiles[0]?.profile_id ?? null
   );
   const [viewMode, setViewMode] = useState<'single' | 'portfolio'>('single');
-  const [activeLens, setActiveLens] = useState<BranchHubLens>('checks');
+  const [activeLens, setActiveLens] = useState<BranchHubLens>('overview');
   const [endpointFilter, setEndpointFilter] = useState<EndpointFilter>('all');
   const [endpointQuery, setEndpointQuery] = useState('');
   const [expandedEndpoints, setExpandedEndpoints] = useState<Record<string, boolean>>({});
@@ -1916,6 +1920,7 @@ export function FeatureProfileView({
     onSelectProfile?.(createdProfile.profile_id);
     onProfileCreated?.(normalizedResp);
     setViewMode('single');
+    setActiveLens('checks');
     setSelectedTestCard(null);
     setAutoMeasureOpen(false);
   };
@@ -2426,96 +2431,7 @@ export function FeatureProfileView({
         />
       )}
 
-      {/* Scannable 4-Tile SWE Verdict Strip */}
-      <div className="kpi-grid measure-kpi-strip" data-testid="measure-delta-strip">
-        <button
-          type="button"
-          className={`card kpi-card-interactive ${activeLens === 'checks' ? 'kpi-card-focused' : ''}`}
-          onClick={() => setActiveLens('checks')}
-        >
-          <div className="kpi-label">Checks &amp; Tests</div>
-          <div className="kpi-value mono tabular">
-            {`${passedTestsCount}/${testCards.length}`}
-          </div>
-          <div
-            className={`mono tabular ${
-              passedTestsCount === testCards.length ? 'delta-ok' : 'delta-warn'
-            }`}
-          >
-            {totalCiDurationMs > 0
-              ? `CI ${formatDurationMs(totalCiDurationMs)}`
-              : passedTestsCount === testCards.length
-                ? 'All gates green'
-                : `${testCards.length - passedTestsCount} need review`}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card-interactive ${activeLens === 'perf' ? 'kpi-card-focused' : ''}`}
-          onClick={() => setActiveLens('perf')}
-        >
-          <div className="kpi-label">p99 Latency</div>
-          <div className="kpi-value mono tabular">
-            {formatDurationMs(profile.candidate_workload.p99_ms)}
-          </div>
-          <div
-            className={`mono tabular ${
-              profile.delta.p99_delta_ms <= 0 ? 'delta-ok' : 'delta-warn'
-            }`}
-          >
-            {`${formatDeltaMs(profile.delta.p99_delta_ms)} (${formatDeltaPct(profile.delta.p99_delta_pct)})`}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card-interactive ${activeLens === 'routes' ? 'kpi-card-focused' : ''}`}
-          onClick={() => setActiveLens('routes')}
-        >
-          <div className="kpi-label">Route Diffs</div>
-          <div className="kpi-value mono tabular">
-            {classifiedEndpoints.length > 0 ? `${classifiedEndpoints.length} routes` : 'No HTTP'}
-          </div>
-          <div
-            className={`mono tabular ${
-              endpointCounts.regressed > 0
-                ? 'delta-warn'
-                : routeDiffCount > 0
-                  ? 'delta-ok'
-                  : 'muted-text'
-            }`}
-          >
-            {classifiedEndpoints.length > 0
-              ? `${endpointCounts.regressed} regressed · ${endpointCounts.changed} changed · ${endpointCounts.added} added`
-              : `${formatRps(profile.candidate_workload.throughput_rps)} throughput`}
-          </div>
-        </button>
-
-        <button
-          type="button"
-          className={`card kpi-card-interactive ${activeLens === 'perf' ? 'kpi-card-focused' : ''}`}
-          onClick={() => setActiveLens('perf')}
-        >
-          <div className="kpi-label">{profile.candidate_build ? 'Build & Memory' : 'Peak Memory'}</div>
-          <div className="kpi-value mono tabular">
-            {profile.candidate_build
-              ? formatDurationMs(profile.candidate_build.duration_ms)
-              : `${profile.candidate_workload.peak_rss_mb.toFixed(1)} MB`}
-          </div>
-          <div
-            className={`mono tabular ${
-              profile.delta.peak_rss_delta_mb <= 0 ? 'delta-ok' : 'delta-warn'
-            }`}
-          >
-            {profile.candidate_build
-              ? `${formatDeltaMs(profile.delta.build_duration_delta_ms)} · ${profile.candidate_workload.peak_rss_mb.toFixed(0)} MB RSS`
-              : `${profile.delta.peak_rss_delta_mb >= 0 ? '+' : ''}${profile.delta.peak_rss_delta_mb.toFixed(1)} MB · ${formatDeltaPct(profile.delta.rps_delta_pct)} RPS`}
-          </div>
-        </button>
-      </div>
-
-      {/* Focused Sub-View Lens Bar (Eliminates Vertical Scroll Wall) */}
+      {/* Focused Sub-View Lens Bar */}
       <div className="branch-lens-bar-wrap">
         <div
           className="branch-lens-bar"
@@ -2523,6 +2439,16 @@ export function FeatureProfileView({
           aria-label="Branch inspection lenses"
           data-testid="branch-hub-lens-bar"
         >
+          <button
+            type="button"
+            className={`branch-lens-btn ${activeLens === 'overview' ? 'branch-lens-btn-active' : ''}`}
+            aria-pressed={activeLens === 'overview'}
+            data-testid="lens-overview"
+            onClick={() => setActiveLens('overview')}
+          >
+            <span>Cockpit</span>
+          </button>
+
           <button
             type="button"
             className={`branch-lens-btn ${activeLens === 'checks' ? 'branch-lens-btn-active' : ''}`}
@@ -2595,6 +2521,136 @@ export function FeatureProfileView({
           </button>
         )}
       </div>
+
+      {/* LENS 0: Obsidian Bento Cockpit (Default Landing) */}
+      {activeLens === 'overview' && (
+        <div className="view-stack" data-testid="lens-panel-overview">
+          {profile.discovery && (
+            <AutoMeasureDiscoverySection
+              profileId={profile.profile_id}
+              discovery={profile.discovery}
+              bearerToken={bearerToken}
+            />
+          )}
+          <BranchCockpitBento
+            profile={profile}
+            testCards={testCards}
+            activeForks={activeForks}
+            awsLive={awsLive}
+            endpointCounts={endpointCounts}
+            navigator={navigator}
+            onSelectCheck={(card) => {
+              setSelectedTestCard(card);
+              setActiveLens('checks');
+            }}
+            onSwitchLens={(lens) => setActiveLens(lens)}
+            onCopyPrProof={() =>
+              navigator?.copyText(
+                buildPrProofMarkdown(
+                  profile,
+                  passedTestsCount,
+                  testCards.length,
+                  endpointCounts
+                ),
+                'PR Proof Markdown'
+              )
+            }
+          />
+        </div>
+      )}
+
+      {/* Scannable 4-Tile SWE Verdict Strip (shown on detailed drill-down lenses) */}
+      {activeLens !== 'overview' && (
+        <div className="kpi-grid measure-kpi-strip" data-testid="measure-delta-strip">
+          <button
+            type="button"
+            className={`card kpi-card-interactive ${activeLens === 'checks' ? 'kpi-card-focused' : ''}`}
+            onClick={() => setActiveLens('checks')}
+          >
+            <div className="kpi-label">Checks &amp; Tests</div>
+            <div className="kpi-value mono tabular">
+              {`${passedTestsCount}/${testCards.length}`}
+            </div>
+            <div
+              className={`mono tabular ${
+                passedTestsCount === testCards.length ? 'delta-ok' : 'delta-warn'
+              }`}
+            >
+              {totalCiDurationMs > 0
+                ? `CI ${formatDurationMs(totalCiDurationMs)}`
+                : passedTestsCount === testCards.length
+                  ? 'All gates green'
+                  : `${testCards.length - passedTestsCount} need review`}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`card kpi-card-interactive ${activeLens === 'perf' ? 'kpi-card-focused' : ''}`}
+            onClick={() => setActiveLens('perf')}
+          >
+            <div className="kpi-label">p99 Latency</div>
+            <div className="kpi-value mono tabular">
+              {formatDurationMs(profile.candidate_workload.p99_ms)}
+            </div>
+            <div
+              className={`mono tabular ${
+                profile.delta.p99_delta_ms <= 0 ? 'delta-ok' : 'delta-warn'
+              }`}
+            >
+              {`${formatDeltaMs(profile.delta.p99_delta_ms)} (${formatDeltaPct(profile.delta.p99_delta_pct)})`}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`card kpi-card-interactive ${activeLens === 'routes' ? 'kpi-card-focused' : ''}`}
+            onClick={() => setActiveLens('routes')}
+          >
+            <div className="kpi-label">Route Diffs</div>
+            <div className="kpi-value mono tabular">
+              {classifiedEndpoints.length > 0 ? `${classifiedEndpoints.length} routes` : 'No HTTP'}
+            </div>
+            <div
+              className={`mono tabular ${
+                endpointCounts.regressed > 0
+                  ? 'delta-warn'
+                  : routeDiffCount > 0
+                    ? 'delta-ok'
+                    : 'muted-text'
+              }`}
+            >
+              {classifiedEndpoints.length > 0
+                ? `${endpointCounts.regressed} regressed · ${endpointCounts.changed} changed · ${endpointCounts.added} added`
+                : `${formatRps(profile.candidate_workload.throughput_rps)} throughput`}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            className={`card kpi-card-interactive ${activeLens === 'perf' ? 'kpi-card-focused' : ''}`}
+            onClick={() => setActiveLens('perf')}
+          >
+            <div className="kpi-label">
+              {profile.candidate_build ? 'Build & Memory' : 'Peak Memory'}
+            </div>
+            <div className="kpi-value mono tabular">
+              {profile.candidate_build
+                ? formatDurationMs(profile.candidate_build.duration_ms)
+                : `${profile.candidate_workload.peak_rss_mb.toFixed(1)} MB`}
+            </div>
+            <div
+              className={`mono tabular ${
+                profile.delta.peak_rss_delta_mb <= 0 ? 'delta-ok' : 'delta-warn'
+              }`}
+            >
+              {profile.candidate_build
+                ? `${formatDeltaMs(profile.delta.build_duration_delta_ms)} · ${profile.candidate_workload.peak_rss_mb.toFixed(0)} MB RSS`
+                : `${profile.delta.peak_rss_delta_mb >= 0 ? '+' : ''}${profile.delta.peak_rss_delta_mb.toFixed(1)} MB · ${formatDeltaPct(profile.delta.rps_delta_pct)} RPS`}
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* LENS 1: Checks & Tests (Default SWE Landing View) */}
       {activeLens === 'checks' && (

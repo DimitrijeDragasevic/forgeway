@@ -378,7 +378,13 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(screen.getByTestId('ship-verdict')).toHaveTextContent('Ship Ready');
     expect(screen.getByText(/Ed25519 DSSE Verified \(rcpt-prof-001\)/)).toBeInTheDocument();
 
-    // Concise Test & Proof Matrix: Tested / Why / Benefit
+    // Default Cockpit bento renders all 6 visual telemetry & integrity modules
+    expect(screen.getByTestId('branch-cockpit-bento')).toBeInTheDocument();
+    expect(screen.getByTestId('bento-telemetry-card')).toHaveTextContent('29.1');
+    expect(screen.getByTestId('bento-log-card')).toHaveTextContent('rcpt-prof-001');
+
+    // Switch to Checks & Tests lens -> Concise Test & Proof Matrix + Headline Delta Strip
+    fireEvent.click(screen.getByTestId('lens-checks'));
     const matrix = screen.getByTestId('measure-tests-matrix');
     expect(within(matrix).getByTestId('measure-test-http-latency')).toHaveTextContent(
       'Prevents tail-latency & 5xx regressions'
@@ -480,6 +486,7 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(banner).toHaveTextContent('lima-vm-cgroup-v2');
     expect(banner).toHaveTextContent('91.8%');
     expect(banner).toHaveTextContent('Near OOM');
+    fireEvent.click(screen.getByTestId('lens-checks'));
     expect(screen.getByTestId('measure-test-sandbox-oom')).toHaveTextContent('FAIL');
   });
 
@@ -804,7 +811,8 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       />
     );
 
-    // Checks & Tests lens (default): Build speed card & CI Waterfall
+    // Checks & Tests lens: Build speed card & CI Waterfall
+    fireEvent.click(screen.getByTestId('lens-checks'));
     expect(screen.getByTestId('measure-test-build-speed')).toHaveTextContent(
       'Recorded build timing'
     );
@@ -1461,7 +1469,8 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       );
     });
 
-    // 2. Open CI stage Code & Replay and verify live sandbox execution metadata
+    // 2. Switch to Checks & Tests lens, open CI stage Code & Replay and verify live sandbox execution metadata
+    fireEvent.click(screen.getByTestId('lens-checks'));
     fireEvent.click(
       screen.getByRole('button', { name: 'Code & Replay for tests/test_catalog.py' })
     );
