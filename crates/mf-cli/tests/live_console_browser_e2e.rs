@@ -491,7 +491,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
 
     // 3. Click across primary centered tabs and Infra views, asserting real DOM updates.
     let tab_expectations: &[(&str, bool, &str)] = &[
-        ("Replay Traces", false, "Replay Flow"),
+        ("Replay Traces", false, "Replay Traces"),
         ("Pull Requests", false, "Pull Requests & Branches"),
         ("Review Queue", false, "PR #404"),
         ("Sandboxes", false, "Fork Topology"),
@@ -559,32 +559,21 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
                 &cdp,
                 r#"(() => {
                     const editor = document.querySelector('[data-testid="replay-timeline-editor"]');
-                    const diagramSvg = document.querySelector('[data-testid="replay-service-diagram"] svg');
+                    const waterfall = document.querySelector('[data-testid="replay-waterfall-list"]');
+                    const inspector = document.querySelector('[data-testid="replay-hop-inspector"]');
                     const text = document.querySelector('[role="tabpanel"]')?.innerText || '';
-                    if (!editor || !diagramSvg || !text.includes('/v1/checkout')) {
-                        return { ok: false, reason: 'missing replay editor/diagram' };
+                    if (!editor || !waterfall || !inspector || !text.includes('/v1/checkout')) {
+                        return { ok: false, reason: 'missing replay waterfall or inspector' };
                     }
-                    const svgH = diagramSvg.getBoundingClientRect().height;
-                    // Verify swimlane clips in each lane never overlap horizontally
-                    let overlapFound = false;
-                    for (const lane of Array.from(document.querySelectorAll('.replay-track-lane'))) {
-                        const rects = Array.from(lane.querySelectorAll('.replay-clip'))
-                            .map((el) => el.getBoundingClientRect())
-                            .sort((a, b) => a.left - b.left);
-                        for (let i = 1; i < rects.length; i += 1) {
-                            if (rects[i].left < rects[i - 1].right - 1.5) {
-                                overlapFound = true;
-                            }
-                        }
-                    }
-                    return { ok: svgH > 40 && svgH <= 240 && !overlapFound, svgH, overlapFound };
+                    const rows = waterfall.querySelectorAll('[data-testid^="replay-hop-row-"]').length;
+                    return { ok: rows >= 1, rows };
                 })()"#,
             )
             .await;
             assert_eq!(
                 replay_check.get("ok").and_then(Value::as_bool),
                 Some(true),
-                "Replay diagram must be compact and non-overlapping: {replay_check}"
+                "Replay Traces must render DevTools APM waterfall rows and span inspector: {replay_check}"
             );
         }
 

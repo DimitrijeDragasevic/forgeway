@@ -403,40 +403,32 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     };
 
     render(<ProofRunsView runs={[]} replaySessions={[session]} />);
-    const diagramStage = screen.getByTestId('replay-service-diagram');
-    expect(diagramStage).toBeInTheDocument();
-    const diagramSvg = diagramStage.querySelector('svg')!;
-    expect(diagramSvg.getAttribute('viewBox')).toBe('0 0 1040 132');
-    // Active packet renders clean dot without floating 192px callout box inside SVG
-    expect(screen.getByTestId('replay-active-packet').querySelector('rect')).toBeNull();
-    expect(screen.getByTestId('replay-active-callout')).toHaveTextContent('POST /v1/charges');
+    const waterfallList = screen.getByTestId('replay-waterfall-list');
+    expect(waterfallList).toBeInTheDocument();
+    expect(screen.getByTestId('replay-hop-row-hop-1')).toHaveTextContent('/v1/charges');
+    expect(screen.getByTestId('replay-hop-row-hop-2')).toHaveTextContent('INSERT INTO charges');
+    expect(screen.getByTestId('replay-hop-row-hop-3')).toHaveTextContent('/v1/charges');
 
-    // Verify HTTP swimlane clips never overlap even when hop-1 (0..18ms) overlaps hop-3 (4..24ms)
-    const clip1 = screen.getByTestId('replay-clip-hop-1');
-    const clip3 = screen.getByTestId('replay-clip-hop-3');
-    const left1 = Number.parseFloat(clip1.style.left);
-    const width1 = Number.parseFloat(clip1.style.width);
-    const left3 = Number.parseFloat(clip3.style.left);
-    expect(left1 + width1).toBeLessThanOrEqual(left3);
-
-    // Rich L7 headers, SHA-256 digest, OTLP trace/span, and captured layer pills
-    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('POST /v1/charges');
-    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('{"amount":4200');
+    // Rich L7 headers, SHA-256 digest, OTLP trace/span in inspector
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('POST');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('/v1/charges');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('"amount": 4200');
     expect(screen.getByTestId('replay-headers-strip')).toHaveTextContent('idempotency-key:');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('sha256:deadbeefcafe');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('trace:4bf92f3577b3');
-    expect(screen.getByTestId('replay-captured-layers')).toHaveTextContent(
-      'HTTP L7 Headers & Payloads'
-    );
-    expect(screen.getByTestId('replay-hop-sequence-strip')).toHaveTextContent('#2');
 
-    // Step forward to hop 2 via transport button -> inspects SQL statement
+    // Step forward to hop 2 via Next button -> inspects SQL statement
     fireEvent.click(screen.getByRole('button', { name: 'Next hop' }));
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('INSERT INTO charges');
     expect(screen.getByTestId('replay-sql-statement')).toHaveTextContent(
       'INSERT INTO charges (id, amount_cents) VALUES ($1, $2) RETURNING id;'
     );
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('1 row inserted');
+
+    // Filter by SQL protocol cleanly narrows the waterfall list
+    fireEvent.click(screen.getByRole('button', { name: /^SQL/i }));
+    expect(screen.queryByTestId('replay-hop-row-hop-1')).toBeNull();
+    expect(screen.getByTestId('replay-hop-row-hop-2')).toBeInTheDocument();
   });
 
   it('embeds PR × Environment × System Fork × Database lineage in Measure graphs and Overview PR Test Matrix', async () => {
