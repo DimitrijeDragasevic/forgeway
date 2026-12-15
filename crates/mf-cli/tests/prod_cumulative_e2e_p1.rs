@@ -3,11 +3,12 @@
 //! PostgreSQL Control-Plane Store integrated with `MakefastEngine` + `ClusterAgentWorker`).
 
 use std::convert::Infallible;
-use std::net::SocketAddr;
-use std::process::Command;
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -38,9 +39,9 @@ use rsa::pkcs8::EncodePrivateKey;
 use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tempfile::TempDir;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio_postgres::NoTls;
 use tokio_rustls::TlsAcceptor;
 
 async fn http_req(
@@ -74,286 +75,140 @@ async fn http_req(
     (code, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-// Minimal PostgreSQL v3 wire-protocol server backing `PostgresControlStore` (`tokio_postgres`)
-#[derive(Default)]
-struct PgWireState {
-    jobs: Vec<Vec<String>>,
-    audits: Vec<String>,
+// Real ephemeral local PostgreSQL 17 instance (`initdb` + `postgres`) backing `PostgresControlStore`
+fn find_pg_binary(name: &str) -> PathBuf {
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    for candidate in [
+        format!("/opt/homebrew/bin/{name}"),
+        format!("/usr/local/bin/{name}"),
+        format!("/usr/lib/postgresql/17/bin/{name}"),
+        format!("/usr/lib/postgresql/16/bin/{name}"),
+        format!("/usr/lib/postgresql/15/bin/{name}"),
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return p;
+        }
+    }
+    panic!("PostgreSQL binary `{name}` not found in PATH or standard locations");
 }
 
-async fn spawn_pg_wire_server() -> (SocketAddr, Arc<Mutex<PgWireState>>, oneshot::Sender<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind pg");
-    let addr = listener.local_addr().expect("pg addr");
-    let state = Arc::new(Mutex::new(PgWireState::default()));
-    let state_ref = Arc::clone(&state);
-    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+fn allocate_free_port() -> u16 {
+    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    listener.local_addr().expect("local_addr").port()
+}
 
-    tokio::spawn(async move {
+struct EphemeralPostgres {
+    _dir: TempDir,
+    child: Child,
+    port: u16,
+}
+
+impl EphemeralPostgres {
+    async fn start_plaintext() -> Self {
+        let initdb = find_pg_binary("initdb");
+        let postgres = find_pg_binary("postgres");
+
+        let dir = TempDir::new().expect("tempdir for postgres");
+        let data_dir = dir.path().join("pgdata");
+
+        let init_out = Command::new(&initdb)
+            .args(["-U", "postgres", "--auth=trust", "--no-sync", "-D"])
+            .arg(&data_dir)
+            .output()
+            .expect("run initdb");
+        assert!(
+            init_out.status.success(),
+            "initdb failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&init_out.stdout),
+            String::from_utf8_lossy(&init_out.stderr),
+        );
+
+        let port = allocate_free_port();
+        let log_path = dir.path().join("postgres.log");
+        let log_file = std::fs::File::create(&log_path).expect("create postgres.log");
+        let log_err = log_file.try_clone().expect("clone postgres.log");
+
+        let mut child = Command::new(&postgres)
+            .args(["-D"])
+            .arg(&data_dir)
+            .args([
+                "-h",
+                "127.0.0.1",
+                "-p",
+                &port.to_string(),
+                "-F",
+                "-c",
+                "unix_socket_directories=",
+                "-c",
+                "ssl=off",
+            ])
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .expect("spawn postgres");
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let ready_url = format!("postgres://postgres@127.0.0.1:{port}/postgres");
         loop {
-            tokio::select! {
-                _ = &mut stop_rx => break,
-                accepted = listener.accept() => {
-                    let Ok((mut stream, _)) = accepted else { break };
-                    let st = Arc::clone(&state_ref);
-                    tokio::spawn(async move {
-                        // Read StartupMessage (`len: i32 BE`, `version: i32 BE`, params...)
-                        let Ok(startup_len) = stream.read_i32().await else { return };
-                        let mut startup_rest = vec![0u8; (startup_len as usize).saturating_sub(4)];
-                        if stream.read_exact(&mut startup_rest).await.is_err() { return; }
+            if let Some(status) = child.try_wait().expect("poll postgres child") {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                panic!("postgres exited prematurely with {status}: {log}");
+            }
+            if tokio_postgres::connect(&ready_url, NoTls).await.is_ok() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("timed out waiting for postgres on port {port}: {log}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
-                        // AuthenticationOk ('R', len=8, 0) + ParameterStatus + ReadyForQuery ('Z', len=5, 'I')
-                        let mut init = Vec::new();
-                        init.push(b'R');
-                        init.extend_from_slice(&8i32.to_be_bytes());
-                        init.extend_from_slice(&0i32.to_be_bytes());
-                        for (k, v) in [("client_encoding", "UTF8"), ("DateStyle", "ISO, MDY"), ("server_version", "16.4")] {
-                            let payload_len = 4 + k.len() + 1 + v.len() + 1;
-                            init.push(b'S');
-                            init.extend_from_slice(&(payload_len as i32).to_be_bytes());
-                            init.extend_from_slice(k.as_bytes());
-                            init.push(0);
-                            init.extend_from_slice(v.as_bytes());
-                            init.push(0);
-                        }
-                        init.push(b'Z');
-                        init.extend_from_slice(&5i32.to_be_bytes());
-                        init.push(b'I');
-                        let _ = stream.write_all(&init).await;
+        Self {
+            _dir: dir,
+            child,
+            port,
+        }
+    }
 
-                        let mut current_sql = String::new();
-                        let mut bound_params: Vec<String> = Vec::new();
+    fn postgres_url(&self) -> String {
+        format!("postgres://postgres@127.0.0.1:{}/postgres", self.port)
+    }
+}
 
-                        while let Ok(tag) = stream.read_u8().await {
-                            let Ok(msg_len) = stream.read_i32().await else { break };
-                            let mut payload = vec![0u8; (msg_len as usize).saturating_sub(4)];
-                            if stream.read_exact(&mut payload).await.is_err() { break; }
-
-                            match tag {
-                                b'X' => break,
-                                b'Q' => {
-                                    // SimpleQuery (DDL batch_execute)
-                                    let mut out = Vec::new();
-                                    write_pg_cmd_complete(&mut out, "OK");
-                                    out.push(b'Z');
-                                    out.extend_from_slice(&5i32.to_be_bytes());
-                                    out.push(b'I');
-                                    let _ = stream.write_all(&out).await;
-                                }
-                                b'P' => {
-                                    // Parse: stmt_name\0 query\0 int16 ...
-                                    let first_nul = payload.iter().position(|&b| b == 0).unwrap_or(0);
-                                    let rest = &payload[first_nul + 1..];
-                                    let q_nul = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-                                    current_sql = String::from_utf8_lossy(&rest[..q_nul]).to_string();
-                                    let mut out = Vec::new();
-                                    out.push(b'1'); // ParseComplete
-                                    out.extend_from_slice(&4i32.to_be_bytes());
-                                    let _ = stream.write_all(&out).await;
-                                }
-                                b'D' => {
-                                    // Describe ('S' statement or 'P' portal)
-                                    let mut out = Vec::new();
-                                    if payload.first() == Some(&b'S') {
-                                        let lower = current_sql.to_ascii_lowercase();
-                                        let oids: Vec<u32> = if lower.contains("insert into control_audit_log") {
-                                            vec![25, 25, 25, 25, 25, 25, 16, 25, 25, 25, 25, 25]
-                                        } else if lower.contains("from control_audit_log") && lower.contains("select") {
-                                            vec![20]
-                                        } else {
-                                            let max_p = (1..=16)
-                                                .rev()
-                                                .find(|i| current_sql.contains(&format!("${i}")))
-                                                .unwrap_or(0);
-                                            vec![25; max_p]
-                                        };
-                                        out.push(b't');
-                                        out.extend_from_slice(&((4 + 2 + oids.len() * 4) as i32).to_be_bytes());
-                                        out.extend_from_slice(&(oids.len() as i16).to_be_bytes());
-                                        for oid in oids {
-                                            out.extend_from_slice(&(oid as i32).to_be_bytes());
-                                        }
-                                    }
-                                    write_pg_row_desc_for_sql(&current_sql, &mut out);
-                                    let _ = stream.write_all(&out).await;
-                                }
-                                b'B' => {
-                                    // Bind: portal\0 stmt\0 num_fmt(i16) fmts... num_params(i16) [len(i32) bytes]...
-                                    bound_params = parse_pg_bind_params(&payload);
-                                    let mut out = Vec::new();
-                                    out.push(b'2'); // BindComplete
-                                    out.extend_from_slice(&4i32.to_be_bytes());
-                                    let _ = stream.write_all(&out).await;
-                                }
-                                b'E' => {
-                                    let mut out = Vec::new();
-                                    execute_pg_query(&st, &current_sql, &bound_params, &mut out);
-                                    let _ = stream.write_all(&out).await;
-                                }
-                                b'S' => {
-                                    let mut out = Vec::new();
-                                    out.push(b'Z');
-                                    out.extend_from_slice(&5i32.to_be_bytes());
-                                    out.push(b'I');
-                                    let _ = stream.write_all(&out).await;
-                                }
-                                _ => {}
-                            }
-                        }
-                    });
+impl Drop for EphemeralPostgres {
+    fn drop(&mut self) {
+        let pid = self.child.id();
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .output();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return;
                 }
             }
         }
-    });
-
-    (addr, state, stop_tx)
-}
-
-fn write_pg_cmd_complete(out: &mut Vec<u8>, tag: &str) {
-    out.push(b'C');
-    out.extend_from_slice(&((4 + tag.len() + 1) as i32).to_be_bytes());
-    out.extend_from_slice(tag.as_bytes());
-    out.push(0);
-}
-
-fn write_pg_row_desc_for_sql(sql: &str, out: &mut Vec<u8>) {
-    let norm = sql.to_ascii_lowercase();
-    if norm.contains("returning") && norm.contains("control_jobs") {
-        // Returning 1 column `payload_json` or full columns — let's check!
-        write_text_cols_desc(
-            out,
-            &[
-                "job_id",
-                "kind",
-                "status",
-                "repo",
-                "pr_number",
-                "commit_sha",
-                "payload_json",
-                "worker_id",
-                "created_at_utc",
-                "updated_at_utc",
-                "attempts",
-                "last_error",
-            ],
-        );
-    } else if norm.starts_with("select") && norm.contains("control_audit_log") {
-        write_text_cols_desc(out, &["entry_json"]);
-    } else if norm.starts_with("select") && norm.contains("control_jobs") {
-        write_text_cols_desc(
-            out,
-            &[
-                "job_id",
-                "kind",
-                "status",
-                "repo",
-                "pr_number",
-                "commit_sha",
-                "payload_json",
-                "worker_id",
-                "created_at_utc",
-                "updated_at_utc",
-                "attempts",
-                "last_error",
-            ],
-        );
-    } else {
-        out.push(b'n'); // NoData
-        out.extend_from_slice(&4i32.to_be_bytes());
-    }
-}
-
-fn write_text_cols_desc(out: &mut Vec<u8>, cols: &[&str]) {
-    let mut body = Vec::new();
-    body.extend_from_slice(&(cols.len() as i16).to_be_bytes());
-    for name in cols {
-        body.extend_from_slice(name.as_bytes());
-        body.push(0);
-        body.extend_from_slice(&0i32.to_be_bytes()); // table oid
-        body.extend_from_slice(&0i16.to_be_bytes()); // col attr
-        body.extend_from_slice(&25i32.to_be_bytes()); // TEXT oid
-        body.extend_from_slice(&(-1i16).to_be_bytes());
-        body.extend_from_slice(&(-1i32).to_be_bytes());
-        body.extend_from_slice(&0i16.to_be_bytes()); // text format
-    }
-    out.push(b'T');
-    out.extend_from_slice(&((4 + body.len()) as i32).to_be_bytes());
-    out.extend_from_slice(&body);
-}
-
-fn parse_pg_bind_params(payload: &[u8]) -> Vec<String> {
-    let mut idx = 0;
-    while idx < payload.len() && payload[idx] != 0 {
-        idx += 1;
-    }
-    idx += 1;
-    while idx < payload.len() && payload[idx] != 0 {
-        idx += 1;
-    }
-    idx += 1;
-    if idx + 2 > payload.len() {
-        return Vec::new();
-    }
-    let n_fmt = i16::from_be_bytes([payload[idx], payload[idx + 1]]) as usize;
-    idx += 2 + n_fmt * 2;
-    if idx + 2 > payload.len() {
-        return Vec::new();
-    }
-    let n_params = i16::from_be_bytes([payload[idx], payload[idx + 1]]) as usize;
-    idx += 2;
-    let mut out = Vec::with_capacity(n_params);
-    for _ in 0..n_params {
-        if idx + 4 > payload.len() {
-            break;
-        }
-        let len = i32::from_be_bytes([
-            payload[idx],
-            payload[idx + 1],
-            payload[idx + 2],
-            payload[idx + 3],
-        ]);
-        idx += 4;
-        if len < 0 {
-            out.push(String::new());
-        } else {
-            let l = len as usize;
-            if idx + l > payload.len() {
-                break;
-            }
-            out.push(String::from_utf8_lossy(&payload[idx..idx + l]).into_owned());
-            idx += l;
-        }
-    }
-    out
-}
-
-fn write_data_row(out: &mut Vec<u8>, cols: &[String]) {
-    let mut body = Vec::new();
-    body.extend_from_slice(&(cols.len() as i16).to_be_bytes());
-    for c in cols {
-        body.extend_from_slice(&(c.len() as i32).to_be_bytes());
-        body.extend_from_slice(c.as_bytes());
-    }
-    out.push(b'D');
-    out.extend_from_slice(&((4 + body.len()) as i32).to_be_bytes());
-    out.extend_from_slice(&body);
-}
-
-fn execute_pg_query(st: &Arc<Mutex<PgWireState>>, sql: &str, params: &[String], out: &mut Vec<u8>) {
-    let norm = sql.to_ascii_lowercase();
-    let mut g = st.lock().unwrap();
-    if norm.starts_with("insert into control_audit_log") {
-        if let Some(entry_json) = params.last() {
-            g.audits.push(entry_json.clone());
-        }
-        write_pg_cmd_complete(out, "INSERT 0 1");
-    } else if norm.starts_with("select") && norm.contains("control_audit_log") {
-        for e in g.audits.iter().rev() {
-            write_data_row(out, std::slice::from_ref(e));
-        }
-        write_pg_cmd_complete(out, "SELECT");
-    } else {
-        let _ = &mut g.jobs;
-        write_pg_cmd_complete(out, "OK");
     }
 }
 
@@ -601,15 +456,12 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
     .expect("post Slack webhook over TLS 1.3");
     assert_eq!(slack_posts.load(Ordering::Relaxed), 1);
 
-    // 4. Boot ControlPlaneServer with live `OidcJwksVerifier` (TLS 1.3) + `PostgresControlStore` (audit) + VPC Worker
-    let (pg_addr, _pg_state, pg_stop) = spawn_pg_wire_server().await;
+    // 4. Boot ControlPlaneServer with live `OidcJwksVerifier` (TLS 1.3) + `PostgresControlStore` (real PostgreSQL 17) + VPC Worker
+    let pg_srv = EphemeralPostgres::start_plaintext().await;
     let pg_store = Arc::new(
-        PostgresControlStore::connect_notls(&format!(
-            "postgres://makefast@127.0.0.1:{}/makefast",
-            pg_addr.port()
-        ))
-        .await
-        .expect("connect tokio_postgres over PG v3 wire protocol"),
+        PostgresControlStore::connect_notls(&pg_srv.postgres_url())
+            .await
+            .expect("connect tokio_postgres to real PostgreSQL 17"),
     );
     pg_store.ensure_schema().await.expect("ensure PG schema");
     let pg_audit = pg_store
@@ -853,6 +705,7 @@ async fn prod_cumulative_p1_tls13_github_app_slack_live_oidc_jwks_rotation_mcp_o
 
     cp_handle.shutdown().await;
     mcp_handle.shutdown().await;
-    let _ = pg_stop.send(());
+    drop(pg_store);
+    drop(pg_srv);
     tls_task.abort();
 }

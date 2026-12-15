@@ -8,20 +8,20 @@
 //! 2. `ControlPlaneServer` `/api/v1/audit` secured by live `OidcJwksVerifier` over TLS 1.3
 //!    (validating `RS256`, `EdDSA`, rotated `ES256`, rate-limiting unknown-`kid` floods, and
 //!    rejecting expired, wrong-aud, wrong-iss, `alg:none`, and `kty`/`alg`-confused tokens).
-//! 3. Real PostgreSQL v3 binary wire-protocol server over `TcpListener` (`StartupMessage`,
-//!    `AuthenticationOk`, `ParameterStatus`, `ReadyForQuery`, `SimpleQuery`, and full Extended
-//!    Query `Parse`/`Bind`/`Describe`/`Execute`/`Sync`) exercising `PostgresControlStore` and
-//!    Postgres-backed `ControlPlaneServer` end-to-end (`ensure_schema`, `enqueue_job` idempotency,
-//!    `claim_next_job` with `FOR UPDATE SKIP LOCKED`, `complete_job`, and `record_signed_action`).
+//! 3. Real ephemeral PostgreSQL 17 instance (`initdb` + `postgres` over TCP and TLS 1.3)
+//!    exercising `PostgresControlStore` and Postgres-backed `ControlPlaneServer` end-to-end
+//!    (`ensure_schema`, `enqueue_job` idempotency, `claim_next_job` with `FOR UPDATE SKIP LOCKED`,
+//!    `complete_job`, and `record_signed_action`).
 //! 4. Hosted MCP OAuth 2.0 Protected Resource Metadata (`GET /.well-known/oauth-protected-resource`)
 //!    and `.with_bearer_validator(...)` alongside static CI tokens.
 
-use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener as StdTcpListener};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -40,7 +40,7 @@ use mf_control::{
     ActionAuditStore, AuditListResponse, AuditSurface, ClaimJobRequest, ClusterJobSigner,
     CompleteJobRequest, CompleteJobResponse, ControlPlaneConfig, ControlPlaneServer, JobQueue,
     JobsListResponse, JwkKey, JwkSet, OidcJwksVerifier, OidcTokenClaims, PostgresControlStore,
-    SignedJobEnvelope,
+    RustlsPgMakeTls, SignedJobEnvelope,
 };
 use mf_forge_mcp::{
     build_forge_http_client, build_slack_pr_approval_blocks, post_slack_webhook_with_client,
@@ -59,9 +59,10 @@ use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
 use rsa::pkcs8::EncodePrivateKey;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
+use tokio_postgres::NoTls;
 use tokio_rustls::TlsAcceptor;
 
 // ===========================================================================
@@ -788,1109 +789,238 @@ async fn tls13_oidc_jwks_key_rotation_github_app_exchange_and_secret_redaction()
 }
 
 // ===========================================================================
-// Helper 2: Real PostgreSQL v3 Binary Wire-Protocol Mock Server (`TcpListener`)
+// Helper 2: Real Ephemeral PostgreSQL 17 Instance (`initdb` + `postgres`)
 // ===========================================================================
 
-const PG_OID_BOOL: u32 = 16;
-const PG_OID_INT8: u32 = 20;
-const PG_OID_INT4: u32 = 23;
-const PG_OID_TEXT: u32 = 25;
-
-#[derive(Debug, Clone)]
-enum PgVal {
-    Null,
-    Bool(bool),
-    Int4(i32),
-    Int8(i64),
-    Text(String),
-}
-
-#[derive(Debug, Clone)]
-struct PgJobRow {
-    seq: u64,
-    job_id: String,
-    delivery_id: String,
-    kind: String,
-    status: String,
-    repo: String,
-    pr_number: Option<i64>,
-    commit_sha: String,
-    payload_json: String,
-    worker_id: Option<String>,
-    created_at_utc: String,
-    updated_at_utc: String,
-    attempts: i32,
-    last_error: Option<String>,
-}
-
-#[derive(Debug, Clone)]
-struct PgAuditRow {
-    seq: u64,
-    entry_json: String,
-}
-
-#[derive(Default)]
-struct PgMockDatabase {
-    next_seq: u64,
-    tables_created: HashSet<String>,
-    saw_for_update_skip_locked: bool,
-    locked_job_ids: HashSet<String>,
-    jobs: Vec<PgJobRow>,
-    audits: Vec<PgAuditRow>,
-    receipts: Vec<(String, String, String)>,
-    pr_approvals: HashMap<(String, i64, String), String>,
-}
-
-#[derive(Debug, Clone)]
-enum PgStmtKind {
-    HealthCheck,
-    InsertJob,
-    ClaimNextJob,
-    CompleteJob,
-    GetJob,
-    FailJob,
-    ReclaimStaleLeases,
-    ListJobs,
-    InsertAudit,
-    ListAudits,
-    UpsertReceipt,
-    ListReceipts,
-    UpsertPrApproval,
-    GetPrApproval,
-}
-
-#[derive(Debug, Clone)]
-struct PgColSpec {
-    name: &'static str,
-    oid: u32,
-    size: i16,
-}
-
-#[derive(Debug, Clone)]
-struct PgPreparedStmt {
-    kind: PgStmtKind,
-    param_oids: Vec<u32>,
-    cols: Vec<PgColSpec>,
-}
-
-#[derive(Debug, Clone)]
-struct PgPortal {
-    stmt: PgPreparedStmt,
-    params: Vec<PgVal>,
-    result_formats: Vec<i16>,
-}
-
-struct MockPgServer {
-    addr: SocketAddr,
-    db: Arc<Mutex<PgMockDatabase>>,
-    shutdown_tx: Option<oneshot::Sender<()>>,
-}
-
-impl MockPgServer {
-    fn postgres_url(&self) -> String {
-        format!(
-            "postgres://makefast@127.0.0.1:{}/makefast",
-            self.addr.port()
-        )
-    }
-}
-
-impl Drop for MockPgServer {
-    fn drop(&mut self) {
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-    }
-}
-
-fn job_result_cols() -> Vec<PgColSpec> {
-    vec![
-        PgColSpec {
-            name: "job_id",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "kind",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "status",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "repo",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "pr_number",
-            oid: PG_OID_INT8,
-            size: 8,
-        },
-        PgColSpec {
-            name: "commit_sha",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "payload_json",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "worker_id",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "created_at_utc",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "updated_at_utc",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-        PgColSpec {
-            name: "attempts",
-            oid: PG_OID_INT4,
-            size: 4,
-        },
-        PgColSpec {
-            name: "last_error",
-            oid: PG_OID_TEXT,
-            size: -1,
-        },
-    ]
-}
-
-fn classify_pg_statement(sql: &str, db: &Arc<Mutex<PgMockDatabase>>) -> PgPreparedStmt {
-    let norm = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    let lower = norm.to_ascii_lowercase();
-
-    if lower == "select 1" {
-        PgPreparedStmt {
-            kind: PgStmtKind::HealthCheck,
-            param_oids: Vec::new(),
-            cols: vec![PgColSpec {
-                name: "?column?",
-                oid: PG_OID_INT4,
-                size: 4,
-            }],
-        }
-    } else if lower.contains("for update skip locked") {
-        db.lock().unwrap().saw_for_update_skip_locked = true;
-        PgPreparedStmt {
-            kind: PgStmtKind::ClaimNextJob,
-            param_oids: vec![PG_OID_TEXT, PG_OID_TEXT],
-            cols: job_result_cols(),
-        }
-    } else if lower.starts_with("insert into control_jobs") {
-        PgPreparedStmt {
-            kind: PgStmtKind::InsertJob,
-            param_oids: vec![
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_INT8,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_INT4,
-                PG_OID_TEXT,
-            ],
-            cols: Vec::new(),
-        }
-    } else if lower.starts_with("update control_jobs set status = 'succeeded'") {
-        PgPreparedStmt {
-            kind: PgStmtKind::CompleteJob,
-            param_oids: vec![PG_OID_TEXT, PG_OID_TEXT, PG_OID_TEXT],
-            cols: Vec::new(),
-        }
-    } else if lower.starts_with("update control_jobs set status = 'failed'") {
-        PgPreparedStmt {
-            kind: PgStmtKind::FailJob,
-            param_oids: vec![PG_OID_TEXT, PG_OID_TEXT, PG_OID_TEXT, PG_OID_TEXT],
-            cols: Vec::new(),
-        }
-    } else if lower.starts_with("update control_jobs set status = 'pending'") {
-        PgPreparedStmt {
-            kind: PgStmtKind::ReclaimStaleLeases,
-            param_oids: vec![PG_OID_TEXT, PG_OID_TEXT],
-            cols: Vec::new(),
-        }
-    } else if lower.contains("from control_jobs")
-        && lower.starts_with("select")
-        && lower.contains("where job_id = $1")
-    {
-        PgPreparedStmt {
-            kind: PgStmtKind::GetJob,
-            param_oids: vec![PG_OID_TEXT],
-            cols: job_result_cols(),
-        }
-    } else if lower.contains("from control_jobs") && lower.starts_with("select") {
-        PgPreparedStmt {
-            kind: PgStmtKind::ListJobs,
-            param_oids: vec![PG_OID_INT8],
-            cols: job_result_cols(),
-        }
-    } else if lower.starts_with("insert into control_audit_log") {
-        PgPreparedStmt {
-            kind: PgStmtKind::InsertAudit,
-            param_oids: vec![
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_BOOL,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-            ],
-            cols: Vec::new(),
-        }
-    } else if lower.contains("from control_audit_log") && lower.starts_with("select") {
-        PgPreparedStmt {
-            kind: PgStmtKind::ListAudits,
-            param_oids: vec![PG_OID_INT8],
-            cols: vec![PgColSpec {
-                name: "entry_json",
-                oid: PG_OID_TEXT,
-                size: -1,
-            }],
-        }
-    } else if lower.starts_with("insert into control_receipts") {
-        PgPreparedStmt {
-            kind: PgStmtKind::UpsertReceipt,
-            param_oids: vec![
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-            ],
-            cols: Vec::new(),
-        }
-    } else if lower.contains("from control_receipts") && lower.starts_with("select") {
-        PgPreparedStmt {
-            kind: PgStmtKind::ListReceipts,
-            param_oids: vec![PG_OID_INT8],
-            cols: vec![PgColSpec {
-                name: "payload_json",
-                oid: PG_OID_TEXT,
-                size: -1,
-            }],
-        }
-    } else if lower.starts_with("insert into control_pr_approvals") {
-        PgPreparedStmt {
-            kind: PgStmtKind::UpsertPrApproval,
-            param_oids: vec![
-                PG_OID_TEXT,
-                PG_OID_INT8,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_BOOL,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-                PG_OID_TEXT,
-            ],
-            cols: Vec::new(),
-        }
-    } else if lower.contains("from control_pr_approvals") && lower.starts_with("select") {
-        PgPreparedStmt {
-            kind: PgStmtKind::GetPrApproval,
-            param_oids: vec![PG_OID_TEXT, PG_OID_INT8, PG_OID_TEXT],
-            cols: vec![PgColSpec {
-                name: "payload_json",
-                oid: PG_OID_TEXT,
-                size: -1,
-            }],
-        }
-    } else {
-        panic!("unexpected SQL statement in PG mock server: {norm}");
-    }
-}
-
-fn pg_push_frame(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
-    out.push(tag);
-    let len = (payload.len() + 4) as i32;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(payload);
-}
-
-fn pg_push_param_status(out: &mut Vec<u8>, key: &str, val: &str) {
-    let mut p = Vec::new();
-    p.extend_from_slice(key.as_bytes());
-    p.push(0);
-    p.extend_from_slice(val.as_bytes());
-    p.push(0);
-    pg_push_frame(out, b'S', &p);
-}
-
-fn pg_push_command_complete(out: &mut Vec<u8>, tag_str: &str) {
-    let mut p = Vec::with_capacity(tag_str.len() + 1);
-    p.extend_from_slice(tag_str.as_bytes());
-    p.push(0);
-    pg_push_frame(out, b'C', &p);
-}
-
-fn pg_push_row_description(out: &mut Vec<u8>, cols: &[PgColSpec], formats: &[i16]) {
-    let mut p = Vec::new();
-    p.extend_from_slice(&(cols.len() as i16).to_be_bytes());
-    for (idx, col) in cols.iter().enumerate() {
-        let fmt = formats.get(idx).copied().unwrap_or(0);
-        p.extend_from_slice(col.name.as_bytes());
-        p.push(0);
-        p.extend_from_slice(&0_i32.to_be_bytes()); // table OID
-        p.extend_from_slice(&0_i16.to_be_bytes()); // attr num
-        p.extend_from_slice(&(col.oid as i32).to_be_bytes());
-        p.extend_from_slice(&col.size.to_be_bytes());
-        p.extend_from_slice(&(-1_i32).to_be_bytes()); // type mod
-        p.extend_from_slice(&fmt.to_be_bytes());
-    }
-    pg_push_frame(out, b'T', &p);
-}
-
-fn pg_push_data_row(out: &mut Vec<u8>, values: &[PgVal], formats: &[i16]) {
-    let mut p = Vec::new();
-    p.extend_from_slice(&(values.len() as i16).to_be_bytes());
-    for (idx, val) in values.iter().enumerate() {
-        let fmt = formats.get(idx).copied().unwrap_or(0);
-        match val {
-            PgVal::Null => p.extend_from_slice(&(-1_i32).to_be_bytes()),
-            PgVal::Text(s) => {
-                let b = s.as_bytes();
-                p.extend_from_slice(&(b.len() as i32).to_be_bytes());
-                p.extend_from_slice(b);
-            }
-            PgVal::Int8(n) => {
-                if fmt == 1 {
-                    p.extend_from_slice(&8_i32.to_be_bytes());
-                    p.extend_from_slice(&n.to_be_bytes());
-                } else {
-                    let s = n.to_string();
-                    p.extend_from_slice(&(s.len() as i32).to_be_bytes());
-                    p.extend_from_slice(s.as_bytes());
-                }
-            }
-            PgVal::Int4(n) => {
-                if fmt == 1 {
-                    p.extend_from_slice(&4_i32.to_be_bytes());
-                    p.extend_from_slice(&n.to_be_bytes());
-                } else {
-                    let s = n.to_string();
-                    p.extend_from_slice(&(s.len() as i32).to_be_bytes());
-                    p.extend_from_slice(s.as_bytes());
-                }
-            }
-            PgVal::Bool(b) => {
-                if fmt == 1 {
-                    p.extend_from_slice(&1_i32.to_be_bytes());
-                    p.push(u8::from(*b));
-                } else {
-                    let ch = if *b { b"t" } else { b"f" };
-                    p.extend_from_slice(&1_i32.to_be_bytes());
-                    p.extend_from_slice(ch);
-                }
+fn find_pg_binary(name: &str) -> PathBuf {
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
             }
         }
     }
-    pg_push_frame(out, b'D', &p);
-}
-
-fn read_cstring(buf: &[u8], cursor: &mut usize) -> String {
-    let start = *cursor;
-    while *cursor < buf.len() && buf[*cursor] != 0 {
-        *cursor += 1;
-    }
-    let s = String::from_utf8_lossy(&buf[start..*cursor]).into_owned();
-    if *cursor < buf.len() {
-        *cursor += 1;
-    }
-    s
-}
-
-fn read_i16_be(buf: &[u8], cursor: &mut usize) -> i16 {
-    let arr: [u8; 2] = buf[*cursor..*cursor + 2].try_into().unwrap();
-    *cursor += 2;
-    i16::from_be_bytes(arr)
-}
-
-fn read_i32_be(buf: &[u8], cursor: &mut usize) -> i32 {
-    let arr: [u8; 4] = buf[*cursor..*cursor + 4].try_into().unwrap();
-    *cursor += 4;
-    i32::from_be_bytes(arr)
-}
-
-fn decode_pg_param(raw: Option<&[u8]>, fmt: i16, oid: u32) -> PgVal {
-    let Some(bytes) = raw else {
-        return PgVal::Null;
-    };
-    match oid {
-        PG_OID_TEXT => PgVal::Text(String::from_utf8_lossy(bytes).into_owned()),
-        PG_OID_INT8 => {
-            if fmt == 1 {
-                let arr: [u8; 8] = bytes.try_into().unwrap();
-                PgVal::Int8(i64::from_be_bytes(arr))
-            } else {
-                PgVal::Int8(std::str::from_utf8(bytes).unwrap().parse().unwrap())
-            }
-        }
-        PG_OID_INT4 => {
-            if fmt == 1 {
-                let arr: [u8; 4] = bytes.try_into().unwrap();
-                PgVal::Int4(i32::from_be_bytes(arr))
-            } else {
-                PgVal::Int4(std::str::from_utf8(bytes).unwrap().parse().unwrap())
-            }
-        }
-        PG_OID_BOOL => {
-            if fmt == 1 {
-                PgVal::Bool(bytes[0] != 0)
-            } else {
-                PgVal::Bool(matches!(bytes, b"t" | b"true" | b"1"))
-            }
-        }
-        other => panic!("unsupported OID {other}"),
-    }
-}
-
-fn job_row_to_pg_vals(r: &PgJobRow) -> Vec<PgVal> {
-    vec![
-        PgVal::Text(r.job_id.clone()),
-        PgVal::Text(r.kind.clone()),
-        PgVal::Text(r.status.clone()),
-        PgVal::Text(r.repo.clone()),
-        r.pr_number.map_or(PgVal::Null, PgVal::Int8),
-        PgVal::Text(r.commit_sha.clone()),
-        PgVal::Text(r.payload_json.clone()),
-        r.worker_id.clone().map_or(PgVal::Null, PgVal::Text),
-        PgVal::Text(r.created_at_utc.clone()),
-        PgVal::Text(r.updated_at_utc.clone()),
-        PgVal::Int4(r.attempts),
-        r.last_error.clone().map_or(PgVal::Null, PgVal::Text),
-    ]
-}
-
-fn val_str(v: &PgVal) -> String {
-    match v {
-        PgVal::Text(s) => s.clone(),
-        other => panic!("expected PgVal::Text, got {other:?}"),
-    }
-}
-
-fn val_opt_str(v: &PgVal) -> Option<String> {
-    match v {
-        PgVal::Null => None,
-        PgVal::Text(s) => Some(s.clone()),
-        other => panic!("expected optional PgVal::Text, got {other:?}"),
-    }
-}
-
-fn val_opt_i64(v: &PgVal) -> Option<i64> {
-    match v {
-        PgVal::Null => None,
-        PgVal::Int8(n) => Some(*n),
-        other => panic!("expected optional PgVal::Int8, got {other:?}"),
-    }
-}
-
-fn val_i64(v: &PgVal) -> i64 {
-    match v {
-        PgVal::Int8(n) => *n,
-        other => panic!("expected PgVal::Int8, got {other:?}"),
-    }
-}
-
-fn val_i32(v: &PgVal) -> i32 {
-    match v {
-        PgVal::Int4(n) => *n,
-        other => panic!("expected PgVal::Int4, got {other:?}"),
-    }
-}
-
-fn val_bool(v: &PgVal) -> bool {
-    match v {
-        PgVal::Bool(b) => *b,
-        other => panic!("expected PgVal::Bool, got {other:?}"),
-    }
-}
-
-fn execute_pg_portal(portal: &PgPortal, db: &Arc<Mutex<PgMockDatabase>>, out: &mut Vec<u8>) {
-    let mut guard = db.lock().unwrap();
-    let p = &portal.params;
-
-    match portal.stmt.kind {
-        PgStmtKind::HealthCheck => {
-            pg_push_data_row(out, &[PgVal::Int4(1)], &portal.result_formats);
-            pg_push_command_complete(out, "SELECT 1");
-        }
-        PgStmtKind::GetJob => {
-            let job_id = val_str(&p[0]);
-            if let Some(row) = guard.jobs.iter().find(|j| j.job_id == job_id) {
-                let vals = job_row_to_pg_vals(row);
-                pg_push_data_row(out, &vals, &portal.result_formats);
-                pg_push_command_complete(out, "SELECT 1");
-            } else {
-                pg_push_command_complete(out, "SELECT 0");
-            }
-        }
-        PgStmtKind::FailJob => {
-            let err_msg = val_str(&p[0]);
-            let now_utc = val_str(&p[1]);
-            let job_id = val_str(&p[2]);
-            let worker_id = val_str(&p[3]);
-            let mut updated = 0;
-            for row in &mut guard.jobs {
-                if row.job_id == job_id
-                    && row.worker_id.as_deref() == Some(worker_id.as_str())
-                    && row.status == "running"
-                {
-                    row.status = "failed".to_string();
-                    row.last_error = Some(err_msg.clone());
-                    row.updated_at_utc = now_utc.clone();
-                    updated = 1;
-                    break;
-                }
-            }
-            pg_push_command_complete(out, &format!("UPDATE {updated}"));
-        }
-        PgStmtKind::ReclaimStaleLeases => {
-            let now_utc = val_str(&p[0]);
-            let cutoff_utc = val_str(&p[1]);
-            let mut updated = 0;
-            for row in &mut guard.jobs {
-                if row.status == "running" && row.updated_at_utc < cutoff_utc {
-                    row.status = "pending".to_string();
-                    row.worker_id = None;
-                    row.updated_at_utc = now_utc.clone();
-                    if row.last_error.is_none() {
-                        row.last_error = Some("lease expired and reclaimed".to_string());
-                    }
-                    updated += 1;
-                }
-            }
-            pg_push_command_complete(out, &format!("UPDATE {updated}"));
-        }
-        PgStmtKind::InsertJob => {
-            let delivery_id = val_str(&p[1]);
-            let job_id = val_str(&p[0]);
-            if guard
-                .jobs
-                .iter()
-                .any(|j| j.delivery_id == delivery_id || j.job_id == job_id)
-            {
-                pg_push_command_complete(out, "INSERT 0 0");
-            } else {
-                guard.next_seq += 1;
-                let seq = guard.next_seq;
-                guard.jobs.push(PgJobRow {
-                    seq,
-                    job_id,
-                    delivery_id,
-                    kind: val_str(&p[2]),
-                    status: val_str(&p[3]),
-                    repo: val_str(&p[4]),
-                    pr_number: val_opt_i64(&p[5]),
-                    commit_sha: val_str(&p[6]),
-                    payload_json: val_str(&p[7]),
-                    worker_id: val_opt_str(&p[8]),
-                    created_at_utc: val_str(&p[9]),
-                    updated_at_utc: val_str(&p[10]),
-                    attempts: val_i32(&p[11]),
-                    last_error: val_opt_str(&p[12]),
-                });
-                pg_push_command_complete(out, "INSERT 0 1");
-            }
-        }
-        PgStmtKind::ClaimNextJob => {
-            let worker_id = val_str(&p[0]);
-            let now_utc = val_str(&p[1]);
-            // Order pending jobs by `(created_at_utc ASC, seq ASC)`, skipping any row in `locked_job_ids`
-            // (`FOR UPDATE SKIP LOCKED` semantics!)
-            let mut candidate_indices: Vec<usize> = guard
-                .jobs
-                .iter()
-                .enumerate()
-                .filter(|(_, j)| j.status == "pending" && !guard.locked_job_ids.contains(&j.job_id))
-                .map(|(i, _)| i)
-                .collect();
-            candidate_indices.sort_by(|&a, &b| {
-                let ja = &guard.jobs[a];
-                let jb = &guard.jobs[b];
-                ja.created_at_utc
-                    .cmp(&jb.created_at_utc)
-                    .then_with(|| ja.seq.cmp(&jb.seq))
-            });
-
-            if let Some(&idx) = candidate_indices.first() {
-                let row = &mut guard.jobs[idx];
-                row.status = "running".to_string();
-                row.worker_id = Some(worker_id);
-                row.attempts += 1;
-                row.updated_at_utc = now_utc;
-                let vals = job_row_to_pg_vals(row);
-                pg_push_data_row(out, &vals, &portal.result_formats);
-                pg_push_command_complete(out, "UPDATE 1");
-            } else {
-                pg_push_command_complete(out, "UPDATE 0");
-            }
-        }
-        PgStmtKind::CompleteJob => {
-            let now_utc = val_str(&p[0]);
-            let job_id = val_str(&p[1]);
-            let worker_id = val_str(&p[2]);
-            let mut updated = 0;
-            for row in &mut guard.jobs {
-                if row.job_id == job_id
-                    && row.worker_id.as_deref() == Some(worker_id.as_str())
-                    && row.status == "running"
-                {
-                    row.status = "succeeded".to_string();
-                    row.updated_at_utc = now_utc.clone();
-                    updated = 1;
-                    break;
-                }
-            }
-            pg_push_command_complete(out, &format!("UPDATE {updated}"));
-        }
-        PgStmtKind::ListJobs => {
-            let limit = val_i64(&p[0]).max(0) as usize;
-            let mut sorted: Vec<PgJobRow> = guard.jobs.clone();
-            sorted.sort_by_key(|b| std::cmp::Reverse(b.seq));
-            let mut count = 0usize;
-            for row in sorted.into_iter().take(limit) {
-                let vals = job_row_to_pg_vals(&row);
-                pg_push_data_row(out, &vals, &portal.result_formats);
-                count += 1;
-            }
-            pg_push_command_complete(out, &format!("SELECT {count}"));
-        }
-        PgStmtKind::InsertAudit => {
-            guard.next_seq += 1;
-            let seq = guard.next_seq;
-            let _audit_id = val_str(&p[0]);
-            let _allowed = val_bool(&p[6]);
-            let entry_json = val_str(&p[11]);
-            guard.audits.push(PgAuditRow { seq, entry_json });
-            pg_push_command_complete(out, "INSERT 0 1");
-        }
-        PgStmtKind::ListAudits => {
-            let limit = val_i64(&p[0]).max(0) as usize;
-            let mut sorted = guard.audits.clone();
-            sorted.sort_by_key(|b| std::cmp::Reverse(b.seq));
-            let mut count = 0usize;
-            for row in sorted.into_iter().take(limit) {
-                pg_push_data_row(out, &[PgVal::Text(row.entry_json)], &portal.result_formats);
-                count += 1;
-            }
-            pg_push_command_complete(out, &format!("SELECT {count}"));
-        }
-        PgStmtKind::UpsertReceipt => {
-            let receipt_id = val_str(&p[0]);
-            let created_at = val_str(&p[1]);
-            let payload_json = val_str(&p[4]);
-            if let Some(existing) = guard
-                .receipts
-                .iter_mut()
-                .find(|(id, _, _)| id == &receipt_id)
-            {
-                existing.1 = created_at;
-                existing.2 = payload_json;
-            } else {
-                guard.receipts.push((receipt_id, created_at, payload_json));
-            }
-            pg_push_command_complete(out, "INSERT 0 1");
-        }
-        PgStmtKind::ListReceipts => {
-            let limit = val_i64(&p[0]).max(0) as usize;
-            let mut sorted = guard.receipts.clone();
-            sorted.sort_by(|a, b| b.1.cmp(&a.1));
-            let mut count = 0usize;
-            for (_, _, payload_json) in sorted.into_iter().take(limit) {
-                pg_push_data_row(out, &[PgVal::Text(payload_json)], &portal.result_formats);
-                count += 1;
-            }
-            pg_push_command_complete(out, &format!("SELECT {count}"));
-        }
-        PgStmtKind::UpsertPrApproval => {
-            let repo = val_str(&p[0]);
-            let pr_num = val_i64(&p[1]);
-            let sha = val_str(&p[2]);
-            let _approved = val_bool(&p[4]);
-            let payload_json = val_str(&p[7]);
-            guard.pr_approvals.insert((repo, pr_num, sha), payload_json);
-            pg_push_command_complete(out, "INSERT 0 1");
-        }
-        PgStmtKind::GetPrApproval => {
-            let repo = val_str(&p[0]);
-            let pr_num = val_i64(&p[1]);
-            let sha = val_str(&p[2]);
-            if let Some(payload_json) = guard.pr_approvals.get(&(repo, pr_num, sha)).cloned() {
-                pg_push_data_row(out, &[PgVal::Text(payload_json)], &portal.result_formats);
-                pg_push_command_complete(out, "SELECT 1");
-            } else {
-                pg_push_command_complete(out, "SELECT 0");
-            }
+    for candidate in [
+        format!("/opt/homebrew/bin/{name}"),
+        format!("/usr/local/bin/{name}"),
+        format!("/usr/lib/postgresql/17/bin/{name}"),
+        format!("/usr/lib/postgresql/16/bin/{name}"),
+        format!("/usr/lib/postgresql/15/bin/{name}"),
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return p;
         }
     }
+    panic!("PostgreSQL binary `{name}` not found in PATH or standard locations");
 }
 
-async fn handle_pg_wire_connection(mut stream: TcpStream, db: Arc<Mutex<PgMockDatabase>>) {
-    // 1. Read PG v3 StartupMessage (handling optional SSLRequest `80877103`)
-    let Ok(first_len) = stream.read_i32().await else {
-        return;
-    };
-    let Ok(first_code) = stream.read_i32().await else {
-        return;
-    };
+fn allocate_free_port() -> u16 {
+    let listener = StdTcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    listener.local_addr().expect("local_addr").port()
+}
 
-    let startup_rem = if first_len == 8 && first_code == 80_877_103 {
-        if stream.write_all(b"N").await.is_err() || stream.flush().await.is_err() {
-            return;
-        }
-        let Ok(real_len) = stream.read_i32().await else {
-            return;
-        };
-        let Ok(proto_ver) = stream.read_i32().await else {
-            return;
-        };
-        assert_eq!(
-            proto_ver, 196_608,
-            "expected PostgreSQL v3.0 StartupMessage"
+struct EphemeralPostgres {
+    _dir: TempDir,
+    child: Child,
+    port: u16,
+    ca_pem: Option<String>,
+}
+
+impl EphemeralPostgres {
+    async fn start_plaintext() -> Self {
+        Self::start(false).await
+    }
+
+    async fn start_tls13() -> Self {
+        Self::start(true).await
+    }
+
+    async fn start(enable_tls13: bool) -> Self {
+        let initdb = find_pg_binary("initdb");
+        let postgres = find_pg_binary("postgres");
+
+        let dir = TempDir::new().expect("tempdir for postgres");
+        let data_dir = dir.path().join("pgdata");
+
+        let init_out = Command::new(&initdb)
+            .args(["-U", "postgres", "--auth=trust", "--no-sync", "-D"])
+            .arg(&data_dir)
+            .output()
+            .expect("run initdb");
+        assert!(
+            init_out.status.success(),
+            "initdb failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&init_out.stdout),
+            String::from_utf8_lossy(&init_out.stderr),
         );
-        (real_len - 8) as usize
-    } else {
-        assert_eq!(
-            first_code, 196_608,
-            "expected PostgreSQL v3.0 StartupMessage"
-        );
-        (first_len - 8) as usize
-    };
 
-    handle_pg_wire_session(stream, startup_rem, db).await;
-}
+        let ca_pem = if enable_tls13 {
+            let mut ca_params =
+                rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
+            ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            ca_params.key_usages = vec![
+                rcgen::KeyUsagePurpose::KeyCertSign,
+                rcgen::KeyUsagePurpose::CrlSign,
+            ];
+            let ca_key = rcgen::KeyPair::generate().expect("generate PG CA keypair");
+            let ca_cert = ca_params.self_signed(&ca_key).expect("self-sign PG CA cert");
 
-async fn handle_pg_tls13_wire_connection(
-    mut tcp_stream: TcpStream,
-    acceptor: TlsAcceptor,
-    tls13_count: Arc<AtomicUsize>,
-    db: Arc<Mutex<PgMockDatabase>>,
-) {
-    let Ok(first_len) = tcp_stream.read_i32().await else {
-        return;
-    };
-    let Ok(first_code) = tcp_stream.read_i32().await else {
-        return;
-    };
-    assert_eq!(
-        (first_len, first_code),
-        (8, 80_877_103),
-        "TLS PostgreSQL client must open with 8-byte SSLRequest (80877103)"
-    );
-    if tcp_stream.write_all(b"S").await.is_err() || tcp_stream.flush().await.is_err() {
-        return;
-    }
+            let mut leaf_params = rcgen::CertificateParams::new(vec![
+                "localhost".to_string(),
+                "127.0.0.1".to_string(),
+            ])
+            .expect("leaf params");
+            leaf_params.is_ca = rcgen::IsCa::NoCa;
+            leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+            let leaf_key = rcgen::KeyPair::generate().expect("generate PG leaf keypair");
+            let leaf_cert = leaf_params
+                .signed_by(&leaf_key, &ca_cert, &ca_key)
+                .expect("sign PG leaf cert");
 
-    let Ok(mut tls_stream) = acceptor.accept(tcp_stream).await else {
-        return;
-    };
-    assert_eq!(
-        tls_stream.get_ref().1.protocol_version(),
-        Some(rustls::ProtocolVersion::TLSv1_3),
-        "PostgreSQL wire connection must negotiate TLS 1.3"
-    );
-    tls13_count.fetch_add(1, Ordering::Relaxed);
-
-    let Ok(real_len) = tls_stream.read_i32().await else {
-        return;
-    };
-    let Ok(proto_ver) = tls_stream.read_i32().await else {
-        return;
-    };
-    assert_eq!(
-        proto_ver, 196_608,
-        "expected PostgreSQL v3.0 StartupMessage inside TLS 1.3 tunnel"
-    );
-    let startup_rem = (real_len - 8) as usize;
-    handle_pg_wire_session(tls_stream, startup_rem, db).await;
-}
-
-async fn handle_pg_wire_session<S>(
-    mut stream: S,
-    startup_rem: usize,
-    db: Arc<Mutex<PgMockDatabase>>,
-) where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let mut startup_params = vec![0u8; startup_rem];
-    if stream.read_exact(&mut startup_params).await.is_err() {
-        return;
-    }
-
-    // 2. Send AuthenticationOk + ParameterStatus + BackendKeyData + ReadyForQuery
-    let mut handshake = Vec::new();
-    pg_push_frame(&mut handshake, b'R', &0_i32.to_be_bytes());
-    pg_push_param_status(&mut handshake, "client_encoding", "UTF8");
-    pg_push_param_status(&mut handshake, "DateStyle", "ISO, MDY");
-    pg_push_param_status(&mut handshake, "integer_datetimes", "on");
-    pg_push_param_status(&mut handshake, "server_version", "16.4");
-    let mut key_data = Vec::new();
-    key_data.extend_from_slice(&4242_i32.to_be_bytes());
-    key_data.extend_from_slice(&9999_i32.to_be_bytes());
-    pg_push_frame(&mut handshake, b'K', &key_data);
-    pg_push_frame(&mut handshake, b'Z', b"I");
-    if stream.write_all(&handshake).await.is_err() || stream.flush().await.is_err() {
-        return;
-    }
-
-    // 3. Process SimpleQuery (`Q`) and Extended Query (`P`, `B`, `D`, `E`, `C`, `H`, `S`, `X`)
-    let mut stmts: HashMap<String, PgPreparedStmt> = HashMap::new();
-    let mut portals: HashMap<String, PgPortal> = HashMap::new();
-    let mut out_buf: Vec<u8> = Vec::new();
-
-    while let Ok(tag) = stream.read_u8().await {
-        let Ok(msg_len) = stream.read_i32().await else {
-            break;
+            let cert_path = data_dir.join("server.crt");
+            let key_path = data_dir.join("server.key");
+            let chain_pem = format!("{}{}", leaf_cert.pem(), ca_cert.pem());
+            std::fs::write(&cert_path, chain_pem).expect("write server.crt");
+            std::fs::write(&key_path, leaf_key.serialize_pem()).expect("write server.key");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600))
+                    .expect("chmod 0600 server.key");
+            }
+            Some(ca_cert.pem())
+        } else {
+            None
         };
-        let body_len = (msg_len - 4).max(0) as usize;
-        let mut payload = vec![0u8; body_len];
-        if body_len > 0 && stream.read_exact(&mut payload).await.is_err() {
-            break;
+
+        let port = allocate_free_port();
+        let log_path = dir.path().join("postgres.log");
+        let log_file = std::fs::File::create(&log_path).expect("create postgres.log");
+        let log_err = log_file.try_clone().expect("clone postgres.log");
+
+        let mut cmd = Command::new(&postgres);
+        cmd.args(["-D"])
+            .arg(&data_dir)
+            .args([
+                "-h",
+                "127.0.0.1",
+                "-p",
+                &port.to_string(),
+                "-F",
+                "-c",
+                "unix_socket_directories=",
+            ])
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err));
+
+        if enable_tls13 {
+            cmd.args([
+                "-c",
+                "ssl=on",
+                "-c",
+                "ssl_cert_file=server.crt",
+                "-c",
+                "ssl_key_file=server.key",
+                "-c",
+                "ssl_min_protocol_version=TLSv1.3",
+            ]);
+        } else {
+            cmd.args(["-c", "ssl=off"]);
         }
 
-        match tag {
-            b'Q' => {
-                let mut cur = 0;
-                let sql_batch = read_cstring(&payload, &mut cur);
-                {
-                    let mut guard = db.lock().unwrap();
-                    let lower = sql_batch.to_ascii_lowercase();
-                    for tbl in [
-                        "control_jobs",
-                        "control_audit_log",
-                        "control_receipts",
-                        "control_pr_approvals",
-                    ] {
-                        if lower.contains(&format!("create table if not exists {tbl}")) {
-                            guard.tables_created.insert(tbl.to_string());
-                        }
-                    }
-                }
-                for stmt_str in sql_batch.split(';') {
-                    let trimmed = stmt_str.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let upper = trimmed.to_ascii_uppercase();
-                    if upper.starts_with("CREATE TABLE") {
-                        pg_push_command_complete(&mut out_buf, "CREATE TABLE");
-                    } else if upper.starts_with("CREATE INDEX") {
-                        pg_push_command_complete(&mut out_buf, "CREATE INDEX");
-                    } else {
-                        pg_push_command_complete(&mut out_buf, "OK");
-                    }
-                }
-                pg_push_frame(&mut out_buf, b'Z', b"I");
-                if stream.write_all(&out_buf).await.is_err() || stream.flush().await.is_err() {
-                    break;
-                }
-                out_buf.clear();
-            }
-            b'P' => {
-                let mut cur = 0;
-                let stmt_name = read_cstring(&payload, &mut cur);
-                let sql = read_cstring(&payload, &mut cur);
-                let _num_types = read_i16_be(&payload, &mut cur);
-                let classified = classify_pg_statement(&sql, &db);
-                stmts.insert(stmt_name, classified);
-                pg_push_frame(&mut out_buf, b'1', &[]);
-            }
-            b'D' => {
-                let kind = payload[0];
-                let mut cur = 1;
-                let name = read_cstring(&payload, &mut cur);
-                if kind == b'S' {
-                    let stmt = stmts.get(&name).expect("prepared statement exists");
-                    let mut pd = Vec::new();
-                    pd.extend_from_slice(&(stmt.param_oids.len() as i16).to_be_bytes());
-                    for &oid in &stmt.param_oids {
-                        pd.extend_from_slice(&(oid as i32).to_be_bytes());
-                    }
-                    pg_push_frame(&mut out_buf, b't', &pd);
-                    if stmt.cols.is_empty() {
-                        pg_push_frame(&mut out_buf, b'n', &[]);
-                    } else {
-                        let zeros = vec![0_i16; stmt.cols.len()];
-                        pg_push_row_description(&mut out_buf, &stmt.cols, &zeros);
-                    }
-                } else {
-                    let portal = portals.get(&name).expect("portal exists");
-                    if portal.stmt.cols.is_empty() {
-                        pg_push_frame(&mut out_buf, b'n', &[]);
-                    } else {
-                        pg_push_row_description(
-                            &mut out_buf,
-                            &portal.stmt.cols,
-                            &portal.result_formats,
-                        );
-                    }
-                }
-            }
-            b'B' => {
-                let mut cur = 0;
-                let portal_name = read_cstring(&payload, &mut cur);
-                let stmt_name = read_cstring(&payload, &mut cur);
-                let stmt = stmts.get(&stmt_name).expect("bound stmt exists").clone();
+        let mut child = cmd.spawn().expect("spawn postgres");
 
-                let n_pfmt = read_i16_be(&payload, &mut cur) as usize;
-                let mut pfmts = Vec::with_capacity(n_pfmt);
-                for _ in 0..n_pfmt {
-                    pfmts.push(read_i16_be(&payload, &mut cur));
-                }
-
-                let n_params = read_i16_be(&payload, &mut cur) as usize;
-                assert_eq!(n_params, stmt.param_oids.len());
-                let mut decoded_params = Vec::with_capacity(n_params);
-                for i in 0..n_params {
-                    let fmt = match pfmts.len() {
-                        0 => 0,
-                        1 => pfmts[0],
-                        _ => pfmts[i],
-                    };
-                    let plen = read_i32_be(&payload, &mut cur);
-                    let raw_opt = if plen < 0 {
-                        None
-                    } else {
-                        let ulen = plen as usize;
-                        let slice = &payload[cur..cur + ulen];
-                        cur += ulen;
-                        Some(slice)
-                    };
-                    decoded_params.push(decode_pg_param(raw_opt, fmt, stmt.param_oids[i]));
-                }
-
-                let n_rfmt = read_i16_be(&payload, &mut cur) as usize;
-                let mut raw_rfmts = Vec::with_capacity(n_rfmt);
-                for _ in 0..n_rfmt {
-                    raw_rfmts.push(read_i16_be(&payload, &mut cur));
-                }
-                let resolved_rfmts: Vec<i16> = (0..stmt.cols.len())
-                    .map(|i| match raw_rfmts.len() {
-                        0 => 0,
-                        1 => raw_rfmts[0],
-                        _ => raw_rfmts[i],
-                    })
-                    .collect();
-
-                portals.insert(
-                    portal_name,
-                    PgPortal {
-                        stmt,
-                        params: decoded_params,
-                        result_formats: resolved_rfmts,
-                    },
-                );
-                pg_push_frame(&mut out_buf, b'2', &[]);
-            }
-            b'E' => {
-                let mut cur = 0;
-                let portal_name = read_cstring(&payload, &mut cur);
-                let _max_rows = read_i32_be(&payload, &mut cur);
-                let portal = portals.get(&portal_name).expect("execute portal").clone();
-                execute_pg_portal(&portal, &db, &mut out_buf);
-            }
-            b'C' => {
-                let kind = payload[0];
-                let mut cur = 1;
-                let name = read_cstring(&payload, &mut cur);
-                if kind == b'S' {
-                    stmts.remove(&name);
-                } else {
-                    portals.remove(&name);
-                }
-                pg_push_frame(&mut out_buf, b'3', &[]);
-            }
-            b'H' => {
-                if !out_buf.is_empty() {
-                    if stream.write_all(&out_buf).await.is_err() || stream.flush().await.is_err() {
-                        break;
-                    }
-                    out_buf.clear();
-                }
-            }
-            b'S' => {
-                pg_push_frame(&mut out_buf, b'Z', b"I");
-                if stream.write_all(&out_buf).await.is_err() || stream.flush().await.is_err() {
-                    break;
-                }
-                out_buf.clear();
-            }
-            b'X' => break,
-            other => panic!("unexpected PG frontend message tag: {}", char::from(other)),
-        }
-    }
-}
-
-async fn spawn_mock_pg_v3_server() -> MockPgServer {
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind PG mock listener");
-    let addr = listener.local_addr().expect("local_addr");
-    let db = Arc::new(Mutex::new(PgMockDatabase::default()));
-    let db_srv = Arc::clone(&db);
-    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-
-    tokio::spawn(async move {
+        // Wait until real PostgreSQL accepts connections and answers `SELECT 1`.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let ready_url = format!("postgres://postgres@localhost:{port}/postgres");
         loop {
-            tokio::select! {
-                _ = &mut shutdown_rx => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { continue; };
-                    let _ = stream.set_nodelay(true);
-                    let db_conn = Arc::clone(&db_srv);
-                    tokio::spawn(async move {
-                        handle_pg_wire_connection(stream, db_conn).await;
-                    });
+            if let Some(status) = child.try_wait().expect("poll postgres child") {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                panic!("postgres exited prematurely with {status}: {log}");
+            }
+            let ready = if let Some(ref ca) = ca_pem {
+                PostgresControlStore::connect(&ready_url, Some(ca.as_bytes()), false)
+                    .await
+                    .is_ok()
+            } else {
+                tokio_postgres::connect(&ready_url, NoTls).await.is_ok()
+            };
+            if ready {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("timed out waiting for postgres on port {port}: {log}");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        Self {
+            _dir: dir,
+            child,
+            port,
+            ca_pem,
+        }
+    }
+
+    fn postgres_url(&self) -> String {
+        format!("postgres://postgres@127.0.0.1:{}/postgres", self.port)
+    }
+
+    fn postgres_localhost_url(&self) -> String {
+        format!("postgres://postgres@localhost:{}/postgres", self.port)
+    }
+
+    fn ca_pem(&self) -> &str {
+        self.ca_pem.as_deref().expect("TLS CA PEM not configured")
+    }
+}
+
+impl Drop for EphemeralPostgres {
+    fn drop(&mut self) {
+        let pid = self.child.id();
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .output();
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                _ => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    return;
                 }
             }
         }
-    });
-
-    MockPgServer {
-        addr,
-        db,
-        shutdown_tx: Some(shutdown_tx),
     }
 }
 
 // ===========================================================================
-// Test 2: Real `tokio-postgres` Wire Protocol E2E (`PostgresControlStore` +
+// Test 2: Real PostgreSQL 17 E2E (`PostgresControlStore` +
 //         `ControlPlaneServer` `.with_postgres_store(...)`)
 // ===========================================================================
 
 #[tokio::test]
 async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
-    let pg_srv = spawn_mock_pg_v3_server().await;
+    let pg_srv = EphemeralPostgres::start_plaintext().await;
     let pg_url = pg_srv.postgres_url();
 
-    // 1. Connect via real `tokio-postgres` over TCP & initialize DDL schema (`SimpleQuery`)
+    // 1. Connect via real `tokio-postgres` over TCP & initialize DDL schema
     let pg_store = Arc::new(
         PostgresControlStore::connect_notls(&pg_url)
             .await
-            .expect("connect_notls over PG v3 binary wire protocol"),
+            .expect("connect_notls to real PostgreSQL 17"),
     );
     assert!(!pg_store.is_closed());
 
@@ -1899,7 +1029,20 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         .await
         .expect("ensure_schema executes PG DDL");
     {
-        let created = pg_srv.db.lock().unwrap().tables_created.clone();
+        let (inspect_client, inspect_conn) = tokio_postgres::connect(&pg_url, NoTls)
+            .await
+            .expect("connect inspector to real PostgreSQL 17");
+        let inspect_driver = tokio::spawn(async move {
+            let _ = inspect_conn.await;
+        });
+        let rows = inspect_client
+            .query(
+                "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
+                &[],
+            )
+            .await
+            .expect("query pg_tables");
+        let created: Vec<String> = rows.iter().map(|r| r.get::<_, String>(0)).collect();
         for expected_tbl in [
             "control_jobs",
             "control_audit_log",
@@ -1907,13 +1050,15 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
             "control_pr_approvals",
         ] {
             assert!(
-                created.contains(expected_tbl),
-                "missing DDL table `{expected_tbl}`"
+                created.iter().any(|t| t == expected_tbl),
+                "missing DDL table `{expected_tbl}` in pg_tables: {created:?}"
             );
         }
+        drop(inspect_client);
+        inspect_driver.abort();
     }
 
-    // 2. Enqueue jobs (`ON CONFLICT (delivery_id) DO NOTHING`) + verify `FOR UPDATE SKIP LOCKED`!
+    // 2. Enqueue jobs (`ON CONFLICT (delivery_id) DO NOTHING`) + verify real `FOR UPDATE SKIP LOCKED`!
     let job_1 = ControlJob {
         job_id: "job-pg-001".to_string(),
         kind: JobKind::PrProof,
@@ -1953,14 +1098,24 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
     );
     assert!(pg_store.enqueue_job(&job_2).await.expect("insert job_2"));
 
-    // Simulate another worker holding a row lock on `job-pg-001`: `FOR UPDATE SKIP LOCKED`
-    // must immediately skip `job-pg-001` and claim `job-pg-002`!
-    pg_srv
-        .db
-        .lock()
-        .unwrap()
-        .locked_job_ids
-        .insert("job-pg-001".to_string());
+    // Hold a real PostgreSQL row-level `FOR UPDATE` lock on `job-pg-001` from a second session:
+    // `claim_next_job`'s `FOR UPDATE SKIP LOCKED` must immediately skip `job-pg-001` and claim `job-pg-002`!
+    let (mut lock_client, lock_conn) = tokio_postgres::connect(&pg_url, NoTls)
+        .await
+        .expect("connect lock-holder session");
+    let lock_driver = tokio::spawn(async move {
+        let _ = lock_conn.await;
+    });
+    let lock_tx = lock_client.transaction().await.expect("begin lock tx");
+    let locked_id: String = lock_tx
+        .query_one(
+            "SELECT job_id FROM control_jobs WHERE job_id = $1 FOR UPDATE",
+            &[&"job-pg-001"],
+        )
+        .await
+        .expect("lock job-pg-001 FOR UPDATE")
+        .get(0);
+    assert_eq!(locked_id, "job-pg-001");
 
     let claimed_skip = pg_store
         .claim_next_job("vpc-worker-a")
@@ -1971,10 +1126,12 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
     assert_eq!(claimed_skip.status, JobStatus::Running);
     assert_eq!(claimed_skip.worker_id.as_deref(), Some("vpc-worker-a"));
     assert_eq!(claimed_skip.attempts, 1);
-    assert!(pg_srv.db.lock().unwrap().saw_for_update_skip_locked);
 
-    // Release simulated row lock on `job-pg-001` -> next worker claims `job-pg-001`!
-    pg_srv.db.lock().unwrap().locked_job_ids.clear();
+    // Release real PostgreSQL row lock on `job-pg-001` -> next worker claims `job-pg-001`!
+    lock_tx.rollback().await.expect("release lock tx");
+    drop(lock_client);
+    lock_driver.abort();
+
     let claimed_1 = pg_store
         .claim_next_job("vpc-worker-b")
         .await
@@ -2640,74 +1797,21 @@ async fn postgres_tls13_sslrequest_wire_protocol_and_cleartext_downgrade_guard()
         "connect(..., allow_insecure_notls=false) must refuse remote sslmode=disable"
     );
 
-    // 2. `connect_tls` against a cleartext-only (`SSLRequest` -> `'N'`) server must fail (`SslMode::Require`)
-    let notls_srv = spawn_mock_pg_v3_server().await;
+    // 2. `connect_tls` against a cleartext-only (`ssl = off`, `SSLRequest` -> `'N'`) real Postgres 17 instance must fail (`SslMode::Require`)
+    let notls_srv = EphemeralPostgres::start_plaintext().await;
     assert!(
         PostgresControlStore::connect_tls(&notls_srv.postgres_url(), None)
             .await
             .is_err(),
         "connect_tls must reject server downgrading SSLRequest to 'N'"
     );
+    drop(notls_srv);
 
-    // 3. Spawn real TLS 1.3 PostgreSQL wire server (`SSLRequest` -> `'S'` -> TLS 1.3 -> PG v3)
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    ca_params.key_usages = vec![
-        rcgen::KeyUsagePurpose::KeyCertSign,
-        rcgen::KeyUsagePurpose::CrlSign,
-    ];
-    let ca_key = rcgen::KeyPair::generate().unwrap();
-    let ca_cert = ca_params.self_signed(&ca_key).unwrap();
-    let ca_pem = ca_cert.pem();
+    // 3. Spawn real TLS 1.3 PostgreSQL 17 instance (`ssl = on`, `ssl_min_protocol_version = 'TLSv1.3'`)
+    let tls_pg = EphemeralPostgres::start_tls13().await;
+    let pg_tls_url = tls_pg.postgres_localhost_url();
+    let ca_pem = tls_pg.ca_pem();
 
-    let mut leaf_params =
-        rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
-            .unwrap();
-    leaf_params.is_ca = rcgen::IsCa::NoCa;
-    leaf_params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-    let leaf_key = rcgen::KeyPair::generate().unwrap();
-    let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_cert, &ca_key).unwrap();
-
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let server_cfg = rustls::ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![leaf_cert.der().clone(), ca_cert.der().clone()],
-            rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(
-                leaf_key.serialize_der(),
-            )),
-        )
-        .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let pg_tls_port = listener.local_addr().unwrap().port();
-    let tls13_count = Arc::new(AtomicUsize::new(0));
-    let tls13_srv = Arc::clone(&tls13_count);
-    let db = Arc::new(Mutex::new(PgMockDatabase::default()));
-    let db_srv = Arc::clone(&db);
-    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut stop_rx => break,
-                accepted = listener.accept() => {
-                    let Ok((tcp, _)) = accepted else { break; };
-                    let _ = tcp.set_nodelay(true);
-                    let acc = acceptor.clone();
-                    let cnt = Arc::clone(&tls13_srv);
-                    let db_c = Arc::clone(&db_srv);
-                    tokio::spawn(async move {
-                        handle_pg_tls13_wire_connection(tcp, acc, cnt, db_c).await;
-                    });
-                }
-            }
-        }
-    });
-
-    let pg_tls_url = format!("postgres://mf:secret@localhost:{pg_tls_port}/makefast");
     let pg_store = PostgresControlStore::connect(&pg_tls_url, Some(ca_pem.as_bytes()), false)
         .await
         .expect("connect over TLS 1.3 PostgreSQL SSLRequest");
@@ -2734,7 +1838,30 @@ async fn postgres_tls13_sslrequest_wire_protocol_and_cleartext_downgrade_guard()
         .unwrap()
         .expect("claim job over TLS 1.3");
     assert_eq!(claimed.job_id, "job-pg-tls13-1");
-    assert_eq!(tls13_count.load(Ordering::Relaxed), 1);
 
-    let _ = stop_tx.send(());
+    // Verify from real PostgreSQL's `pg_stat_ssl` that the connection genuinely negotiated TLSv1.3!
+    let mut cfg: tokio_postgres::Config = pg_tls_url.parse().unwrap();
+    cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
+    let tls = RustlsPgMakeTls::new(Some(ca_pem.as_bytes())).unwrap();
+    let (ssl_client, ssl_conn) = cfg.connect(tls).await.expect("connect TLS 1.3 inspector");
+    let ssl_driver = tokio::spawn(async move {
+        let _ = ssl_conn.await;
+    });
+    let ssl_row = ssl_client
+        .query_one(
+            "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
+            &[],
+        )
+        .await
+        .expect("query pg_stat_ssl");
+    let ssl_active: bool = ssl_row.get(0);
+    let ssl_version: Option<String> = ssl_row.get(1);
+    assert!(ssl_active, "PostgreSQL backend must report ssl=true");
+    assert_eq!(
+        ssl_version.as_deref(),
+        Some("TLSv1.3"),
+        "PostgreSQL backend must negotiate TLSv1.3"
+    );
+    drop(ssl_client);
+    ssl_driver.abort();
 }
