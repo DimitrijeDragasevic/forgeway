@@ -24,10 +24,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mf_forge_mcp::StateStore;
@@ -47,8 +48,9 @@ use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
     build_feature_comparison_profile, compute_latency_percentiles, detect_host_hardware_profile,
     generate_service_observability, ingest_workload_telemetry,
-    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset, sample_process_rss_mb,
-    AlarmEngine, EndpointResponseSample, HttpBenchmarkTarget, TelemetryStore,
+    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset,
+    parse_latest_v8_cpuprofile_in_dir, sample_process_rss_mb, AlarmEngine, EndpointResponseSample,
+    HttpBenchmarkTarget, TelemetryGatewayServer, TelemetryStore,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -61,6 +63,7 @@ use crate::gateway::{
     AgentToolSpec, ChatTurnMessage, ChatTurnRequest, ModelGateway, ModelProvider, ModelToolCall,
     ModelTurnDecision,
 };
+use crate::node_probe::{is_node_runtime_command, prepare_node_probe_for_fork};
 use crate::quarantine::{is_instruction_or_policy_path, quarantine_untrusted_data};
 use crate::sandbox::{default_host_sandbox_backend, scrub_environment_for_agent};
 use crate::tools::AgentToolGuard;
@@ -84,7 +87,7 @@ pub struct AutoMeasureContext<'a> {
     pub config: &'a MakefastConfig,
     pub signer: &'a ReceiptSigner,
     pub state_store: &'a StateStore,
-    pub telemetry_store: &'a TelemetryStore,
+    pub telemetry_store: &'a Arc<TelemetryStore>,
     pub alarm_engine: Option<&'a AlarmEngine>,
 }
 
@@ -156,6 +159,7 @@ struct SpawnedServerGuard {
     child: Child,
     port: u16,
     private_tmp: Option<PathBuf>,
+    cpuprof_dir: Option<PathBuf>,
 }
 
 impl SpawnedServerGuard {
@@ -178,7 +182,9 @@ impl SpawnedServerGuard {
                 }
             }
         }
-        let deadline = Instant::now() + Duration::from_millis(800);
+        // Allow enough time for runtime probes (V8 `.cpuprofile` + final OTLP batch) to flush cleanly.
+        let wait_ms = if self.cpuprof_dir.is_some() { 2200 } else { 800 };
+        let deadline = Instant::now() + Duration::from_millis(wait_ms);
         let mut exited = false;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = self.child.try_wait() {
@@ -551,6 +557,9 @@ pub async fn run_auto_measure_pipeline(
     let mut cand_samples: BTreeMap<(String, String), EndpointResponseSample> = BTreeMap::new();
     let mut live_http_measured = false;
 
+    let mut baseline_live_trace_captured = false;
+    let mut candidate_live_trace_captured = false;
+
     if let Some(ref start_template) = service_plan.start_cmd {
         if !http_targets.is_empty() {
             let health_probe = service_plan
@@ -564,10 +573,33 @@ pub async fn run_auto_measure_pipeline(
                 })
                 .unwrap_or_else(|| "/".to_string());
 
-            let base_srv =
-                spawn_ephemeral_fork_server(&base_dir, start_template, &health_probe).await;
-            let cand_srv =
-                spawn_ephemeral_fork_server(&cand_dir, start_template, &health_probe).await;
+            // Spin up an ephemeral loopback OTLP receiver so spawned baseline/candidate services
+            // export real distributed service-to-service, SQL, egress, and feature-stage spans.
+            let otlp_gateway =
+                Arc::new(TelemetryGatewayServer::new(Arc::clone(ctx.telemetry_store)))
+                    .start_http_server(SocketAddr::from(([127, 0, 0, 1], 0)))
+                    .await
+                    .ok();
+            let otlp_endpoint = otlp_gateway.as_ref().map(|g| g.base_url());
+
+            let base_srv = spawn_ephemeral_fork_server(
+                &base_dir,
+                start_template,
+                &health_probe,
+                otlp_endpoint.as_deref(),
+                &app_name,
+                "baseline",
+            )
+            .await;
+            let cand_srv = spawn_ephemeral_fork_server(
+                &cand_dir,
+                start_template,
+                &health_probe,
+                otlp_endpoint.as_deref(),
+                &app_name,
+                "candidate",
+            )
+            .await;
 
             match (base_srv, cand_srv) {
                 (Ok(mut b_guard), Ok(mut c_guard)) => {
@@ -592,6 +624,15 @@ pub async fn run_auto_measure_pipeline(
                     )
                     .await;
 
+                    let b_prof_dir = b_guard.cpuprof_dir.clone();
+                    let c_prof_dir = c_guard.cpuprof_dir.clone();
+                    b_guard.stop();
+                    c_guard.stop();
+                    // Allow final OTLP batches flushed on SIGTERM to land in TelemetryStore.
+                    if otlp_gateway.is_some() {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                    }
+
                     if let (Ok(bm), Ok(cm)) = (b_res, c_res) {
                         baseline_wl = bm.workload;
                         candidate_wl = cm.workload;
@@ -605,6 +646,59 @@ pub async fn run_auto_measure_pipeline(
                                 candidate_wl.peak_rss_mb = rss;
                             }
                         }
+                        // Parse low-overhead V8 CPU sampling profiles if generated.
+                        if let Some(ref pdir) = b_prof_dir {
+                            if let Ok(Some(cpu)) =
+                                parse_latest_v8_cpuprofile_in_dir(pdir, Some(&base_dir))
+                            {
+                                baseline_wl.cpu_profile = Some(cpu);
+                            }
+                        }
+                        if let Some(ref pdir) = c_prof_dir {
+                            if let Ok(Some(cpu)) =
+                                parse_latest_v8_cpuprofile_in_dir(pdir, Some(&cand_dir))
+                            {
+                                candidate_wl.cpu_profile = Some(cpu);
+                            }
+                        }
+
+                        // Count real captured SQL spans & check whether real OTLP traces landed for these probe trace_ids.
+                        if let Ok(all_spans) = ctx.telemetry_store.all_spans_with_epoch() {
+                            let base_tids: BTreeSet<&str> = bm
+                                .recorded_spans
+                                .iter()
+                                .map(|s| s.trace_id.as_str())
+                                .collect();
+                            let cand_tids: BTreeSet<&str> = cm
+                                .recorded_spans
+                                .iter()
+                                .map(|s| s.trace_id.as_str())
+                                .collect();
+                            let mut base_sql = 0u64;
+                            let mut cand_sql = 0u64;
+                            for (sp, _) in &all_spans {
+                                let is_sql = sp.attributes.contains_key("db.statement")
+                                    || sp.attributes.contains_key("db.system");
+                                if base_tids.contains(sp.trace_id.as_str()) {
+                                    baseline_live_trace_captured = true;
+                                    if is_sql {
+                                        base_sql += 1;
+                                    }
+                                } else if cand_tids.contains(sp.trace_id.as_str()) {
+                                    candidate_live_trace_captured = true;
+                                    if is_sql {
+                                        cand_sql += 1;
+                                    }
+                                }
+                            }
+                            if base_sql > 0 {
+                                baseline_wl.sql_queries_total = base_sql;
+                            }
+                            if cand_sql > 0 {
+                                candidate_wl.sql_queries_total = cand_sql;
+                            }
+                        }
+
                         let base_samples = bm.samples;
                         cand_samples = cm.samples;
                         annotate_ab_endpoint_diffs(
@@ -615,15 +709,20 @@ pub async fn run_auto_measure_pipeline(
                         );
                         live_http_measured = true;
                         coverage_notes.push(format!(
-                            "Auto-booted baseline (:{}) and candidate (:{}) servers and measured {} HTTP endpoint(s) x {} round(s).",
+                            "Auto-booted baseline (:{}) and candidate (:{}) servers and measured {} HTTP endpoint(s) x {} round(s){}.",
                             b_guard.port,
                             c_guard.port,
                             http_targets.len(),
-                            rounds
+                            rounds,
+                            if candidate_wl.cpu_profile.is_some() {
+                                " with OTLP trace + V8 CPU sampling"
+                            } else if candidate_live_trace_captured {
+                                " with live OTLP distributed tracing"
+                            } else {
+                                ""
+                            }
                         ));
                     }
-                    b_guard.stop();
-                    c_guard.stop();
                 }
                 (b_err, c_err) => {
                     if let Err(e) = b_err {
@@ -633,6 +732,10 @@ pub async fn run_auto_measure_pipeline(
                         coverage_notes.push(format!("Candidate HTTP boot note: {e}"));
                     }
                 }
+            }
+
+            if let Some(gw) = otlp_gateway {
+                gw.shutdown().await;
             }
         }
     }
@@ -782,14 +885,14 @@ pub async fn run_auto_measure_pipeline(
         .map_err(|e| AgentError::Protocol(e.into()))?;
 
     let telemetry_service = profile.app_name.clone();
-    if profile.baseline_workload.total_requests > 0 {
+    if profile.baseline_workload.total_requests > 0 && !baseline_live_trace_captured {
         let _ = ingest_workload_telemetry(
             ctx.telemetry_store,
             &telemetry_service,
             &profile.baseline_workload,
         );
     }
-    if profile.candidate_workload.total_requests > 0 {
+    if profile.candidate_workload.total_requests > 0 && !candidate_live_trace_captured {
         let _ = ingest_workload_telemetry(
             ctx.telemetry_store,
             &telemetry_service,
@@ -3605,6 +3708,9 @@ async fn spawn_ephemeral_fork_server(
     fork_dir: &Path,
     start_template: &str,
     health_path: &str,
+    otlp_endpoint: Option<&str>,
+    service_name: &str,
+    workload_label: &str,
 ) -> Result<SpawnedServerGuard, AgentError> {
     let port = allocate_ephemeral_port()?;
     let port_str = port.to_string();
@@ -3622,6 +3728,29 @@ async fn spawn_ephemeral_fork_server(
     env.insert("PORT".to_string(), port_str);
     env.insert("HOST".to_string(), "127.0.0.1".to_string());
 
+    let mut cpuprof_dir = None;
+    if let Some(ep) = otlp_endpoint {
+        if is_node_runtime_command(&argv, fork_dir) {
+            if let Ok(dir) =
+                prepare_node_probe_for_fork(fork_dir, ep, service_name, workload_label, &mut env)
+            {
+                cpuprof_dir = Some(dir);
+            }
+        } else {
+            env.insert("OTEL_EXPORTER_OTLP_ENDPOINT".to_string(), ep.to_string());
+            env.insert(
+                "OTEL_EXPORTER_OTLP_PROTOCOL".to_string(),
+                "http/protobuf".to_string(),
+            );
+            env.insert("OTEL_SERVICE_NAME".to_string(), service_name.to_string());
+            env.insert(
+                "OTEL_RESOURCE_ATTRIBUTES".to_string(),
+                format!("workload.label={workload_label}"),
+            );
+            env.insert("OTEL_BSP_SCHEDULE_DELAY".to_string(), "100".to_string());
+        }
+    }
+
     let (child, private_tmp) = spawn_loopback_server_in_sandbox(
         default_host_sandbox_backend(),
         fork_dir,
@@ -3633,6 +3762,7 @@ async fn spawn_ephemeral_fork_server(
         child,
         port,
         private_tmp,
+        cpuprof_dir,
     };
 
     let client = reqwest::Client::builder()

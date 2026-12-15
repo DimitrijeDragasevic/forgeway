@@ -67,12 +67,28 @@ pub struct EndpointResponseSample {
     pub body_bytes: usize,
 }
 
-/// Complete output of [`measure_http_workload`], bundling the aggregated [`WorkloadProfile`]
-/// and per-endpoint representative response samples for A/B body diffing.
+/// Per-request W3C `traceparent` span metadata recorded during live HTTP workload probing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordedProbeSpan {
+    pub trace_id: String,
+    pub span_id: String,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub duration_ms: f64,
+    pub is_error: bool,
+    pub start_epoch_ms: i64,
+}
+
+/// Complete output of [`measure_http_workload`], bundling the aggregated [`WorkloadProfile`],
+/// per-endpoint representative response samples for A/B body diffing, and per-request W3C
+/// `traceparent` probe spans for distributed trace correlation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MeasuredWorkload {
     pub workload: WorkloadProfile,
     pub samples: BTreeMap<(String, String), EndpointResponseSample>,
+    #[serde(default)]
+    pub recorded_spans: Vec<RecordedProbeSpan>,
 }
 
 fn normalize_path(raw: String) -> String {
@@ -1051,6 +1067,9 @@ fn sample_macos_pid_rusage(pid: u32) -> Option<(u64, f64)> {
 #[derive(Debug)]
 struct SingleRequestOutcome {
     dispatch_idx: usize,
+    trace_id: String,
+    span_id: String,
+    start_epoch_ms: i64,
     method: String,
     path: String,
     latency_ms: f64,
@@ -1064,6 +1083,20 @@ struct SingleRequestOutcome {
     alt_svc: Option<String>,
     has_aws_request_id: bool,
     has_cf_id: bool,
+}
+
+static NEXT_TRACE_NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn generate_w3c_trace_and_span_ids(dispatch_idx: usize) -> (String, String) {
+    let nonce = NEXT_TRACE_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let digest = sha256_hex(format!("mf-probe:{now_ns}:{dispatch_idx}:{nonce}").as_bytes());
+    let trace_id = digest[..32].to_string();
+    let span_id = digest[32..48].to_string();
+    (trace_id, span_id)
 }
 
 fn header_value_string(headers: &reqwest::header::HeaderMap, name: &str) -> Option<String> {
@@ -1221,11 +1254,16 @@ pub async fn measure_http_workload_with_warmup_and_pid(
                 || path_no_query.ends_with("/api/health");
 
             join_set.spawn(async move {
+                let (trace_id, span_id) = generate_w3c_trace_and_span_ids(dispatch_idx);
+                let start_epoch_ms = Utc::now().timestamp_millis();
                 let _permit = match sem_clone.acquire_owned().await {
                     Ok(p) => p,
                     Err(_) => {
                         return SingleRequestOutcome {
                             dispatch_idx,
+                            trace_id,
+                            span_id,
+                            start_epoch_ms,
                             method: method_str,
                             path: path_str,
                             latency_ms: 0.0,
@@ -1246,13 +1284,22 @@ pub async fn measure_http_workload_with_warmup_and_pid(
                 let method = reqwest::Method::from_bytes(method_str.as_bytes())
                     .unwrap_or(reqwest::Method::GET);
                 let mut req_builder = client_clone.request(method, &url);
+                let mut has_traceparent = false;
                 for (k, v) in &headers {
+                    if k.eq_ignore_ascii_case("traceparent") {
+                        has_traceparent = true;
+                    }
                     req_builder = req_builder.header(k.as_str(), v.as_str());
+                }
+                if !has_traceparent {
+                    req_builder = req_builder
+                        .header("traceparent", format!("00-{trace_id}-{span_id}-01"));
                 }
                 if let Some(body) = body_opt {
                     req_builder = req_builder.body(body);
                 }
 
+                let start_epoch_ms = Utc::now().timestamp_millis();
                 let t0 = Instant::now();
                 let resp_res = req_builder.send().await;
                 match resp_res {
@@ -1274,6 +1321,9 @@ pub async fn measure_http_workload_with_warmup_and_pid(
                         };
                         SingleRequestOutcome {
                             dispatch_idx,
+                            trace_id,
+                            span_id,
+                            start_epoch_ms,
                             method: method_str,
                             path: path_str,
                             latency_ms: elapsed_ms,
@@ -1293,6 +1343,9 @@ pub async fn measure_http_workload_with_warmup_and_pid(
                         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
                         SingleRequestOutcome {
                             dispatch_idx,
+                            trace_id,
+                            span_id,
+                            start_epoch_ms,
                             method: method_str,
                             path: path_str,
                             latency_ms: elapsed_ms,
@@ -1320,6 +1373,8 @@ pub async fn measure_http_workload_with_warmup_and_pid(
     let mut samples: BTreeMap<(String, String), EndpointResponseSample> = BTreeMap::new();
     let mut all_latencies: Vec<f64> = Vec::with_capacity(requests.len() * rounds);
     let mut indexed_latencies: Vec<(usize, f64)> = Vec::with_capacity(requests.len() * rounds);
+    let mut recorded_spans_indexed: Vec<(usize, RecordedProbeSpan)> =
+        Vec::with_capacity((requests.len() * rounds).min(200));
     let mut total_errors = 0u64;
 
     let mut cloudfront_detected = false;
@@ -1340,6 +1395,21 @@ pub async fn measure_http_workload_with_warmup_and_pid(
         let key = (outcome.method.clone(), outcome.path.clone());
         all_latencies.push(outcome.latency_ms);
         indexed_latencies.push((outcome.dispatch_idx, outcome.latency_ms));
+        if recorded_spans_indexed.len() < 200 {
+            recorded_spans_indexed.push((
+                outcome.dispatch_idx,
+                RecordedProbeSpan {
+                    trace_id: outcome.trace_id,
+                    span_id: outcome.span_id,
+                    method: outcome.method.clone(),
+                    path: outcome.path.clone(),
+                    status: outcome.status.unwrap_or(500),
+                    duration_ms: round3(outcome.latency_ms),
+                    is_error: outcome.is_error,
+                    start_epoch_ms: outcome.start_epoch_ms,
+                },
+            ));
+        }
         per_endpoint_latencies
             .entry(key.clone())
             .or_default()
@@ -1580,7 +1650,17 @@ pub async fn measure_http_workload_with_warmup_and_pid(
         cpu_profile: None,
     };
 
-    Ok(MeasuredWorkload { workload, samples })
+    recorded_spans_indexed.sort_by_key(|(idx, _)| *idx);
+    let recorded_spans = recorded_spans_indexed
+        .into_iter()
+        .map(|(_, span)| span)
+        .collect();
+
+    Ok(MeasuredWorkload {
+        workload,
+        samples,
+        recorded_spans,
+    })
 }
 
 /// Annotates `candidate.endpoints` (and matching `baseline.endpoints`) with A/B status

@@ -1787,7 +1787,29 @@ pub fn load_replay_sessions_for_console(
     }
 
     if let Some(store) = telemetry_store {
+        let profiles = store.list_feature_profiles(8).unwrap_or_default();
         if let Ok(mut otel_sessions) = build_otel_replay_sessions(store, 12) {
+            for sess in &mut otel_sessions {
+                if sess.cpu_profile.is_some() {
+                    continue;
+                }
+                let lower_title = sess.title.to_ascii_lowercase();
+                for prof in &profiles {
+                    let app_lower = prof.app_name.to_ascii_lowercase();
+                    if !app_lower.is_empty() && !lower_title.contains(&app_lower) {
+                        continue;
+                    }
+                    if lower_title.contains("baseline") {
+                        if let Some(cpu) = prof.baseline_workload.cpu_profile.clone() {
+                            sess.cpu_profile = Some(cpu);
+                            break;
+                        }
+                    } else if let Some(cpu) = prof.candidate_workload.cpu_profile.clone() {
+                        sess.cpu_profile = Some(cpu);
+                        break;
+                    }
+                }
+            }
             sessions.append(&mut otel_sessions);
         }
     }
