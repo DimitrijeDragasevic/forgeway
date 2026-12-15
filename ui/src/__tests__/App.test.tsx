@@ -266,29 +266,29 @@ describe('Makefast Air-Gapped React Console', () => {
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-108');
     expect(screen.getAllByText('ApfsClone').length).toBeGreaterThan(0);
 
-    // Switch to Runs & Replay -> renders timeline editor + run-501
-    fireEvent.click(screen.getByRole('tab', { name: 'Runs & Replay' }));
+    // Switch to Replay Traces -> renders timeline editor + run-501
+    fireEvent.click(screen.getByRole('tab', { name: 'Replay Traces' }));
     expect(screen.getByTestId('replay-timeline-editor')).toBeInTheDocument();
     expect(screen.getByText('run-501')).toBeInTheDocument();
     expect(screen.getByText('0 px')).toBeInTheDocument();
 
-    // Switch to Branch & PR -> shows test breakdown matrix from recorded run & changelog
-    fireEvent.click(screen.getByRole('tab', { name: 'Branch & PR' }));
+    // Switch to Pull Requests -> shows test breakdown matrix from recorded run & changelog
+    fireEvent.click(screen.getByRole('tab', { name: 'Pull Requests' }));
     expect(screen.getByTestId('measure-tests-matrix')).toHaveTextContent('acme/payments#108');
 
-    // Switch to Ops views: Overview, Alarms, Approvals, Metrics
-    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    // Switch to Infra & Review Queue views
+    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
     expect(screen.getByText('job-77')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'SLO Alarms' }));
     expect(
       screen.getByText('Active SLO Alarms & On-Call Escalation')
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
     expect(screen.getByText('Add idempotency index on charges')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'PromQL Metrics' }));
     expect(screen.getByText('payments-api Golden Signals')).toBeInTheDocument();
     expect(screen.getByTestId('promql-preview')).toHaveTextContent(
       'http_requests_total{service="payments-api"'
@@ -333,7 +333,7 @@ describe('Makefast Air-Gapped React Console', () => {
     });
 
     // Submit project-bound PR approval (no org/repo picker required!)
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
     expect(screen.queryByLabelText('Repository')).toBeNull();
     expect(screen.getByTestId('project-pr-list')).toHaveTextContent('PR #108');
 
@@ -361,7 +361,7 @@ describe('Makefast Air-Gapped React Console', () => {
     });
 
     // Tear down CoW fork (2-click safe confirmation)
-    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-108');
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
     expect(calls.some((c) => c.url === '/api/actions/destroy-fork')).toBe(false);

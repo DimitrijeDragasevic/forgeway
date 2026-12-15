@@ -794,12 +794,12 @@ function assertDomMatchesOracle(oracle: ConsoleUiOracle, uncaughtErrors: unknown
     expect(alarmBanner).toBeNull();
   }
 
-  // 5. Forks tab badge count invariant
-  const forkTab = screen.getByRole('tab', { name: 'Forks' });
+  // 5. Sandboxes tab badge count invariant
+  const forkTab = screen.getByRole('tab', { name: 'Sandboxes' });
   if (oracle.forks.length > 0) {
     expect(forkTab).toHaveTextContent(String(oracle.forks.length));
   } else {
-    expect(forkTab.textContent?.trim()).toBe('Forks');
+    expect(forkTab.textContent?.trim()).toBe('Sandboxes');
   }
 
   // 6. JourneyContextBar back-trail invariant
@@ -1106,7 +1106,7 @@ async function executeConsoleActionSequence(actions: readonly ConsoleAction[]): 
         }
 
         case 'approve_pr': {
-          fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+          fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
           oracle.selectTab('approvals');
           fireEvent.click(screen.getByTestId(`project-pr-card-${action.prNumber}`));
 
@@ -1143,7 +1143,7 @@ async function executeConsoleActionSequence(actions: readonly ConsoleAction[]): 
         case 'destroy_fork': {
           const targetFork = oracle.forks[0];
           if (!targetFork) break;
-          fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
+          fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
           oracle.selectTab('forks');
           if (action.injectStatus !== 200) {
             overrides['POST /api/actions/destroy-fork'] = {
@@ -1209,7 +1209,7 @@ async function executeConsoleActionSequence(actions: readonly ConsoleAction[]): 
               emitSse('fork.created');
             });
             await waitFor(() => {
-              expect(screen.getByRole('tab', { name: 'Forks' })).toHaveTextContent(
+              expect(screen.getByRole('tab', { name: 'Sandboxes' })).toHaveTextContent(
                 String(oracle.forks.length)
               );
             });

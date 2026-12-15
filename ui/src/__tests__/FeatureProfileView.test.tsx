@@ -411,10 +411,10 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(waterfall).toHaveTextContent('4/4 passed');
     expect(waterfall).toHaveTextContent('Tri-Fork HTTP Replay');
 
-    // Performance & Build lens: Precision SVG Charts
+    // Metrics tab: Clean Baseline vs Candidate comparison table + LatencyComparisonChart (no redundant BuildProfileChart)
     fireEvent.click(screen.getByTestId('lens-perf'));
     expect(screen.getByTestId('latency-comparison-chart').querySelector('svg')).toBeInTheDocument();
-    expect(screen.getByTestId('build-profile-chart')).toHaveTextContent('16.90s');
+    expect(screen.getByTestId('metrics-comparison-table')).toHaveTextContent('16.90s');
 
     // Route Diffs lens: Endpoint Diff Explorer (filter Added, Changed, Regressed + search)
     fireEvent.click(screen.getByTestId('lens-routes'));
@@ -453,10 +453,10 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(container.textContent).not.toContain('Vercel');
     expect(sizingTable.textContent).not.toContain('$');
 
-    // Switch to second profile
-    fireEvent.change(screen.getByLabelText('Select feature profile'), {
-      target: { value: 'prof-search-002' },
-    });
+    // Switch to second profile via PR selector list card (center-stage PR picking!)
+    const prList = screen.getByTestId('pr-selector-list');
+    expect(prList).toBeInTheDocument();
+    fireEvent.click(within(prList).getByTestId('pr-select-prof-search-002'));
     expect(screen.getByTestId('ship-verdict')).toHaveTextContent('Review Perf');
   });
 
@@ -644,9 +644,9 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
     expect(screen.getByRole('dialog', { name: 'Command Palette' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Jump to view or action'), {
-      target: { value: 'Fork' },
+      target: { value: 'Sandboxes' },
     });
-    fireEvent.click(screen.getByRole('option', { name: /Navigation.*Fork/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Navigation.*Sandboxes/i }));
     expect(screen.getByText('No active CoW system forks.')).toBeInTheDocument();
   });
 
@@ -857,17 +857,12 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       'Replay "Tri-Fork HTTP Replay" on CoW Fork'
     );
 
-    // Performance & Build lens: Compact LatencyComparisonChart & BuildProfileChart
+    // Metrics tab: Compact LatencyComparisonChart & Metrics comparison table
     fireEvent.click(screen.getByTestId('lens-perf'));
     const latSvg = screen.getByTestId('latency-comparison-chart').querySelector('svg')!;
     expect(latSvg.getAttribute('viewBox')).toBe('0 0 760 172');
     expect(latSvg.classList.contains('latency-compact-svg')).toBe(true);
-
-    // BuildProfileChart omits fake 0.00ms CPU row and duplicate external Compiler Peak RSS, and formats '(external)' cleanly
-    const buildCard = screen.getByTestId('build-profile-chart');
-    expect(buildCard).not.toHaveTextContent('CPU Time (User + Sys)');
-    expect(buildCard).not.toHaveTextContent('Compiler Peak RSS');
-    expect(buildCard).toHaveTextContent('Recorded build timing');
+    expect(screen.getByTestId('metrics-comparison-table')).toHaveTextContent('1.29s');
   });
 
   it('opens Auto-Measure workbench from empty state, posts omitted-empty payload to /api/v1/profiles/auto-measure, and immediately renders the profile and Codebase & Diff Discovery report', async () => {
@@ -1271,7 +1266,7 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
       expect(screen.getByText('checkout-service')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Branch & PR' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Pull Requests' }));
     const callsBeforeAuto = snapshotCalls;
 
     fireEvent.click(screen.getByTestId('toggle-auto-measure-btn'));

@@ -257,14 +257,14 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     const primaryNav = container.querySelector('.flat-primary-nav')!;
     const primaryTabs = within(primaryNav as HTMLElement).getAllByRole('tab');
     expect(primaryTabs.map((t) => t.getAttribute('aria-label'))).toEqual([
-      'Branch & PR',
-      'Runs & Replay',
-      'Forks',
-      'Approvals',
-      'Cloud & Sizing',
-      'Alarms',
-      'Metrics',
-      'Overview',
+      'Pull Requests',
+      'Replay Traces',
+      'Sandboxes',
+      'Review Queue',
+      'Cloud & Emulator',
+      'SLO Alarms',
+      'PromQL Metrics',
+      'Fleet Overview',
     ]);
     const infraToggle = within(primaryNav as HTMLElement).getByTestId('ops-nav-toggle');
     expect(infraToggle).toBeInTheDocument();
@@ -272,7 +272,7 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     fireEvent.click(infraToggle);
     expect(infraToggle).toHaveAttribute('aria-expanded', 'true');
 
-    const rightControls = container.querySelector('.topbar > .controls')!;
+    const rightControls = container.querySelector('.topbar .controls')!;
     expect(within(rightControls as HTMLElement).queryByTestId('ops-nav-toggle')).toBeNull();
     expect(
       within(rightControls as HTMLElement).getByRole('button', { name: 'Open Command Palette' })
@@ -534,7 +534,7 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    // Default Checks & Tests lens renders CI Waterfall with full PR x Env x Fork x DB lineage
+    // Default Tests & Checks tab renders CI Waterfall with full PR x Env x Fork x DB lineage
     const ciCard = screen.getByTestId('ci-waterfall-chart');
     const ciStrip = ciCard.querySelector('[data-testid="graph-context-strip"]');
     expect(ciStrip, 'ci-waterfall-chart must contain graph-context-strip').not.toBeNull();
@@ -543,29 +543,18 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
     expect(ciStrip?.textContent).toContain('fork-pr-108');
     expect(ciStrip?.textContent).toContain('PostgreSQL :15432');
 
-    // Route Diffs lens: Endpoint Latency Delta chart carries full lineage
-    fireEvent.click(screen.getByTestId('lens-routes'));
-    const epCard = screen.getByTestId('endpoint-latency-delta-chart');
-    const epStrip = epCard.querySelector('[data-testid="graph-context-strip"]');
-    expect(epStrip, 'endpoint-latency-delta-chart must contain graph-context-strip').not.toBeNull();
-    expect(epStrip?.textContent).toContain('PR #108');
-    expect(epStrip?.textContent).toContain('eu-central-1');
-    expect(epStrip?.textContent).toContain('fork-pr-108');
-    expect(epStrip?.textContent).toContain('PostgreSQL :15432');
-
-    // Performance & Build lens: Latency Comparison & Build Profile carry full lineage
+    // Metrics tab: Latency Comparison chart carries full lineage + clean comparison table (no redundant BuildProfileChart)
     fireEvent.click(screen.getByTestId('lens-perf'));
-    for (const gid of ['latency-comparison-chart', 'build-profile-chart']) {
-      const card = screen.getByTestId(gid);
-      const strip = card.querySelector('[data-testid="graph-context-strip"]');
-      expect(strip, `${gid} must contain graph-context-strip`).not.toBeNull();
-      expect(strip?.textContent).toContain('PR #108');
-      expect(strip?.textContent).toContain('eu-central-1');
-      expect(strip?.textContent).toContain('fork-pr-108');
-      expect(strip?.textContent).toContain('PostgreSQL :15432');
-    }
+    expect(screen.getByTestId('metrics-comparison-table')).toBeInTheDocument();
+    const latCard = screen.getByTestId('latency-comparison-chart');
+    const latStrip = latCard.querySelector('[data-testid="graph-context-strip"]');
+    expect(latStrip, 'latency-comparison-chart must contain graph-context-strip').not.toBeNull();
+    expect(latStrip?.textContent).toContain('PR #108');
+    expect(latStrip?.textContent).toContain('eu-central-1');
+    expect(latStrip?.textContent).toContain('fork-pr-108');
+    expect(latStrip?.textContent).toContain('PostgreSQL :15432');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
     const matrix = screen.getByTestId('pr-test-matrix');
     expect(matrix).toHaveTextContent('PR #108');
     expect(matrix).toHaveTextContent('AWS eu-central-1');

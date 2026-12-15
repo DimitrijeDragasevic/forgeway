@@ -445,15 +445,15 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(screen.getByText('MODE: ASK')).toBeInTheDocument();
     expect(screen.getByText('CLOUD: AWS')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
     expect(screen.getByText('job-201')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'SLO Alarms' }));
     expect(screen.getByText('alm-slo-201')).toBeInTheDocument();
     expect(screen.getByText('inc-303')).toBeInTheDocument();
     expect(screen.getByText('FixProven')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Runs & Replay' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Replay Traces' }));
     expect(screen.getByText('run-901')).toBeInTheDocument();
     expect(screen.getByText('run-902')).toBeInTheDocument();
     expect(screen.getByText('PASS')).toBeInTheDocument();
@@ -461,11 +461,11 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
     expect(screen.getByText('0 px')).toBeInTheDocument();
     expect(screen.getByText('412 px')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
     expect(screen.getByText('COUNCIL PASS')).toBeInTheDocument();
     expect(screen.getByText('COUNCIL BLOCK')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'PromQL Metrics' }));
     expect(screen.getByText('checkout-api Golden Signals')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('PromQL Service'), {
       target: { value: 'billing-worker' },
@@ -492,7 +492,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       within(banner).getByRole('button', { name: 'Audible Alert: ON' })
     ).toHaveAttribute('aria-pressed', 'true');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'SLO Alarms' }));
     expect(
       screen.getByRole('button', { name: 'WebAudio Alert Enabled' })
     ).toHaveAttribute('aria-pressed', 'true');
@@ -533,7 +533,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       expect(screen.getByText('checkout-platform')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-201');
     expect(screen.getAllByRole('button', { name: 'Destroy Fork' })).toHaveLength(1);
 
@@ -583,7 +583,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       target: { value: '@principal-reviewer' },
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
     expect(screen.queryByLabelText('Repository')).toBeNull();
 
     fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
@@ -672,7 +672,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       status: 500,
       body: { error: 'apfs volume busy' },
     };
-    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
     fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
     await waitFor(() => {
@@ -685,7 +685,7 @@ describe('Makefast Console E2E & Differential Integration Tests', () => {
       status: 500,
       body: { error: 'database write locked' },
     };
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
     fireEvent.click(screen.getByTestId('project-pr-card-201'));
     fireEvent.click(screen.getByRole('button', { name: 'Approve PR #201' }));
     await waitFor(() => {

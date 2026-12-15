@@ -108,21 +108,21 @@ export interface ConsoleNavigator {
 export function tabLabel(tab: ConsoleTabId): string {
   switch (tab) {
     case 'profiles':
-      return 'Branch & PR';
+      return 'Pull Requests';
     case 'runs':
-      return 'Runs & Replay';
+      return 'Replay Traces';
     case 'forks':
-      return 'Forks';
+      return 'Sandboxes';
     case 'approvals':
-      return 'Approvals';
+      return 'Review Queue';
     case 'aws':
-      return 'Cloud & Sizing';
+      return 'Cloud & Emulator';
     case 'alarms':
-      return 'Alarms';
+      return 'SLO Alarms';
     case 'observability':
-      return 'Metrics';
+      return 'PromQL Metrics';
     case 'overview':
-      return 'Overview';
+      return 'Fleet Overview';
   }
 }
 

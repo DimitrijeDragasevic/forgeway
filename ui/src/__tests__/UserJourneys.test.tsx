@@ -490,7 +490,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
     });
     expect(calls.some((c) => c.url.startsWith('/api/v1/query_range'))).toBe(true);
-    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Branch & PR');
+    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Pull Requests');
     expect(screen.getByTestId('journey-reason')).toHaveTextContent('alm-burn-01');
 
     // 2. Open metric labels tray and insert a label, then change window to 24h (auto-reruns query!)
@@ -527,7 +527,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     // Lands in Fork view with fork-inc-500 drawer auto-expanded & selected in object inspector!
     expect(screen.getByTestId('fork-drawer-fork-inc-500')).toBeInTheDocument();
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-inc-500');
-    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to Alarms');
+    expect(screen.getByTestId('journey-context-bar')).toHaveTextContent('← Back to SLO Alarms');
   });
 
   it('connects Measure DSSE Receipt -> Replay Run -> Pre-Filled PR Approval -> Signed Change Log -> Receipt Modal', async () => {
@@ -588,7 +588,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTitle('Open Cloud & Sizing topology'));
+    fireEvent.click(screen.getByTitle('Open Cloud & Emulator topology'));
     expect(screen.getByTestId('aws-live-stack-card')).toBeInTheDocument();
 
     // Click S3 card in 9-service emulator grid -> opens inline Emulator Service Inspector
@@ -616,10 +616,10 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
     expect(screen.getByTestId('fleet-health-distribution')).toBeInTheDocument();
 
-    // Click Active Forks KPI card -> Forks view
+    // Click Active Forks KPI card -> Sandboxes view
     fireEvent.click(screen.getByRole('button', { name: /Active Forks/i }));
     expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
 
@@ -632,8 +632,8 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     expect(screen.getByTestId('dsse-receipt-modal')).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('dsse-receipt-modal')).getByRole('button', { name: 'Close' }));
 
-    // Filter empty-state recovery in Runs & Replay (never stuck!)
-    fireEvent.click(screen.getByRole('tab', { name: 'Runs & Replay' }));
+    // Filter empty-state recovery in Replay Traces (never stuck!)
+    fireEvent.click(screen.getByRole('tab', { name: 'Replay Traces' }));
     fireEvent.change(screen.getByLabelText('Search proof runs'), {
       target: { value: 'nonexistent-xyz' },
     });
@@ -681,7 +681,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Approvals' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
     fireEvent.click(screen.getByTestId('project-pr-card-108'));
     fireEvent.click(screen.getByRole('button', { name: 'Approve PR #108' }));
 
@@ -715,10 +715,10 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     const rangeCallsAfterJump = calls.filter((c) => c.url.startsWith('/api/v1/query_range')).length;
     expect(rangeCallsAfterJump).toBe(1);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Overview' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
     expect(screen.queryByTestId('journey-context-bar')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'PromQL Metrics' }));
     await waitFor(() => {
       expect(screen.getByLabelText('PromQL Expression')).toBeInTheDocument();
     });
@@ -779,7 +779,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'PromQL Metrics' }));
     fireEvent.click(screen.getByRole('button', { name: 'Run Query' }));
     await waitFor(() => {
       expect(screen.getByTestId('promql-timeseries-chart')).toBeInTheDocument();
@@ -805,7 +805,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'SLO Alarms' }));
     fireEvent.click(screen.getByRole('button', { name: 'Repro ↓' }));
     const incidentDrawer = screen.getByTestId('incident-drawer-inc-500');
     expect(incidentDrawer).toHaveTextContent('Repro Fork Reclaimed (fork-inc-500)');
@@ -987,7 +987,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Forks' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
     expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
 
     // Click SOURCE node in Fork object visualizer -> updates inspector with source path
@@ -995,7 +995,7 @@ describe('Makefast Console Connected UI/UX User Journeys', () => {
     fireEvent.click(srcNode);
     expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('/golden/main');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Branch & PR' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Pull Requests' }));
     fireEvent.click(screen.getByTestId('lens-perf'));
     const latencyChart = await screen.findByTestId('latency-comparison-chart');
     const p99Group = within(latencyChart).getByRole('button', { name: /P99:/i });

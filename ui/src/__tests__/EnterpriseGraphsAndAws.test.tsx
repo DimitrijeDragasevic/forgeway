@@ -338,7 +338,7 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
       expect(screen.getByText('orders-platform')).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Alarms' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'SLO Alarms' }));
     fireEvent.click(screen.getByRole('button', { name: 'Enable WebAudio Alert' }));
 
     snap.active_alarms = [alarmA];
@@ -376,7 +376,7 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
     expect(edgeCard).toHaveTextContent('11.3ms');
     expect(edgeCard).toHaveTextContent('8.4ms');
 
-    // Route Diffs lens -> Removed baseline-only endpoint appears with Removed filter
+    // Route Diffs tab -> Removed baseline-only endpoint appears with Removed filter
     fireEvent.click(screen.getByTestId('lens-routes'));
     const explorer = screen.getByTestId('endpoint-diff-explorer');
     expect(explorer).toHaveTextContent('/api/v1/legacy-session');
@@ -384,15 +384,10 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
     expect(explorer).toHaveTextContent('/api/v1/legacy-session');
     expect(explorer).not.toHaveTextContent('/api/v1/catalog');
 
-    // EndpointLatencyDeltaChart hover tooltip
     fireEvent.click(within(explorer).getByRole('button', { name: /All/i }));
-    const deltaChart = screen.getByTestId('endpoint-latency-delta-chart');
-    fireEvent.mouseEnter(
-      within(deltaChart).getByRole('button', { name: /GET \/api\/v1\/catalog/i })
-    );
-    expect(screen.getByTestId('endpoint-chart-tooltip')).toHaveTextContent('21.0ms');
+    expect(explorer).toHaveTextContent('/api/v1/catalog');
 
-    // Capacity & Benchmarks lens -> Machine Sizing Table renders tiers cleanly without USD pricing
+    // Machine Sizing tab -> Machine Sizing Table renders tiers cleanly without USD pricing
     fireEvent.click(screen.getByTestId('lens-sizing'));
     const sizingTable = screen.getByTestId('machine-sizing-table');
     expect(sizingTable).toHaveTextContent('Peak 5x');
@@ -526,9 +521,9 @@ describe('Enterprise Console Graphs, AWS Cloud & Edge, Live PromQL & Component I
 
     fireEvent.click(screen.getByRole('button', { name: 'Open Command Palette' }));
     fireEvent.change(screen.getByLabelText('Jump to view or action'), {
-      target: { value: 'Cloud & Sizing' },
+      target: { value: 'Cloud & Emulator' },
     });
-    fireEvent.click(screen.getByRole('option', { name: /Cloud & Sizing/i }));
+    fireEvent.click(screen.getByRole('option', { name: /Cloud & Emulator/i }));
 
     expect(screen.getByTestId('aws-live-stack-card')).toHaveTextContent('999888777666');
     expect(screen.getByTestId('aws-emulator-panel')).toHaveTextContent('EMULATOR RUNNING');

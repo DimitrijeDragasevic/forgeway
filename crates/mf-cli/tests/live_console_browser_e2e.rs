@@ -489,17 +489,17 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         "Fork object visualizer must maintain equal card heights and zero hover layout shift at 1728x1117 @ 2x Retina: {layout_stability}"
     );
 
-    // 3. Click across primary workspace tabs (Runs & Replay, Branch & PR, Approvals, Forks) and Infrastructure views, asserting real DOM updates.
+    // 3. Click across primary centered tabs and Infra views, asserting real DOM updates.
     let tab_expectations: &[(&str, bool, &str)] = &[
-        ("Runs & Replay", false, "Replay Flow"),
-        ("Branch & PR", false, "Branch & PR"),
-        ("Approvals", false, "PR #404"),
-        ("Forks", false, "Fork Topology"),
-        ("Overview", true, "Queued VPC Control Plane Jobs"),
-        ("Alarms", true, "Active SLO Alarms"),
-        ("Metrics", true, "PromQL Query Builder Preview"),
+        ("Replay Traces", false, "Replay Flow"),
+        ("Pull Requests", false, "Pull Requests & Branches"),
+        ("Review Queue", false, "PR #404"),
+        ("Sandboxes", false, "Fork Topology"),
+        ("Fleet Overview", true, "Queued VPC Control Plane Jobs"),
+        ("SLO Alarms", true, "Active SLO Alarms"),
+        ("PromQL Metrics", true, "PromQL Query Builder Preview"),
         (
-            "Cloud & Sizing",
+            "Cloud & Emulator",
             true,
             "Zero-Cloud-Spend Local AWS Sandbox Matrix",
         ),
@@ -554,7 +554,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         )
         .await;
 
-        if tab_label == "Runs & Replay" {
+        if tab_label == "Replay Traces" {
             let replay_check = eval_js_value(
                 &cdp,
                 r#"(() => {
@@ -588,7 +588,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             );
         }
 
-        if tab_label == "Approvals" {
+        if tab_label == "Review Queue" {
             let approvals_check = eval_js_value(
                 &cdp,
                 r#"Boolean(
@@ -605,7 +605,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             );
         }
 
-        if tab_label == "Cloud & Sizing" {
+        if tab_label == "Cloud & Emulator" {
             let emu_check = eval_js_value(
                 &cdp,
                 r#"(() => {
@@ -623,7 +623,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             );
         }
 
-        if tab_label == "Overview" {
+        if tab_label == "Fleet Overview" {
             let overview_text = eval_js_value(
                 &cdp,
                 "document.querySelector('[role=\"tabpanel\"]')?.innerText || ''",
@@ -718,7 +718,7 @@ async fn live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e() {
                 opsBtn.click();
             }
             const btn = Array.from(document.querySelectorAll('button[role="tab"]'))
-                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'Alarms');
+                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'SLO Alarms');
             if (!btn) return false;
             btn.click();
             return true;
