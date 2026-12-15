@@ -468,6 +468,7 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
 
   it('renders Near OOM badge when emulated target memory utilization exceeds safety threshold', () => {
     const tightProfile = makeSampleProfile({
+      fork_latency_ms: null,
       emulated_target: {
         preset_name: 'edge-fn-512',
         target_vcpus: 0.5,
@@ -486,6 +487,7 @@ describe('Measure View (FeatureProfileView) & Frontend Verification', () => {
     expect(banner).toHaveTextContent('lima-vm-cgroup-v2');
     expect(banner).toHaveTextContent('91.8%');
     expect(banner).toHaveTextContent('Near OOM');
+    expect(screen.getByTestId('branch-cockpit-bento').textContent).not.toContain('null');
     fireEvent.click(screen.getByTestId('lens-checks'));
     expect(screen.getByTestId('measure-test-sandbox-oom')).toHaveTextContent('FAIL');
   });

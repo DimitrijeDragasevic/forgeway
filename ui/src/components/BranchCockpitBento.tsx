@@ -204,6 +204,10 @@ export function BranchCockpitBento({
   const passPct = testCards.length > 0 ? Math.round((passedCount / testCards.length) * 100) : 100;
   const totalCiMs = profile.ci_steps.reduce((acc, s) => acc + s.duration_ms, 0);
   const hasHttpLatency = profile.candidate_workload.p99_ms > 0;
+  const forkLatencyLabel =
+    typeof profile.fork_latency_ms === 'number' && Number.isFinite(profile.fork_latency_ms)
+      ? `${profile.fork_latency_ms}ms`
+      : 'APFS CoW';
 
   // Build real curve points for the primary luminous emerald area chart
   const telemetryCurve = useMemo<{
@@ -246,7 +250,7 @@ export function BranchCockpitBento({
     if (steps.length > 0) {
       let runningMs = 0;
       const pts: TelemetryPoint[] = [
-        { label: '0.0s', value: 0.08, detail: `CoW fork ready (${profile.fork_latency_ms}ms)` },
+        { label: '0.0s', value: 0.08, detail: `CoW fork ready (${forkLatencyLabel})` },
       ];
       steps.forEach((step, idx) => {
         runningMs += step.duration_ms;
@@ -273,7 +277,7 @@ export function BranchCockpitBento({
       heroDelta: `${passPct}% green`,
       yLabels: ['1.00', '0.50', '0.0'],
       points: [
-        { label: 'FORK', value: 0.2, detail: `CoW fork ${profile.fork_latency_ms}ms` },
+        { label: 'FORK', value: 0.2, detail: `CoW fork ${forkLatencyLabel}` },
         { label: 'DIFF', value: 0.45, detail: `${profile.candidate_ref} ← ${profile.baseline_ref}` },
         { label: 'GATES', value: 0.78, detail: `${passedCount}/${testCards.length} gates passed` },
         { label: 'DSSE', value: 0.98, detail: profile.receipt_id ?? 'Verified' },
@@ -360,7 +364,7 @@ export function BranchCockpitBento({
       },
       {
         label: `Baseline (${profile.baseline_ref})`,
-        meta: `CoW Fork ${profile.fork_latency_ms}ms`,
+        meta: `CoW Fork ${forkLatencyLabel}`,
       },
       {
         label: activeForks[0]?.fork_id ?? 'CoW Sandbox Twin',
@@ -415,7 +419,10 @@ export function BranchCockpitBento({
 
     entries.push({
       time: formatLogClock(profile.created_at_utc, sec),
-      message: `CoW fork cloned (${profile.candidate_ref} ← ${profile.baseline_ref}) in ${profile.fork_latency_ms}ms`,
+      message:
+        typeof profile.fork_latency_ms === 'number' && Number.isFinite(profile.fork_latency_ms)
+          ? `CoW fork cloned (${profile.candidate_ref} ← ${profile.baseline_ref}) in ${profile.fork_latency_ms}ms`
+          : `CoW workspace isolated (${profile.candidate_ref} ← ${profile.baseline_ref})`,
       tag: 'OK',
       tone: 'ok',
     });
@@ -665,7 +672,7 @@ export function BranchCockpitBento({
               <span>
                 {hoveredCoord
                   ? hoveredCoord.pt.detail
-                  : profile.delta.summary || `Fork clone ${profile.fork_latency_ms}ms · ${passedCount}/${testCards.length} gates green`}
+                  : profile.delta.summary || `Fork clone ${forkLatencyLabel} · ${passedCount}/${testCards.length} gates green`}
               </span>
               <button
                 type="button"
@@ -958,7 +965,7 @@ export function BranchCockpitBento({
               ))}
 
               <text x="36" y="29" className="bento-axis-label">
-                {`COW SNAPSHOT · ${profile.fork_latency_ms}MS`}
+                {`COW SNAPSHOT · ${forkLatencyLabel.toUpperCase()}`}
               </text>
               <text x="504" y="29" textAnchor="end" className="bento-axis-label">
                 ZERO-EGRESS ISOLATION
