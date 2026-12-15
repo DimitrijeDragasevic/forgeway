@@ -458,7 +458,7 @@ resource "google_compute_region_instance_template" "fork_pool" {
       [Service]
       Type=simple
       EnvironmentFile=/etc/makefast/worker.env
-      ExecStart=/usr/local/bin/makefast worker --control-plane "${var.control_plane_url}" --token "$${MAKEFAST_WORKER_TOKEN}" --worker-id "$${MAKEFAST_WORKER_ID}"
+      ExecStart=/usr/local/bin/makefast worker --control-plane "${var.control_plane_url}" --token "$${MAKEFAST_WORKER_TOKEN}" --worker-id "$${MAKEFAST_WORKER_ID}" --root /var/lib/makefast/cow-pool
       Restart=always
       RestartSec=5
 
