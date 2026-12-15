@@ -59,57 +59,25 @@ impl MakefastOperations for DummyHandler {
 
 #[tokio::test]
 async fn sec_c9_mcp_oauth_fails_closed_without_validator_and_caps_batch_size() {
-    // 1. OAuth resource metadata configured WITHOUT bearer_token or bearer_validator MUST fail closed!
+    // 1. OAuth resource metadata configured WITHOUT bearer_validator MUST refuse to start!
     let srv_oauth_only = Arc::new(
         McpServer::new(Arc::new(DummyHandler))
             .with_oauth_resource_metadata("https://idp.example.com", "https://mcp.example.com/mcp"),
     );
-    let handle = srv_oauth_only
+    let startup_err = srv_oauth_only
         .start_http_server("127.0.0.1:0".parse().unwrap())
         .await
-        .expect("start mcp server");
-    let base = format!("http://{}", handle.local_addr());
+        .expect_err("OAuth metadata without validator must refuse to start");
+    assert!(matches!(startup_err, mf_forge_mcp::ForgeMcpError::InvalidInput(_)));
+
     let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
 
-    let prm = client
-        .request(
-            Request::builder()
-                .method(Method::GET)
-                .uri(format!("{base}/.well-known/oauth-protected-resource"))
-                .body(Full::new(Bytes::new()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(prm.status(), StatusCode::OK);
-
-    let unauth = client
-        .request(
-            Request::builder()
-                .method(Method::POST)
-                .uri(format!("{base}/mcp"))
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::AUTHORIZATION, "Bearer any-token")
-                .body(Full::new(Bytes::from(
-                    r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
-                )))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        unauth.status(),
-        StatusCode::UNAUTHORIZED,
-        "OAuth metadata without validator must fail closed with 401"
-    );
-    handle.shutdown().await;
-
     // 2. JSON-RPC batch exceeding MAX_JSONRPC_BATCH_LEN is rejected
-    let srv_open = Arc::new(McpServer::new(Arc::new(DummyHandler)));
-    let handle2 = srv_open
+    let srv_auth = Arc::new(McpServer::new(Arc::new(DummyHandler)).with_bearer_token("sec-c9-tok"));
+    let handle2 = srv_auth
         .start_http_server("127.0.0.1:0".parse().unwrap())
         .await
-        .expect("start open mcp server");
+        .expect("start authenticated mcp server");
     let base2 = format!("http://{}", handle2.local_addr());
     let oversized_batch: Vec<Value> = (0..=MAX_JSONRPC_BATCH_LEN)
         .map(|i| json!({"jsonrpc": "2.0", "id": i, "method": "tools/list"}))
@@ -120,6 +88,7 @@ async fn sec_c9_mcp_oauth_fails_closed_without_validator_and_caps_batch_size() {
                 .method(Method::POST)
                 .uri(format!("{base2}/mcp"))
                 .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer sec-c9-tok")
                 .body(Full::new(Bytes::from(
                     serde_json::to_vec(&oversized_batch).unwrap(),
                 )))

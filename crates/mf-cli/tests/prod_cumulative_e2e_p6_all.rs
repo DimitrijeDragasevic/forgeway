@@ -1081,10 +1081,15 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
     assert!(w_out.envelope_verified && w_out.succeeded);
 
     // Hosted MCP OAuth RFC 9728 + OIDC `ES256` JWKS `/api/v1/audit` + GitHub App PR #806 merge!
+    let mcp_jwks = Arc::clone(&jwks);
     let mcp_srv = Arc::new(
         McpServer::new(Arc::clone(&engine))
             .with_platform_extensions(Arc::clone(&engine) as Arc<dyn MakefastPlatformExtensions>)
-            .with_oauth_resource_metadata(&https_origin, "https://mcp.acme.io/mcp"),
+            .with_oauth_resource_metadata(&https_origin, "https://mcp.acme.io/mcp")
+            .with_async_bearer_validator(move |tok| {
+                let v = Arc::clone(&mcp_jwks);
+                async move { v.verify_bearer_token(&tok).await.is_ok() }
+            }),
     );
     let mcp_h = mcp_srv
         .start_http_server("127.0.0.1:0".parse().unwrap())
@@ -1116,6 +1121,27 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
         },
     )
     .unwrap();
+    let (mcp_unauth_c, _) = http_req(
+        mcp_h.local_addr(),
+        "POST",
+        "/mcp",
+        &[("Content-Type", "application/json")],
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    )
+    .await;
+    assert_eq!(mcp_unauth_c, 401);
+    let (mcp_ok_c, _) = http_req(
+        mcp_h.local_addr(),
+        "POST",
+        "/mcp",
+        &[
+            ("Authorization", &format!("Bearer {jwt}")),
+            ("Content-Type", "application/json"),
+        ],
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    )
+    .await;
+    assert_eq!(mcp_ok_c, 200);
     let (aud_c, _) = http_req(
         cp_addr,
         "GET",
