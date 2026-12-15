@@ -288,7 +288,7 @@ pub(crate) async fn execute_workflow_job_with_context(
         } else if let Some(raw_uses) = &step.uses {
             let rendered_uses = interpolate_string(raw_uses, &step_ctx)?;
             let step_with = overrides.step_with.and_then(|m| m.get(&step_idx));
-            execute_uses_action(
+            match execute_uses_action(
                 &rendered_uses,
                 workspace_dir,
                 &step_ctx,
@@ -298,6 +298,32 @@ pub(crate) async fn execute_workflow_job_with_context(
                 overrides.cache_auth_token,
             )
             .await?
+            {
+                Some(code) => code,
+                None => {
+                    let duration_ms = step_timer.elapsed().as_millis() as u64;
+                    eprintln!(
+                        "unsupported `uses:` step `{rendered_uses}`: external GitHub Actions are not supported"
+                    );
+                    job_failed = true;
+                    eval_ctx.job_status = "failure".to_string();
+                    if let Some(id) = &step.id {
+                        eval_ctx
+                            .steps
+                            .insert(id.clone(), "unsupported".to_string());
+                    }
+                    step_results.push(WorkflowStepResult {
+                        step_index: step_idx,
+                        id: step.id.clone(),
+                        name: step_name,
+                        outcome: "unsupported".to_string(),
+                        exit_code: None,
+                        duration_ms,
+                        snapshot_dir: None,
+                    });
+                    continue;
+                }
+            }
         } else {
             0
         };
@@ -355,7 +381,7 @@ pub(crate) async fn execute_workflow_job_with_context(
     let finished_at_utc = now_utc_rfc3339();
 
     let slsa_provenance_dsse = match signer {
-        Some(rcpt_signer) => Some(sign_slsa_provenance(
+        Some(rcpt_signer) if passed => Some(sign_slsa_provenance(
             rcpt_signer,
             &SlsaProvenanceInput {
                 run_id: &run_id,
@@ -372,7 +398,7 @@ pub(crate) async fn execute_workflow_job_with_context(
                 workflow_sha256: Some(&workflow_sha256),
             },
         )?),
-        None => None,
+        _ => None,
     };
 
     Ok(WorkflowJobRunReport {
@@ -873,7 +899,7 @@ async fn execute_uses_action(
     trusted_cache_dir: Option<&Path>,
     trusted_cache_url: Option<&str>,
     trusted_cache_token: Option<&str>,
-) -> Result<i32, RunnerError> {
+) -> Result<Option<i32>, RunnerError> {
     let trimmed = rendered_uses.trim();
     let mut with_inputs = BTreeMap::new();
     if let Some(map) = raw_with {
@@ -894,13 +920,13 @@ async fn execute_uses_action(
         "actions/checkout" => {
             if workspace_dir.exists() && workspace_dir.is_dir() {
                 eprintln!("[makefast] checkout verified");
-                Ok(0)
+                Ok(Some(0))
             } else {
                 eprintln!(
                     "[makefast] checkout failed: workspace directory `{}` does not exist",
                     workspace_dir.display()
                 );
-                Ok(1)
+                Ok(Some(1))
             }
         }
         "actions/cache" | "actions/cache/restore" | "actions/cache/save" => {
@@ -914,15 +940,15 @@ async fn execute_uses_action(
                 trusted_cache_token,
             )
             .await
+            .map(Some)
         }
-        "actions/upload-artifact" => execute_upload_artifact(workspace_dir, step_ctx, &with_inputs),
+        "actions/upload-artifact" => {
+            execute_upload_artifact(workspace_dir, step_ctx, &with_inputs).map(Some)
+        }
         "actions/download-artifact" => {
-            execute_download_artifact(workspace_dir, step_ctx, &with_inputs)
+            execute_download_artifact(workspace_dir, step_ctx, &with_inputs).map(Some)
         }
-        _ => {
-            eprintln!("[makefast] action {trimmed} emulated");
-            Ok(0)
-        }
+        _ => Ok(None),
     }
 }
 

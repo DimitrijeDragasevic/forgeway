@@ -179,9 +179,6 @@ jobs:
         with:
           name: release-dist
           path: restored-dist
-      - id: custom-action
-        name: Emulated custom action
-        uses: custom-org/notify-step@v1
 "#
     );
 
@@ -217,7 +214,7 @@ jobs:
     .expect("record workflow run");
 
     assert!(record_report.passed, "recorded job must pass");
-    assert_eq!(record_report.steps.len(), 7);
+    assert_eq!(record_report.steps.len(), 6);
     for step in &record_report.steps {
         assert_eq!(step.outcome, "success", "step `{}` failed", step.name);
         assert_eq!(step.exit_code, Some(0));

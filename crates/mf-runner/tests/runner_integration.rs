@@ -700,3 +700,115 @@ jobs:
     let proto_err: ProtocolError = RunnerError::UnknownJob("missing".to_string()).into();
     assert!(matches!(proto_err, ProtocolError::Operation(_)));
 }
+
+#[tokio::test]
+async fn unsupported_external_uses_step_fails_job_and_omits_slsa_provenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    let snaps = tmp.path().join("snaps");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let yaml = r#"
+name: Unsupported Uses Fail Closed
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - id: checkout
+        uses: actions/checkout@v4
+      - id: setup_node
+        name: Setup Node
+        uses: actions/setup-node@v4
+      - id: after
+        run: echo "should-not-run" > after.txt
+"#;
+    let spec = parse_workflow_str(yaml).unwrap();
+    let signer = ReceiptSigner::generate();
+    let report = execute_workflow_job(
+        &spec,
+        "build",
+        &ws,
+        &snaps,
+        "sha-unsupported-uses",
+        None,
+        Some(&signer),
+    )
+    .await
+    .expect("execute workflow");
+
+    assert!(!report.passed, "unsupported external uses: must fail job");
+    assert!(
+        report.slsa_provenance_dsse.is_none(),
+        "failed job must never mint signed SLSA provenance"
+    );
+    assert_eq!(report.steps[0].outcome, "success");
+    assert_eq!(report.steps[1].outcome, "unsupported");
+    assert_eq!(report.steps[1].exit_code, None);
+    assert_eq!(report.steps[1].snapshot_dir, None);
+    assert_eq!(report.steps[2].outcome, "skipped");
+    assert!(!ws.join("after.txt").exists());
+}
+
+#[tokio::test]
+async fn unsupported_uses_cannot_be_masked_by_continue_on_error_while_skipped_uses_stays_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().join("ws");
+    let snaps = tmp.path().join("snaps");
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let yaml = r#"
+name: Continue On Error Guard
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - id: skipped_ext
+        if: false
+        uses: some-org/nonexistent-action@v1
+      - id: masked_attempt
+        continue-on-error: true
+        uses: some-org/another-external-action@v2
+"#;
+    let spec = parse_workflow_str(yaml).unwrap();
+    let report = execute_workflow_job(
+        &spec,
+        "guard",
+        &ws,
+        &snaps,
+        "sha-continue-guard",
+        None,
+        None,
+    )
+    .await
+    .expect("execute workflow");
+
+    assert_eq!(report.steps[0].outcome, "skipped");
+    assert_eq!(report.steps[1].outcome, "unsupported");
+    assert!(
+        !report.passed,
+        "continue-on-error: true must not mask unsupported external uses:"
+    );
+
+    // Malformed expression inside `uses:` still returns ExpressionSyntax.
+    let bad_yaml = r#"
+name: Bad Uses Expr
+jobs:
+  bad:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: "actions/setup-node@${{ unclosed"
+"#;
+    let bad_spec = parse_workflow_str(bad_yaml).unwrap();
+    let err = execute_workflow_job(
+        &bad_spec,
+        "bad",
+        &ws,
+        &snaps,
+        "sha-bad-expr",
+        None,
+        None,
+    )
+    .await
+    .expect_err("malformed uses expression must fail with ExpressionSyntax");
+    assert!(matches!(err, RunnerError::ExpressionSyntax(_)));
+}

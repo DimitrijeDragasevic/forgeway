@@ -878,15 +878,22 @@ proptest! {
             assert_eq!(report1.resumed_from_step, None);
             assert_eq!(report1.steps.len(), oracle.expected_results.len());
 
-            // Verify SLSA provenance DSSE envelope is valid
-            let dsse1 = report1
-                .slsa_provenance_dsse
-                .as_ref()
-                .expect("SLSA provenance envelope");
-            assert!(
-                verify_slsa_provenance(dsse1, &signer.public_key_hex())
-                    .expect("verify SLSA provenance run 1")
-            );
+            // Verify SLSA provenance DSSE envelope is minted ONLY when the job passes
+            if report1.passed {
+                let dsse1 = report1
+                    .slsa_provenance_dsse
+                    .as_ref()
+                    .expect("SLSA provenance envelope on passing job");
+                assert!(
+                    verify_slsa_provenance(dsse1, &signer.public_key_hex())
+                        .expect("verify SLSA provenance run 1")
+                );
+            } else {
+                assert!(
+                    report1.slsa_provenance_dsse.is_none(),
+                    "failed job must never mint signed SLSA provenance"
+                );
+            }
 
             for (actual, expected) in report1.steps.iter().zip(oracle.expected_results.iter()) {
                 assert_eq!(actual.step_index, expected.step_index);

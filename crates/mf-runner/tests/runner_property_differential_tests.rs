@@ -612,37 +612,48 @@ async fn run_live_vs_record_vs_offline_replay_differential(
         &replay_ver.replay_report,
     );
 
-    let (live_subj_name, live_subj_digest) = extract_slsa_subject_statement(&live_report, &signer);
-    let (rec_subj_name, rec_subj_digest) = extract_slsa_subject_statement(&record_report, &signer);
-    let (rep_subj_name, rep_subj_digest) =
-        extract_slsa_subject_statement(&replay_ver.replay_report, &signer);
+    if expected_passed {
+        let (live_subj_name, live_subj_digest) =
+            extract_slsa_subject_statement(&live_report, &signer);
+        let (rec_subj_name, rec_subj_digest) =
+            extract_slsa_subject_statement(&record_report, &signer);
+        let (rep_subj_name, rep_subj_digest) =
+            extract_slsa_subject_statement(&replay_ver.replay_report, &signer);
 
-    assert_eq!(
-        live_subj_name, rec_subj_name,
-        "{scenario_name}: SLSA subject name (live vs record)"
-    );
-    assert_eq!(
-        live_subj_name, rep_subj_name,
-        "{scenario_name}: SLSA subject name (live vs replay)"
-    );
-    assert_eq!(
-        live_subj_digest, rec_subj_digest,
-        "{scenario_name}: SLSA subject digest (live vs record)"
-    );
-    assert_eq!(
-        live_subj_digest, rep_subj_digest,
-        "{scenario_name}: SLSA subject digest (live vs replay)"
-    );
-    assert_eq!(
-        live_subj_digest.get("sha256").map(String::as_str),
-        Some(replay_ver.recorded_workspace_sha256.as_str()),
-        "{scenario_name}: live workspace SHA-256 must equal recorded workspace SHA-256"
-    );
-    assert_eq!(
-        live_subj_digest.get("sha256").map(String::as_str),
-        Some(replay_ver.replay_workspace_sha256.as_str()),
-        "{scenario_name}: live workspace SHA-256 must equal replayed workspace SHA-256"
-    );
+        assert_eq!(
+            live_subj_name, rec_subj_name,
+            "{scenario_name}: SLSA subject name (live vs record)"
+        );
+        assert_eq!(
+            live_subj_name, rep_subj_name,
+            "{scenario_name}: SLSA subject name (live vs replay)"
+        );
+        assert_eq!(
+            live_subj_digest, rec_subj_digest,
+            "{scenario_name}: SLSA subject digest (live vs record)"
+        );
+        assert_eq!(
+            live_subj_digest, rep_subj_digest,
+            "{scenario_name}: SLSA subject digest (live vs replay)"
+        );
+        assert_eq!(
+            live_subj_digest.get("sha256").map(String::as_str),
+            Some(replay_ver.recorded_workspace_sha256.as_str()),
+            "{scenario_name}: live workspace SHA-256 must equal recorded workspace SHA-256"
+        );
+        assert_eq!(
+            live_subj_digest.get("sha256").map(String::as_str),
+            Some(replay_ver.replay_workspace_sha256.as_str()),
+            "{scenario_name}: live workspace SHA-256 must equal replayed workspace SHA-256"
+        );
+    } else {
+        assert!(
+            live_report.slsa_provenance_dsse.is_none()
+                && record_report.slsa_provenance_dsse.is_none()
+                && replay_ver.replay_report.slsa_provenance_dsse.is_none(),
+            "{scenario_name}: failed workflow runs must never mint signed SLSA provenance"
+        );
+    }
 
     for rel in workspace_check_files {
         assert_file_identical(scenario_name, rel, &live_ws, &rec_ws, &replay_ws);
