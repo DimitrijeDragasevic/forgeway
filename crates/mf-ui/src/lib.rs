@@ -16,7 +16,8 @@ pub use tui::{
     run_tui_interactive_with_alarms, AlarmProvider, TuiApp, TuiTab,
 };
 pub use web::{
-    start_interactive_ui_server, start_interactive_ui_server_with_vapid, start_ui_server,
+    start_interactive_ui_server, start_interactive_ui_server_with_options,
+    start_interactive_ui_server_with_vapid, start_ui_server,
     AckAlarmRequest, ApprovePrRequest, ConsoleDistAssets, ConsoleExtendedSnapshot,
     DestroyForkRequest, ExtendedConsoleSnapshot, InteractiveConsoleHandler,
     PushSubscriptionRegistry, PushSubscriptionRequest, SnapshotProvider, UiServerHandle,

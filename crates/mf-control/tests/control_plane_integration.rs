@@ -405,9 +405,22 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
     assert_eq!(health_resp.status(), StatusCode::OK);
 
     // 2. Open a live streaming SSE subscriber BEFORE firing webhooks & claims!
+    let unauth_sse = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base_url}/api/v1/events"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_sse.status(), StatusCode::UNAUTHORIZED);
+
     let sse_live_req = Request::builder()
         .method(Method::GET)
         .uri(format!("{base_url}/api/v1/events"))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
         .body(Full::new(Bytes::new()))
         .unwrap();
     let sse_live_resp = client.request(sse_live_req).await.unwrap();
@@ -600,12 +613,25 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
     .unwrap();
     assert!(complete_body.completed);
 
-    // 10. GET /api/v1/jobs & GET /api/v1/state
+    // 10. GET /api/v1/jobs & GET /api/v1/state (require Bearer auth even on loopback when configured)
+    let unauth_jobs = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base_url}/api/v1/jobs"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_jobs.status(), StatusCode::UNAUTHORIZED);
+
     let jobs_resp = client
         .request(
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/jobs"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -621,6 +647,7 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -661,11 +688,27 @@ async fn live_http_control_plane_webhook_signed_claim_complete_state_and_sse() {
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/events?once=true"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
         .await
         .unwrap();
+
+    // 13. Cross-origin POST to /api/v1/jobs/claim is rejected with 403 Forbidden.
+    let cross_origin_claim = client
+        .request(
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("{base_url}/api/v1/jobs/claim"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer_token}"))
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Full::new(Bytes::from_static(br#"{"worker_id":"w1"}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cross_origin_claim.status(), StatusCode::FORBIDDEN);
     assert_eq!(sse_once_resp.status(), StatusCode::OK);
     let once_bytes =
         tokio::time::timeout(Duration::from_secs(3), sse_once_resp.into_body().collect())

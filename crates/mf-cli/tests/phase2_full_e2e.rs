@@ -316,12 +316,22 @@ async fn phase2_end_to_end_incident_control_plane_ui_tui_and_cloud_up() {
     .await;
     assert_eq!(comp_status, 200);
 
-    // Check SSE buffered event replay (`?once=true`)
-    let (sse_status, sse_hdrs, sse_bytes) = http_request(
+    // Check SSE buffered event replay (`?once=true`): requires Bearer auth when configured
+    let (unauth_sse_status, _, _) = http_request(
         cp_handle.local_addr(),
         "GET",
         "/api/v1/events?once=true",
         &[],
+        b"",
+    )
+    .await;
+    assert_eq!(unauth_sse_status, 401);
+
+    let (sse_status, sse_hdrs, sse_bytes) = http_request(
+        cp_handle.local_addr(),
+        "GET",
+        "/api/v1/events?once=true",
+        &[("authorization", "Bearer vpc-runner-token-1")],
         b"",
     )
     .await;

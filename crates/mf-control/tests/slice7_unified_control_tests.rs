@@ -211,6 +211,7 @@ async fn control_plane_serves_unified_spa_snapshot_openapi_sse_and_result_summar
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/events"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -341,6 +342,7 @@ async fn control_plane_serves_unified_spa_snapshot_openapi_sse_and_result_summar
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -364,6 +366,7 @@ async fn control_plane_serves_unified_spa_snapshot_openapi_sse_and_result_summar
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/snapshot"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -384,6 +387,7 @@ async fn control_plane_serves_unified_spa_snapshot_openapi_sse_and_result_summar
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/extended-snapshot"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -504,6 +508,7 @@ async fn cluster_agent_worker_ships_result_summary_to_control_plane_state_and_ss
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -548,6 +553,7 @@ async fn cluster_agent_worker_ships_result_summary_to_control_plane_state_and_ss
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/snapshot"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
@@ -567,6 +573,7 @@ async fn cluster_agent_worker_ships_result_summary_to_control_plane_state_and_ss
             Request::builder()
                 .method(Method::GET)
                 .uri(format!("{base_url}/api/v1/events?once=true"))
+                .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )

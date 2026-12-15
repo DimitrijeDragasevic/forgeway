@@ -1672,6 +1672,46 @@ pub async fn start_interactive_ui_server_with_vapid(
     required_bearer_token: Option<String>,
     vapid_keys: VapidKeyPair,
 ) -> Result<UiServerHandle, UiError> {
+    let allow_loopback_unauth = required_bearer_token.is_none() && bind_addr.ip().is_loopback();
+    start_interactive_ui_server_with_options(
+        bind_addr,
+        handler,
+        required_bearer_token,
+        vapid_keys,
+        allow_loopback_unauth,
+    )
+    .await
+}
+
+/// Starts the interactive air-gapped Makefast Web Console + PWA server with explicit authentication
+/// and `allow_insecure_no_auth` policy enforcement.
+pub async fn start_interactive_ui_server_with_options(
+    bind_addr: SocketAddr,
+    handler: Arc<dyn InteractiveConsoleHandler>,
+    required_bearer_token: Option<String>,
+    vapid_keys: VapidKeyPair,
+    allow_insecure_no_auth: bool,
+) -> Result<UiServerHandle, UiError> {
+    let cleaned_token = match required_bearer_token {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(UiError::Http(
+                    "UI bearer token must not be empty or whitespace".to_string(),
+                ));
+            }
+            Some(trimmed)
+        }
+        None => {
+            if !allow_insecure_no_auth {
+                return Err(UiError::Http(
+                    "UI server requires a non-empty bearer token unless allow_insecure_no_auth is enabled".to_string(),
+                ));
+            }
+            None
+        }
+    };
+
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
 
@@ -1679,7 +1719,7 @@ pub async fn start_interactive_ui_server_with_vapid(
     let (conn_shutdown_tx, conn_shutdown_rx) = watch::channel(false);
     let (event_tx, _) = broadcast::channel::<String>(128);
     let push_registry = PushSubscriptionRegistry::new();
-    let expected_token: Option<Arc<str>> = required_bearer_token.map(Arc::from);
+    let expected_token: Option<Arc<str>> = cleaned_token.map(Arc::from);
     let server_vapid_pub: Arc<str> = Arc::from(vapid_keys.public_key_base64url());
 
     let join_handle = tokio::spawn(async move {
@@ -3005,8 +3045,8 @@ fn verify_bearer_header(
     expected_token: Option<&str>,
     auth_header: Option<&header::HeaderValue>,
 ) -> bool {
-    let Some(expected) = expected_token else {
-        return true;
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return expected_token.is_none();
     };
 
     let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
@@ -3018,6 +3058,7 @@ fn verify_bearer_header(
         .strip_prefix("Bearer ")
         .or_else(|| trimmed.strip_prefix("bearer "))
         .map(str::trim)
+        .filter(|s| !s.is_empty())
     else {
         return false;
     };

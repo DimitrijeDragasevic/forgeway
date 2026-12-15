@@ -503,3 +503,37 @@ fn tui_headless_renders_alarm_firing_banner_only_when_firing() {
     assert!(!frame_acked.contains("[ALARM FIRING]"));
     assert!(frame_acked.contains("payments-core"));
 }
+
+#[tokio::test]
+async fn interactive_ui_with_options_refuses_missing_or_blank_token() {
+    use mf_ui::{start_interactive_ui_server_with_options, VapidKeyPair};
+
+    let handler = Arc::new(MockInteractiveConsole::new());
+    let bind: SocketAddr = "127.0.0.1:0".parse().unwrap();
+
+    let no_tok = start_interactive_ui_server_with_options(
+        bind,
+        Arc::clone(&handler) as Arc<dyn InteractiveConsoleHandler>,
+        None,
+        VapidKeyPair::generate(),
+        false,
+    )
+    .await;
+    assert!(
+        no_tok.is_err(),
+        "missing bearer token without allow_insecure_no_auth must fail"
+    );
+
+    let blank_tok = start_interactive_ui_server_with_options(
+        bind,
+        Arc::clone(&handler) as Arc<dyn InteractiveConsoleHandler>,
+        Some("   \t  ".to_string()),
+        VapidKeyPair::generate(),
+        true,
+    )
+    .await;
+    assert!(
+        blank_tok.is_err(),
+        "whitespace-only bearer token must always fail"
+    );
+}

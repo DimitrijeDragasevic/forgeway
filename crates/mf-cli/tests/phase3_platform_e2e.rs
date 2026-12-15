@@ -320,3 +320,72 @@ jobs:
     let _ = stop_b.send(());
     let _ = stop_c.send(());
 }
+
+#[test]
+fn cli_serve_and_ui_refuse_startup_without_credentials_or_with_partial_oidc() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = env!("CARGO_BIN_EXE_makefast");
+
+    // 1. `makefast serve` without --webhook-secret / --agent-token must fail closed.
+    let serve_no_auth = Command::new(bin)
+        .args([
+            "--root",
+            temp.path().to_str().unwrap(),
+            "serve",
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env_remove("MAKEFAST_WEBHOOK_SECRET")
+        .env_remove("MAKEFAST_AGENT_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!serve_no_auth.status.success());
+    let serve_stderr = String::from_utf8_lossy(&serve_no_auth.stderr);
+    assert!(
+        serve_stderr.contains("--insecure-no-auth"),
+        "expected --insecure-no-auth hint, got: {serve_stderr}"
+    );
+
+    // 2. `makefast serve` with partial OIDC flags must fail closed.
+    let serve_partial_oidc = Command::new(bin)
+        .args([
+            "--root",
+            temp.path().to_str().unwrap(),
+            "serve",
+            "--bind",
+            "127.0.0.1:0",
+            "--webhook-secret",
+            "wh-sec",
+            "--agent-token",
+            "ag-tok",
+            "--oidc-issuer",
+            "https://idp.example.com",
+        ])
+        .output()
+        .unwrap();
+    assert!(!serve_partial_oidc.status.success());
+    let oidc_stderr = String::from_utf8_lossy(&serve_partial_oidc.stderr);
+    assert!(
+        oidc_stderr.contains("--oidc-audience"),
+        "expected partial OIDC error, got: {oidc_stderr}"
+    );
+
+    // 3. `makefast ui` without --token (and without --insecure-no-auth) must fail closed.
+    let ui_no_auth = Command::new(bin)
+        .args([
+            "--root",
+            temp.path().to_str().unwrap(),
+            "ui",
+            "--bind",
+            "127.0.0.1:0",
+        ])
+        .env_remove("MAKEFAST_UI_TOKEN")
+        .output()
+        .unwrap();
+    assert!(!ui_no_auth.status.success());
+    let ui_stderr = String::from_utf8_lossy(&ui_no_auth.stderr);
+    assert!(
+        ui_stderr.contains("--insecure-no-auth"),
+        "expected --insecure-no-auth hint, got: {ui_stderr}"
+    );
+}

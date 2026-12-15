@@ -175,7 +175,7 @@ fi
 
 # 2. Makefast backend API & embedded console
 : > "$DEV_DIR/backend.log"
-nohup "$MAKEFAST_BIN" --root "$TARGET_ROOT" ui --bind "127.0.0.1:${BACKEND_PORT}" \
+nohup "$MAKEFAST_BIN" --root "$TARGET_ROOT" ui --bind "127.0.0.1:${BACKEND_PORT}" --insecure-no-auth \
   >"$DEV_DIR/backend.log" 2>&1 </dev/null &
 BACKEND_PID=$!
 echo "$BACKEND_PID" > "$DEV_DIR/backend.pid"

@@ -2171,8 +2171,8 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         serde_json::from_slice(&comp_http.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert!(comp_val.completed);
 
-    // Verify `/api/v1/jobs` & `/api/v1/audit` read directly from PostgreSQL!
-    let jobs_http = client
+    // Verify `/api/v1/jobs` & `/api/v1/audit` reject anonymous requests (`401`) and read directly from PostgreSQL when authenticated!
+    let unauth_jobs_http = client
         .request(
             Request::builder()
                 .method(Method::GET)
@@ -2182,11 +2182,25 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         )
         .await
         .unwrap();
+    assert_eq!(unauth_jobs_http.status(), StatusCode::UNAUTHORIZED);
+
+    let jobs_http = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base_url}/api/v1/jobs"))
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(jobs_http.status(), StatusCode::OK);
     let jobs_list: JobsListResponse =
         serde_json::from_slice(&jobs_http.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(jobs_list.jobs.len(), 3);
 
-    let audit_http = client
+    let unauth_audit_http = client
         .request(
             Request::builder()
                 .method(Method::GET)
@@ -2196,6 +2210,20 @@ async fn postgres_v3_wire_protocol_control_store_and_http_server_e2e() {
         )
         .await
         .unwrap();
+    assert_eq!(unauth_audit_http.status(), StatusCode::UNAUTHORIZED);
+
+    let audit_http = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{base_url}/api/v1/audit"))
+                .header(header::AUTHORIZATION, format!("Bearer {agent_token}"))
+                .body(Full::new(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(audit_http.status(), StatusCode::OK);
     let audit_list: AuditListResponse =
         serde_json::from_slice(&audit_http.into_body().collect().await.unwrap().to_bytes())
             .unwrap();

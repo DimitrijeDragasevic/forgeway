@@ -83,7 +83,7 @@ use mf_telemetry::{
 };
 use mf_ui::{
     render_snapshot_with_alarms_headless, run_tui_interactive_with_alarms,
-    start_interactive_ui_server_with_vapid, InteractiveConsoleHandler, TuiTab, WebPushClient,
+    start_interactive_ui_server_with_options, InteractiveConsoleHandler, TuiTab, WebPushClient,
 };
 use mf_worker::{ClusterAgentWorker, WorkerConfig};
 use profile_cmd::{run_profile_command, ProfileCommands};
@@ -413,6 +413,8 @@ enum Commands {
         webhook_secret: Option<String>,
         #[arg(long, env = "MAKEFAST_AGENT_TOKEN")]
         agent_token: Option<String>,
+        #[arg(long)]
+        insecure_no_auth: bool,
         #[arg(long, env = "DATABASE_URL")]
         database_url: Option<String>,
         #[arg(long)]
@@ -499,6 +501,8 @@ enum Commands {
         bind: SocketAddr,
         #[arg(long, env = "MAKEFAST_UI_TOKEN")]
         token: Option<String>,
+        #[arg(long)]
+        insecure_no_auth: bool,
     },
 
     /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
@@ -2260,6 +2264,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             bind,
             webhook_secret,
             agent_token,
+            insecure_no_auth,
             database_url,
             postgres_ca_cert,
             postgres_insecure_notls,
@@ -2269,6 +2274,26 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             oidc_jwks_discovery,
             oidc_ca_cert,
         } => {
+            let oidc_issuer = oidc_issuer
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let oidc_audience = oidc_audience
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if oidc_issuer.is_some() != oidc_audience.is_some() {
+                anyhow::bail!("--oidc-issuer and --oidc-audience must both be provided together");
+            }
+            let has_wh_secret = webhook_secret
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_ag_token = agent_token
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if !insecure_no_auth && (!has_wh_secret || !has_ag_token) {
+                anyhow::bail!(
+                    "`makefast serve` requires both --webhook-secret and --agent-token unless --insecure-no-auth is set"
+                );
+            }
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let cp_cfg = ControlPlaneConfig {
                 webhook_secret: webhook_secret.map(|s| s.into_bytes()),
@@ -2280,6 +2305,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Arc::new(engine.cluster_job_signer()),
                 cp_cfg,
             )
+            .with_insecure_no_auth(insecure_no_auth)
             .with_project_metadata(
                 engine.config().project.name.clone(),
                 engine.config().approval.mode,
@@ -3477,12 +3503,28 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
         },
 
-        Commands::Ui { bind, token } => {
+        Commands::Ui {
+            bind,
+            token,
+            insecure_no_auth,
+        } => {
+            let has_token = token.as_deref().is_some_and(|s| !s.trim().is_empty());
+            if !insecure_no_auth && !has_token {
+                anyhow::bail!(
+                    "`makefast ui` requires a non-empty --token unless --insecure-no-auth is set"
+                );
+            }
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let vapid = engine.vapid_keys().clone();
             let handler: Arc<dyn InteractiveConsoleHandler> = engine;
-            let handle =
-                start_interactive_ui_server_with_vapid(bind, handler, token, vapid).await?;
+            let handle = start_interactive_ui_server_with_options(
+                bind,
+                handler,
+                token,
+                vapid,
+                insecure_no_auth,
+            )
+            .await?;
             eprintln!(
                 "Makefast Interactive Web Console + PWA listening on http://{}",
                 handle.local_addr()

@@ -506,11 +506,31 @@ impl ControlPlaneServer {
         event
     }
 
+    /// Explicitly enables or disables unauthenticated loopback access (maps to CLI `--insecure-no-auth`).
+    pub fn with_insecure_no_auth(mut self, allow: bool) -> Self {
+        self.allow_unauthenticated_loopback = allow;
+        self
+    }
+
     /// Binds `bind_addr` and starts the async Hyper HTTP/1.1 control-plane & SSE server.
     pub async fn start_http_server(
         self: Arc<Self>,
         bind_addr: SocketAddr,
     ) -> Result<ControlServerHandle, ControlError> {
+        if let Some(tok) = self.config.agent_bearer_token.as_deref() {
+            if tok.trim().is_empty() {
+                return Err(ControlError::InvalidInput(
+                    "agent_bearer_token must not be empty or whitespace".to_string(),
+                ));
+            }
+        }
+        if let Some(sec) = self.config.webhook_secret.as_deref() {
+            if sec.is_empty() || sec.iter().all(|b| b.is_ascii_whitespace()) {
+                return Err(ControlError::InvalidInput(
+                    "webhook_secret must not be empty or whitespace".to_string(),
+                ));
+            }
+        }
         let is_loopback = bind_addr.ip().is_loopback();
         let has_auth = self.jwks_verifier.is_some()
             || self.oidc_config.is_some()
@@ -727,6 +747,27 @@ async fn handle_http_request(
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
     let query = req.uri().query().map(str::to_owned);
+
+    // Reject forged cross-origin browser requests on all state-changing routes.
+    if !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        if let Some(origin_val) = req.headers().get(header::ORIGIN) {
+            let bound = server
+                .bound_addr
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
+            let origin_ok = origin_val
+                .to_str()
+                .is_ok_and(|o| is_allowed_loopback_origin(o, bound));
+            if !origin_ok {
+                return error_response(
+                    StatusCode::FORBIDDEN,
+                    "forbidden cross-origin control-plane request",
+                );
+            }
+        }
+    }
 
     match (method, path.as_str()) {
         (Method::GET, "/healthz") => json_response(
@@ -1054,33 +1095,33 @@ async fn authorize_api_request(
             .map_err(|err| Box::new(error_response(StatusCode::UNAUTHORIZED, err.to_string())));
     }
 
+    if let Some(expected) = server
+        .config
+        .agent_bearer_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return if verify_bearer_auth(Some(expected), req.headers().get(header::AUTHORIZATION)) {
+            Ok(None)
+        } else {
+            Err(Box::new(error_response(
+                StatusCode::UNAUTHORIZED,
+                "missing or invalid Authorization Bearer token",
+            )))
+        };
+    }
+
     let allow_loopback_unauth =
         server.allow_unauthenticated_loopback && server.bound_is_loopback.load(Ordering::Relaxed);
     if allow_loopback_unauth {
         return Ok(None);
     }
 
-    match server
-        .config
-        .agent_bearer_token
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        Some(expected) => {
-            if verify_bearer_auth(Some(expected), req.headers().get(header::AUTHORIZATION)) {
-                Ok(None)
-            } else {
-                Err(Box::new(error_response(
-                    StatusCode::UNAUTHORIZED,
-                    "missing or invalid Authorization Bearer token",
-                )))
-            }
-        }
-        None => Err(Box::new(error_response(
-            StatusCode::UNAUTHORIZED,
-            "authentication required on API endpoints",
-        ))),
-    }
+    Err(Box::new(error_response(
+        StatusCode::UNAUTHORIZED,
+        "authentication required on API endpoints",
+    )))
 }
 
 fn extract_bearer_token(
@@ -1986,8 +2027,8 @@ fn verify_bearer_auth(
     expected_token: Option<&str>,
     auth_header: Option<&header::HeaderValue>,
 ) -> bool {
-    let Some(expected) = expected_token else {
-        return true;
+    let Some(expected) = expected_token.map(str::trim).filter(|s| !s.is_empty()) else {
+        return expected_token.is_none();
     };
 
     let Some(raw_header) = auth_header.and_then(|v| v.to_str().ok()) else {
@@ -1999,6 +2040,7 @@ fn verify_bearer_auth(
         .strip_prefix("Bearer ")
         .or_else(|| trimmed.strip_prefix("bearer "))
         .map(str::trim)
+        .filter(|s| !s.is_empty())
     else {
         return false;
     };
