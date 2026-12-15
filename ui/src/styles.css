@@ -7119,10 +7119,29 @@ table tbody tr:hover {
 }
 
 .swe-receipt-btn {
+  display: block;
   width: 100%;
-  justify-content: center;
+  text-align: center;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replay-timecode {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+input.explorer-search {
+  flex: 0 0 auto;
+  height: 34px;
+  max-height: 34px;
+}
+
+.tier-spec-value {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .swe-donut-card {
