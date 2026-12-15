@@ -28,19 +28,19 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use mf_forge_mcp::{
-    compute_slack_signature, verify_slack_signature, ForgeMcpError, MakefastPlatformExtensions,
-    McpServer, McpToolCallEvent, PrApprovalRecord, SlackReplayGuard, StateStore,
-    MCP_PROTOCOL_VERSION,
+    compute_slack_signature, render_pr_proof_comment, verify_slack_signature, ForgeMcpError,
+    MakefastPlatformExtensions, McpServer, McpToolCallEvent, PrApprovalRecord, SlackReplayGuard,
+    StateStore, MCP_PROTOCOL_VERSION,
 };
 use mf_gate::{
-    score_plan_json, sign_changelog_entry, sign_receipt, verify_receipt, ChangeLogRecordInput,
-    ReceiptSigner, SignedChangeLogEntry,
+    evaluate_gate, score_plan_json, sign_changelog_entry, sign_receipt, verify_receipt,
+    ChangeLogRecordInput, ReceiptSigner, SignedChangeLogEntry,
 };
 use mf_protocol::{
     sha256_hex, AlertSource, ApprovalMode, CloudProvider, DashboardSnapshot, ForkHandle, ForkSpec,
     GateAction, GateDecision, IacBlastRadiusReport, IncidentAlert, IncidentReport,
-    IncidentReproStatus, MakefastOperations, ProofBundleInput, ProofRunSummary, ProtocolError,
-    RiskLevel, SignedAuditReceipt, StorageBackendKind,
+    IncidentReproStatus, MakefastConfig, MakefastOperations, ProofBundleInput, ProofRunSummary,
+    ProtocolError, RiskLevel, SignedAuditReceipt, StorageBackendKind,
 };
 use mf_telemetry::{ActiveAlarm, AlarmEngine, AlarmState, AlarmStore};
 use proptest::prelude::*;
@@ -758,6 +758,7 @@ struct MbtPlatformHarness {
     state_store: Arc<StateStore>,
     alarm_engine: AlarmEngine,
     incidents: Mutex<Vec<IncidentReport>>,
+    config: MakefastConfig,
     signer: ReceiptSigner,
     clock_seq: AtomicU64,
 }
@@ -836,6 +837,7 @@ impl MbtPlatformHarness {
             state_store,
             alarm_engine: AlarmEngine::new(alarm_store),
             incidents: Mutex::new(incidents),
+            config: MakefastConfig::named("mbt-platform"),
             signer,
             clock_seq: AtomicU64::new(0),
         }
@@ -890,19 +892,13 @@ impl MakefastOperations for MbtPlatformHarness {
         &self,
         bundle: ProofBundleInput,
     ) -> Result<(GateDecision, SignedAuditReceipt, String), ProtocolError> {
-        let decision = GateDecision {
-            effective_mode: ApprovalMode::Ask,
-            computed_risk: RiskLevel::Low,
-            checks_passed: true,
-            distinct_approver_satisfied: true,
-            action: GateAction::AutoMergeAllowed,
-            reasons: vec!["ok".to_string()],
-        };
+        let decision = evaluate_gate(&self.config, &bundle);
         let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
+        let markdown = render_pr_proof_comment(&bundle, &decision, Some(&receipt));
         self.state_store
             .save_receipt(&receipt)
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
-        Ok((decision, receipt, "<!-- makefast-proof --> ok".to_string()))
+        Ok((decision, receipt, markdown))
     }
 
     fn receipt_verify(

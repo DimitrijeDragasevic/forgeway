@@ -13,18 +13,18 @@ use http_body_util::{BodyExt, Full};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use mf_forge_mcp::{
-    MakefastPlatformExtensions, McpServer, McpToolCallEvent, PrApprovalRecord, StateStore,
-    MCP_PROTOCOL_VERSION,
+    render_pr_proof_comment, MakefastPlatformExtensions, McpServer, McpToolCallEvent,
+    PrApprovalRecord, StateStore, MCP_PROTOCOL_VERSION,
 };
 use mf_gate::{
-    score_plan_json, sign_changelog_entry, sign_receipt, verify_receipt, ChangeLogRecordInput,
-    ReceiptSigner, SignedChangeLogEntry,
+    evaluate_gate, score_plan_json, sign_changelog_entry, sign_receipt, verify_receipt,
+    ChangeLogRecordInput, ReceiptSigner, SignedChangeLogEntry,
 };
 use mf_protocol::{
     now_utc_rfc3339, AlertSource, ApprovalMode, CanaryDecisionKind, CloudProvider,
     DashboardSnapshot, ForkHandle, ForkSpec, GateAction, GateDecision, IacBlastRadiusReport,
-    IncidentAlert, IncidentReport, IncidentReproStatus, MakefastOperations, ProofBundleInput,
-    ProtocolError, RiskLevel, SignedAuditReceipt, StorageBackendKind,
+    IncidentAlert, IncidentReport, IncidentReproStatus, MakefastConfig, MakefastOperations,
+    ProofBundleInput, ProtocolError, RiskLevel, SignedAuditReceipt, StorageBackendKind,
 };
 use mf_telemetry::{ActiveAlarm, AlarmEngine, AlarmState, AlarmStore};
 use serde_json::{json, Value};
@@ -33,6 +33,7 @@ struct FullPlatformHarness {
     state_store: Arc<StateStore>,
     alarm_engine: AlarmEngine,
     incidents: Mutex<Vec<IncidentReport>>,
+    config: MakefastConfig,
     signer: ReceiptSigner,
 }
 
@@ -109,6 +110,7 @@ impl FullPlatformHarness {
             state_store,
             alarm_engine: AlarmEngine::new(alarm_store),
             incidents: Mutex::new(incidents),
+            config: MakefastConfig::named("checkout-platform"),
             signer,
         }
     }
@@ -157,19 +159,13 @@ impl MakefastOperations for FullPlatformHarness {
         &self,
         bundle: ProofBundleInput,
     ) -> Result<(GateDecision, SignedAuditReceipt, String), ProtocolError> {
-        let decision = GateDecision {
-            effective_mode: ApprovalMode::Ask,
-            computed_risk: RiskLevel::Low,
-            checks_passed: true,
-            distinct_approver_satisfied: true,
-            action: GateAction::AutoMergeAllowed,
-            reasons: vec!["all checks green".to_string()],
-        };
+        let decision = evaluate_gate(&self.config, &bundle);
         let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
+        let markdown = render_pr_proof_comment(&bundle, &decision, Some(&receipt));
         self.state_store
             .save_receipt(&receipt)
             .map_err(|e| ProtocolError::Operation(e.to_string()))?;
-        Ok((decision, receipt, "<!-- makefast-proof --> ok".to_string()))
+        Ok((decision, receipt, markdown))
     }
 
     fn receipt_verify(

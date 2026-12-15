@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+test-utils = []
+
 [dependencies]
 mf-agent.workspace = true
 mf-fork.workspace = true
@@ -37,6 +40,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+mf-ui = { path = ".", features = ["test-utils"] }
 proptest.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true

@@ -1024,12 +1024,14 @@ impl WebPushClient {
 
     /// Opt-in flag allowing loopback Web Push endpoints (`127.0.0.1` / `::1`) in local integration tests.
     /// Private RFC 1918, link-local, metadata, CGNAT, and ULA addresses remain strictly blocked.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn with_allow_loopback_for_tests(mut self, allow: bool) -> Self {
         self.allow_loopback_for_tests = allow;
         self
     }
 
     /// Opt-in flag allowing cleartext `http://` Web Push endpoints in local integration tests.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn with_allow_insecure_http_for_tests(mut self, allow: bool) -> Self {
         self.allow_insecure_http_for_tests = allow;
         self

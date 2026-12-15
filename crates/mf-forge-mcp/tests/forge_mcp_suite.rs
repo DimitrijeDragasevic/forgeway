@@ -12,12 +12,13 @@ use mf_forge_mcp::{
     ForgeMcpError, McpHttpHandle, McpServer, StateStore, MCP_PROTOCOL_VERSION,
     PROOF_COMMENT_MARKER,
 };
+use mf_gate::{evaluate_gate, sign_receipt, ReceiptSigner};
 use mf_protocol::{
     ApprovalMode, BehavioralDiffKind, BrowserProofReport, BrowserRouteProof, DbLockProof,
     DsseEnvelope, DsseSignature, EndpointDelta, ExternalCheckSignal, FlakeVerdict, ForkHandle,
-    ForkSpec, GateAction, GateDecision, IacBlastRadiusReport, MakefastOperations, MaskingReport,
-    ProofBundleInput, ProofRunSummary, ProtocolError, ResourceActionCounts, RiskLevel,
-    SignedAuditReceipt, SqlLintFinding, SqlMigrationLintReport, StorageBackendKind,
+    ForkSpec, GateAction, GateDecision, IacBlastRadiusReport, MakefastConfig, MakefastOperations,
+    MaskingReport, ProofBundleInput, ProofRunSummary, ProtocolError, ResourceActionCounts,
+    RiskLevel, SignedAuditReceipt, SqlLintFinding, SqlMigrationLintReport, StorageBackendKind,
     TriForkProofReport,
 };
 use serde_json::{json, Value};
@@ -444,12 +445,16 @@ fn github_pr_comment_rendering_idempotent_upsert_and_check_runs() {
 
 struct TestMakefastOps {
     store: StateStore,
+    config: MakefastConfig,
+    signer: ReceiptSigner,
 }
 
 impl TestMakefastOps {
     fn new() -> Self {
         Self {
             store: StateStore::open_in_memory().expect("in-memory store"),
+            config: MakefastConfig::named("payments-service"),
+            signer: ReceiptSigner::from_seed_bytes([0x11u8; 32]),
         }
     }
 }
@@ -531,13 +536,8 @@ impl MakefastOperations for TestMakefastOps {
         &self,
         bundle: ProofBundleInput,
     ) -> Result<(GateDecision, SignedAuditReceipt, String), ProtocolError> {
-        let decision = sample_decision(
-            GateAction::AutoMergeAllowed,
-            ApprovalMode::Auto,
-            RiskLevel::Low,
-            true,
-        );
-        let receipt = sample_receipt("rcpt-mcp-01", "2026-11-27T15:05:00Z", decision.clone());
+        let decision = evaluate_gate(&self.config, &bundle);
+        let receipt = sign_receipt(&self.signer, &bundle, decision.clone())?;
         let markdown = render_pr_proof_comment(&bundle, &decision, Some(&receipt));
         self.store
             .save_receipt(&receipt)

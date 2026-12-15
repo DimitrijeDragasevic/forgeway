@@ -12,6 +12,9 @@ path = "src/lib.rs"
 name = "makefast"
 path = "src/main.rs"
 
+[features]
+test-utils = ["mf-ui/test-utils"]
+
 [dependencies]
 mf-protocol.workspace = true
 mf-gate.workspace = true
@@ -45,6 +48,8 @@ tokio-postgres.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+mf-cli = { path = ".", features = ["test-utils"] }
+mf-ui = { path = "../mf-ui", features = ["test-utils"] }
 base64.workspace = true
 bytes.workspace = true
 chrono.workspace = true

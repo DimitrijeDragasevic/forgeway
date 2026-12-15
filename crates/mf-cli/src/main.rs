@@ -1141,6 +1141,7 @@ enum AlarmCommands {
         #[arg(long)]
         push_ca_cert: Option<PathBuf>,
         /// Allow loopback Web Push endpoints (`127.0.0.1` / `::1`) for local integration tests.
+        #[cfg(feature = "test-utils")]
         #[arg(long, hide = true, env = "MAKEFAST_ALLOW_LOOPBACK_PUSH")]
         push_allow_loopback: bool,
     },
@@ -3991,6 +3992,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     p99_ms,
                     push_subject,
                     push_ca_cert,
+                    #[cfg(feature = "test-utils")]
                     push_allow_loopback,
                 } => {
                     let discovered = engine.telemetry_store().discovered_services()?;
@@ -4001,8 +4003,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         .evaluate_service_rules(engine.telemetry_store(), &obs.alert_rules)?;
                     if !active.is_empty() && !engine.push_store().is_empty()? {
                         let mut push_client =
-                            WebPushClient::new(engine.vapid_keys().clone(), push_subject)?
-                                .with_allow_loopback_for_tests(push_allow_loopback);
+                            WebPushClient::new(engine.vapid_keys().clone(), push_subject)?;
+                        #[cfg(feature = "test-utils")]
+                        {
+                            push_client =
+                                push_client.with_allow_loopback_for_tests(push_allow_loopback);
+                        }
                         if let Some(ca_path) = push_ca_cert {
                             push_client =
                                 push_client.with_root_certificate_pem(&fs::read(ca_path)?)?;
