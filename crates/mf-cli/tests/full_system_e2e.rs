@@ -11,12 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
 use http::{Request, Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use mf_browser::prove_routes_over_ws;
+use mf_browser::{discover_chromium_binary, prove_routes_with_live_browser};
 use mf_cli::MakefastEngine;
 use mf_forge_mcp::{
     build_check_run_payload, plan_pr_comment_upsert, CommentUpsertPlan, McpServer,
@@ -29,7 +28,6 @@ use mf_protocol::{
 };
 use mf_replay::{run_trifork_proof_live, start_egress_stub_server, start_recording_proxy};
 use tokio::net::TcpListener;
-use tokio_tungstenite::tungstenite::Message;
 
 async fn spawn_mock_app_server(
     variant: &'static str,
@@ -57,6 +55,38 @@ async fn spawn_mock_app_server(
                             async move {
                                 let path = req.uri().path().to_string();
                                 let seq = counter.fetch_add(1, Ordering::SeqCst);
+
+                                // Serve deterministic HTML for `/checkout` and 204 for `/favicon.ico`
+                                // so real headless Chrome proves the live HTTP UI end-to-end.
+                                if path == "/favicon.ico" {
+                                    return Ok::<_, Infallible>(
+                                        Response::builder()
+                                            .status(StatusCode::NO_CONTENT)
+                                            .body(Full::new(Bytes::new()))
+                                            .unwrap(),
+                                    );
+                                }
+                                if path == "/checkout" {
+                                    let (bg, total_label) = if variant == "candidate_broken" {
+                                        ("#ef4444", "Checkout Total: $99.99")
+                                    } else {
+                                        ("#0f172a", "Checkout Total: $10.85")
+                                    };
+                                    let html = format!(
+                                        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\" />\
+                                         <title>Acme Checkout</title>\
+                                         <style>html,body{{margin:0;padding:40px;background:{bg};color:#f8fafc;font-family:sans-serif;}}\
+                                         .card{{padding:32px;background:#1e293b;border-radius:12px;font-size:28px;font-weight:bold;}}</style>\
+                                         </head><body><div class=\"card\">{total_label}</div></body></html>"
+                                    );
+                                    return Ok::<_, Infallible>(
+                                        Response::builder()
+                                            .status(StatusCode::OK)
+                                            .header("content-type", "text/html; charset=utf-8")
+                                            .body(Full::new(Bytes::from(html)))
+                                            .unwrap(),
+                                    );
+                                }
 
                                 // Call sealed outbound stub (e.g. Stripe tax service)
                                 let tax_rate = fetch_stub_tax_rate(&egress).await;
@@ -154,99 +184,6 @@ async fn fetch_stub_tax_rate(egress_origin: &str) -> i64 {
     };
     let v: serde_json::Value = serde_json::from_slice(&collected.to_bytes()).unwrap_or_default();
     v.get("tax_cents").and_then(|n| n.as_i64()).unwrap_or(-1)
-}
-
-async fn spawn_mock_cdp_browser(dom_label: &'static str, pixel_byte: u8) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind cdp");
-    let addr = listener.local_addr().unwrap();
-
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let Ok(ws) = tokio_tungstenite::accept_async(stream).await else {
-                    return;
-                };
-                let (mut sink, mut source) = ws.split();
-                while let Some(Ok(Message::Text(txt))) = source.next().await {
-                    let Ok(cmd) = serde_json::from_str::<serde_json::Value>(&txt) else {
-                        continue;
-                    };
-                    let Some(id) = cmd.get("id").and_then(|v| v.as_u64()) else {
-                        continue;
-                    };
-                    let method = cmd.get("method").and_then(|v| v.as_str()).unwrap_or("");
-
-                    if method == "Page.navigate" {
-                        // Emit Fetch.requestPaused for /favicon.ico mid-navigation to test non-deadlocking fulfillment.
-                        let pause = serde_json::json!({
-                            "method": "Fetch.requestPaused",
-                            "params": {
-                                "requestId": "req-fav-1",
-                                "request": { "url": "http://127.0.0.1:3000/favicon.ico", "method": "GET" }
-                            }
-                        });
-                        let _ = sink.send(Message::Text(pause.to_string().into())).await;
-                    }
-
-                    let result = match method {
-                        "Runtime.evaluate" => serde_json::json!({
-                            "result": { "type": "string", "value": format!("<html><body>{dom_label}</body></html>") }
-                        }),
-                        "Page.captureScreenshot" => {
-                            use mf_protocol::sha256_hex;
-                            let _ = sha256_hex(&[pixel_byte]);
-                            // 4 pixels RGBA (16 bytes) encoded as base64
-                            let raw = vec![pixel_byte; 16];
-                            let b64 = {
-                                // manual standard base64 for 16 identical bytes or serde_json
-                                encode_base64_16(&raw)
-                            };
-                            serde_json::json!({ "data": b64 })
-                        }
-                        "Page.addScriptToEvaluateOnNewDocument" => {
-                            serde_json::json!({ "identifier": "1" })
-                        }
-                        "Page.navigate" => serde_json::json!({ "frameId": "main" }),
-                        _ => serde_json::json!({}),
-                    };
-
-                    let reply = serde_json::json!({ "id": id, "result": result });
-                    if sink
-                        .send(Message::Text(reply.to_string().into()))
-                        .await
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        }
-    });
-
-    format!("ws://{addr}/devtools/page/mock")
-}
-
-fn encode_base64_16(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 #[tokio::test]
@@ -458,18 +395,19 @@ dependencies = "auto"
         .contains(&"$.generated_at".to_string()));
     assert!(egress_stub.matched_calls() >= 4);
 
-    // 7. Run live Deterministic Browser CDP Proof over WebSockets
-    let ws_base = spawn_mock_cdp_browser("Checkout Total: $10.85", 0xAA).await;
-    let ws_cand = spawn_mock_cdp_browser("Checkout Total: $10.85", 0xAA).await;
+    // 7. Run live Deterministic Browser Proof with real headless Chrome over CDP
+    let chrome_bin = discover_chromium_binary(None)
+        .expect("discover_chromium_binary(None) must locate installed Chrome/Chromium");
     let browser_policy = BrowserPolicyConfig {
+        binary_path: Some(chrome_bin.to_string_lossy().into_owned()),
+        viewport_width: 800,
+        viewport_height: 600,
+        max_pixel_diff: 0,
         routes: vec!["/checkout".to_string()],
         ..Default::default()
     };
-    let browser_ok = prove_routes_over_ws(
+    let browser_ok = prove_routes_with_live_browser(
         &browser_policy,
-        &ws_base,
-        None,
-        &ws_cand,
         &format!("http://{base_a_addr}"),
         &format!("http://{cand_ok_addr}"),
         BTreeMap::new(),
@@ -479,6 +417,7 @@ dependencies = "auto"
     .unwrap();
     assert!(browser_ok.passed);
     assert_eq!(browser_ok.pixel_identical_routes, 1);
+    assert_eq!(browser_ok.route_proofs[0].diff_pixels, 0);
     assert_eq!(
         browser_ok.route_proofs[0].verdict,
         FlakeVerdict::DeterministicPass
@@ -567,6 +506,24 @@ dependencies = "auto"
     .unwrap();
     assert!(!tri_bad.passed);
     assert!(tri_bad.breaking_deltas >= 2);
+
+    // Also verify real headless Chrome catches visual/DOM regression on Broken Candidate!
+    let browser_bad = prove_routes_with_live_browser(
+        &browser_policy,
+        &format!("http://{base_a_addr}"),
+        &format!("http://{cand_bad_addr}"),
+        BTreeMap::new(),
+        1_764_250_000_000,
+    )
+    .await
+    .unwrap();
+    assert!(!browser_bad.passed);
+    assert_eq!(browser_bad.true_regressions, 1);
+    assert!(browser_bad.route_proofs[0].diff_pixels > 0);
+    assert_eq!(
+        browser_bad.route_proofs[0].verdict,
+        FlakeVerdict::TrueCandidateRegression
+    );
 
     // 10. Smoke-test the compiled `makefast` CLI binary (`status --json` & `receipt-verify`)
     let receipt_path = workspace.path().join("receipt.json");

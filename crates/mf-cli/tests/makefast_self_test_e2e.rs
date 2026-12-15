@@ -3,30 +3,32 @@
 //! Exercises the compiled `makefast` binary end-to-end against real OS hardware metrics,
 //! real PostgreSQL migration linting (including fail-closed `DO $$` and unbounded
 //! `lock_timeout = '0min'` controls), real Stack Catalogue anti-placeholder digest audits,
-//! real loopback HTTP v1/v2 control-plane servers (`record` -> `replay` -> `profile compare`
-//! -> `prove` -> `receipt-verify` -> `ui` live child process with Bearer auth, SSE, and
-//! cross-port Origin CSRF enforcement), and `--json` vs human text differential checks.
+//! real loopback `mf-control` `ControlPlaneServer` instances (`record` -> `replay` ->
+//! `profile compare` -> `prove` -> `receipt-verify` -> `ui` live child process with Bearer auth,
+//! SSE, and cross-port Origin CSRF enforcement), and `--json` vs human text differential checks.
 
-use std::convert::Infallible;
 use std::fs;
-use std::net::{SocketAddr, TcpListener as StdTcpListener};
+use std::net::TcpListener as StdTcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use http::{header, Method, Request, Response, StatusCode};
+use http::{header, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
-use hyper::body::Incoming;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
-use mf_protocol::{FeatureComparisonProfile, HostHardwareProfile, SqlMigrationLintReport};
+use hyper_util::rt::TokioExecutor;
+use mf_control::{
+    ClusterJobSigner, ControlPlaneConfig, ControlPlaneServer, ControlServerHandle, JobQueue,
+};
+use mf_forge_mcp::StateStore;
+use mf_protocol::{
+    now_utc_rfc3339, ApprovalMode, FeatureComparisonProfile, ForkHandle, HostHardwareProfile,
+    JobKind, SqlMigrationLintReport, StorageBackendKind,
+};
 use mf_ui::ConsoleExtendedSnapshot;
 use serde_json::Value;
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
 const BIN: &str = env!("CARGO_BIN_EXE_makefast");
 
@@ -97,73 +99,62 @@ impl Drop for ChildGuard {
     }
 }
 
-/// Starts a real local loopback HTTP/1.1 server simulating Makefast control-plane v1 or v2.
+/// Starts a real loopback `mf-control` [`ControlPlaneServer`] backed by SQLite `JobQueue`
+/// and `StateStore` for v1 (baseline) or v2 (candidate).
 ///
-/// - `GET /healthz`: `200` on both v1 and v2
-/// - `GET /api/v1/status`: `200` JSON with `v1` vs `v2` + added `feature_profiler` field on v2
-/// - `GET /api/v1/profiles`: `404` on v1 vs `200` JSON on v2 (newly added endpoint)
-async fn start_control_plane_sim(
+/// Both instances share the same `ClusterJobSigner` so `/healthz` and `/readyz` are
+/// deterministic and identical across v1/v2, while v2 carries real persisted fork & job
+/// state exposed on `/api/v1/state` and `/api/v1/jobs`.
+async fn start_real_control_plane(
+    state_root: &Path,
+    signer: Arc<ClusterJobSigner>,
     is_v2: bool,
-) -> (SocketAddr, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+) -> ControlServerHandle {
+    let tag = if is_v2 { "v2" } else { "v1" };
+    let db_dir = state_root.join(format!("control-plane-{tag}"));
+    fs::create_dir_all(&db_dir).expect("create control plane state dir");
 
-    let task = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut stop_rx => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    tokio::spawn(async move {
-                        let io = TokioIo::new(stream);
-                        let svc = service_fn(move |req: Request<Incoming>| async move {
-                            let (status, body) = match req.uri().path() {
-                                "/healthz" => (
-                                    StatusCode::OK,
-                                    r#"{"status":"ok","service":"makefast-control"}"#.to_string(),
-                                ),
-                                "/api/v1/status" => {
-                                    if is_v2 {
-                                        (
-                                            StatusCode::OK,
-                                            r#"{"service":"makefast-control","version":"v1","feature_profiler":true}"#
-                                                .to_string(),
-                                        )
-                                    } else {
-                                        (
-                                            StatusCode::OK,
-                                            r#"{"service":"makefast-control","version":"v1"}"#
-                                                .to_string(),
-                                        )
-                                    }
-                                }
-                                "/api/v1/profiles" => {
-                                    if is_v2 {
-                                        (StatusCode::OK, r#"{"profiles":[],"schema":"v2"}"#.to_string())
-                                    } else {
-                                        (StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#.to_string())
-                                    }
-                                }
-                                _ => (StatusCode::NOT_FOUND, r#"{"error":"unknown"}"#.to_string()),
-                            };
-                            Ok::<_, Infallible>(
-                                Response::builder()
-                                    .status(status)
-                                    .header("content-type", "application/json")
-                                    .header("x-mf-sql-queries", "1")
-                                    .body(Full::new(Bytes::from(body)))
-                                    .unwrap(),
-                            )
-                        });
-                        let _ = http1::Builder::new().serve_connection(io, svc).await;
-                    });
-                }
-            }
-        }
-    });
+    let queue = Arc::new(JobQueue::open(&db_dir.join("jobs.db")).expect("open JobQueue"));
+    let state_store =
+        Arc::new(StateStore::open(&db_dir.join("state.db")).expect("open StateStore"));
 
-    (addr, stop_tx, task)
+    if is_v2 {
+        state_store
+            .upsert_fork(&ForkHandle {
+                fork_id: "self-test-fork-v2".to_string(),
+                created_at_utc: now_utc_rfc3339(),
+                source_dir: db_dir.display().to_string(),
+                fork_dir: db_dir.join("fork-v2").display().to_string(),
+                backend_used: StorageBackendKind::ApfsClone,
+                duration_ms: 8,
+                physical_delta_bytes: 4_096,
+                logical_bytes: 1_048_576,
+                db_port: Some(15432),
+                virtual_time_offset_sec: 0,
+                network_sealed: true,
+                egress_stub_endpoint: None,
+                masking: None,
+            })
+            .expect("seed v2 fork in StateStore");
+        queue
+            .enqueue(
+                JobKind::PrProof,
+                "makefast/makefast",
+                Some(100),
+                "2222222222222222",
+                r#"{"feature":"profiler-v2"}"#,
+            )
+            .expect("enqueue v2 job in JobQueue");
+    }
+
+    let server = Arc::new(
+        ControlPlaneServer::new(queue, state_store, signer, ControlPlaneConfig::default())
+            .with_project_metadata(format!("makefast-self-{tag}"), ApprovalMode::Ask),
+    );
+    server
+        .start_http_server("127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("start real ControlPlaneServer")
 }
 
 #[test]
@@ -421,8 +412,11 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
     )
     .unwrap();
 
-    let (base_addr, base_stop, base_task) = start_control_plane_sim(false).await;
-    let (cand_addr, cand_stop, cand_task) = start_control_plane_sim(true).await;
+    let shared_signer = Arc::new(ClusterJobSigner::generate());
+    let base_handle = start_real_control_plane(dir.path(), Arc::clone(&shared_signer), false).await;
+    let cand_handle = start_real_control_plane(dir.path(), shared_signer, true).await;
+    let base_addr = base_handle.local_addr();
+    let cand_addr = cand_handle.local_addr();
     let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
 
     // -----------------------------------------------------------------------
@@ -452,7 +446,7 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         .expect("spawn makefast record");
     let mut rec_guard = ChildGuard::new(rec_child);
 
-    // Wait for recorder proxy to accept the first request (`/healthz`), then send `/api/v1/status`.
+    // Wait for recorder proxy to accept the first request (`/healthz`), then send `/readyz`.
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let req = Request::builder()
@@ -472,17 +466,17 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let status_resp = client
+    let ready_resp = client
         .request(
             Request::builder()
                 .method(Method::GET)
-                .uri(format!("http://127.0.0.1:{rec_port}/api/v1/status"))
+                .uri(format!("http://127.0.0.1:{rec_port}/readyz"))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )
         .await
         .expect("send second recorded request");
-    assert_eq!(status_resp.status(), StatusCode::OK);
+    assert_eq!(ready_resp.status(), StatusCode::OK);
 
     // Wait for `makefast record` to finish writing `corpus.json` and exit cleanly.
     let wait_deadline = Instant::now() + Duration::from_secs(5);
@@ -557,9 +551,9 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
             "--endpoint",
             "GET:/healthz",
             "--endpoint",
-            "GET:/api/v1/status",
+            "GET:/api/v1/state",
             "--endpoint",
-            "GET:/api/v1/profiles",
+            "GET:/api/v1/jobs",
             "--rounds",
             "4",
             "--concurrency",
@@ -614,24 +608,37 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
             ep.p99_ms
         );
     }
-    let new_ep = profile
+    let health_ep = profile
         .candidate_workload
         .endpoints
         .iter()
-        .find(|e| e.path == "/api/v1/profiles")
-        .expect("missing /api/v1/profiles endpoint");
-    assert_eq!(new_ep.baseline_status, Some(404));
-    assert_eq!(new_ep.candidate_status, Some(200));
-    assert!(new_ep.body_changed);
+        .find(|e| e.path == "/healthz")
+        .expect("missing /healthz endpoint");
+    assert_eq!(health_ep.baseline_status, Some(200));
+    assert_eq!(health_ep.candidate_status, Some(200));
+    assert!(!health_ep.body_changed);
 
-    let status_ep = profile
+    let state_ep = profile
         .candidate_workload
         .endpoints
         .iter()
-        .find(|e| e.path == "/api/v1/status")
-        .expect("missing /api/v1/status endpoint");
-    assert!(status_ep.body_changed);
-    assert!(status_ep.json_diff_summary.is_some());
+        .find(|e| e.path == "/api/v1/state")
+        .expect("missing /api/v1/state endpoint");
+    assert_eq!(state_ep.baseline_status, Some(200));
+    assert_eq!(state_ep.candidate_status, Some(200));
+    assert!(state_ep.body_changed);
+    assert!(state_ep.json_diff_summary.is_some());
+
+    let jobs_ep = profile
+        .candidate_workload
+        .endpoints
+        .iter()
+        .find(|e| e.path == "/api/v1/jobs")
+        .expect("missing /api/v1/jobs endpoint");
+    assert_eq!(jobs_ep.baseline_status, Some(200));
+    assert_eq!(jobs_ep.candidate_status, Some(200));
+    assert!(jobs_ep.body_changed);
+    assert!(jobs_ep.json_diff_summary.is_some());
 
     assert_eq!(profile.recommendations.len(), 4);
     let tier_names: Vec<&str> = profile
@@ -916,12 +923,10 @@ async fn self_test_full_makefast_pipeline_record_replay_profile_prove_verify_and
         .unwrap();
     assert_eq!(csrf_resp.status(), StatusCode::FORBIDDEN);
 
-    // Cleanly shut down UI child process and loopback servers.
+    // Cleanly shut down UI child process and real ControlPlaneServer instances.
     ui_guard.terminate_and_wait();
-    let _ = base_stop.send(());
-    let _ = cand_stop.send(());
-    let _ = base_task.await;
-    let _ = cand_task.await;
+    base_handle.shutdown().await;
+    cand_handle.shutdown().await;
 }
 
 #[test]
