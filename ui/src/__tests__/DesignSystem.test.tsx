@@ -365,59 +365,139 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
           payload_sha256: 'deadbeefcafebabe00112233445566778899aabbccddeeff0011223344556677',
           trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
           span_id: '00f067aa0ba902b7',
+          parent_span_id: null,
+          depth: 0,
+          span_kind: 'SERVER',
+          service_name: 'checkout-api',
+          child_count: 2,
+          self_duration_ms: 4.5,
+        },
+        {
+          hop_id: 'hop-stage',
+          seq: 2,
+          offset_ms: 2,
+          duration_ms: 14,
+          recorded_at_utc: '2026-12-10T12:00:00Z',
+          from_node: 'service:checkout-api',
+          to_node: 'service:checkout-api',
+          protocol: 'INTERNAL',
+          method: 'STAGE',
+          route: 'validateAndScoreCharge',
+          status: 200,
+          sql_queries: 0,
+          trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+          span_id: '11a067aa0ba902c8',
+          parent_span_id: '00f067aa0ba902b7',
+          depth: 1,
+          span_kind: 'INTERNAL',
+          service_name: 'checkout-api',
+          child_count: 1,
+          self_duration_ms: 2.0,
         },
         {
           hop_id: 'hop-2',
-          seq: 2,
-          offset_ms: 10,
+          seq: 3,
+          offset_ms: 4,
           duration_ms: 12,
           recorded_at_utc: '2026-12-10T12:00:00Z',
           from_node: 'checkout-api',
-          to_node: 'postgres',
+          to_node: 'database:postgresql',
           protocol: 'SQL',
           method: 'INSERT',
           route: 'INSERT INTO charges',
           status: 200,
           sql_queries: 1,
+          trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+          span_id: '22b067aa0ba902d9',
+          parent_span_id: '11a067aa0ba902c8',
+          depth: 2,
+          span_kind: 'CLIENT',
+          service_name: 'checkout-api',
+          child_count: 0,
+          self_duration_ms: 12,
           sql_statement: 'INSERT INTO charges (id, amount_cents) VALUES ($1, $2) RETURNING id;',
           request_preview: 'INSERT INTO charges VALUES ($1, $2)',
           response_preview: '1 row inserted',
         },
         {
           hop_id: 'hop-3',
-          seq: 3,
-          offset_ms: 4,
-          duration_ms: 20,
+          seq: 4,
+          offset_ms: 16,
+          duration_ms: 5,
           recorded_at_utc: '2026-12-10T12:00:00Z',
-          from_node: 'checkout-api',
-          to_node: 'client',
+          from_node: 'service:checkout-api',
+          to_node: 'service:ledger-svc',
           protocol: 'HTTP',
-          method: 'RESP',
-          route: '/v1/charges',
+          method: 'POST',
+          route: '/internal/ledger/post',
           status: 200,
           sql_queries: 0,
+          trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+          span_id: '33c067aa0ba902ea',
+          parent_span_id: '00f067aa0ba902b7',
+          depth: 1,
+          span_kind: 'SERVER',
+          service_name: 'ledger-svc',
+          child_count: 0,
+          self_duration_ms: 5,
           request_preview: null,
           response_preview: '{"charge_id":"ch_108"}',
         },
       ],
+      cpu_profile: {
+        sampler: 'v8-cpuprof',
+        sample_rate_hz: 1000,
+        total_samples: 42,
+        total_cpu_ms: 42.0,
+        gc_ms: 2.5,
+        hot_functions: [
+          {
+            symbol: 'rankListings',
+            module: 'src',
+            file: 'src/lib/listingData.ts',
+            line: 89,
+            category: 'app',
+            self_ms: 18.4,
+            total_ms: 24.0,
+            self_pct: 43.8,
+            total_pct: 57.1,
+            samples: 18,
+          },
+        ],
+      },
     };
 
     render(<ProofRunsView runs={[]} replaySessions={[session]} />);
     const waterfallList = screen.getByTestId('replay-waterfall-list');
     expect(waterfallList).toBeInTheDocument();
-    expect(screen.getByTestId('replay-hop-row-hop-1')).toHaveTextContent('/v1/charges');
-    expect(screen.getByTestId('replay-hop-row-hop-2')).toHaveTextContent('INSERT INTO charges');
-    expect(screen.getByTestId('replay-hop-row-hop-3')).toHaveTextContent('/v1/charges');
+    expect(screen.getByTestId('replay-hop-row-hop-1')).toHaveAttribute('data-depth', '0');
+    expect(screen.getByTestId('replay-hop-row-hop-stage')).toHaveAttribute('data-depth', '1');
+    expect(screen.getByTestId('replay-hop-row-hop-2')).toHaveAttribute('data-depth', '2');
+    expect(screen.getByTestId('replay-hop-row-hop-3')).toHaveTextContent('ledger-svc');
 
-    // Rich L7 headers, SHA-256 digest, OTLP trace/span in inspector
+    // Rich L7 headers, self_duration_ms, SHA-256 digest, OTLP trace/span in inspector
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('POST');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('/v1/charges');
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('Self 4.5ms');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('"amount": 4200');
     expect(screen.getByTestId('replay-headers-strip')).toHaveTextContent('idempotency-key:');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('sha256:deadbeefcafe');
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('trace:4bf92f3577b3');
 
-    // Step forward to hop 2 via Next button -> inspects SQL statement
+    // Low-overhead CPU sampling Hot Functions table is visible
+    expect(screen.getByTestId('replay-cpu-profile')).toHaveTextContent('rankListings');
+    expect(screen.getByTestId('replay-cpu-profile')).toHaveTextContent('src/lib/listingData.ts:89');
+
+    // Collapsing root span hides nested child spans, expanding restores them
+    fireEvent.click(screen.getByTestId('trace-toggle-00f067aa0ba902b7'));
+    expect(screen.queryByTestId('replay-hop-row-hop-stage')).toBeNull();
+    expect(screen.queryByTestId('replay-hop-row-hop-2')).toBeNull();
+    fireEvent.click(screen.getByTestId('trace-toggle-00f067aa0ba902b7'));
+    expect(screen.getByTestId('replay-hop-row-hop-2')).toBeInTheDocument();
+
+    // Step forward twice via Next button -> inspects SQL statement at depth 2
+    fireEvent.click(screen.getByRole('button', { name: 'Next hop' }));
+    expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('validateAndScoreCharge');
     fireEvent.click(screen.getByRole('button', { name: 'Next hop' }));
     expect(screen.getByTestId('replay-hop-inspector')).toHaveTextContent('INSERT INTO charges');
     expect(screen.getByTestId('replay-sql-statement')).toHaveTextContent(

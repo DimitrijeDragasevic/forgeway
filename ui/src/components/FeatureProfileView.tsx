@@ -2928,6 +2928,98 @@ export function FeatureProfileView({
                 </div>
               </div>
 
+              {(profile.cpu_profile_delta || profile.candidate_workload.cpu_profile) && (
+                <div className="panel-card" data-testid="cpu-profile-delta-card">
+                  <div className="panel-card-header">
+                    <div>
+                      <span className="eyebrow-tag">LOW-OVERHEAD CPU SAMPLING</span>
+                      <h3 className="panel-card-title">
+                        {profile.cpu_profile_delta
+                          ? 'Hot Function CPU Diff (Baseline vs. Candidate)'
+                          : 'Hot Functions (Candidate CPU Profile)'}
+                      </h3>
+                    </div>
+                    <div className="meta-pills">
+                      {profile.cpu_profile_delta ? (
+                        <>
+                          <Badge
+                            label={`Base ${profile.cpu_profile_delta.baseline_cpu_ms.toFixed(1)}ms`}
+                            tone="neutral"
+                          />
+                          <Badge
+                            label={`Cand ${profile.cpu_profile_delta.candidate_cpu_ms.toFixed(1)}ms`}
+                            tone="info"
+                          />
+                          <Badge
+                            label={`${profile.cpu_profile_delta.delta_cpu_ms >= 0 ? '+' : ''}${profile.cpu_profile_delta.delta_cpu_ms.toFixed(1)}ms (${formatDeltaPct(profile.cpu_profile_delta.delta_pct)})`}
+                            tone={profile.cpu_profile_delta.delta_cpu_ms <= 0 ? 'ok' : 'warn'}
+                          />
+                        </>
+                      ) : (
+                        profile.candidate_workload.cpu_profile && (
+                          <Badge
+                            label={`${profile.candidate_workload.cpu_profile.total_cpu_ms.toFixed(1)}ms CPU`}
+                            tone="info"
+                          />
+                        )
+                      )}
+                    </div>
+                  </div>
+                  <div className="table-wrap table-wrap-flush">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Function</th>
+                          <th>Location</th>
+                          <th>{profile.cpu_profile_delta ? 'Baseline' : 'Self'}</th>
+                          <th>{profile.cpu_profile_delta ? 'Candidate' : 'Total'}</th>
+                          <th>{profile.cpu_profile_delta ? 'Delta' : 'Share'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(profile.cpu_profile_delta
+                          ? [
+                              ...profile.cpu_profile_delta.top_regressed.slice(0, 6),
+                              ...profile.cpu_profile_delta.top_improved.slice(0, 4),
+                            ]
+                          : (profile.candidate_workload.cpu_profile?.hot_functions ?? []).slice(0, 8)
+                        ).map((fn, idx) => (
+                          <tr key={`${fn.symbol}-${fn.file ?? ''}-${idx}`}>
+                            <td className="mono strong">{fn.symbol}</td>
+                            <td className="mono muted-text">
+                              {fn.file
+                                ? `${fn.file}${fn.line ? `:${fn.line}` : ''}`
+                                : fn.module ?? 'runtime'}
+                            </td>
+                            {profile.cpu_profile_delta ? (
+                              <>
+                                <td className="mono tabular">
+                                  {`${(fn.baseline_self_ms ?? 0).toFixed(1)}ms`}
+                                </td>
+                                <td className="mono tabular strong">
+                                  {`${(fn.candidate_self_ms ?? fn.self_ms).toFixed(1)}ms`}
+                                </td>
+                                <td
+                                  className={`mono tabular ${(fn.delta_self_ms ?? 0) <= 0 ? 'delta-ok' : 'delta-warn'}`}
+                                >
+                                  {`${(fn.delta_self_ms ?? 0) >= 0 ? '+' : ''}${(fn.delta_self_ms ?? 0).toFixed(1)}ms`}
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="mono tabular">{`${fn.self_ms.toFixed(1)}ms`}</td>
+                                <td className="mono tabular muted-text">{`${fn.total_ms.toFixed(1)}ms`}</td>
+                                <td className="mono tabular">{`${fn.self_pct.toFixed(1)}%`}</td>
+                              </>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               {hasHttpLatency && (
                 <div id="measure-latency-section">
                   <LatencyComparisonChart

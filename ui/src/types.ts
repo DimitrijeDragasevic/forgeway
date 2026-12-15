@@ -379,6 +379,44 @@ export interface PromqlLabelsResponse {
   error?: string;
 }
 
+export interface FunctionSample {
+  symbol: string;
+  module?: string | null;
+  file?: string | null;
+  line?: number | null;
+  category?: 'app' | 'dependency' | 'runtime' | 'gc' | string;
+  self_ms: number;
+  total_ms: number;
+  self_pct: number;
+  total_pct: number;
+  samples: number;
+  baseline_self_ms?: number | null;
+  candidate_self_ms?: number | null;
+  delta_self_ms?: number | null;
+  delta_total_ms?: number | null;
+  delta_pct?: number | null;
+}
+
+export interface CpuProfileSummary {
+  sampler: string;
+  sample_rate_hz: number;
+  total_samples: number;
+  total_cpu_ms: number;
+  gc_ms?: number;
+  overhead_pct?: number | null;
+  hot_functions: FunctionSample[];
+}
+
+export interface CpuProfileDelta {
+  baseline_cpu_ms: number;
+  candidate_cpu_ms: number;
+  delta_cpu_ms: number;
+  delta_pct: number;
+  gc_delta_ms?: number;
+  top_regressed: FunctionSample[];
+  top_improved: FunctionSample[];
+}
+
 export interface WorkloadProfile {
   label: string;
   origin: string;
@@ -395,6 +433,7 @@ export interface WorkloadProfile {
   sql_queries_total: number;
   endpoints: EndpointLatencyStats[];
   aws_edge_metrics?: AwsEdgeTelemetry | null;
+  cpu_profile?: CpuProfileSummary | null;
 }
 
 export interface CiStepReport {
@@ -642,6 +681,7 @@ export interface FeatureComparisonProfile {
   receipt_verified?: boolean;
   emulated_target?: EmulatedTargetSpec | null;
   discovery?: AutoMeasureDiscoveryReport | null;
+  cpu_profile_delta?: CpuProfileDelta | null;
 }
 
 export interface MetricDistributionStats {
@@ -788,7 +828,7 @@ export interface ForkTopologyGraph {
 export interface ReplayDiagramNode {
   node_id: string;
   label: string;
-  role: 'client' | 'service' | 'database' | 'egress' | string;
+  role: 'client' | 'service' | 'database' | 'cache' | 'queue' | 'egress' | string;
   detail?: string | null;
 }
 
@@ -800,7 +840,16 @@ export interface ReplayFlowHop {
   recorded_at_utc: string;
   from_node: string;
   to_node: string;
-  protocol: 'HTTP' | 'SQL' | 'EGRESS' | 'TRACE' | string;
+  protocol:
+    | 'HTTP'
+    | 'GRPC'
+    | 'SQL'
+    | 'REDIS'
+    | 'QUEUE'
+    | 'EGRESS'
+    | 'INTERNAL'
+    | 'TRACE'
+    | string;
   method: string;
   route: string;
   status: number;
@@ -813,6 +862,12 @@ export interface ReplayFlowHop {
   payload_sha256?: string | null;
   trace_id?: string | null;
   span_id?: string | null;
+  parent_span_id?: string | null;
+  depth?: number;
+  span_kind?: string | null;
+  service_name?: string | null;
+  child_count?: number;
+  self_duration_ms?: number | null;
   sql_statement?: string | null;
 }
 
@@ -879,6 +934,7 @@ export interface ReplayTimelineSession {
   linked_fork_id?: string | null;
   nodes: ReplayDiagramNode[];
   hops: ReplayFlowHop[];
+  cpu_profile?: CpuProfileSummary | null;
 }
 
 export interface ConsoleExtendedSnapshot {

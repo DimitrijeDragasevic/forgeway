@@ -320,13 +320,19 @@ export function resolveReplaySessions(params: {
 
 function hopColor(status: number, protocol: string): string {
   if (status >= 500 && status !== 599) return '#f45d75';
-  if (status === 599 || protocol === 'EGRESS') return '#ffd60a';
+  if (status === 599 || protocol === 'EGRESS' || protocol === 'QUEUE') return '#ffd60a';
   if (protocol === 'SQL') return '#19e5a6';
+  if (protocol === 'GRPC') return '#c4b5fd';
+  if (protocol === 'INTERNAL') return '#94a3b8';
   return '#4fd1ff';
 }
 
 function hopMethodClass(protocol: string, method: string): string {
   if (protocol === 'SQL') return 'method-badge method-sql';
+  if (protocol === 'REDIS') return 'method-badge method-redis';
+  if (protocol === 'GRPC') return 'method-badge method-grpc';
+  if (protocol === 'QUEUE') return 'method-badge method-queue';
+  if (protocol === 'INTERNAL') return 'method-badge method-internal';
   if (protocol === 'EGRESS') return 'method-badge method-egress';
   const m = method.toUpperCase();
   if (m === 'GET') return 'method-badge method-get';
@@ -335,6 +341,9 @@ function hopMethodClass(protocol: string, method: string): string {
   if (m === 'DELETE') return 'method-badge method-delete';
   return 'method-badge';
 }
+
+const TRACE_PROTOCOLS = ['HTTP', 'GRPC', 'SQL', 'REDIS', 'QUEUE', 'EGRESS', 'INTERNAL', 'TRACE'] as const;
+type TraceProtocolFilter = 'all' | (typeof TRACE_PROTOCOLS)[number];
 
 function tryPrettyJson(raw: string | null | undefined): string {
   if (!raw) return '—';
@@ -391,9 +400,10 @@ export function ProofRunsView({
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [selectedHopId, setSelectedHopId] = useState<string | null>(null);
-  const [hopProtocolFilter, setHopProtocolFilter] = useState<'all' | 'HTTP' | 'SQL' | 'EGRESS' | 'TRACE'>('all');
+  const [hopProtocolFilter, setHopProtocolFilter] = useState<TraceProtocolFilter>('all');
   const [hopErrorsOnly, setHopErrorsOnly] = useState(false);
   const [hopQuery, setHopQuery] = useState('');
+  const [collapsedSpanIds, setCollapsedSpanIds] = useState<Record<string, boolean>>({});
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [missingRunNotice, setMissingRunNotice] = useState<string | null>(null);
@@ -423,6 +433,7 @@ export function ProofRunsView({
     setHopProtocolFilter('all');
     setHopErrorsOnly(false);
     setHopQuery('');
+    setCollapsedSpanIds({});
   }, [activeSession?.session_id]);
 
   useEffect(() => {
@@ -467,20 +478,53 @@ export function ProofRunsView({
 
   const hopCounts = useMemo(() => {
     const hops = activeSession?.hops ?? [];
+    const byProto: Record<string, number> = {};
+    for (const p of TRACE_PROTOCOLS) {
+      byProto[p] = 0;
+    }
+    let errors = 0;
+    const services = new Set<string>();
+    for (const h of hops) {
+      if (byProto[h.protocol] !== undefined) {
+        byProto[h.protocol] += 1;
+      }
+      if (h.status >= 400 && h.status !== 599) errors += 1;
+      if (h.service_name) services.add(h.service_name);
+    }
     return {
       all: hops.length,
-      HTTP: hops.filter((h) => h.protocol === 'HTTP').length,
-      SQL: hops.filter((h) => h.protocol === 'SQL').length,
-      EGRESS: hops.filter((h) => h.protocol === 'EGRESS').length,
-      TRACE: hops.filter((h) => h.protocol === 'TRACE').length,
-      errors: hops.filter((h) => h.status >= 400 && h.status !== 599).length,
+      byProto,
+      errors,
+      serviceCount: services.size,
     };
   }, [activeSession]);
 
   const visibleHops = useMemo(() => {
     const hops = activeSession?.hops ?? [];
     const q = hopQuery.trim().toLowerCase();
+    const isFiltering = hopProtocolFilter !== 'all' || hopErrorsOnly || q.length > 0;
+
+    // Build parent lookup to support collapsible subtrees when viewing the full trace tree.
+    const parentBySpanId = new Map<string, string>();
+    for (const h of hops) {
+      if (h.span_id && h.parent_span_id) {
+        parentBySpanId.set(h.span_id, h.parent_span_id);
+      }
+    }
+    const isHiddenByCollapse = (h: ReplayFlowHop): boolean => {
+      if (isFiltering) return false;
+      let cur = h.parent_span_id ?? null;
+      let guard = 0;
+      while (cur && guard < 32) {
+        if (collapsedSpanIds[cur]) return true;
+        cur = parentBySpanId.get(cur) ?? null;
+        guard += 1;
+      }
+      return false;
+    };
+
     return hops.filter((h) => {
+      if (isHiddenByCollapse(h)) return false;
       if (hopProtocolFilter !== 'all' && h.protocol !== hopProtocolFilter) return false;
       if (hopErrorsOnly && !(h.status >= 400 && h.status !== 599)) return false;
       if (!q) return true;
@@ -489,11 +533,12 @@ export function ProofRunsView({
         h.method.toLowerCase().includes(q) ||
         h.from_node.toLowerCase().includes(q) ||
         h.to_node.toLowerCase().includes(q) ||
+        (h.service_name ?? '').toLowerCase().includes(q) ||
         (h.sql_statement ?? '').toLowerCase().includes(q) ||
         String(h.status).includes(q)
       );
     });
-  }, [activeSession, hopProtocolFilter, hopErrorsOnly, hopQuery]);
+  }, [activeSession, hopProtocolFilter, hopErrorsOnly, hopQuery, collapsedSpanIds]);
 
   const activeHopIndex = useMemo(() => {
     if (visibleHops.length === 0) return -1;
@@ -557,9 +602,18 @@ export function ProofRunsView({
           {activeSession && (
             <>
               <Badge label={`${activeSession.hops.length} spans`} tone="info" />
+              {hopCounts.serviceCount > 1 && (
+                <Badge label={`${hopCounts.serviceCount} services`} tone="ok" />
+              )}
               <Badge label={`${activeSession.total_duration_ms.toFixed(1)} ms`} tone="neutral" />
               {hopCounts.errors > 0 && (
                 <Badge label={`${hopCounts.errors} errors`} tone="err" />
+              )}
+              {activeSession.cpu_profile && (
+                <Badge
+                  label={`${activeSession.cpu_profile.hot_functions.length} hot fns`}
+                  tone="warn"
+                />
               )}
               {activeSession.pii_scrubbed && <Badge label="PII Scrubbed" tone="ok" />}
             </>
@@ -617,8 +671,9 @@ export function ProofRunsView({
                 <span>All</span>
                 <span className="pill-count mono tabular">{hopCounts.all}</span>
               </button>
-              {(['HTTP', 'SQL', 'EGRESS', 'TRACE'] as const).map((proto) => {
-                if (hopCounts[proto] === 0) return null;
+              {TRACE_PROTOCOLS.map((proto) => {
+                const count = hopCounts.byProto[proto] ?? 0;
+                if (count === 0) return null;
                 return (
                   <button
                     key={proto}
@@ -628,7 +683,7 @@ export function ProofRunsView({
                     onClick={() => setHopProtocolFilter(proto)}
                   >
                     <span>{proto}</span>
-                    <span className="pill-count mono tabular">{hopCounts[proto]}</span>
+                    <span className="pill-count mono tabular">{count}</span>
                   </button>
                 );
               })}
@@ -732,27 +787,83 @@ export function ProofRunsView({
                       h.protocol === 'SQL'
                         ? h.sql_statement ?? h.route
                         : h.route;
+                    const depth = Math.min(6, Math.max(0, h.depth ?? 0));
+                    const hasChildren = (h.child_count ?? 0) > 0 && Boolean(h.span_id);
+                    const isCollapsed = Boolean(h.span_id && collapsedSpanIds[h.span_id]);
+                    const badgeText =
+                      h.protocol === 'SQL'
+                        ? 'SQL'
+                        : h.protocol === 'REDIS'
+                          ? 'REDIS'
+                          : h.protocol === 'GRPC'
+                            ? 'gRPC'
+                            : h.protocol === 'QUEUE'
+                              ? 'QUEUE'
+                              : h.protocol === 'INTERNAL'
+                                ? 'STAGE'
+                                : h.protocol === 'EGRESS'
+                                  ? h.status === 599
+                                    ? '599'
+                                    : 'EGRESS'
+                                  : h.method.toUpperCase();
 
                     return (
-                      <button
+                      <div
                         key={h.hop_id}
-                        type="button"
                         role="listitem"
                         aria-current={isSelected ? 'true' : undefined}
                         data-testid={`replay-hop-row-${h.hop_id}`}
+                        data-depth={depth}
+                        tabIndex={0}
                         className={`trace-row ${isSelected ? 'trace-row-active' : ''} ${isError ? 'trace-row-error' : ''}`}
                         onClick={() => setSelectedHopId(h.hop_id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedHopId(h.hop_id);
+                          }
+                        }}
                       >
                         <span className="trace-row-seq mono tabular">{`#${h.seq}`}</span>
 
-                        <span className="trace-row-op">
+                        <span
+                          className="trace-row-op"
+                          style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
+                        >
+                          {(depth > 0 || hasChildren) && (
+                            <span className="trace-tree-prefix">
+                              {depth > 0 && (
+                                <span className="trace-tree-branch mono" aria-hidden="true">
+                                  └
+                                </span>
+                              )}
+                              {hasChildren && h.span_id && (
+                                <button
+                                  type="button"
+                                  className="trace-tree-toggle mono"
+                                  aria-label={isCollapsed ? 'Expand child spans' : 'Collapse child spans'}
+                                  aria-expanded={!isCollapsed}
+                                  data-testid={`trace-toggle-${h.span_id}`}
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    const sid = h.span_id!;
+                                    setCollapsedSpanIds((prev) => ({
+                                      ...prev,
+                                      [sid]: !prev[sid],
+                                    }));
+                                  }}
+                                >
+                                  {isCollapsed ? '▸' : '▾'}
+                                </button>
+                              )}
+                            </span>
+                          )}
                           <span className={hopMethodClass(h.protocol, h.method)}>
-                            {h.protocol === 'SQL'
-                              ? 'SQL'
-                              : h.protocol === 'EGRESS'
-                                ? '599'
-                                : h.method.toUpperCase()}
+                            {badgeText}
                           </span>
+                          {hopCounts.serviceCount > 1 && h.service_name && (
+                            <span className="trace-service-chip mono">{h.service_name}</span>
+                          )}
                           <span className="trace-row-path mono truncate-text" title={displayLabel}>
                             {displayLabel}
                           </span>
@@ -788,7 +899,7 @@ export function ProofRunsView({
                             {`${h.duration_ms.toFixed(1)}ms`}
                           </span>
                         </span>
-                      </button>
+                      </div>
                     );
                   })
                 )}
@@ -811,6 +922,18 @@ export function ProofRunsView({
                             <span>{`SPAN #${activeHop.seq}`}</span>
                             <span>·</span>
                             <span>{`${activeHop.from_node} → ${activeHop.to_node}`}</span>
+                            {activeHop.span_kind && (
+                              <>
+                                <span>·</span>
+                                <span>{activeHop.span_kind}</span>
+                              </>
+                            )}
+                            {activeHop.service_name && (
+                              <>
+                                <span>·</span>
+                                <span>{activeHop.service_name}</span>
+                              </>
+                            )}
                           </div>
                           <div className="trace-detail-route-row">
                             <span className={hopMethodClass(activeHop.protocol, activeHop.method)}>
@@ -847,6 +970,19 @@ export function ProofRunsView({
                         <span>{`Offset +${activeHop.offset_ms.toFixed(1)}ms`}</span>
                         <span>·</span>
                         <strong className="trace-meta-strong">{`Duration ${activeHop.duration_ms.toFixed(1)}ms`}</strong>
+                        {activeHop.self_duration_ms != null &&
+                          Math.abs(activeHop.self_duration_ms - activeHop.duration_ms) >= 0.1 && (
+                            <>
+                              <span>·</span>
+                              <span>{`Self ${activeHop.self_duration_ms.toFixed(1)}ms`}</span>
+                            </>
+                          )}
+                        {(activeHop.child_count ?? 0) > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>{`${activeHop.child_count} child spans`}</span>
+                          </>
+                        )}
                         {activeHop.sql_queries > 0 && (
                           <>
                             <span>·</span>
@@ -863,6 +999,12 @@ export function ProofRunsView({
                           <>
                             <span>·</span>
                             <span>{`span:${activeHop.span_id.slice(0, 10)}`}</span>
+                          </>
+                        )}
+                        {activeHop.parent_span_id && (
+                          <>
+                            <span>·</span>
+                            <span>{`parent:${activeHop.parent_span_id.slice(0, 10)}`}</span>
                           </>
                         )}
                         {activeHop.payload_sha256 && (
@@ -946,6 +1088,80 @@ export function ProofRunsView({
               )}
             </div>
           </div>
+
+          {activeSession.cpu_profile && activeSession.cpu_profile.hot_functions.length > 0 && (
+            <div className="trace-cpu-panel" data-testid="replay-cpu-profile">
+              <div className="trace-cpu-head">
+                <h3 className="trace-cpu-title">Hot Functions (Low-Overhead CPU Sampling)</h3>
+                <div className="meta-pills">
+                  <Badge label={activeSession.cpu_profile.sampler} tone="info" />
+                  <Badge label={`${activeSession.cpu_profile.sample_rate_hz} Hz`} tone="neutral" />
+                  <Badge
+                    label={`${activeSession.cpu_profile.total_cpu_ms.toFixed(1)} ms CPU`}
+                    tone="neutral"
+                  />
+                  {(activeSession.cpu_profile.gc_ms ?? 0) > 0 && (
+                    <Badge
+                      label={`GC ${activeSession.cpu_profile.gc_ms?.toFixed(1)} ms`}
+                      tone="warn"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <div className="table-wrap table-wrap-flush">
+                <table className="trace-kv-table">
+                  <thead>
+                    <tr>
+                      <th>Function</th>
+                      <th>Location</th>
+                      <th>Category</th>
+                      <th>Self</th>
+                      <th>Total</th>
+                      <th>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {activeSession.cpu_profile.hot_functions.slice(0, 10).map((fn, idx) => (
+                      <tr key={`${fn.symbol}-${fn.file ?? ''}-${idx}`}>
+                        <td className="mono strong">{fn.symbol}</td>
+                        <td className="mono muted-text">
+                          {fn.file
+                            ? `${fn.file}${fn.line ? `:${fn.line}` : ''}`
+                            : fn.module ?? 'runtime'}
+                        </td>
+                        <td>
+                          <Badge
+                            label={fn.category || 'app'}
+                            tone={
+                              fn.category === 'gc'
+                                ? 'warn'
+                                : fn.category === 'app'
+                                  ? 'ok'
+                                  : 'neutral'
+                            }
+                          />
+                        </td>
+                        <td className="mono tabular">{`${fn.self_ms.toFixed(1)}ms`}</td>
+                        <td className="mono tabular muted-text">{`${fn.total_ms.toFixed(1)}ms`}</td>
+                        <td className="mono tabular">
+                          <span className="trace-fn-bar-wrap">
+                            <span className="trace-fn-bar-track" aria-hidden="true">
+                              <span
+                                className={`trace-fn-bar-fill ${fn.self_pct >= 25 ? 'trace-fn-bar-fill-hot' : ''}`}
+                                style={{ width: `${Math.min(100, Math.max(4, fn.self_pct))}%` }}
+                              />
+                            </span>
+                            <span>{`${fn.self_pct.toFixed(1)}%`}</span>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="panel-card empty-state-card">
