@@ -166,12 +166,13 @@ export function AlarmsView({
   return (
     <section aria-label="Alarms and On-Call">
       <StageHeader
-        tag="OPS · ALARMS"
+        tag="INFRASTRUCTURE · ALARMS"
         title={
           stateCounts.firing > 0
             ? `${stateCounts.firing} Firing SLO ${stateCounts.firing === 1 ? 'Alarm' : 'Alarms'}`
             : 'All Service SLOs Healthy'
         }
+        subtitle="Acknowledge active SLO breaches, jump into PromQL triage, or inspect reproduced incident forks."
         alertMode={stateCounts.firing > 0}
         metrics={[
           {

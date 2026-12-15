@@ -534,17 +534,7 @@ describe('Makefast Precision Lightweight Design System Enforcement', () => {
       expect(screen.getByTestId('verdict-hero')).toBeInTheDocument();
     });
 
-    // Default Cockpit lens renders all 6 obsidian bento cards cleanly
-    expect(screen.getByTestId('branch-cockpit-bento')).toBeInTheDocument();
-    expect(screen.getByTestId('bento-telemetry-card')).toBeInTheDocument();
-    expect(screen.getByTestId('bento-pipeline-card')).toBeInTheDocument();
-    expect(screen.getByTestId('bento-mesh-card')).toBeInTheDocument();
-    expect(screen.getByTestId('bento-flow-card')).toBeInTheDocument();
-    expect(screen.getByTestId('bento-integrity-card')).toBeInTheDocument();
-    expect(screen.getByTestId('bento-log-card')).toBeInTheDocument();
-
-    // Checks & Tests lens: CI Waterfall carries full PR x Env x Fork x DB lineage
-    fireEvent.click(screen.getByTestId('lens-checks'));
+    // Default Checks & Tests lens renders CI Waterfall with full PR x Env x Fork x DB lineage
     const ciCard = screen.getByTestId('ci-waterfall-chart');
     const ciStrip = ciCard.querySelector('[data-testid="graph-context-strip"]');
     expect(ciStrip, 'ci-waterfall-chart must contain graph-context-strip').not.toBeNull();

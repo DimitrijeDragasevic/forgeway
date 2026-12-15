@@ -504,7 +504,12 @@ export function ForksView({
     <section aria-label="Fork Topology" className="view-stack">
       <div className="compact-view-bar">
         <div className="compact-view-title-group">
-          <h2 className="compact-view-title">Fork Topology</h2>
+          <div className="compact-view-heading-stack">
+            <h2 className="compact-view-title">Fork Topology</h2>
+            <p className="view-guidance">
+              Inspect isolated CoW sandboxes, attached PostgreSQL twins, and egress seals—or safely tear down idle forks.
+            </p>
+          </div>
           <Badge
             label={`${fullGraph.nodes.length} ${fullGraph.nodes.length === 1 ? 'object' : 'objects'}`}
             tone="info"

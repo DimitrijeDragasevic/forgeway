@@ -478,7 +478,12 @@ export function ApprovalsView({
       {/* Compact Project-Bound View Header */}
       <div className="compact-view-bar">
         <div className="compact-view-title-group">
-          <h2 className="compact-view-title">Approvals</h2>
+          <div className="compact-view-heading-stack">
+            <h2 className="compact-view-title">Approvals</h2>
+            <p className="view-guidance">
+              Select a PR to review its checks and CoW evidence, then sign off or reject before merge.
+            </p>
+          </div>
           <Badge label={boundProjectRepo} tone="info" />
           <Badge label={`${projectPrs.length} PRs`} tone="neutral" />
           {prCounts.needs_review > 0 && (

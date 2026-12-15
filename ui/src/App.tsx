@@ -823,15 +823,32 @@ export function App() {
         <div className="controls">
           <button
             type="button"
-            className="cmd-trigger"
+            className="cmd-search-bar"
             aria-label="Open Command Palette"
             onClick={() => {
               setInspectedReceipt(null);
               setCommandOpen(true);
             }}
           >
-            <span>Jump</span>
+            <svg viewBox="0 0 18 18" className="cmd-search-icon" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+              <path d="M12 12l3.4 3.4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+            <span className="cmd-search-placeholder">Search branches, PRs, forks…</span>
             <kbd className="kbd-chip">⌘K</kbd>
+          </button>
+
+          <button
+            type="button"
+            className={`cmd-icon-btn ${firingCount > 0 ? 'cmd-icon-btn-alert' : ''}`}
+            aria-label="Open Alarms"
+            title={firingCount > 0 ? `${firingCount} firing alarm(s)` : 'SLO Alarms'}
+            onClick={() => selectTab('alarms')}
+          >
+            <NavIcon id="alarms" />
+            {firingCount > 0 && (
+              <span className="cmd-alert-dot tabular">{firingCount}</span>
+            )}
           </button>
 
           <button
@@ -1031,6 +1048,23 @@ export function App() {
           </nav>
 
           <div className="sidebar-footer">
+            <div className="sidebar-cta-card">
+              <div className="sidebar-cta-title">Quick Verify</div>
+              <div className="sidebar-cta-sub">Diff branch &amp; run CoW checks</div>
+              <button
+                type="button"
+                className="btn-accent sidebar-cta-btn"
+                onClick={() =>
+                  navigateWithIntent({
+                    tab: 'profiles',
+                    focusSection: 'tests',
+                    reason: 'Quick Verify → Branch & PR',
+                  })
+                }
+              >
+                ⚡ Branch Hub
+              </button>
+            </div>
             <div className="sidebar-footer-row">
               <span className="sidebar-meta-label">Gate</span>
               <span className="mono sidebar-meta-val">{modeUpper}</span>

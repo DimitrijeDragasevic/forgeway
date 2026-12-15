@@ -196,11 +196,16 @@ export function AwsCloudView({
     <section aria-label="AWS Cloud and Edge" className="aws-cloud-view view-stack">
       <div className="compact-view-bar">
         <div className="compact-view-title-group">
-          <h2 className="compact-view-title">
-            {awsLive
-              ? `${awsLive.architecture} — ${awsLive.region}`
-              : 'AWS Edge & Local 9-Service Emulator'}
-          </h2>
+          <div className="compact-view-heading-stack">
+            <h2 className="compact-view-title">
+              {awsLive
+                ? `${awsLive.architecture} — ${awsLive.region}`
+                : 'AWS Edge & Local 9-Service Emulator'}
+            </h2>
+            <p className="view-guidance">
+              Inspect live cloud targets, local 9-service AWS emulation, and right-sized compute tiers.
+            </p>
+          </div>
           <Badge
             label={awsLive?.region ?? awsEmulator?.region ?? 'eu-central-1'}
             tone="info"

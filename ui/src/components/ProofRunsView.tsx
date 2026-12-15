@@ -580,7 +580,12 @@ export function ProofRunsView({
     <section aria-label="Replay Timeline" className="view-stack">
       <div className="compact-view-bar">
         <div className="compact-view-title-group">
-          <h2 className="compact-view-title">Replay Flow</h2>
+          <div className="compact-view-heading-stack">
+            <h2 className="compact-view-title">Replay Flow</h2>
+            <p className="view-guidance">
+              Scrub recorded HTTP &amp; SQL request hops and audit Tri-Fork proof run verdicts across PRs.
+            </p>
+          </div>
           {activeSession && (
             <>
               <Badge label={`${activeSession.hops.length} hops`} tone="info" />

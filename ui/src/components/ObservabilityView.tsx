@@ -312,8 +312,9 @@ export function ObservabilityView({
   return (
     <section aria-label="Observability and Dashboards">
       <StageHeader
-        tag="OPS · METRICS"
+        tag="INFRASTRUCTURE · METRICS"
         title="Service Golden Signals & Live PromQL"
+        subtitle="Run live PromQL queries against local OTLP telemetry or pick a preset RED signal for any service."
         metrics={[
           {
             label: 'OTLP Spans',

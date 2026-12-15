@@ -106,8 +106,9 @@ export function OverviewView({
   return (
     <section aria-label="Fleet Overview">
       <StageHeader
-        tag="OPS · OVERVIEW"
+        tag="INFRASTRUCTURE · OVERVIEW"
         title={`${snapshot.project_name} — Fleet Summary`}
+        subtitle="Audit queued control-plane jobs, PR verification coverage, and signed Ed25519 DSSE receipts."
         alertMode={firingCount > 0}
         metrics={[
           {

@@ -7,6 +7,7 @@ export interface StageMetric {
 
 export interface StageHeaderProps {
   title: string;
+  subtitle?: string;
   tag?: string;
   metrics?: StageMetric[];
   alertMode?: boolean;
@@ -15,6 +16,7 @@ export interface StageHeaderProps {
 
 export function StageHeader({
   title,
+  subtitle,
   tag,
   metrics = [],
   alertMode = false,
@@ -36,6 +38,7 @@ export function StageHeader({
           </span>
         )}
         <h2 className="apple-stage-title">{title}</h2>
+        {subtitle && <p className="view-guidance">{subtitle}</p>}
       </div>
 
       {metrics.length > 0 && (
