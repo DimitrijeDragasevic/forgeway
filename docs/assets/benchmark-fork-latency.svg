@@ -27,7 +27,7 @@
 
   <!-- Header -->
   <text x="32" y="40" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Long It Takes to Clone a Database or Live App (Shorter is Faster)</text>
-  <text x="32" y="61" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Measured from clicking "fork" until the new copy answers its first real request</text>
+  <text x="32" y="61" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Measured from clicking "fork" until the new copy answers its first real request (bar widths are log-scaled)</text>
 
   <!-- LEFT PANEL: 10 GB Postgres -->
   <rect x="28" y="80" width="444" height="314" rx="12" fill="#111216" stroke="#26272c"/>
