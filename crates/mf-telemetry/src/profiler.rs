@@ -1577,6 +1577,7 @@ pub async fn measure_http_workload_with_warmup_and_pid(
         sql_queries_total: 0,
         endpoints,
         aws_edge_metrics,
+        cpu_profile: None,
     };
 
     Ok(MeasuredWorkload { workload, samples })
@@ -2562,6 +2563,14 @@ pub fn build_feature_comparison_profile(
     );
     let profile_id = format!("prof-{}", &sha256_hex(id_seed.as_bytes())[..14]);
 
+    let cpu_profile_delta = match (
+        baseline_workload.cpu_profile.as_ref(),
+        candidate_workload.cpu_profile.as_ref(),
+    ) {
+        (Some(base_cpu), Some(cand_cpu)) => Some(crate::diff_cpu_profiles(base_cpu, cand_cpu)),
+        _ => None,
+    };
+
     FeatureComparisonProfile {
         profile_id,
         created_at_utc,
@@ -2582,6 +2591,7 @@ pub fn build_feature_comparison_profile(
         receipt_verified,
         emulated_target: None,
         discovery: None,
+        cpu_profile_delta,
     }
 }
 

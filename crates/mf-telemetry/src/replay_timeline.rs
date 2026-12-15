@@ -380,8 +380,10 @@ pub fn corpus_to_replay_session(
         let response_payload_sha = short_body_sha256(&ex.recorded_response.body_utf8);
 
         // 1) Inbound HTTP hop (client -> service)
-        {
+        let root_hop_id = {
             let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            let child_count = usize::from(sql_n > 0) + ex.outbound_calls.len();
+            let root_id = hop_id.clone();
             hops.push(ReplayFlowHop {
                 hop_id,
                 seq: hop_seq,
@@ -402,10 +404,17 @@ pub fn corpus_to_replay_session(
                 response_headers: sanitized_resp_headers.clone(),
                 payload_sha256: inbound_payload_sha,
                 trace_id: None,
-                span_id: None,
+                span_id: Some(root_id.clone()),
+                parent_span_id: None,
+                depth: 0,
+                span_kind: Some("SERVER".to_string()),
+                service_name: Some(svc_label.to_string()),
+                child_count,
+                self_duration_ms: Some(hop_duration_ms),
                 sql_statement: None,
             });
-        }
+            root_id
+        };
 
         // 2) Optional SQL hop (service -> database)
         if sql_n > 0 {
@@ -420,6 +429,7 @@ pub fn corpus_to_replay_session(
                     if sql_n == 1 { "query" } else { "queries" }
                 )
             });
+            let sql_span_id = hop_id.clone();
             hops.push(ReplayFlowHop {
                 hop_id,
                 seq: hop_seq,
@@ -440,7 +450,13 @@ pub fn corpus_to_replay_session(
                 response_headers: BTreeMap::new(),
                 payload_sha256: None,
                 trace_id: None,
-                span_id: None,
+                span_id: Some(sql_span_id),
+                parent_span_id: Some(root_hop_id.clone()),
+                depth: 1,
+                span_kind: Some("CLIENT".to_string()),
+                service_name: Some(svc_label.to_string()),
+                child_count: 0,
+                self_duration_ms: Some(hop_duration_ms),
                 sql_statement: Some(sql_stmt),
             });
         }
@@ -473,6 +489,7 @@ pub fn corpus_to_replay_session(
                 }
             };
             let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            let call_span_id = hop_id.clone();
             hops.push(ReplayFlowHop {
                 hop_id,
                 seq: hop_seq,
@@ -493,7 +510,13 @@ pub fn corpus_to_replay_session(
                 response_headers: sanitize_hop_headers(&call.response_headers),
                 payload_sha256: call_sha,
                 trace_id: None,
-                span_id: None,
+                span_id: Some(call_span_id),
+                parent_span_id: Some(root_hop_id.clone()),
+                depth: 1,
+                span_kind: Some("CLIENT".to_string()),
+                service_name: Some(svc_label.to_string()),
+                child_count: 0,
+                self_duration_ms: Some(hop_duration_ms),
                 sql_statement: None,
             });
         }
@@ -501,6 +524,7 @@ pub fn corpus_to_replay_session(
         // 4) Response HTTP hop (service -> client)
         {
             let (hop_seq, hop_id, offset_ms) = next_hop_timing(&mut sub_idx);
+            let resp_span_id = hop_id.clone();
             hops.push(ReplayFlowHop {
                 hop_id,
                 seq: hop_seq,
@@ -521,7 +545,13 @@ pub fn corpus_to_replay_session(
                 response_headers: sanitized_resp_headers,
                 payload_sha256: response_payload_sha,
                 trace_id: None,
-                span_id: None,
+                span_id: Some(resp_span_id),
+                parent_span_id: None,
+                depth: 0,
+                span_kind: Some("SERVER".to_string()),
+                service_name: Some(svc_label.to_string()),
+                child_count: 0,
+                self_duration_ms: Some(hop_duration_ms),
                 sql_statement: None,
             });
         }
@@ -563,6 +593,7 @@ pub fn corpus_to_replay_session(
         linked_fork_id,
         nodes,
         hops,
+        cpu_profile: None,
     }
 }
 
@@ -619,21 +650,34 @@ pub fn build_otel_replay_sessions(
 
     let mut groups: Vec<RawSessionGroup> = Vec::new();
 
-    // 1. Multi-span trace groups (chunked to <= 40 spans if a workload benchmark emitted > 40).
+    // 1. Multi-span trace groups (keep full distributed traces intact up to 120 spans;
+    //    chunk workload benchmark bursts to <= 40 spans).
+    const MAX_SPANS_PER_DISTRIBUTED_TRACE: usize = 120;
     for trace_id in trace_first_order {
         let Some(spans) = multi_trace_groups.remove(&trace_id) else {
             continue;
         };
+        let has_parent_edges = spans.iter().any(|(s, _)| {
+            s.attributes
+                .get("parent_span_id")
+                .or_else(|| s.attributes.get("otel.parent_span_id"))
+                .is_some_and(|p| !p.trim().is_empty())
+        });
         let is_workload = spans
             .iter()
             .any(|(s, _)| s.attributes.contains_key("workload.label"));
-        let source = if is_workload {
+        let source = if is_workload && !has_parent_edges {
             "workload_probe"
         } else {
             "otel_trace"
         };
-        let total_chunks = spans.len().div_ceil(MAX_SPANS_PER_OTEL_SESSION);
-        for (chunk_idx, chunk) in spans.chunks(MAX_SPANS_PER_OTEL_SESSION).enumerate() {
+        let chunk_limit = if has_parent_edges {
+            MAX_SPANS_PER_DISTRIBUTED_TRACE
+        } else {
+            MAX_SPANS_PER_OTEL_SESSION
+        };
+        let total_chunks = spans.len().div_ceil(chunk_limit);
+        for (chunk_idx, chunk) in spans.chunks(chunk_limit).enumerate() {
             let key = if total_chunks == 1 {
                 format!("trace-{trace_id}")
             } else {
@@ -723,6 +767,98 @@ pub fn build_otel_replay_sessions(
 }
 
 fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, String) {
+    let op_trimmed = span.operation_name.trim();
+    let span_kind = span
+        .attributes
+        .get("otel.span_kind")
+        .map(|s| s.trim().to_ascii_uppercase());
+
+    // 1. Cache / Redis / SQL database spans
+    if let Some(db_sys) = span
+        .attributes
+        .get("db.system")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let lower = db_sys.to_ascii_lowercase();
+        let route = if op_trimmed.is_empty() {
+            span.attributes
+                .get("db.operation")
+                .cloned()
+                .unwrap_or_else(|| "query".to_string())
+        } else {
+            op_trimmed.to_string()
+        };
+        if matches!(lower.as_str(), "redis" | "valkey" | "memcached") {
+            return ("REDIS".to_string(), db_sys.to_ascii_uppercase(), route);
+        }
+        return ("SQL".to_string(), db_sys.to_ascii_uppercase(), route);
+    }
+
+    if span.attributes.contains_key("db.statement") || span.attributes.contains_key("sql.query") {
+        let route = if op_trimmed.is_empty() {
+            "query".to_string()
+        } else {
+            op_trimmed.to_string()
+        };
+        return ("SQL".to_string(), "SQL".to_string(), route);
+    }
+
+    // 2. Messaging / Queue spans (SQS, Kafka, RabbitMQ, etc.)
+    if let Some(msg_sys) = span
+        .attributes
+        .get("messaging.system")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let dest = span
+            .attributes
+            .get("messaging.destination.name")
+            .or_else(|| span.attributes.get("messaging.destination"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if op_trimmed.is_empty() {
+                    "queue".to_string()
+                } else {
+                    op_trimmed.to_string()
+                }
+            });
+        return ("QUEUE".to_string(), msg_sys.to_ascii_uppercase(), dest);
+    }
+
+    // 3. gRPC / RPC spans
+    if let Some(rpc_sys) = span
+        .attributes
+        .get("rpc.system")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        let method = span
+            .attributes
+            .get("rpc.method")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                if op_trimmed.is_empty() {
+                    "call".to_string()
+                } else {
+                    op_trimmed.to_string()
+                }
+            });
+        let svc = span
+            .attributes
+            .get("rpc.service")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty());
+        let route = match svc {
+            Some(s) => format!("{s}/{method}"),
+            None => method,
+        };
+        return ("GRPC".to_string(), rpc_sys.to_ascii_uppercase(), route);
+    }
+
+    // 4. HTTP or sealed/external EGRESS spans
     let attr_method = span
         .attributes
         .get("http.method")
@@ -731,7 +867,6 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_uppercase);
 
-    let op_trimmed = span.operation_name.trim();
     let parsed_op_verb = op_trimmed.split_once(' ').and_then(|(verb, rest)| {
         let upper = verb.trim().to_ascii_uppercase();
         if matches!(
@@ -755,6 +890,8 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
             span.attributes
                 .get("http.route")
                 .or_else(|| span.attributes.get("url.path"))
+                .or_else(|| span.attributes.get("url.full"))
+                .or_else(|| span.attributes.get("http.url"))
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
         });
@@ -772,21 +909,39 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
                     op_trimmed.to_string()
                 }
             });
-        return ("HTTP".to_string(), method, route);
+        let is_external_egress = span.status_code == 599
+            || span
+                .attributes
+                .get("makefast.egress")
+                .is_some_and(|v| v == "true" || v == "1")
+            || (span_kind.as_deref() == Some("CLIENT")
+                && span
+                    .attributes
+                    .get("server.address")
+                    .or_else(|| span.attributes.get("net.peer.name"))
+                    .is_some_and(|host| {
+                        let h = host.trim().to_ascii_lowercase();
+                        !h.is_empty() && h != "127.0.0.1" && h != "localhost" && h != "::1"
+                    }));
+        let proto = if is_external_egress { "EGRESS" } else { "HTTP" };
+        return (proto.to_string(), method, route);
     }
 
-    if let Some(db_sys) = span
-        .attributes
-        .get("db.system")
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
+    // 5. Internal feature stages / function stages
+    if span_kind.as_deref() == Some("INTERNAL")
+        || span.attributes.contains_key("feature.stage")
+        || span.attributes.contains_key("code.function")
     {
         let route = if op_trimmed.is_empty() {
-            "query".to_string()
+            span.attributes
+                .get("code.function")
+                .or_else(|| span.attributes.get("feature.stage"))
+                .cloned()
+                .unwrap_or_else(|| "stage".to_string())
         } else {
             op_trimmed.to_string()
         };
-        return ("SQL".to_string(), db_sys.to_ascii_uppercase(), route);
+        return ("INTERNAL".to_string(), "STAGE".to_string(), route);
     }
 
     let route = if op_trimmed.is_empty() {
@@ -795,6 +950,59 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
         op_trimmed.to_string()
     };
     ("TRACE".to_string(), "SPAN".to_string(), route)
+}
+
+fn span_start_epoch_ms(span: &SpanRecord, recorded_epoch_ms: i64) -> f64 {
+    if let Some(explicit) = span
+        .attributes
+        .get("otel.start_epoch_ms")
+        .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+    {
+        return explicit;
+    }
+    recorded_epoch_ms as f64
+}
+
+fn compute_self_duration_ms(
+    parent_start: f64,
+    parent_dur: f64,
+    child_intervals: &[(f64, f64)],
+) -> f64 {
+    if parent_dur <= 0.0 || child_intervals.is_empty() {
+        return round3(parent_dur.max(0.0));
+    }
+    let parent_end = parent_start + parent_dur;
+    let mut clipped: Vec<(f64, f64)> = child_intervals
+        .iter()
+        .filter_map(|&(s, e)| {
+            let cs = s.max(parent_start);
+            let ce = e.min(parent_end);
+            if ce > cs {
+                Some((cs, ce))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if clipped.is_empty() {
+        return round3(parent_dur.max(0.0));
+    }
+    clipped.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    let mut covered = 0.0_f64;
+    let mut cur_s = clipped[0].0;
+    let mut cur_e = clipped[0].1;
+    for &(s, e) in &clipped[1..] {
+        if s <= cur_e {
+            cur_e = cur_e.max(e);
+        } else {
+            covered += cur_e - cur_s;
+            cur_s = s;
+            cur_e = e;
+        }
+    }
+    covered += cur_e - cur_s;
+    round3((parent_dur - covered).max(0.0))
 }
 
 fn build_session_from_span_group(
@@ -809,11 +1017,14 @@ fn build_session_from_span_group(
         detail: Some(format!("OpenTelemetry {source}")),
     }];
 
+    let mut seen_nodes: BTreeSet<String> = BTreeSet::from(["client".to_string()]);
     let mut seen_services = BTreeSet::new();
     let mut span_service_by_id: BTreeMap<&str, String> = BTreeMap::new();
+    let mut span_idx_by_id: BTreeMap<&str, usize> = BTreeMap::new();
     let mut primary_service = String::new();
 
-    for (span, _) in spans {
+    let mut start_times: Vec<f64> = Vec::with_capacity(spans.len());
+    for (idx, (span, epoch_ms)) in spans.iter().enumerate() {
         let svc = {
             let t = span.service_name.trim();
             if t.is_empty() {
@@ -826,27 +1037,106 @@ fn build_session_from_span_group(
             primary_service = svc.to_string();
         }
         span_service_by_id.insert(span.span_id.as_str(), svc.to_string());
+        span_idx_by_id.entry(span.span_id.as_str()).or_insert(idx);
         if seen_services.insert(svc.to_string()) {
+            let nid = format!("service:{svc}");
+            seen_nodes.insert(nid.clone());
             nodes.push(ReplayDiagramNode {
-                node_id: format!("service:{svc}"),
+                node_id: nid,
                 label: svc.to_string(),
                 role: "service".to_string(),
                 detail: None,
             });
         }
+        start_times.push(span_start_epoch_ms(span, *epoch_ms));
     }
 
-    let base_epoch_ms = spans.first().map(|(_, ms)| *ms).unwrap_or(0);
-    let created_at_utc = spans
+    // Build parent -> children adjacency list for nested distributed trace DFS ordering.
+    let mut children_by_idx: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut roots: Vec<usize> = Vec::new();
+    let mut parent_id_for_idx: Vec<Option<String>> = vec![None; spans.len()];
+
+    for (idx, (span, _)) in spans.iter().enumerate() {
+        let raw_parent = span
+            .attributes
+            .get("parent_span_id")
+            .or_else(|| span.attributes.get("otel.parent_span_id"))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '0'));
+        if let Some(pid) = raw_parent {
+            parent_id_for_idx[idx] = Some(pid.to_string());
+            if let Some(&p_idx) = span_idx_by_id.get(pid) {
+                if p_idx != idx {
+                    children_by_idx.entry(p_idx).or_default().push(idx);
+                    continue;
+                }
+            }
+        }
+        roots.push(idx);
+    }
+
+    let cmp_by_start = |a: &usize, b: &usize| {
+        start_times[*a]
+            .total_cmp(&start_times[*b])
+            .then_with(|| a.cmp(b))
+    };
+    roots.sort_by(cmp_by_start);
+    for ch in children_by_idx.values_mut() {
+        ch.sort_by(cmp_by_start);
+    }
+
+    // DFS pre-order traversal to produce (span_idx, depth) with cycle protection.
+    let mut ordered: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    let mut visited = vec![false; spans.len()];
+    fn dfs_order(
+        idx: usize,
+        depth: usize,
+        children: &BTreeMap<usize, Vec<usize>>,
+        visited: &mut [bool],
+        out: &mut Vec<(usize, usize)>,
+    ) {
+        if visited[idx] {
+            return;
+        }
+        visited[idx] = true;
+        out.push((idx, depth));
+        if let Some(kids) = children.get(&idx) {
+            for &kid in kids {
+                dfs_order(kid, depth + 1, children, visited, out);
+            }
+        }
+    }
+    for root_idx in &roots {
+        dfs_order(*root_idx, 0, &children_by_idx, &mut visited, &mut ordered);
+    }
+    for idx in 0..spans.len() {
+        if !visited[idx] {
+            dfs_order(idx, 0, &children_by_idx, &mut visited, &mut ordered);
+        }
+    }
+
+    let has_nested_tree = ordered.iter().any(|&(_, d)| d > 0);
+    let base_start_ms = ordered
+        .iter()
+        .map(|&(idx, _)| start_times[idx])
+        .fold(f64::INFINITY, f64::min);
+    let base_start_ms = if base_start_ms.is_finite() {
+        base_start_ms
+    } else {
+        0.0
+    };
+
+    let created_at_utc = ordered
         .first()
-        .map(|(s, _)| s.recorded_at_utc.clone())
+        .map(|&(idx, _)| spans[idx].0.recorded_at_utc.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(now_utc_rfc3339);
 
     let mut hops = Vec::with_capacity(spans.len());
     let mut prev_offset_ms = -1.0_f64;
 
-    for (idx, (span, epoch_ms)) in spans.iter().enumerate() {
+    for (seq_idx, (idx, depth)) in ordered.into_iter().enumerate() {
+        let (span, _) = &spans[idx];
         let svc = {
             let t = span.service_name.trim();
             if t.is_empty() {
@@ -855,18 +1145,103 @@ fn build_session_from_span_group(
                 t
             }
         };
-        let to_node = format!("service:{svc}");
-        let from_node = span
-            .attributes
-            .get("parent_span_id")
-            .or_else(|| span.attributes.get("otel.parent_span_id"))
-            .and_then(|pid| span_service_by_id.get(pid.trim()))
-            .filter(|parent_svc| parent_svc.as_str() != svc)
-            .map(|parent_svc| format!("service:{parent_svc}"))
-            .unwrap_or_else(|| "client".to_string());
+        let (protocol, method, route) = classify_span_protocol_method_route(span);
+        let parent_span_id = parent_id_for_idx[idx].clone();
+        let parent_svc = parent_span_id
+            .as_deref()
+            .and_then(|pid| span_service_by_id.get(pid));
 
-        let raw_offset = ((*epoch_ms - base_epoch_ms).max(0)) as f64;
-        let offset_ms = if idx == 0 {
+        let (from_node, to_node) = if let Some(psvc) = parent_svc {
+            if psvc.as_str() != svc {
+                (format!("service:{psvc}"), format!("service:{svc}"))
+            } else {
+                let target = match protocol.as_str() {
+                    "SQL" => {
+                        let db = span
+                            .attributes
+                            .get("db.system")
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "postgres".to_string());
+                        let nid = format!("database:{db}");
+                        if seen_nodes.insert(nid.clone()) {
+                            nodes.push(ReplayDiagramNode {
+                                node_id: nid.clone(),
+                                label: db.to_ascii_uppercase(),
+                                role: "database".to_string(),
+                                detail: span.attributes.get("db.name").cloned(),
+                            });
+                        }
+                        nid
+                    }
+                    "REDIS" => {
+                        let cache = span
+                            .attributes
+                            .get("db.system")
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "redis".to_string());
+                        let nid = format!("cache:{cache}");
+                        if seen_nodes.insert(nid.clone()) {
+                            nodes.push(ReplayDiagramNode {
+                                node_id: nid.clone(),
+                                label: cache.to_ascii_uppercase(),
+                                role: "cache".to_string(),
+                                detail: None,
+                            });
+                        }
+                        nid
+                    }
+                    "QUEUE" => {
+                        let q = span
+                            .attributes
+                            .get("messaging.destination.name")
+                            .or_else(|| span.attributes.get("messaging.system"))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "queue".to_string());
+                        let nid = format!("queue:{q}");
+                        if seen_nodes.insert(nid.clone()) {
+                            nodes.push(ReplayDiagramNode {
+                                node_id: nid.clone(),
+                                label: q,
+                                role: "queue".to_string(),
+                                detail: None,
+                            });
+                        }
+                        nid
+                    }
+                    "EGRESS" => {
+                        let host = span
+                            .attributes
+                            .get("server.address")
+                            .or_else(|| span.attributes.get("net.peer.name"))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "external".to_string());
+                        let nid = format!("egress:{host}");
+                        if seen_nodes.insert(nid.clone()) {
+                            nodes.push(ReplayDiagramNode {
+                                node_id: nid.clone(),
+                                label: host,
+                                role: "egress".to_string(),
+                                detail: Some("Outbound".to_string()),
+                            });
+                        }
+                        nid
+                    }
+                    _ => format!("service:{svc}"),
+                };
+                (format!("service:{svc}"), target)
+            }
+        } else {
+            ("client".to_string(), format!("service:{svc}"))
+        };
+
+        let raw_offset = (start_times[idx] - base_start_ms).max(0.0);
+        let offset_ms = if has_nested_tree {
+            round3(raw_offset)
+        } else if seq_idx == 0 {
             0.0
         } else {
             round3(raw_offset.max(prev_offset_ms + 0.25))
@@ -878,7 +1253,21 @@ fn build_session_from_span_group(
         } else {
             0.0
         });
-        let (protocol, method, route) = classify_span_protocol_method_route(span);
+        let child_indices = children_by_idx.get(&idx).map(Vec::as_slice).unwrap_or(&[]);
+        let child_intervals: Vec<(f64, f64)> = child_indices
+            .iter()
+            .map(|&cid| {
+                let cs = start_times[cid];
+                let cd = spans[cid].0.duration_ms.max(0.0);
+                (cs, cs + cd)
+            })
+            .collect();
+        let self_duration_ms = Some(compute_self_duration_ms(
+            start_times[idx],
+            duration_ms,
+            &child_intervals,
+        ));
+
         let status = if span.status_code > 0 {
             span.status_code
         } else if span.is_error {
@@ -921,10 +1310,25 @@ fn build_session_from_span_group(
         } else {
             0
         };
+        let span_kind = span
+            .attributes
+            .get("otel.span_kind")
+            .cloned()
+            .or_else(|| {
+                if depth == 0 && protocol == "HTTP" {
+                    Some("SERVER".to_string())
+                } else if matches!(protocol.as_str(), "SQL" | "REDIS" | "EGRESS" | "GRPC") {
+                    Some("CLIENT".to_string())
+                } else if protocol == "INTERNAL" {
+                    Some("INTERNAL".to_string())
+                } else {
+                    None
+                }
+            });
 
         hops.push(ReplayFlowHop {
-            hop_id: format!("{}-hop-{}", span.span_id, idx + 1),
-            seq: idx + 1,
+            hop_id: format!("{}-hop-{}", span.span_id, seq_idx + 1),
+            seq: seq_idx + 1,
             offset_ms,
             duration_ms,
             recorded_at_utc: span.recorded_at_utc.clone(),
@@ -943,6 +1347,12 @@ fn build_session_from_span_group(
             payload_sha256,
             trace_id: Some(span.trace_id.clone()),
             span_id: Some(span.span_id.clone()),
+            parent_span_id,
+            depth,
+            span_kind,
+            service_name: Some(svc.to_string()),
+            child_count: child_indices.len(),
+            self_duration_ms,
             sql_statement,
         });
     }
@@ -988,6 +1398,7 @@ fn build_session_from_span_group(
         linked_fork_id: None,
         nodes,
         hops,
+        cpu_profile: None,
     }
 }
 
@@ -1690,5 +2101,128 @@ mod tests {
             hop.request_headers.get("rpc.service").map(String::as_str),
             Some("OrderService")
         );
+    }
+
+    #[test]
+    fn otlp_json_multi_service_nested_tree_preserves_order_depth_self_time_and_protocols() {
+        // Children finish BEFORE their parent in real OTLP traces; verify start-time DFS ordering!
+        let payload = serde_json::json!({
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": [
+                            { "key": "service.name", "value": { "stringValue": "web-app" } }
+                        ]
+                    },
+                    "scopeSpans": [{
+                        "spans": [
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "sql1111111111111",
+                                "parentSpanId": "stage11111111111",
+                                "name": "SELECT listings",
+                                "kind": 3,
+                                "startTimeUnixNano": "1700000000010000000",
+                                "endTimeUnixNano": "1700000000025000000",
+                                "attributes": [
+                                    { "key": "db.system", "value": { "stringValue": "postgresql" } },
+                                    { "key": "db.statement", "value": { "stringValue": "SELECT id, price FROM listings LIMIT 50" } }
+                                ]
+                            },
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "stage11111111111",
+                                "parentSpanId": "root111111111111",
+                                "name": "loadMarketScan",
+                                "kind": 1,
+                                "startTimeUnixNano": "1700000000005000000",
+                                "endTimeUnixNano": "1700000000040000000",
+                                "attributes": [
+                                    { "key": "feature.stage", "value": { "stringValue": "market-scan" } }
+                                ]
+                            },
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "root111111111111",
+                                "name": "GET /demo",
+                                "kind": 2,
+                                "startTimeUnixNano": "1700000000000000000",
+                                "endTimeUnixNano": "1700000000060000000",
+                                "attributes": [
+                                    { "key": "http.request.method", "value": { "stringValue": "GET" } },
+                                    { "key": "http.route", "value": { "stringValue": "/demo" } },
+                                    { "key": "http.response.status_code", "value": { "intValue": "200" } }
+                                ]
+                            }
+                        ]
+                    }]
+                },
+                {
+                    "resource": {
+                        "attributes": [
+                            { "key": "service.name", "value": { "stringValue": "pricing-svc" } }
+                        ]
+                    },
+                    "scopeSpans": [{
+                        "spans": [
+                            {
+                                "traceId": "0123456789abcdef0123456789abcdef",
+                                "spanId": "svc2222222222222",
+                                "parentSpanId": "root111111111111",
+                                "name": "POST /internal/score",
+                                "kind": 2,
+                                "startTimeUnixNano": "1700000000042000000",
+                                "endTimeUnixNano": "1700000000055000000",
+                                "attributes": [
+                                    { "key": "http.request.method", "value": { "stringValue": "POST" } },
+                                    { "key": "http.route", "value": { "stringValue": "/internal/score" } },
+                                    { "key": "http.response.status_code", "value": { "intValue": "200" } }
+                                ]
+                            }
+                        ]
+                    }]
+                }
+            ]
+        });
+
+        let spans = crate::parse_otlp_traces_json(&serde_json::to_vec(&payload).unwrap()).unwrap();
+        assert_eq!(spans.len(), 4);
+        let store = TelemetryStore::open_in_memory().unwrap();
+        store.insert_spans(&spans).unwrap();
+
+        let sessions = build_otel_replay_sessions(&store, 5).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let hops = &sessions[0].hops;
+        assert_eq!(hops.len(), 4);
+
+        // Exact DFS pre-order by start time:
+        // 0: GET /demo (depth 0, offset 0ms, dur 60ms, children: loadMarketScan [5..40] + pricing-svc [42..55] => self = 60 - 35 - 13 = 12ms)
+        assert_eq!(hops[0].route, "/demo");
+        assert_eq!(hops[0].depth, 0);
+        assert_eq!(hops[0].child_count, 2);
+        assert_eq!(hops[0].offset_ms, 0.0);
+        assert_eq!(hops[0].self_duration_ms, Some(12.0));
+
+        // 1: loadMarketScan (depth 1, INTERNAL, offset 5ms, dur 35ms, child SQL [10..25] => self = 20ms)
+        assert_eq!(hops[1].protocol, "INTERNAL");
+        assert_eq!(hops[1].route, "loadMarketScan");
+        assert_eq!(hops[1].depth, 1);
+        assert_eq!(hops[1].child_count, 1);
+        assert_eq!(hops[1].offset_ms, 5.0);
+        assert_eq!(hops[1].self_duration_ms, Some(20.0));
+
+        // 2: SELECT listings (depth 2, SQL, service:web-app -> database:postgresql)
+        assert_eq!(hops[2].protocol, "SQL");
+        assert_eq!(hops[2].depth, 2);
+        assert_eq!(hops[2].from_node, "service:web-app");
+        assert_eq!(hops[2].to_node, "database:postgresql");
+        assert_eq!(hops[2].offset_ms, 10.0);
+
+        // 3: POST /internal/score (depth 1, cross-service web-app -> pricing-svc)
+        assert_eq!(hops[3].protocol, "HTTP");
+        assert_eq!(hops[3].depth, 1);
+        assert_eq!(hops[3].from_node, "service:web-app");
+        assert_eq!(hops[3].to_node, "service:pricing-svc");
+        assert_eq!(hops[3].offset_ms, 42.0);
     }
 }

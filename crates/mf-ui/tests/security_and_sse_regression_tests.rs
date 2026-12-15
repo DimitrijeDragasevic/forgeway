@@ -66,6 +66,7 @@ impl SecurityTestHandler {
             sql_queries_total: 40,
             endpoints: Vec::new(),
             aws_edge_metrics: None,
+            cpu_profile: None,
         };
         let profile = build_feature_comparison_profile(
             "sec-demo-app",

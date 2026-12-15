@@ -1301,6 +1301,12 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
         };
 
         for scope in scopes {
+            let scope_attrs = scope
+                .as_object()
+                .and_then(|s| s.get("scope"))
+                .and_then(Value::as_object)
+                .map(|sc| parse_otel_attributes(sc.get("attributes")))
+                .unwrap_or_default();
             let Some(spans) = scope
                 .as_object()
                 .and_then(|s| s.get("spans"))
@@ -1330,7 +1336,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     .unwrap_or_else(|| "span".to_string());
 
                 // Pre-check budget before cloning resource_attrs to block quadratic RAM amplification.
-                if total_attrs.saturating_add(resource_attrs.len())
+                let min_attrs = resource_attrs.len().max(scope_attrs.len());
+                if total_attrs.saturating_add(min_attrs)
                     > MAX_OTLP_ATTRIBUTES_PER_REQUEST
                 {
                     return Err(TelemetryError::PayloadTooLarge(format!(
@@ -1338,9 +1345,88 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     )));
                 }
                 let mut attributes = resource_attrs.clone();
+                for (k, v) in &scope_attrs {
+                    attributes.insert(k.clone(), v.clone());
+                }
                 for (k, v) in parse_otel_attributes(span_obj.get("attributes")) {
                     attributes.insert(k, v);
                 }
+
+                // Preserve OTLP parentSpanId, span kind, start timestamp, status description, and exception events.
+                if let Some(parent_id) = extract_str(span_obj, &["parentSpanId", "parent_span_id"])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '0'))
+                {
+                    attributes.entry("parent_span_id".to_string()).or_insert(parent_id);
+                }
+                if let Some(kind_val) = span_obj.get("kind") {
+                    let kind_str = if let Some(n) = kind_val.as_u64() {
+                        match n {
+                            1 => Some("INTERNAL"),
+                            2 => Some("SERVER"),
+                            3 => Some("CLIENT"),
+                            4 => Some("PRODUCER"),
+                            5 => Some("CONSUMER"),
+                            _ => None,
+                        }
+                    } else if let Some(s) = kind_val.as_str() {
+                        match s.trim().to_ascii_uppercase().as_str() {
+                            "1" | "INTERNAL" | "SPAN_KIND_INTERNAL" => Some("INTERNAL"),
+                            "2" | "SERVER" | "SPAN_KIND_SERVER" => Some("SERVER"),
+                            "3" | "CLIENT" | "SPAN_KIND_CLIENT" => Some("CLIENT"),
+                            "4" | "PRODUCER" | "SPAN_KIND_PRODUCER" => Some("PRODUCER"),
+                            "5" | "CONSUMER" | "SPAN_KIND_CONSUMER" => Some("CONSUMER"),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(ks) = kind_str {
+                        attributes
+                            .entry("otel.span_kind".to_string())
+                            .or_insert_with(|| ks.to_string());
+                    }
+                }
+                if let Some(status_msg) = span_obj
+                    .get("status")
+                    .and_then(Value::as_object)
+                    .and_then(|st| st.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    attributes
+                        .entry("otel.status_description".to_string())
+                        .or_insert_with(|| status_msg.to_string());
+                }
+                if let Some(events) = span_obj.get("events").and_then(Value::as_array) {
+                    if !events.is_empty() {
+                        attributes
+                            .entry("otel.events_count".to_string())
+                            .or_insert_with(|| events.len().to_string());
+                        for ev in events {
+                            if let Some(ev_obj) = ev.as_object() {
+                                let ev_attrs = parse_otel_attributes(ev_obj.get("attributes"));
+                                if let Some(exc_msg) = ev_attrs.get("exception.message") {
+                                    attributes
+                                        .entry("error.message".to_string())
+                                        .or_insert_with(|| exc_msg.clone());
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let start_ns =
+                    extract_u64(span_obj, &["startTimeUnixNano", "start_time_unix_nano"]);
+                let end_ns = extract_u64(span_obj, &["endTimeUnixNano", "end_time_unix_nano"]);
+                if let Some(s_ns) = start_ns.filter(|&v| v > 0) {
+                    attributes
+                        .entry("otel.start_epoch_ms".to_string())
+                        .or_insert_with(|| (s_ns / 1_000_000).to_string());
+                }
+
                 total_attrs = total_attrs.saturating_add(attributes.len());
                 if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
                     return Err(TelemetryError::PayloadTooLarge(format!(
@@ -1366,9 +1452,6 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     })
                     .unwrap_or(0);
 
-                let start_ns =
-                    extract_u64(span_obj, &["startTimeUnixNano", "start_time_unix_nano"]);
-                let end_ns = extract_u64(span_obj, &["endTimeUnixNano", "end_time_unix_nano"]);
                 let duration_ms = match (start_ns, end_ns) {
                     (Some(s), Some(e)) if e >= s => ((e - s) as f64) / 1_000_000.0,
                     _ => extract_f64(span_obj, &["duration_ms", "durationMs"]).unwrap_or(0.0),

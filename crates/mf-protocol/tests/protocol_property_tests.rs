@@ -1119,6 +1119,7 @@ proptest! {
                 diff_note: None,
                 ..Default::default()
             }],
+            cpu_profile: None,
         };
         assert_json_roundtrip(&session);
     }

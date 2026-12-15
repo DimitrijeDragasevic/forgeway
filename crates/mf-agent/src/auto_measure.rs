@@ -4257,5 +4257,6 @@ fn empty_workload(label: &str, origin: &str) -> WorkloadProfile {
         sql_queries_total: 0,
         endpoints: Vec::new(),
         aws_edge_metrics: None,
+        cpu_profile: None,
     }
 }

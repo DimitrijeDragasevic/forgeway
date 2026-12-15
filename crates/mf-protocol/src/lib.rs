@@ -1768,6 +1768,68 @@ pub struct AwsLiveDeploymentOverview {
     pub edge_telemetry: Option<AwsEdgeTelemetry>,
 }
 
+/// Single sampled function frame from a low-overhead CPU profiler (V8 `--cpu-prof`,
+/// `perf`, `py-spy`, `sample`), optionally enriched with baseline vs. candidate deltas.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FunctionSample {
+    pub symbol: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// `"app" | "dependency" | "runtime" | "gc"`
+    #[serde(default)]
+    pub category: String,
+    pub self_ms: f64,
+    pub total_ms: f64,
+    pub self_pct: f64,
+    pub total_pct: f64,
+    pub samples: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_self_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_self_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_self_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_total_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_pct: Option<f64>,
+}
+
+/// Low-overhead sampling CPU profile summary attached to a workload benchmark or trace session.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuProfileSummary {
+    /// `"v8-cpuprof" | "perf" | "py-spy" | "sample"`
+    pub sampler: String,
+    pub sample_rate_hz: u32,
+    pub total_samples: u64,
+    pub total_cpu_ms: f64,
+    #[serde(default)]
+    pub gc_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overhead_pct: Option<f64>,
+    #[serde(default)]
+    pub hot_functions: Vec<FunctionSample>,
+}
+
+/// Baseline vs. candidate function-level CPU sampling diff showing top regressed and improved functions.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CpuProfileDelta {
+    pub baseline_cpu_ms: f64,
+    pub candidate_cpu_ms: f64,
+    pub delta_cpu_ms: f64,
+    pub delta_pct: f64,
+    #[serde(default)]
+    pub gc_delta_ms: f64,
+    #[serde(default)]
+    pub top_regressed: Vec<FunctionSample>,
+    #[serde(default)]
+    pub top_improved: Vec<FunctionSample>,
+}
+
 /// Aggregated HTTP workload benchmark profile for a baseline or candidate build.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkloadProfile {
@@ -1788,6 +1850,8 @@ pub struct WorkloadProfile {
     pub endpoints: Vec<EndpointLatencyStats>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aws_edge_metrics: Option<AwsEdgeTelemetry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_profile: Option<CpuProfileSummary>,
 }
 
 /// Execution result of a CI verification step attached to a feature comparison profile.
@@ -1888,6 +1952,8 @@ pub struct FeatureComparisonProfile {
     pub emulated_target: Option<EmulatedTargetSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery: Option<AutoMeasureDiscoveryReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_profile_delta: Option<CpuProfileDelta>,
 }
 
 /// Exact descriptive statistics computed over a series of feature measurements.
@@ -2115,6 +2181,18 @@ pub struct ReplayFlowHop {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
+    #[serde(default)]
+    pub depth: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_name: Option<String>,
+    #[serde(default)]
+    pub child_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_duration_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_statement: Option<String>,
 }
 
@@ -2136,6 +2214,8 @@ pub struct ReplayTimelineSession {
     pub nodes: Vec<ReplayDiagramNode>,
     #[serde(default)]
     pub hops: Vec<ReplayFlowHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_profile: Option<CpuProfileSummary>,
 }
 
 /// Human PR approval or rejection record surfaced in the Web Console (`pr_approvals`).

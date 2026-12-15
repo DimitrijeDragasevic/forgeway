@@ -322,6 +322,51 @@ pub fn convert_trace_export_request(
                 for (k, v) in convert_proto_kv_slice(&span.attributes) {
                     attributes.insert(k, v);
                 }
+                if !span.parent_span_id.is_empty() && !span.parent_span_id.iter().all(|&b| b == 0) {
+                    attributes
+                        .entry("parent_span_id".to_string())
+                        .or_insert_with(|| hex::encode(&span.parent_span_id));
+                }
+                let kind_str = match span.kind {
+                    1 => Some("INTERNAL"),
+                    2 => Some("SERVER"),
+                    3 => Some("CLIENT"),
+                    4 => Some("PRODUCER"),
+                    5 => Some("CONSUMER"),
+                    _ => None,
+                };
+                if let Some(ks) = kind_str {
+                    attributes
+                        .entry("otel.span_kind".to_string())
+                        .or_insert_with(|| ks.to_string());
+                }
+                if let Some(st) = span.status.as_ref() {
+                    let msg = st.message.trim();
+                    if !msg.is_empty() {
+                        attributes
+                            .entry("otel.status_description".to_string())
+                            .or_insert_with(|| msg.to_string());
+                    }
+                }
+                if !span.events.is_empty() {
+                    attributes
+                        .entry("otel.events_count".to_string())
+                        .or_insert_with(|| span.events.len().to_string());
+                    for ev in &span.events {
+                        let ev_attrs = convert_proto_kv_slice(&ev.attributes);
+                        if let Some(exc_msg) = ev_attrs.get("exception.message") {
+                            attributes
+                                .entry("error.message".to_string())
+                                .or_insert_with(|| exc_msg.clone());
+                            break;
+                        }
+                    }
+                }
+                if span.start_time_unix_nano > 0 {
+                    attributes
+                        .entry("otel.start_epoch_ms".to_string())
+                        .or_insert_with(|| (span.start_time_unix_nano / 1_000_000).to_string());
+                }
                 total_attrs = total_attrs.saturating_add(attributes.len());
                 if total_attrs > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
                     return Err(TelemetryError::PayloadTooLarge(format!(

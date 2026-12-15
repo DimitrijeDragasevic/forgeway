@@ -314,6 +314,7 @@ fn right_sized_machine_model_isolates_ci_build_rss_from_runtime_server_sizing() 
             json_diff_summary: None,
         }],
         aws_edge_metrics: None,
+        cpu_profile: None,
     };
 
     let (delta, recs) = compute_feature_comparison_and_recommendations(
@@ -515,6 +516,7 @@ proptest! {
                     json_diff_summary: None,
                 }],
                 aws_edge_metrics: None,
+        cpu_profile: None,
             }
         };
 
@@ -615,6 +617,7 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
             sql_queries_total: 240,
             endpoints: vec![],
             aws_edge_metrics: None,
+        cpu_profile: None,
         };
         let cand_wl = WorkloadProfile {
             label: "candidate".to_string(),
@@ -632,6 +635,7 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
             sql_queries_total: 240,
             endpoints: vec![],
             aws_edge_metrics: None,
+        cpu_profile: None,
         };
         let p = build_feature_comparison_profile(
             "Reassistant.ai",
