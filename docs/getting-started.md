@@ -102,7 +102,7 @@ makefast --root ./my-service profile auto
 makefast --root ./my-service status
 ```
 
-You can also spin up and clean up a throwaway copy by hand:
+You can also spin up and clean up a throwaway copy by hand (or clone an AWS Aurora DB / pull a 1% scrubbed subset — see [docs/aws-aurora.md](aws-aurora.md)):
 
 ```bash
 makefast --root ./my-service fork create pr-42

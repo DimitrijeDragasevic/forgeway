@@ -1,6 +1,7 @@
 //! Subsystem 2: Copy-on-Write storage driver, Shadow-Masked PII stream
 //! transformer, and network-sealed Postgres/service fork lifecycle.
 
+pub mod aurora;
 pub mod cluster;
 pub mod compute;
 pub mod isolation;
@@ -11,7 +12,9 @@ pub mod microvm;
 pub mod postgres;
 pub mod standin;
 pub mod storage;
+pub mod subset;
 
+pub use aurora::*;
 pub use cluster::*;
 pub use compute::*;
 pub use isolation::*;
@@ -22,6 +25,7 @@ pub use microvm::*;
 pub use postgres::*;
 pub use standin::*;
 pub use storage::*;
+pub use subset::*;
 
 /// Errors returned by Copy-on-Write storage, PII masking, PostgreSQL fork
 /// preparation, and fork lifecycle management.
@@ -65,11 +69,21 @@ pub enum ForkError {
     #[error("Neon API failed (HTTP {status}): {message}")]
     NeonApi { status: u16, message: String },
 
+    #[error("AWS Aurora RDS API failed (HTTP {status}, {code}): {message}")]
+    AuroraApi {
+        status: u16,
+        code: String,
+        message: String,
+    },
+
     #[error("PostgreSQL live probe failed: {reason}")]
     PostgresConnect { reason: String },
 
     #[error("PostgreSQL PII masking failed: {reason}")]
     PostgresMasking { reason: String },
+
+    #[error("PostgreSQL relational subsetting failed: {reason}")]
+    PostgresSubset { reason: String },
 
     #[error("network isolation failed: {reason}")]
     IsolationFailed { reason: String },

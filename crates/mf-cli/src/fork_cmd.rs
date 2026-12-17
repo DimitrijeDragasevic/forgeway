@@ -16,11 +16,13 @@ use mf_fork::{
     create_and_verify_sealed_network, create_cluster_fork, destroy_cluster_fork,
     detect_filesystem_type, is_pgdata_dir, launch_fork_service,
     mask_postgres_instance_in_fork_with_password, mask_sqlite_databases_in_fork,
-    measure_cow_storage_bytes_with_zfs_meta, probe_fork_isolation, probe_postgres_ready_with_retry,
-    remove_fork_storage_with_zfs_meta, resolve_app_runtime, start_detached_postgres,
-    start_standin_server, stop_detached_postgres, stop_pid_gracefully, teardown_sealed_network,
-    validate_fork_id, wait_for_http_health, ClusterForkRequest, ComputeLaunchSpec,
-    FirecrackerDriver, NeonBranchClient, PostgresBackupBarrier, ShadowMasker, StandinServerConfig,
+    measure_cow_storage_bytes_with_zfs_meta, normalize_aurora_clone_id, probe_fork_isolation,
+    probe_postgres_ready_with_retry, remove_fork_storage_with_zfs_meta, resolve_app_runtime,
+    start_detached_postgres, start_standin_server, stop_detached_postgres, stop_pid_gracefully,
+    subset_postgres_database, subset_postgres_to_local_dir, teardown_sealed_network,
+    validate_fork_id, wait_for_http_health, AuroraCloneClient, AuroraCloneRequest,
+    AwsAuroraCredentials, ClusterForkRequest, ComputeLaunchSpec, FirecrackerDriver,
+    NeonBranchClient, PostgresBackupBarrier, ShadowMasker, StandinServerConfig, SubsetConfig,
 };
 use mf_protocol::{
     now_utc_rfc3339, CloudProvider, ForkCommandRecord, ForkComputeMode, ForkDatabaseEndpoint,
@@ -198,6 +200,134 @@ pub enum ForkCommands {
         #[arg(long)]
         ca_cert: Option<PathBuf>,
     },
+    /// Extract an FK-preserving relational subset (default 1%) from a PostgreSQL/Aurora
+    /// database into a target DB or a ready-to-fork local PGDATA directory, with automatic
+    /// PII/secret scrubbing.
+    Subset {
+        /// Read-only PostgreSQL / Aurora source connection URL.
+        #[arg(long, env = "MAKEFAST_SOURCE_DB_URL")]
+        source_url: String,
+        /// Existing empty target PostgreSQL URL (mutually exclusive with `--target-dir`).
+        #[arg(long)]
+        target_url: Option<String>,
+        /// New local PGDATA directory to initialize and populate as a CoW golden parent.
+        #[arg(long)]
+        target_dir: Option<PathBuf>,
+        /// Target percentage of rows to keep for large tables (`0.0 < percent <= 100.0`).
+        #[arg(long, default_value_t = 1.0)]
+        percent: f64,
+        /// Tables with at most this many rows are copied in full (keeps lookup tables intact).
+        #[arg(long, default_value_t = 100)]
+        min_rows: usize,
+        /// Optional hard cap on sampled rows per table (before parent FK closure).
+        #[arg(long)]
+        max_rows: Option<usize>,
+        /// Deterministic sampling seed.
+        #[arg(long, default_value = "makefast-subset-v1")]
+        seed: String,
+        /// Skip automatic PII/secret scrubbing on the subsetted database.
+        #[arg(long)]
+        no_mask: bool,
+        /// Secret salt used for deterministic HMAC PII masking.
+        #[arg(long, default_value = "makefast-default-salt")]
+        salt: String,
+        /// Optional table allowlist (`table` or `schema.table`). Repeatable.
+        #[arg(long = "include-table")]
+        include_tables: Vec<String>,
+        /// Optional table denylist (`table` or `schema.table`). Repeatable.
+        #[arg(long = "exclude-table")]
+        exclude_tables: Vec<String>,
+    },
+    /// Create a native AWS Aurora Copy-on-Write fast clone (`RestoreType=copy-on-write`)
+    /// prefixed with `makefast-fork-` using pure-Rust AWS SigV4.
+    AuroraClone {
+        /// Existing source Aurora DB cluster identifier.
+        #[arg(long)]
+        source_cluster: String,
+        /// Fork slug (normalized to `makefast-fork-<slug>`).
+        #[arg(long)]
+        fork_id: String,
+        /// AWS region (defaults to `AWS_REGION` or `us-east-1`).
+        #[arg(long, env = "AWS_REGION")]
+        region: Option<String>,
+        /// Writer DB instance class (`db.serverless` for Aurora Serverless v2, `db.t4g.medium`, etc.).
+        #[arg(long, default_value = "db.serverless")]
+        instance_class: String,
+        /// Clone the Aurora storage volume only without creating a writer DB instance.
+        #[arg(long)]
+        no_instance: bool,
+        /// Aurora Serverless v2 minimum ACU capacity (e.g. `0.5`).
+        #[arg(long)]
+        min_acu: Option<f64>,
+        /// Aurora Serverless v2 maximum ACU capacity (e.g. `2.0`).
+        #[arg(long)]
+        max_acu: Option<f64>,
+        /// Optional DB subnet group name override.
+        #[arg(long)]
+        subnet_group: Option<String>,
+        /// Optional VPC security group IDs. Repeatable.
+        #[arg(long = "security-group")]
+        security_groups: Vec<String>,
+        /// Optional KMS key ID/ARN for encrypted clusters.
+        #[arg(long)]
+        kms_key: Option<String>,
+        /// Optional RFC 3339 point-in-time timestamp (defaults to latest restorable time).
+        #[arg(long)]
+        restore_to_time: Option<String>,
+        /// Wait and poll until the cloned Aurora cluster reports `available`.
+        #[arg(long)]
+        wait: bool,
+        /// Maximum seconds to wait when `--wait` is set.
+        #[arg(long, default_value_t = 600)]
+        wait_timeout_secs: u64,
+        /// Optional custom HTTPS RDS endpoint URL (for VPC endpoints or TLS testing).
+        #[arg(long)]
+        endpoint_url: Option<String>,
+        /// Optional custom root CA certificate PEM.
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+        #[arg(long, env = "AWS_ACCESS_KEY_ID")]
+        access_key: Option<String>,
+        #[arg(long, env = "AWS_SECRET_ACCESS_KEY")]
+        secret_key: Option<String>,
+        #[arg(long, env = "AWS_SESSION_TOKEN")]
+        session_token: Option<String>,
+    },
+    /// Describe an AWS Aurora DB cluster's live status, endpoints, and member instances.
+    AuroraStatus {
+        #[arg(long)]
+        cluster: String,
+        #[arg(long, env = "AWS_REGION")]
+        region: Option<String>,
+        #[arg(long)]
+        endpoint_url: Option<String>,
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+        #[arg(long, env = "AWS_ACCESS_KEY_ID")]
+        access_key: Option<String>,
+        #[arg(long, env = "AWS_SECRET_ACCESS_KEY")]
+        secret_key: Option<String>,
+        #[arg(long, env = "AWS_SESSION_TOKEN")]
+        session_token: Option<String>,
+    },
+    /// Delete a `makefast-fork-*` AWS Aurora clone and its writer instances (refuses non-fork IDs).
+    AuroraDelete {
+        /// Fork slug or full `makefast-fork-*` cluster identifier.
+        #[arg(long)]
+        fork_id: String,
+        #[arg(long, env = "AWS_REGION")]
+        region: Option<String>,
+        #[arg(long)]
+        endpoint_url: Option<String>,
+        #[arg(long)]
+        ca_cert: Option<PathBuf>,
+        #[arg(long, env = "AWS_ACCESS_KEY_ID")]
+        access_key: Option<String>,
+        #[arg(long, env = "AWS_SECRET_ACCESS_KEY")]
+        secret_key: Option<String>,
+        #[arg(long, env = "AWS_SESSION_TOKEN")]
+        session_token: Option<String>,
+    },
 }
 
 pub async fn handle_fork_command(
@@ -339,6 +469,202 @@ pub async fn handle_fork_command(
                 );
             } else {
                 println!("Deleted Neon branch `{branch_id}` in project `{project_id}`.");
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        ForkCommands::Subset {
+            source_url,
+            target_url,
+            target_dir,
+            percent,
+            min_rows,
+            max_rows,
+            seed,
+            no_mask,
+            salt,
+            include_tables,
+            exclude_tables,
+        } => {
+            if target_url.is_some() == target_dir.is_some() {
+                bail!("provide exactly one of --target-url or --target-dir");
+            }
+            let cfg = SubsetConfig {
+                percent,
+                min_rows_keep_all: min_rows,
+                max_rows_per_table: max_rows,
+                seed,
+                mask_pii: !no_mask,
+                mask_salt: salt,
+                include_tables,
+                exclude_tables,
+                ..SubsetConfig::default()
+            };
+            if let Some(tdir) = target_dir {
+                let abs_dir = if tdir.is_absolute() {
+                    tdir
+                } else {
+                    root.join(tdir)
+                };
+                let rep = subset_postgres_to_local_dir(&source_url, &abs_dir, &cfg).await?;
+                if json_output {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!(
+                        "Created {:.2}% local golden PGDATA at `{}` ({} -> {} rows across {} tables, {} FK checks / 0 violations, masked={}, {} ms)",
+                        rep.subset.overall_percent,
+                        rep.target_dir.display(),
+                        rep.subset.total_source_rows,
+                        rep.subset.total_subset_rows,
+                        rep.subset.tables.len(),
+                        rep.subset.fk_constraints_checked,
+                        rep.subset.masked,
+                        rep.subset.duration_ms
+                    );
+                }
+            } else if let Some(turl) = target_url {
+                let rep = subset_postgres_database(&source_url, &turl, &cfg).await?;
+                if json_output {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!(
+                        "Subsetted database to {:.2}% ({} -> {} rows across {} tables, {} FK checks / 0 violations, masked={}, {} ms)",
+                        rep.overall_percent,
+                        rep.total_source_rows,
+                        rep.total_subset_rows,
+                        rep.tables.len(),
+                        rep.fk_constraints_checked,
+                        rep.masked,
+                        rep.duration_ms
+                    );
+                }
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        ForkCommands::AuroraClone {
+            source_cluster,
+            fork_id,
+            region,
+            instance_class,
+            no_instance,
+            min_acu,
+            max_acu,
+            subnet_group,
+            security_groups,
+            kms_key,
+            restore_to_time,
+            wait,
+            wait_timeout_secs,
+            endpoint_url,
+            ca_cert,
+            access_key,
+            secret_key,
+            session_token,
+        } => {
+            let client = build_aurora_client(
+                region,
+                endpoint_url,
+                ca_cert,
+                access_key,
+                secret_key,
+                session_token,
+            )?;
+            let req = AuroraCloneRequest {
+                source_cluster_id: source_cluster,
+                fork_id,
+                instance_class: if no_instance {
+                    None
+                } else {
+                    Some(instance_class)
+                },
+                serverless_min_acu: min_acu,
+                serverless_max_acu: max_acu,
+                db_subnet_group_name: subnet_group,
+                vpc_security_group_ids: security_groups,
+                kms_key_id: kms_key,
+                restore_to_time,
+                wait_until_available: wait,
+                wait_timeout_secs,
+            };
+            let handle = client.create_clone(&req).await?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&handle)?);
+            } else {
+                println!(
+                    "Created Aurora CoW clone `{}` from `{}` (status={}, endpoint={}:{}, writer={:?}, {} ms)",
+                    handle.cluster_id,
+                    handle.source_cluster_id,
+                    handle.status,
+                    handle.endpoint,
+                    handle.port,
+                    handle.writer_instance_id,
+                    handle.duration_ms
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        ForkCommands::AuroraStatus {
+            cluster,
+            region,
+            endpoint_url,
+            ca_cert,
+            access_key,
+            secret_key,
+            session_token,
+        } => {
+            let client = build_aurora_client(
+                region,
+                endpoint_url,
+                ca_cert,
+                access_key,
+                secret_key,
+                session_token,
+            )?;
+            let info = client.describe_cluster(&cluster).await?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&info)?);
+            } else {
+                println!(
+                    "Aurora cluster `{}`: status={}, engine={}, endpoint={}:{}, members={:?}",
+                    info.cluster_id,
+                    info.status,
+                    info.engine,
+                    info.endpoint,
+                    info.port,
+                    info.member_instance_ids
+                );
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+
+        ForkCommands::AuroraDelete {
+            fork_id,
+            region,
+            endpoint_url,
+            ca_cert,
+            access_key,
+            secret_key,
+            session_token,
+        } => {
+            let client = build_aurora_client(
+                region,
+                endpoint_url,
+                ca_cert,
+                access_key,
+                secret_key,
+                session_token,
+            )?;
+            let normalized = normalize_aurora_clone_id(&fork_id)?;
+            let rep = client.delete_clone(&normalized).await?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "Deleted Aurora clone `{}` (deleted instances: {:?}).",
+                    rep.cluster_id, rep.deleted_instances
+                );
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -1263,4 +1589,34 @@ async fn wait_for_unix_socket(path: &Path, timeout: Duration) {
         }
         tokio::time::sleep(Duration::from_millis(40)).await;
     }
+}
+
+fn build_aurora_client(
+    region: Option<String>,
+    endpoint_url: Option<String>,
+    ca_cert: Option<PathBuf>,
+    access_key: Option<String>,
+    secret_key: Option<String>,
+    session_token: Option<String>,
+) -> Result<AuroraCloneClient> {
+    let region = region
+        .or_else(|| std::env::var("AWS_DEFAULT_REGION").ok())
+        .unwrap_or_else(|| "us-east-1".to_string());
+    let creds = match (access_key, secret_key) {
+        (Some(ak), Some(sk)) => AwsAuroraCredentials {
+            access_key_id: ak,
+            secret_access_key: sk,
+            session_token,
+        },
+        _ => AwsAuroraCredentials::from_env()?,
+    };
+    let mut client = if let Some(ep) = endpoint_url {
+        AuroraCloneClient::with_endpoint(region, ep, creds)?
+    } else {
+        AuroraCloneClient::new(region, creds)?
+    };
+    if let Some(ca) = ca_cert {
+        client = client.with_root_certificate_pem(&fs::read(ca)?)?;
+    }
+    Ok(client)
 }

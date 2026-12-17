@@ -20,6 +20,142 @@ pub enum AwsArchitecture {
     /// Dedicated VPC + NAT + local NVMe EC2 AutoScaling Fork-Pool (+ optional EKS/Karpenter).
     #[default]
     ForkPool,
+    /// Minimal least-privilege AWS IAM module for GitHub OIDC + Aurora Copy-on-Write fast cloning
+    /// (zero EC2 VPC fork pool required).
+    AuroraIam,
+}
+
+/// Options for generating least-privilege AWS IAM roles for Aurora Copy-on-Write fast cloning
+/// and optional GitHub Actions OIDC authentication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AwsAuroraIamOptions {
+    pub project_name: String,
+    pub region: String,
+    /// Existing source Aurora DB cluster identifier (never deleted or modified by this role).
+    pub source_cluster_id: String,
+    /// Optional KMS key ARN if the source Aurora cluster is encrypted with a customer-managed key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kms_key_arn: Option<String>,
+}
+
+pub fn render_aws_aurora_iam_files_for_engine(
+    opts: &AwsAuroraIamOptions,
+    engine: IacEngineKind,
+) -> Vec<(String, String)> {
+    let up_opts = CloudUpOptions {
+        provider: mf_protocol::CloudProvider::Aws,
+        project_name: opts.project_name.clone(),
+        region: opts.region.clone(),
+        fork_instance_type: None,
+        include_managed_k8s: false,
+        include_flux_gitops: false,
+        control_plane_url: "https://control.makefast.io".to_string(),
+    };
+    vec![
+        ("infra/aws/backend.tf".to_string(), render_backend_tf(&up_opts)),
+        (
+            "infra/aws/versions.tf".to_string(),
+            render_versions_tf(engine),
+        ),
+        (
+            "infra/aws/variables.tf".to_string(),
+            render_aurora_iam_variables_tf(opts, engine),
+        ),
+        (
+            "infra/aws/aurora_iam.tf".to_string(),
+            render_aurora_iam_tf(),
+        ),
+        (
+            "infra/aws/outputs.tf".to_string(),
+            render_aurora_iam_outputs_tf(),
+        ),
+    ]
+}
+
+/// Renders an add-on `infra/aws/aurora_iam.tf` policy attachment targeting the existing
+/// `aws_iam_role.fork_worker` and `aws_iam_role.github_oidc_planner` roles inside a ForkPool stack.
+pub fn render_fork_pool_aurora_addon_tf(source_cluster_id: &str) -> String {
+    format!(
+        r#"# Least-privilege AWS Aurora Copy-on-Write Fast-Clone IAM add-on for Makefast Fork-Pool
+# Scoped strictly so DeleteDBCluster / DeleteDBInstance can ONLY delete `makefast-fork-*` clones.
+
+variable "aurora_source_cluster_id" {{
+  description = "Existing Aurora DB cluster identifier to fast-clone from (never modified or deleted)"
+  type        = string
+  default     = "{source_cluster_id}"
+}}
+
+resource "aws_iam_role_policy" "fork_worker_aurora_fast_clone" {{
+  name = "${{var.project_name}}-aurora-fast-clone"
+  role = aws_iam_role.fork_worker.id
+
+  policy = jsonencode({{
+    Version = "2012-10-17"
+    Statement = [
+      {{
+        Sid    = "DescribeSourceAndMakefastClones"
+        Effect = "Allow"
+        Action = [
+          "rds:DescribeDBClusters",
+          "rds:DescribeDBInstances",
+          "rds:ListTagsForResource"
+        ]
+        Resource = [
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster:${{var.aurora_source_cluster_id}}",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster:makefast-fork-*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:db:makefast-fork-*"
+        ]
+      }},
+      {{
+        Sid    = "CreateAuroraCowFastClone"
+        Effect = "Allow"
+        Action = [
+          "rds:RestoreDBClusterToPointInTime",
+          "rds:AddTagsToResource"
+        ]
+        Resource = [
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster:${{var.aurora_source_cluster_id}}",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster:makefast-fork-*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:subgrp:*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster-pg:*"
+        ]
+      }},
+      {{
+        Sid    = "CreateWriterInstanceOnMakefastClone"
+        Effect = "Allow"
+        Action = [
+          "rds:CreateDBInstance",
+          "rds:AddTagsToResource"
+        ]
+        Resource = [
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster:makefast-fork-*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:db:makefast-fork-*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:subgrp:*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:pg:*"
+        ]
+      }},
+      {{
+        Sid    = "DeleteOnlyMakefastTaggedAuroraClones"
+        Effect = "Allow"
+        Action = [
+          "rds:DeleteDBCluster",
+          "rds:DeleteDBInstance"
+        ]
+        Resource = [
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:cluster:makefast-fork-*",
+          "arn:aws:rds:${{var.aws_region}}:${{data.aws_caller_identity.current.account_id}}:db:makefast-fork-*"
+        ]
+        Condition = {{
+          StringEquals = {{
+            "rds:cluster-tag/ManagedBy" = "makefast-aurora-clone"
+          }}
+        }}
+      }}
+    ]
+  }})
+}}
+"#
+    )
 }
 
 pub fn render_aws_files(opts: &CloudUpOptions) -> Vec<(String, String)> {
@@ -2084,4 +2220,263 @@ Outputs:
 "#,
         project_name = opts.project_name,
     )
+}
+
+fn render_aurora_iam_variables_tf(opts: &AwsAuroraIamOptions, engine: IacEngineKind) -> String {
+    let encryption_var = match engine {
+        IacEngineKind::OpenTofu => {
+            r#"
+variable "state_encryption_passphrase" {
+  description = "Passphrase feeding the OpenTofu PBKDF2 AES-GCM state encryption key provider"
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(var.state_encryption_passphrase) >= 16
+    error_message = "state_encryption_passphrase must be at least 16 characters."
+  }
+}
+"#
+        }
+        IacEngineKind::Terraform => "",
+    };
+    let kms_default = opts.kms_key_arn.as_deref().unwrap_or("");
+    format!(
+        r#"variable "project_name" {{
+  description = "Makefast project slug (DNS/HCL-safe)"
+  type        = string
+  default     = "{project_name}"
+}}
+
+variable "aws_region" {{
+  description = "AWS region hosting your Aurora PostgreSQL cluster"
+  type        = string
+  default     = "{region}"
+}}
+
+variable "aurora_source_cluster_id" {{
+  description = "Existing source Aurora DB cluster identifier (read/clone source only; never deleted)"
+  type        = string
+  default     = "{source_cluster_id}"
+
+  validation {{
+    condition     = can(regex("^[a-z][a-z0-9-]*$", var.aurora_source_cluster_id)) && length(var.aurora_source_cluster_id) <= 63
+    error_message = "aurora_source_cluster_id must be a valid RDS cluster identifier."
+  }}
+}}
+
+variable "github_repository" {{
+  description = "GitHub owner/repo allowed to assume the Aurora cloner role via OIDC (no static keys)"
+  type        = string
+
+  validation {{
+    condition     = can(regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$", var.github_repository))
+    error_message = "github_repository must be formatted as owner/repo."
+  }}
+}}
+
+variable "github_branch" {{
+  description = "Default branch allowed alongside pull requests in OIDC trust policy"
+  type        = string
+  default     = "main"
+}}
+
+variable "trusted_principal_arns" {{
+  description = "Optional extra IAM user/role ARNs (e.g. local developer SSO roles) allowed to assume the Aurora cloner role"
+  type        = list(string)
+  default     = []
+}}
+
+variable "aurora_kms_key_arn" {{
+  description = "Optional customer-managed KMS key ARN encrypting the source Aurora cluster (leave empty if using AWS-managed RDS key)"
+  type        = string
+  default     = "{kms_default}"
+}}
+{encryption_var}"#,
+        project_name = opts.project_name,
+        region = opts.region,
+        source_cluster_id = opts.source_cluster_id,
+    )
+}
+
+fn render_aurora_iam_tf() -> String {
+    r#"# Least-privilege AWS IAM setup for Makefast + AWS Aurora Copy-on-Write Fast Cloning.
+#
+# What this creates:
+#   1. GitHub Actions OIDC provider (so CI never needs long-lived AWS access keys).
+#   2. IAM role `${var.project_name}-makefast-aurora-cloner`.
+#   3. Least-privilege RDS policy that can clone from `var.aurora_source_cluster_id` into
+#      `makefast-fork-*` clusters and ONLY delete `makefast-fork-*` clones tagged
+#      `ManagedBy=makefast-aurora-clone`. It CANNOT delete or modify your production cluster.
+
+data "aws_caller_identity" "current" {}
+
+resource "aws_iam_openid_connect_provider" "github_actions" {
+  url             = "https://token.actions.githubusercontent.com"
+  client_id_list  = ["sts.amazonaws.com"]
+  thumbprint_list = [
+    "6938fd4d98bab03faadb97b34396831e3780aea1",
+    "1c58a3a8518e8759bf075b76b750d4f2df264fcd",
+  ]
+}
+
+data "aws_iam_policy_document" "aurora_cloner_trust" {
+  statement {
+    sid     = "GitHubActionsOidcAssumeRole"
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github_actions.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values = [
+        "repo:${var.github_repository}:pull_request",
+        "repo:${var.github_repository}:ref:refs/heads/${var.github_branch}",
+      ]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.trusted_principal_arns) > 0 ? [1] : []
+    content {
+      sid     = "TrustedDeveloperOrCiPrincipals"
+      effect  = "Allow"
+      actions = ["sts:AssumeRole"]
+
+      principals {
+        type        = "AWS"
+        identifiers = var.trusted_principal_arns
+      }
+    }
+  }
+}
+
+resource "aws_iam_role" "makefast_aurora_cloner" {
+  name               = "${var.project_name}-makefast-aurora-cloner"
+  assume_role_policy = data.aws_iam_policy_document.aurora_cloner_trust.json
+}
+
+resource "aws_iam_role_policy" "makefast_aurora_fast_clone" {
+  name = "${var.project_name}-aurora-fast-clone-least-privilege"
+  role = aws_iam_role.makefast_aurora_cloner.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "DescribeSourceAndMakefastClones"
+        Effect = "Allow"
+        Action = [
+          "rds:DescribeDBClusters",
+          "rds:DescribeDBInstances",
+          "rds:ListTagsForResource"
+        ]
+        Resource = [
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster:${var.aurora_source_cluster_id}",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster:makefast-fork-*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:db:makefast-fork-*"
+        ]
+      },
+      {
+        Sid    = "CreateAuroraCowFastClone"
+        Effect = "Allow"
+        Action = [
+          "rds:RestoreDBClusterToPointInTime",
+          "rds:AddTagsToResource"
+        ]
+        Resource = [
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster:${var.aurora_source_cluster_id}",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster:makefast-fork-*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subgrp:*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster-pg:*"
+        ]
+      },
+      {
+        Sid    = "CreateWriterInstanceOnMakefastClone"
+        Effect = "Allow"
+        Action = [
+          "rds:CreateDBInstance",
+          "rds:AddTagsToResource"
+        ]
+        Resource = [
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster:makefast-fork-*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:db:makefast-fork-*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:subgrp:*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:pg:*"
+        ]
+      },
+      {
+        Sid    = "DeleteOnlyMakefastTaggedAuroraClones"
+        Effect = "Allow"
+        Action = [
+          "rds:DeleteDBCluster",
+          "rds:DeleteDBInstance"
+        ]
+        Resource = [
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:cluster:makefast-fork-*",
+          "arn:aws:rds:${var.aws_region}:${data.aws_caller_identity.current.account_id}:db:makefast-fork-*"
+        ]
+        Condition = {
+          StringEquals = {
+            "rds:cluster-tag/ManagedBy" = "makefast-aurora-clone"
+          }
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_iam_role_policy" "makefast_aurora_kms" {
+  count = var.aurora_kms_key_arn != "" ? 1 : 0
+  name  = "${var.project_name}-aurora-kms-via-rds"
+  role  = aws_iam_role.makefast_aurora_cloner.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid    = "RdsManagedKmsCloneDecrypt"
+        Effect = "Allow"
+        Action = [
+          "kms:Decrypt",
+          "kms:CreateGrant",
+          "kms:DescribeKey"
+        ]
+        Resource = var.aurora_kms_key_arn
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = "rds.${var.aws_region}.amazonaws.com"
+          }
+        }
+      }
+    ]
+  })
+}
+"#
+    .to_string()
+}
+
+fn render_aurora_iam_outputs_tf() -> String {
+    r#"output "aurora_cloner_role_arn" {
+  description = "IAM Role ARN to pass to aws-actions/configure-aws-credentials or aws sts assume-role"
+  value       = aws_iam_role.makefast_aurora_cloner.arn
+}
+
+output "aurora_source_cluster_id" {
+  description = "Source Aurora DB cluster authorized for Copy-on-Write fast cloning"
+  value       = var.aurora_source_cluster_id
+}
+"#
+    .to_string()
 }

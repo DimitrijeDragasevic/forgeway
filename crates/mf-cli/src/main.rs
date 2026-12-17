@@ -29,10 +29,11 @@ use mf_cli::iac_setup::{plan_comment_marker, render_plan_comment, resolve_plan_e
 use mf_cli::init::{InitFlags, InquirePrompter, Prompter};
 use mf_cli::MakefastEngine;
 use mf_cloud::{
-    format_engine_timeout, generate_cloud_plan_for_engine, locate_engine_binary,
+    format_engine_timeout, generate_aws_aurora_iam_plan_for_engine,
+    generate_cloud_plan_for_engine, generate_cloud_plan_with_aurora_addon, locate_engine_binary,
     parse_engine_timeout, read_plan_json, render_node_autoscaling_manifest, resolve_module_dir,
-    write_cloud_plan, CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
-    DEFAULT_ENGINE_TIMEOUT,
+    write_cloud_plan, AwsAuroraIamOptions, CloudUpOptions, IacEngineKind, IacWorkspaceDriver,
+    NodeAutoscalingSpec, DEFAULT_ENGINE_TIMEOUT,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -1076,6 +1077,15 @@ struct UpArgs {
     github_repo: Option<String>,
     #[arg(long)]
     github_api_url: Option<String>,
+    /// Existing AWS Aurora cluster identifier to authorize for least-privilege Copy-on-Write fast cloning.
+    #[arg(long)]
+    aurora_cluster: Option<String>,
+    /// Generate ONLY the minimal GitHub OIDC + Aurora Fast-Clone IAM module (no EC2 VPC fork pool).
+    #[arg(long)]
+    aurora_only: bool,
+    /// Optional customer-managed KMS key ARN encrypting the source Aurora cluster.
+    #[arg(long)]
+    aurora_kms_key: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -3597,6 +3607,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 base_branch,
                 github_repo,
                 github_api_url,
+                aurora_cluster,
+                aurora_only,
+                aurora_kms_key,
             } = *up_args;
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let provider: CloudProvider = cloud.into();
@@ -3608,16 +3621,39 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             };
             let raw_name =
                 project.unwrap_or_else(|| sanitize_cloud_name(&engine.config().project.name));
-            let opts = CloudUpOptions {
-                provider,
-                project_name: raw_name.clone(),
-                region: region.unwrap_or_else(|| default_region.to_string()),
-                fork_instance_type: instance_type,
-                include_managed_k8s: k8s,
-                include_flux_gitops: flux,
-                control_plane_url,
+            let resolved_region = region.unwrap_or_else(|| default_region.to_string());
+            let plan = if aurora_only {
+                if provider != CloudProvider::Aws {
+                    anyhow::bail!("--aurora-only requires --cloud aws");
+                }
+                let src_cluster = aurora_cluster.ok_or_else(|| {
+                    anyhow::anyhow!("--aurora-only requires --aurora-cluster <cluster-id>")
+                })?;
+                generate_aws_aurora_iam_plan_for_engine(
+                    &AwsAuroraIamOptions {
+                        project_name: raw_name.clone(),
+                        region: resolved_region,
+                        source_cluster_id: src_cluster,
+                        kms_key_arn: aurora_kms_key,
+                    },
+                    iac_engine,
+                )?
+            } else {
+                let opts = CloudUpOptions {
+                    provider,
+                    project_name: raw_name.clone(),
+                    region: resolved_region,
+                    fork_instance_type: instance_type,
+                    include_managed_k8s: k8s,
+                    include_flux_gitops: flux,
+                    control_plane_url,
+                };
+                if let Some(src_cluster) = aurora_cluster {
+                    generate_cloud_plan_with_aurora_addon(&opts, iac_engine, &src_cluster)?
+                } else {
+                    generate_cloud_plan_for_engine(&opts, iac_engine)?
+                }
             };
-            let plan = generate_cloud_plan_for_engine(&opts, iac_engine)?;
             let out_dir = out.unwrap_or_else(|| cli.root.clone());
             let written = write_cloud_plan(&plan, &out_dir, overwrite)?;
 

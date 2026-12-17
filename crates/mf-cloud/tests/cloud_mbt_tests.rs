@@ -42,6 +42,7 @@ fn arb_aws_arch() -> impl Strategy<Value = AwsArchitecture> {
     prop_oneof![
         Just(AwsArchitecture::ForkPool),
         Just(AwsArchitecture::ServerlessWeb),
+        Just(AwsArchitecture::AuroraIam),
     ]
 }
 
@@ -304,6 +305,13 @@ impl CloudWorkspaceOracle {
                     }
                     v
                 }
+                AwsArchitecture::AuroraIam => vec![
+                    "infra/aws/backend.tf",
+                    "infra/aws/versions.tf",
+                    "infra/aws/variables.tf",
+                    "infra/aws/aurora_iam.tf",
+                    "infra/aws/outputs.tf",
+                ],
             },
             CloudProvider::Gcp => {
                 let mut v = vec![

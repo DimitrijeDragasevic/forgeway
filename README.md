@@ -87,6 +87,7 @@ Use [`action.yml`](action.yml) to automatically block broken or slow pull reques
 | Guide | What's inside |
 | :--- | :--- |
 | **[Getting Started](docs/getting-started.md)** | 5-minute setup, sample `makefast.toml`, dashboard tour, and AI editor setup. |
+| **[AWS Aurora & 1% Subsetting](docs/aws-aurora.md)** | One-command AWS IAM role setup, native Aurora fast clones, and 1% scrubbed DB subsets. |
 | **[How It Works](docs/architecture.md)** | Plain-English explanation of the design and codebase layout. |
 | **[Security & Safety](docs/security.md)** | How Makefast keeps your data, secrets, and live servers safe. |
 | **[Benchmarks & Limits](docs/benchmarks.md)** | Real measurements, charts, and an honest list of what still has limits. |

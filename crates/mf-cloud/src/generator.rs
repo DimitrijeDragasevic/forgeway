@@ -8,8 +8,9 @@ use mf_protocol::{sha256_hex, CloudGenerationPlan, CloudProvider, GeneratedFile,
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{
-    render_aws_files_for_engine, render_aws_serverless_files_for_engine, AwsArchitecture,
-    DEFAULT_AWS_FORK_INSTANCE_TYPE,
+    render_aws_aurora_iam_files_for_engine, render_aws_files_for_engine,
+    render_aws_serverless_files_for_engine, render_fork_pool_aurora_addon_tf, AwsArchitecture,
+    AwsAuroraIamOptions, DEFAULT_AWS_FORK_INSTANCE_TYPE,
 };
 use crate::azure::{render_azure_files_for_engine, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
 use crate::flux::{render_base_stack_manifest, render_flux_oci_sync};
@@ -125,6 +126,15 @@ pub fn generate_cloud_plan_for_architecture(
         CloudProvider::Aws => match aws_arch {
             AwsArchitecture::ServerlessWeb => render_aws_serverless_files_for_engine(opts, engine),
             AwsArchitecture::ForkPool => render_aws_files_for_engine(opts, engine),
+            AwsArchitecture::AuroraIam => render_aws_aurora_iam_files_for_engine(
+                &AwsAuroraIamOptions {
+                    project_name: opts.project_name.clone(),
+                    region: opts.region.clone(),
+                    source_cluster_id: format!("{}-aurora", opts.project_name),
+                    kms_key_arn: None,
+                },
+                engine,
+            ),
         },
         CloudProvider::Gcp => render_gcp_files_for_engine(opts, engine),
         CloudProvider::Azure => render_azure_files_for_engine(opts, engine),
@@ -170,6 +180,113 @@ pub fn generate_cloud_plan_for_architecture(
         include_flux_gitops: opts.include_flux_gitops,
         files,
     })
+}
+
+fn validate_aurora_cluster_id(cluster_id: &str) -> Result<(), CloudError> {
+    let trimmed = cluster_id.trim();
+    let valid = !trimmed.is_empty()
+        && trimmed.len() <= 63
+        && trimmed
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase())
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !trimmed.ends_with('-')
+        && !trimmed.contains("--");
+    if !valid {
+        return Err(CloudError::InvalidInput {
+            field: "source_cluster_id",
+            reason: format!(
+                "`{cluster_id}` must be a valid RDS Aurora cluster ID (lowercase letters, digits, single hyphens, 1-63 chars)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Generates a minimal, standalone least-privilege AWS IAM OpenTofu plan for GitHub OIDC +
+/// Aurora Copy-on-Write fast cloning (no EC2 fork pool created).
+pub fn generate_aws_aurora_iam_plan(
+    opts: &AwsAuroraIamOptions,
+) -> Result<CloudGenerationPlan, CloudError> {
+    generate_aws_aurora_iam_plan_for_engine(opts, IacEngineKind::OpenTofu)
+}
+
+/// Generates a minimal, standalone least-privilege AWS IAM plan targeting `engine`.
+pub fn generate_aws_aurora_iam_plan_for_engine(
+    opts: &AwsAuroraIamOptions,
+    engine: IacEngineKind,
+) -> Result<CloudGenerationPlan, CloudError> {
+    validate_project_name(&opts.project_name)?;
+    validate_region(&opts.region)?;
+    validate_aurora_cluster_id(&opts.source_cluster_id)?;
+    if let Some(ref kms) = opts.kms_key_arn {
+        let k = kms.trim();
+        if !k.is_empty() && !k.starts_with("arn:aws:kms:") {
+            return Err(CloudError::InvalidInput {
+                field: "kms_key_arn",
+                reason: format!("expected arn:aws:kms:... ARN, got `{k}`"),
+            });
+        }
+    }
+
+    let mut raw_files = render_aws_aurora_iam_files_for_engine(opts, engine);
+    raw_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut files = Vec::with_capacity(raw_files.len());
+    for (relative_path, content) in raw_files {
+        validate_relative_path(&relative_path)?;
+        if relative_path.ends_with(".tf") || relative_path.ends_with(".tofu") {
+            validate_hcl_with_context(&content, &relative_path)?;
+        }
+        let sha256 = sha256_hex(content.as_bytes());
+        files.push(GeneratedFile {
+            relative_path,
+            content,
+            sha256,
+        });
+    }
+
+    Ok(CloudGenerationPlan {
+        provider: CloudProvider::Aws,
+        project_name: opts.project_name.clone(),
+        region: opts.region.clone(),
+        include_managed_k8s: false,
+        include_flux_gitops: false,
+        files,
+    })
+}
+
+/// Generates a full AWS BYOC Fork-Pool plan and attaches the least-privilege Aurora
+/// Copy-on-Write fast-clone IAM policy (`infra/aws/aurora_iam.tf`) to `aws_iam_role.fork_worker`.
+pub fn generate_cloud_plan_with_aurora_addon(
+    opts: &CloudUpOptions,
+    engine: IacEngineKind,
+    aurora_source_cluster_id: &str,
+) -> Result<CloudGenerationPlan, CloudError> {
+    if opts.provider != CloudProvider::Aws {
+        return Err(CloudError::InvalidInput {
+            field: "provider",
+            reason: "Aurora IAM add-on requires CloudProvider::Aws".to_string(),
+        });
+    }
+    validate_aurora_cluster_id(aurora_source_cluster_id)?;
+    let mut plan = generate_cloud_plan_for_engine(opts, engine)?;
+    let relative_path = "infra/aws/aurora_iam.tf".to_string();
+    let content = render_fork_pool_aurora_addon_tf(aurora_source_cluster_id.trim());
+    validate_relative_path(&relative_path)?;
+    validate_hcl_with_context(&content, &relative_path)?;
+    let sha256 = sha256_hex(content.as_bytes());
+    plan.files.push(GeneratedFile {
+        relative_path,
+        content,
+        sha256,
+    });
+    plan.files
+        .sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+    Ok(plan)
 }
 
 /// Writes every `GeneratedFile` in `plan` into `output_dir`, enforcing:
