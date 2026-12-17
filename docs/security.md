@@ -1,56 +1,55 @@
-# Security & Safety Model
+# Security & Safety
 
-Makefast is designed so that **untrusted pull requests, experiments, and AI coding agents can run against realistic copies of your system without risking real customers, secrets, or production infrastructure.**
+Makefast is built so you can test pull requests, experiments, and AI-written code on realistic copies of your app—without putting real customers, passwords, or production servers at risk.
 
-Every boundary below fails closed: if a required secret, token, sandbox, or proof check is missing, Makefast refuses to proceed rather than silently continuing.
+If a required token, sandbox, or test check is missing, Makefast stops instead of guessing or skipping it.
 
-![Makefast Four-Layer Safety Model](assets/security-boundaries.svg)
-
----
-
-## 1. Fail-Closed Servers & Authentication
-
-Makefast never exposes an unauthenticated network server by default:
-
-- **Web Dashboard (`makefast ui`):** Requires `--token <secret>` (or `MAKEFAST_UI_TOKEN`) at startup unless you explicitly pass `--insecure-no-auth` for local `127.0.0.1` use. Rejects blank tokens and validates exact loopback origins.
-- **Team Control Plane (`makefast serve`):** Requires both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set). Enforces bearer tokens even on loopback read routes, rejects cross-origin `POST` requests across all routes, and requires `--oidc-issuer` and `--oidc-audience` to be paired together.
-- **MCP over HTTP (`makefast mcp --http`):** Refuses to start unless `--token` or an HTTPS `--oauth-issuer` (with live OIDC/JWKS discovery) is configured. Local stdio mode (`makefast mcp`) opens no network port.
-- **Remote Build Cache (`makefast reapi-cache`):** Supports `--write-token` (`MAKEFAST_REAPI_WRITE_TOKEN`, redacted in debug logs) and `--read-only-untrusted` so untrusted PRs can read cached artifacts without poisoning the cache for `main`.
-- **VPC Workers (`makefast worker`):** Dial *out* over TLS 1.3 to the control plane and verify Ed25519-signed job envelopes before running anything. You never open inbound firewall ports into your private network.
+![How Makefast Keeps Your Data and Live App Safe](assets/security-boundaries.svg)
 
 ---
 
-## 2. Isolated, Private Copies
+## 1. Can Someone Access My Local Server by Accident?
 
-Every fork created by Makefast is cut off from the outside world:
+No. Makefast refuses to start an open network server unless you explicitly configure a password/token or opt into local-only mode:
 
-- **No internet route:** Outbound requests from a copy cannot reach real external APIs, payment processors, or email providers. Calls are answered from saved recordings, and any unrecorded outbound request is blocked with `HTTP 599`.
-- **Built-in local AWS simulator:** `makefast aws-emulator` stands in for 9 core AWS services (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`) so cloud-connected apps run completely offline.
-- **Automatic PII scrubbing:** Before tests or agents touch a cloned database, Makefast replaces personal user data with deterministic fake values while preserving primary keys and foreign keys (`[fork].mask_pii = true` by default).
-- **Secret redaction in plans:** `makefast plan` hides values OpenTofu/Terraform marks sensitive—and also catches unmarked copies of those secrets—across terminal output, JSON output, and GitHub PR comments (see [docs/plan.md](plan.md)).
-
----
-
-## 3. Sandboxed Agents & Git Guardrails
-
-When Makefast runs automated code exploration (`profile auto`) or remediation (`agent`):
-
-- **OS-level sandboxing:** Commands run inside macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` with **network access completely disabled** and tight file-read restrictions (blocking access to host credentials such as `~/.cargo/credentials`, SSH keys, and cloud profiles).
-- **Safe Git operations:** Git runs with hooks, `textconv` filters, credential helpers, and system attributes disabled so a malicious repo cannot execute arbitrary scripts during diffs or checkouts.
-- **Protected branches:** Agents can only write to isolated branches (`makefast/*`, `fix/*`, `feat/*`) and are hard-blocked from pushing to `main`, `master`, `trunk`, `production`, or `prod`.
-- **Command guardrails:** Shell bypasses attempting to run destructive cloud or infrastructure commands directly are intercepted and blocked before spawn.
+- **Web Dashboard (`makefast ui`):** Needs `--token <secret>` unless you explicitly add `--insecure-no-auth` for local `127.0.0.1` use.
+- **Team Server (`makefast serve`):** Needs both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set), checks tokens on every route, and blocks requests coming from other websites.
+- **AI Tool Server (`makefast mcp`):** By default it runs locally over stdio with no open network port. If you enable HTTP mode (`--http`), it refuses to start without `--token` or an HTTPS OAuth login provider.
+- **Shared Build Cache (`makefast reapi-cache`):** Supports `--write-token` and `--read-only-untrusted` so untrusted PRs can read from the cache without overwriting files used by `main`.
+- **Private Cloud Workers (`makefast worker`):** Connect *out* to the team server over TLS and verify signed job instructions before running—no inbound firewall ports needed.
 
 ---
 
-## 4. Evidence-Gated Proofs & Tamper-Proof Receipts
+## 2. Can Tests Reach Real Customers or Leak User Data?
 
-- **No proof, no pass:** The PR merge gate (`makefast prove`) requires real primary verification evidence (traffic replay, browser visual check, or migration lock proof). Without evidence, it enforces a `High` risk floor instead of letting an unverified change slip through.
-- **No signed provenance on failure:** Local CI runs (`makefast run-workflow`) fail closed on unknown external `uses:` actions (rather than silently skipping them) and only sign SLSA v1.0 provenance when the run actually passes.
-- **Offline verification:** Every passing gate signs an **Ed25519 DSSE (`in-toto` v1)** receipt that anyone can verify offline with `makefast receipt-verify <receipt.json>`.
-- **Audit trail:** Operator actions, webhook events, dashboard clicks, and MCP tool calls are written to a tamper-evident Ed25519-signed log (`makefast audit`).
+No. Every copy Makefast creates is cut off from the outside world:
+
+- **No internet access:** Copies cannot call real payment APIs, email providers, or external websites. Recorded calls are answered from disk; anything unrecorded is blocked (`HTTP 599`).
+- **Local AWS simulator:** Built-in `makefast aws-emulator` handles 9 common AWS services locally (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`) so cloud apps run offline.
+- **Real user data scrubbed:** Before tests touch a database copy, Makefast replaces personal info with realistic fake values while keeping table links intact (`mask_pii = true` by default).
+- **Secrets hidden in plans:** `makefast plan` strips sensitive values—and copies of those values—from terminal output, JSON, and PR comments (see [docs/plan.md](plan.md)).
 
 ---
 
-## Handling Untrusted Pull Requests
+## 3. Can an AI Agent Break My Repo or Steal Keys?
 
-Because running `makefast plan`, building code, or running a repo's test suite executes code controlled by that branch, **always run untrusted fork PRs in an isolated CI runner that holds no production write credentials**, with `--read-only-untrusted` enabled on your build cache.
+Automated runs (`profile auto` and `agent`) are boxed in:
+
+- **OS sandbox with no network:** Commands run inside macOS Seatbelt or Linux `bubblewrap` with internet access turned off and host credential folders (SSH keys, `~/.cargo/credentials`, cloud profiles) blocked from reading.
+- **Safe Git:** Git hooks, custom filters, and credential helpers are disabled so a malicious repo can't run hidden scripts during a diff or checkout.
+- **Protected branches:** Agents can only write to temporary branches (`makefast/*`, `fix/*`, `feat/*`) and are blocked from pushing to `main`, `master`, `trunk`, `production`, or `prod`.
+- **Blocked dangerous commands:** Attempts to invoke destructive cloud or infrastructure commands through a shell are blocked before they start.
+
+---
+
+## 4. Can a Broken PR Fake a Passing Check?
+
+- **Real results required:** `makefast prove` will not approve a change unless it has real verification evidence (traffic replay, browser check, or database migration check).
+- **No stamps on failure:** Local workflow runs (`run-workflow`) stop on unknown third-party actions instead of silently skipping them, and never create a signed build proof when a step fails.
+- **Offline verification:** Every passing check signs a proof receipt (`Ed25519`) that anyone can verify offline with `makefast receipt-verify <file>`. Operator and tool actions are also written to a signed log (`makefast audit`).
+
+---
+
+## A Note on Untrusted Fork PRs
+
+Building code, running tests, or running `makefast plan` executes files from that branch. For PRs from outside forks, always run Makefast inside an isolated CI runner that has no production write credentials.

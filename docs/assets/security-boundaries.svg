@@ -1,71 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="Makefast Four-Layer Safety Model">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="How Makefast Keeps Your Data, Code, and Live App Safe">
   <defs>
     <linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#050506"/>
-      <stop offset="100%" stop-color="#0d0e11"/>
+      <stop offset="100%" stop-color="#090d10"/>
     </linearGradient>
     <linearGradient id="sGold" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#d4a710"/>
       <stop offset="100%" stop-color="#f5c518"/>
     </linearGradient>
-    <linearGradient id="sEmerald" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#28b84c"/>
-      <stop offset="100%" stop-color="#30d158"/>
+    <linearGradient id="sMint" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14b885"/>
+      <stop offset="100%" stop-color="#1ce8a9"/>
     </linearGradient>
     <linearGradient id="sViolet" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#a845db"/>
-      <stop offset="100%" stop-color="#bf5af2"/>
+      <stop offset="0%" stop-color="#7c5ce6"/>
+      <stop offset="100%" stop-color="#9b7bff"/>
     </linearGradient>
     <linearGradient id="sRose" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#d93228"/>
-      <stop offset="100%" stop-color="#ff453a"/>
+      <stop offset="0%" stop-color="#d9414c"/>
+      <stop offset="100%" stop-color="#ff5c66"/>
     </linearGradient>
   </defs>
 
-  <!-- Space Black Canvas -->
-  <rect x="1" y="1" width="958" height="388" rx="16" fill="url(#sbg)" stroke="#26272c" stroke-width="1.5"/>
+  <!-- Obsidian Canvas -->
+  <rect x="1" y="1" width="958" height="388" rx="16" fill="url(#sbg)" stroke="#1b242a" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="40" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Makefast Keeps Untrusted Code &amp; AI Agents Safe</text>
-  <text x="32" y="61" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Four fail-closed layers stop leaks, block production damage, and prevent unverified changes from passing</text>
+  <text x="32" y="40" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Makefast Keeps Your Data &amp; Live App Safe</text>
+  <text x="32" y="61" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Four simple rules stop leaks, block damage to production, and prevent broken PRs from passing</text>
 
-  <!-- 2x2 Grid of Safety Layers -->
-  <!-- Card 1: Fail-Closed Servers -->
-  <rect x="28" y="82" width="444" height="126" rx="12" fill="#111216" stroke="#26272c"/>
+  <!-- Card 1: Locked by Default -->
+  <rect x="28" y="82" width="444" height="126" rx="12" fill="#090d10" stroke="#1b242a"/>
   <rect x="28" y="82" width="444" height="3.5" rx="2" fill="url(#sGold)"/>
-  <text x="46" y="108" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">LAYER 1 · ACCESS CONTROL</text>
-  <text x="46" y="129" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Fail-Closed Servers &amp; Tokens</text>
-  <text x="46" y="151" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• UI, Control Plane &amp; MCP HTTP refuse to start without auth tokens</text>
-  <text x="46" y="170" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Cross-origin POSTs blocked; local dev requires explicit opt-in</text>
-  <text x="46" y="189" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Build cache writes protected by dedicated write token</text>
+  <text x="46" y="108" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">1 · LOCKED BY DEFAULT</text>
+  <text x="46" y="129" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">No Open Servers by Accident</text>
+  <text x="46" y="151" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Web dashboard &amp; API servers require a token to start</text>
+  <text x="46" y="170" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Blocks requests sent from other websites automatically</text>
+  <text x="46" y="189" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Shared build cache stops untrusted PRs from overwriting files</text>
 
-  <!-- Card 2: Private Sealed Copies -->
-  <rect x="488" y="82" width="444" height="126" rx="12" fill="#111216" stroke="#26272c"/>
-  <rect x="488" y="82" width="444" height="3.5" rx="2" fill="url(#sEmerald)"/>
-  <text x="506" y="108" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">LAYER 2 · DATA &amp; NETWORK</text>
-  <text x="506" y="129" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Private, Cut-Off Test Copies</text>
-  <text x="506" y="151" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• No route to the internet — unrecorded calls fail with HTTP 599</text>
-  <text x="506" y="170" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• User PII scrubbed automatically while keeping DB relations intact</text>
-  <text x="506" y="189" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Built-in local AWS simulator replaces live cloud API calls</text>
+  <!-- Card 2: Offline & Scrubbed -->
+  <rect x="488" y="82" width="444" height="126" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <rect x="488" y="82" width="444" height="3.5" rx="2" fill="url(#sMint)"/>
+  <text x="506" y="108" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">2 · PRIVATE COPIES</text>
+  <text x="506" y="129" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Offline &amp; Scrubbed Data</text>
+  <text x="506" y="151" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Copies have no internet — can't email users or charge cards</text>
+  <text x="506" y="170" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Real customer info is replaced with realistic fake data</text>
+  <text x="506" y="189" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Built-in local AWS simulator replaces live cloud calls</text>
 
-  <!-- Card 3: OS Sandbox & Safe Git -->
-  <rect x="28" y="222" width="444" height="126" rx="12" fill="#111216" stroke="#26272c"/>
+  <!-- Card 3: Sandboxed Runs -->
+  <rect x="28" y="222" width="444" height="126" rx="12" fill="#090d10" stroke="#1b242a"/>
   <rect x="28" y="222" width="444" height="3.5" rx="2" fill="url(#sRose)"/>
-  <text x="46" y="248" fill="#ff6961" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">LAYER 3 · EXECUTION SANDBOX</text>
-  <text x="46" y="269" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">OS Sandbox &amp; Git Guardrails</text>
-  <text x="46" y="291" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Agents run in macOS Seatbelt or Linux bubblewrap (no network)</text>
-  <text x="46" y="310" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Blocks credential reads, git hooks, and infra-destroy commands</text>
-  <text x="46" y="329" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Agents can never push to main, master, trunk, or production</text>
+  <text x="46" y="248" fill="#ff5c66" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">3 · CONTAINED AGENTS</text>
+  <text x="46" y="269" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Boxed-In Code &amp; Safe Git</text>
+  <text x="46" y="291" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Automated runs live inside an OS sandbox with no network</text>
+  <text x="46" y="310" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Cannot read your SSH keys, cloud logins, or run Git hooks</text>
+  <text x="46" y="329" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Never allowed to push directly to main or production</text>
 
-  <!-- Card 4: Evidence-Gated Proof -->
-  <rect x="488" y="222" width="444" height="126" rx="12" fill="#111216" stroke="#26272c"/>
+  <!-- Card 4: Honest Results -->
+  <rect x="488" y="222" width="444" height="126" rx="12" fill="#090d10" stroke="#1b242a"/>
   <rect x="488" y="222" width="444" height="3.5" rx="2" fill="url(#sViolet)"/>
-  <text x="506" y="248" fill="#bf5af2" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">LAYER 4 · TAMPER-PROOF GATE</text>
-  <text x="506" y="269" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Evidence Required &amp; Signed Receipts</text>
-  <text x="506" y="291" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Merge gate requires real replay, browser, or migration evidence</text>
-  <text x="506" y="310" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Failed CI runs &amp; unknown external actions never get signed proof</text>
-  <text x="506" y="329" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Every passing check emits an offline-verifiable Ed25519 receipt</text>
+  <text x="506" y="248" fill="#9b7bff" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">4 · HONEST CHECKS</text>
+  <text x="506" y="269" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">No Fake Passes</text>
+  <text x="506" y="291" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• PR checks won't approve a change without real test results</text>
+  <text x="506" y="310" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Failed runs and unknown CI plugins never get a passing stamp</text>
+  <text x="506" y="329" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Every passing check is cryptographically signed and verifiable</text>
 
   <!-- Footer -->
-  <text x="32" y="370" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">All four layers are verified end-to-end against real Postgres, real headless Chrome, and real OS sandboxes (no mocks).</text>
+  <text x="32" y="370" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">All four rules are tested against real Postgres, real Chrome, and real OS sandboxes (no mocked tests).</text>
 </svg>

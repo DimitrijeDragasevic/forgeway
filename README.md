@@ -2,80 +2,75 @@
 
 **Test every code change on a real, private copy of your app and database in milliseconds—before you merge.**
 
-Git lets you branch your code in a split second. Makefast does the same thing for your **running app and database**. It spins up a safe, throwaway copy, replays real traffic and browser sessions against it, measures whether your change made things faster or slower, and posts clear before-and-after proof on your pull request.
+Git lets you branch your code in a split second. Makefast does the same thing for your **running app and database**. It spins up a safe throwaway copy, replays real requests and browser pages against it, shows you which functions or SQL queries got slower, and posts clear before-and-after results on your pull request.
 
 ![How Makefast Tests a Change Before You Merge](docs/assets/architecture-flow.svg)
 
 ---
 
-## Why Makefast Exists
+## Why Use Makefast?
 
-Testing a real change usually forces an annoying choice:
-- **Mocked tests** are fast, but miss real-world bugs: slow SQL queries, database locks that cause downtime, broken UI layouts, and memory spikes.
-- **Full staging environments** catch real bugs, but restoring a database takes minutes, eats gigabytes of disk space, and breaks whenever two teammates test at the same time.
+Normally, testing a change forces a bad choice:
+- **Mocked tests** are fast, but miss real bugs: slow database queries, table locks that cause downtime, broken page layouts, and memory spikes.
+- **Staging environments** catch real bugs, but restoring a database takes minutes, uses gigabytes of disk, and breaks when two teammates test at once.
 
-Makefast gives you real environments at unit-test speed:
+Makefast gives you real copies without the wait:
 
-1. **Instant Copies.** Instead of copying an entire 10 GB database file by file, Makefast shares untouched disk blocks with the original (*Copy-on-Write*) and only stores what your test changes. Real user data is automatically replaced with fake data, and the copy is cut off from the internet so it can never email a real customer or charge a real card.
-2. **Honest Checks (Correctness + Speed).** Correctness tests run with a frozen clock and fixed randomness so flaky tests disappear. Speed tests run separately at full native speed so tracking tools never distort your latency numbers.
-3. **Clear Proof on Every PR.** Every passing run produces a tamper-proof signed summary you can read right inside your GitHub/GitLab pull request, the built-in local web dashboard, or your terminal.
+1. **Instant, Private Copies.** Instead of duplicating a 10 GB database file by file, Makefast shares unchanged disk blocks with the original and only stores what your test changes. Real customer info is replaced with fake data, and the copy has no internet access—so tests can never email a real user or charge a real card.
+2. **Honest Results.** Behavior checks freeze the clock and randomness so flaky tests disappear. Speed checks run separately at full native speed so tracing never skews your numbers.
+3. **Clear Proof on Every PR.** Every check posts a signed, uneditable summary to your pull request and opens in the built-in local web dashboard—including request timelines and slow CPU functions.
 
 ---
 
 ## Real Numbers
 
-All benchmarks below were measured on an Apple M4 Max running Linux inside a VM (no fake or mocked numbers). See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown and honest limits.
+Measured on an Apple M4 Max running Linux inside a VM (no fake or mocked numbers). See [docs/benchmarks.md](docs/benchmarks.md) for the full breakdown and limits.
 
-![How Long It Takes to Clone a Database or Live App](docs/assets/benchmark-fork-latency.svg)
+![How Long It Takes to Copy a Database or Live App](docs/assets/benchmark-fork-latency.svg)
 
 | Task | Old way | With Makefast | Difference |
 | :--- | :--- | :--- | :--- |
-| **Clone a 10 GB database** | `60.7 s` (backup & restore) | **`33 ms`** (instant disk snapshot) | **1,832× faster** |
-| **Clone a live app + DB** (users stay signed in) | `10.1 s` (`1.2 GB` disk) | **`214 ms`** (`0.4 MB` disk) | **47× faster**, 3,000× less disk |
-| **Start a micro-VM copy** | `11.6 s` (fresh boot) | **`192 ms`** (resume saved state) | **60× faster**, `4.3 MB` RAM/copy |
+| **Copy a 10 GB database** | `60.7 s` (backup & restore) | **`33 ms`** (disk snapshot) | **1,832× faster** |
+| **Copy a live app + DB** (users stay signed in) | `10.1 s` (`1.2 GB` disk) | **`214 ms`** (`0.4 MB` disk) | **47× faster**, 3,000× less disk |
+| **Start a small VM copy** | `11.6 s` (fresh boot) | **`192 ms`** (resume saved state) | **60× faster**, `4.3 MB` RAM/copy |
 | **Repeat a browser screenshot test** | `7%–23%` match (normal Chrome) | **`100%`** match (`100/100` runs) | Zero flaky screenshots |
 
 ---
 
 ## Quick Start
 
-Makefast is a single binary built in Rust (requires Rust `1.88+`; Node.js `20+` is only needed if you want to rebuild the bundled web dashboard from source). For a full 5-minute walkthrough with `makefast.toml` examples and AI tool setup, see [docs/getting-started.md](docs/getting-started.md).
-
-### 1. Build Makefast
+Requires Rust `1.88+`. For the full 5-minute walkthrough (`makefast.toml` examples, dashboard views, and AI tool setup), see [docs/getting-started.md](docs/getting-started.md).
 
 ```bash
+# 1. Build Makefast
 ./scripts/cargo-safe.sh build --release -p mf-cli
-```
 
-### 2. Set up your project & test a change
-
-```bash
-# Scan your repo (Docker, Compose, Terraform/OpenTofu) and create makefast.toml
+# 2. Scan your project and create makefast.toml
 makefast --root ./my-service init
 
-# Preview infrastructure changes safely (secrets are hidden automatically)
+# 3. Preview infrastructure changes (secrets are hidden automatically)
 makefast --root ./my-service plan
 
-# Compare your current branch against main on two isolated copies
+# 4. Compare your current branch against main on two private copies
 makefast --root ./my-service profile auto
 ```
 
-### 3. Open the local Web Dashboard
+### Open the Built-In Web Dashboard
 
-Makefast includes an offline web dashboard built right into the binary. Servers fail closed by default, so pass `--insecure-no-auth` for local `127.0.0.1` use or `--token <secret>` to protect it:
+Makefast bundles an offline web dashboard inside the binary. To prevent accidentally exposing an open server, pass `--insecure-no-auth` for local-only use on your machine (or `--token <secret>` to lock it):
 
 ```bash
-# Quick local-only dashboard at http://127.0.0.1:8789
+# Local dashboard at http://127.0.0.1:8789
 makefast ui --bind 127.0.0.1:8789 --insecure-no-auth
 
-# Or run the full local dev stack (Dashboard + API + local AWS simulator)
+# Or start the full dev setup (Dashboard + API + local AWS simulator)
 ./scripts/dev-start.sh --with-emulator
 ./scripts/dev-stop.sh
 ```
 
-### 4. Add it to GitHub Actions
+### Add to GitHub Actions
 
-Drop this into your workflow to block slow or broken PRs automatically (uses [`action.yml`](action.yml)):
+Use [`action.yml`](action.yml) to automatically block broken or slow pull requests:
 
 ```yaml
 - name: Makefast PR Check
@@ -87,29 +82,17 @@ Drop this into your workflow to block slow or broken PRs automatically (uses [`a
 
 ---
 
-## Plain-English Glossary
-
-- **Fork:** An instant, private, throwaway copy of your running app and database.
-- **Copy-on-Write / Snapshot:** A filesystem feature (`APFS`, `Btrfs`, `ZFS`, `XFS`) that clones gigabytes of files in milliseconds by sharing unchanged disk blocks until you write to them.
-- **Replay:** Feeding recorded real HTTP traffic or browser sessions back into a copy with a frozen clock so bugs repeat reliably.
-- **Signed Receipt:** A tamper-proof `Ed25519` summary proving which checks actually passed (verifiable offline).
-- **MCP:** Model Context Protocol — lets AI coding assistants like Claude Code, Cursor, or Codex call Makefast's 18 tools directly.
-
----
-
 ## Documentation
 
-| Guide | What it explains |
+| Guide | What's inside |
 | :--- | :--- |
-| **[Getting Started](docs/getting-started.md)** | 5-minute walkthrough: `makefast.toml` examples, dashboard tabs, MCP setup, and troubleshooting. |
-| **[How It Works](docs/architecture.md)** | Plain-English tour of the design, how Makefast tests itself without mocks, and codebase layout. |
-| **[Security & Safety](docs/security.md)** | Fail-closed auth, private cut-off copies, OS sandboxes, Git guardrails, and signed receipts. |
-| **[Benchmarks & Limits](docs/benchmarks.md)** | Visual charts, real measurements, and an honest list of what still has limits. |
-| **[Command Cheat Sheet](docs/cli.md)** | Quick reference of every `makefast` command and common copy-paste recipes. |
-| **[`makefast init` Reference](docs/init.md)** | Exact detection rules, Compose overrides, and `makefast.toml` writer behavior. |
-| **[`makefast plan` Reference](docs/plan.md)** | OpenTofu/Terraform runner details, secret hiding rules, and PR comments. |
-| **[Verification Harness](harness/README.md)** | All 12 end-to-end VM harness stages (`harness/run-proven.sh`). |
-| **[Raw Benchmark Data](measurements/README.md)** | Every raw script, log, and CSV behind the numbers on this page. |
+| **[Getting Started](docs/getting-started.md)** | 5-minute setup, sample `makefast.toml`, dashboard tour, and AI editor setup. |
+| **[How It Works](docs/architecture.md)** | Plain-English explanation of the design and codebase layout. |
+| **[Security & Safety](docs/security.md)** | How Makefast keeps your data, secrets, and live servers safe. |
+| **[Benchmarks & Limits](docs/benchmarks.md)** | Real measurements, charts, and an honest list of what still has limits. |
+| **[Command Cheat Sheet](docs/cli.md)** | Quick list of `makefast` commands and copy-paste examples. |
+| **[`makefast init`](docs/init.md)** · **[`makefast plan`](docs/plan.md)** | Detailed references for repo detection and Terraform/OpenTofu plans. |
+| **[Harness](harness/README.md)** · **[Raw Data](measurements/README.md)** | End-to-end test suite and raw benchmark files. |
 
 ---
 

@@ -1,47 +1,45 @@
-# Getting Started (5-Minute Walkthrough)
+# Getting Started
 
-This guide takes you from zero to running Makefast on your own repo, opening the local web dashboard, connecting your AI coding assistant, and wiring up GitHub Actions.
+Get Makefast running on your project in about 5 minutes.
 
 ---
 
-## Prerequisites
+## What You Need
 
 - **Rust `1.88+`** to build the `makefast` binary.
-- **Node.js `20+`** *(optional)* — only needed if you want to edit or rebuild the React web dashboard (`ui/`). The prebuilt dashboard is already bundled inside the binary.
-- **OpenTofu or Terraform** *(optional)* — only needed for `makefast plan`.
-- **Chrome or Chromium** *(optional)* — only needed for browser screenshot comparisons (`browser-prove`).
+- **Node.js `20+`** *(optional)* — only if you want to edit the web dashboard (`ui/`). A prebuilt copy is already inside the binary.
+- **OpenTofu or Terraform** *(optional)* — only for `makefast plan`.
+- **Chrome or Chromium** *(optional)* — only for screenshot diffs (`browser-prove`).
 
 ---
 
-## Step 1: Build the Binary
-
-Use `./scripts/cargo-safe.sh` so compilation stays gentle on your laptop's RAM and CPU:
+## 1. Build Makefast
 
 ```bash
 ./scripts/cargo-safe.sh build --release -p mf-cli
 ```
 
-Your binary is now at `./target/release/makefast`. (You can symlink or copy it onto your `PATH`, or call it directly.)
+This creates `./target/release/makefast` while keeping CPU and memory usage reasonable on laptops.
 
 ---
 
-## Step 2: Initialize Your Repository
+## 2. Set Up Your Project
 
-Point Makefast at any project directory. It scans for Dockerfiles, Compose files, and Terraform/OpenTofu folders, asks a few quick questions, and writes a single `makefast.toml` file (nothing else):
+Run `init` on any repo. It looks for Dockerfiles, Compose files, and Terraform/OpenTofu folders, asks a few quick questions, and writes a single `makefast.toml` file:
 
 ```bash
 makefast --root ./my-service init
 ```
 
-In CI or scripts where you don't want prompts, pass `--no-prompt`:
+Need it non-interactive (for scripts or CI)? Add `--no-prompt`:
 
 ```bash
 makefast --root ./my-service --no-prompt init --cloud aws --compose-file docker-compose.yml
 ```
 
-### What `makefast.toml` Looks Like
+### Example `makefast.toml`
 
-`makefast init` writes only the sections it finds. You can also add optional `[fork]`, `[replay]`, or `[browser]` settings later:
+`init` only writes what it finds. You can add the optional `[fork]`, `[replay]`, or `[browser]` blocks anytime:
 
 ```toml
 [project]
@@ -51,10 +49,10 @@ cloud = "aws"                    # aws, gcp, or azure (optional)
 
 [iac]                            # Used by `makefast plan`
 engine = "opentofu"              # opentofu or terraform
-dir = "infra"                    # Folder containing your .tf / .tofu files
+dir = "infra"                    # Folder with your .tf or .tofu files
 
 [approval]
-mode = "ask"                     # ask (wait for human), auto (merge if checks pass), or propose
+mode = "ask"                     # ask (wait for human), auto (merge if green), or propose
 
 [[app.services]]
 name = "web"
@@ -69,18 +67,18 @@ image = "postgres:16-alpine"
 compose_file = "docker-compose.yml"
 compose_service = "postgres"
 
-# Optional sections below (all have sensible defaults):
+# Optional settings (all have safe defaults):
 
 [fork]
-backend = "auto"                 # auto detects APFS (macOS), Btrfs, ZFS, or XFS
+backend = "auto"                 # Picks APFS on Mac, or Btrfs / ZFS / XFS on Linux
 compute = "auto"                 # auto, process, criu, or firecracker
-mask_pii = true                  # Scrub personal user data inside every copy
-max_lock_ms = 250                # Flag SQL migrations that lock tables longer than 250 ms
+mask_pii = true                  # Replace real user info with fake data in copies
+max_lock_ms = 250                # Flag SQL migrations that lock tables over 250 ms
 
 [replay]
-fail_on_5xx_increase = true      # Fail if new code returns more server errors
-fail_on_schema_break = true      # Fail if response shape breaks
-max_added_queries_per_req = 2    # Catch N+1 query regressions
+fail_on_5xx_increase = true      # Fail if new code causes more 500 errors
+fail_on_schema_break = true      # Fail if response structure breaks
+max_added_queries_per_req = 2    # Catch sudden extra SQL queries per request
 
 [browser]
 viewport_width = 1280
@@ -89,74 +87,61 @@ max_pixel_diff = 0               # Require exact screenshot matches
 routes = ["/"]
 ```
 
-For every detection edge case and flag, see [docs/init.md](init.md).
-
 ---
 
-## Step 3: Run Your First Checks
+## 3. Run Your First Checks
 
 ```bash
-# 1. Preview infrastructure changes (secrets are automatically hidden)
+# Preview infrastructure changes (secrets are hidden automatically)
 makefast --root ./my-service plan
 
-# 2. Compare your current Git branch against main on two isolated copies
+# Compare your current branch against main on two private copies
 makefast --root ./my-service profile auto
 
-# 3. Check your active copies, recent verdicts, and open alerts
+# See running copies, recent test results, and open alerts
 makefast --root ./my-service status
 ```
 
-Want to manually clone a database or app into a throwaway copy?
+You can also spin up and clean up a throwaway copy by hand:
 
 ```bash
-# Create an isolated copy (private data scrubbed, internet cut off)
 makefast --root ./my-service fork create pr-42
-
-# See running copies and clean up when finished
 makefast --root ./my-service fork list
 makefast --root ./my-service fork destroy pr-42
 ```
 
 ---
 
-## Step 4: Open the Built-In Web Dashboard
+## 4. Open the Web Dashboard
 
-Makefast refuses to open an unauthenticated web server by accident. For local development on your own machine, either pass a token or explicitly opt into local loopback mode (`--insecure-no-auth`):
+Makefast won't start an open web server by accident. For local use on your own machine, pass `--insecure-no-auth` (or pass `--token <secret>` if you want a password):
 
 ```bash
-# Option A: Quick local-only dashboard (127.0.0.1 only)
+# Local-only dashboard at http://127.0.0.1:8789
 makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 
-# Option B: Protected with a token
-makefast --root ./my-service ui --bind 127.0.0.1:8789 --token "choose-a-local-secret"
-
-# Option C: Full dev stack (hot-reloading React UI + API + local AWS simulator)
+# Or run the full dev setup (live-reloading UI + API + local AWS simulator)
 ./scripts/dev-start.sh --root ./my-service --with-emulator
 ./scripts/dev-stop.sh
 ```
 
-Open `http://127.0.0.1:8789` (or `http://127.0.0.1:5173` when using `dev-start.sh`). The dashboard works completely offline and is organized into 8 views:
+The dashboard works completely offline and centers around your pull requests:
 
-| Tab | What you see |
-| :--- | :--- |
-| **Fork** | Live copies of your app & database, disk usage, and isolation status. |
-| **Replay** | Recorded traffic replays, response diffs, and browser screenshot comparisons. |
-| **Measure** | Before-vs-after speed, memory, build time, and server sizing recommendations. |
-| **Cloud & Emulator** | Local 9-service AWS simulator status and live cloud edge probes. |
-| **Overview** | Active jobs, recent runs, and signed proof receipts at a glance. |
-| **Alarms** | Active service alerts and auto-reproduced production incidents. |
-| **Approvals** | Pull request gate decisions, AI review findings, and human sign-off. |
-| **Metrics** | Built-in PromQL query explorer and service latency/error charts. |
+- **Pull Requests** — Pick a PR or branch to see test results, speed diffs, and changed routes.
+- **Replay Traces** — Inspect request timelines (like Chrome DevTools), SQL queries, and hot CPU functions to see exactly why something got slower.
+- **Sandboxes** — View or delete running copies of your app and database.
+- **Review Queue** — Approve PRs and inspect the signed change history.
+- **Cloud & Emulator / Alarms / Metrics / Overview** — Local AWS simulator, service alerts, live metrics, and running jobs.
 
 Prefer staying in the terminal? Run `makefast --root ./my-service tui`.
 
 ---
 
-## Step 5: Connect an AI Coding Assistant (MCP)
+## 5. Connect an AI Coding Assistant
 
-Makefast includes a built-in **MCP** (Model Context Protocol) server so tools like **Claude Code**, **Cursor**, or **Codex** can create safe copies, run benchmarks, and verify their own edits before asking you to merge.
+Makefast works with **Claude Code**, **Cursor**, and **Codex** over MCP (so your AI assistant can test its own edits on a real copy before asking you to merge).
 
-Add this to your AI editor's MCP configuration (runs locally over stdio, no open ports):
+Add this to your editor's MCP config file:
 
 ```json
 {
@@ -169,39 +154,32 @@ Add this to your AI editor's MCP configuration (runs locally over stdio, no open
 }
 ```
 
-This exposes **18 tools** to your assistant:
-- **Copies & Status:** `fork_create`, `fork_list`, `fork_destroy`, `status_snapshot`
-- **Checks & Proofs:** `plan_score`, `prove_evaluate`, `receipt_verify`, `policy_eval`, `pr_approve`
-- **Speed & CI:** `profile_auto_measure`, `ci_optimize_pipeline`
-- **Cloud & Ops:** `drift_detect`, `stack_audit`, `canary_eval`, `alarm_list`, `alarm_ack`, `incident_list`, `changelog_list`
-
-> Running MCP over HTTP (`makefast mcp --http 127.0.0.1:8790`) requires `--token <secret>` or `--oauth-issuer https://...` — it will refuse to start unauthenticated.
+This gives your assistant **18 tools** for creating/deleting copies (`fork_*`), running checks (`plan_score`, `prove_evaluate`, `receipt_verify`, `policy_eval`), profiling speed (`profile_auto_measure`, `ci_optimize_pipeline`), and inspecting alerts or cloud drift.
 
 ---
 
-## Step 6: Gate Pull Requests in GitHub Actions
+## 6. Add to GitHub Actions
 
-Add Makefast to `.github/workflows/ci.yml` using [`action.yml`](../action.yml) (or generate a complete workflow automatically with `makefast ci init --write`):
+Drop [`action.yml`](../action.yml) into your workflow (or run `makefast ci init --write` to generate a ready-to-use file):
 
 ```yaml
-- name: Makefast PR Proof Gate
+- name: Makefast PR Check
   uses: ./
   with:
     rounds: "5"
     warmup-rounds: "1"
     concurrency: "4"
-    optimize-ci: "false"
 ```
 
-The action outputs:
-- `verdict` — `ship_ready` (passed), `review_perf` (minor slowdown, human review advised), or `blocked_regression` (fails the check and blocks merge).
-- `profile-id` — ID of the before/after comparison report.
-- `receipt-id` and `receipt-verified` — Cryptographic proof receipt ID and verification status.
+Every run returns a `verdict`:
+- `ship_ready` — passed.
+- `review_perf` — minor slowdown; worth a quick human look.
+- `blocked_regression` — broke a check or got noticeably slower; blocks the merge.
 
 ---
 
-## Quick Troubleshooting
+## Common Questions
 
-- **`makefast ui` or `makefast serve` refuses to start:** This is intentional fail-closed security. Pass `--token <secret>` (or `--webhook-secret` + `--agent-token` for `serve`), or pass `--insecure-no-auth` when running strictly on `127.0.0.1` for local development.
-- **How fast are copies on macOS vs. Linux?** On macOS (`APFS`), Makefast uses instant APFS file clones automatically. On Linux, it uses `Btrfs` snapshots, `ZFS` clones, or `XFS` reflinks. If a folder isn't on a Copy-on-Write filesystem, Makefast falls back safely and tells you.
-- **Running from a different folder:** Always pass `--root <path-to-repo>` before the subcommand (for example `makefast --root ../api status`).
+- **Why did `makefast ui` ask for `--token`?** Makefast refuses to open an unauthenticated port by default. Add `--insecure-no-auth` when running strictly on `127.0.0.1` on your own laptop, or pass `--token <secret>`.
+- **Does it work on macOS and Linux?** Yes. On Mac it uses Apple's fast file cloning (`APFS`). On Linux it uses `Btrfs`, `ZFS`, or `XFS` fast copies. If a drive doesn't support fast copies, Makefast falls back safely and lets you know.
+- **Running from outside the project folder?** Put `--root <path>` before the subcommand: `makefast --root ../api status`.

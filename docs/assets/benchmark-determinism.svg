@@ -1,72 +1,72 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="How Repeatable Are Replayed Tests">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-label="Test Repeatability: What Matches 100% of the Time">
   <defs>
     <linearGradient id="bg4" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#050506"/>
-      <stop offset="100%" stop-color="#0d0e11"/>
+      <stop offset="100%" stop-color="#090d10"/>
     </linearGradient>
     <linearGradient id="okBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#28b84c"/>
-      <stop offset="100%" stop-color="#30d158"/>
+      <stop offset="0%" stop-color="#14b885"/>
+      <stop offset="100%" stop-color="#1ce8a9"/>
     </linearGradient>
     <linearGradient id="goldBar" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#d4a710"/>
       <stop offset="100%" stop-color="#f5c518"/>
     </linearGradient>
     <linearGradient id="badBar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#d93228"/>
-      <stop offset="100%" stop-color="#ff453a"/>
+      <stop offset="0%" stop-color="#d9414c"/>
+      <stop offset="100%" stop-color="#ff5c66"/>
     </linearGradient>
   </defs>
 
-  <!-- Space Black Canvas -->
-  <rect x="1" y="1" width="958" height="358" rx="16" fill="url(#bg4)" stroke="#26272c" stroke-width="1.5"/>
+  <!-- Obsidian Canvas -->
+  <rect x="1" y="1" width="958" height="358" rx="16" fill="url(#bg4)" stroke="#1b242a" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="40" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">Test Repeatability: What Matches 100% of the Time</text>
-  <text x="32" y="61" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">When you replay the exact same user session 100 times, how often do you get the exact same result?</text>
+  <text x="32" y="40" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">Test Repeatability: What Matches 100% of the Time</text>
+  <text x="32" y="61" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">When you replay the exact same user session 100 times, how often do you get the exact same result?</text>
 
-  <!-- Card 1 (Top-Left): Browser Visuals -->
-  <rect x="28" y="80" width="444" height="118" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="46" y="104" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">Browser Screenshots (Real Next.js Pages)</text>
-  <text x="454" y="104" text-anchor="end" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">100 / 100</text>
+  <!-- Card 1 (Top-Left) -->
+  <rect x="28" y="80" width="444" height="118" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="46" y="104" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">Browser Screenshots (Real Next.js Pages)</text>
+  <text x="454" y="104" text-anchor="end" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">100 / 100</text>
 
-  <text x="46" y="128" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Normal Chrome: only 7%–23% of screenshots match</text>
-  <rect x="46" y="135" width="408" height="10" rx="5" fill="#1c1d22"/>
+  <text x="46" y="128" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Normal Chrome: only 7%–23% of screenshots match</text>
+  <rect x="46" y="135" width="408" height="10" rx="5" fill="#151e24"/>
   <rect x="46" y="135" width="76" height="10" rx="5" fill="url(#badBar)"/>
 
-  <text x="46" y="166" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">With Makefast fixed clock &amp; randomness: 100% identical</text>
-  <rect x="46" y="173" width="408" height="10" rx="5" fill="#1c1d22"/>
+  <text x="46" y="166" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">With Makefast fixed clock &amp; randomness: 100% identical</text>
+  <rect x="46" y="173" width="408" height="10" rx="5" fill="#151e24"/>
   <rect x="46" y="173" width="408" height="10" rx="5" fill="url(#okBar)"/>
 
-  <!-- Card 2 (Top-Right): Real App Session Replay -->
-  <rect x="488" y="80" width="444" height="118" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="506" y="104" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">Replaying a Real User Session (60 Steps)</text>
+  <!-- Card 2 (Top-Right) -->
+  <rect x="488" y="80" width="444" height="118" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="506" y="104" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">Replaying a Real User Session (60 Steps)</text>
   <text x="914" y="104" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">50 / 60 exact</text>
 
-  <text x="506" y="128" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Without a fixed clock OR without a real DB copy: 0/60 match</text>
-  <rect x="506" y="135" width="408" height="10" rx="5" fill="#1c1d22"/>
+  <text x="506" y="128" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Without a fixed clock OR without a real DB copy: 0/60 match</text>
+  <rect x="506" y="135" width="408" height="10" rx="5" fill="#151e24"/>
   <rect x="506" y="135" width="6" height="10" rx="3" fill="url(#badBar)"/>
 
-  <text x="506" y="166" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Fresh DB copy + fixed clock: 50/60 exact (0 mystery diffs)</text>
-  <rect x="506" y="173" width="408" height="10" rx="5" fill="#1c1d22"/>
+  <text x="506" y="166" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Fresh DB copy + fixed clock: 50/60 exact (0 mystery diffs)</text>
+  <rect x="506" y="173" width="408" height="10" rx="5" fill="#151e24"/>
   <rect x="506" y="173" width="340" height="10" rx="5" fill="url(#goldBar)"/>
 
-  <!-- Card 3 (Bottom-Left): Single-Client Backend Replay -->
-  <rect x="28" y="210" width="444" height="108" rx="12" fill="#111216" stroke="#26272c"/>
-  <text x="46" y="234" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">API Replay (One Request at a Time)</text>
-  <text x="454" y="234" text-anchor="end" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">100 / 100</text>
-  <rect x="46" y="246" width="408" height="12" rx="6" fill="#1c1d22"/>
+  <!-- Card 3 (Bottom-Left) -->
+  <rect x="28" y="210" width="444" height="108" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="46" y="234" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">API Replay (One Request at a Time)</text>
+  <text x="454" y="234" text-anchor="end" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">100 / 100</text>
+  <rect x="46" y="246" width="408" height="12" rx="6" fill="#151e24"/>
   <rect x="46" y="246" width="408" height="12" rx="6" fill="url(#okBar)"/>
-  <text x="46" y="278" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Every API response and database row matches byte-for-byte.</text>
-  <text x="46" y="296" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Trade-off: recording traffic slows throughput by ~41% while active.</text>
+  <text x="46" y="278" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Every API response and database row matches byte-for-byte.</text>
+  <text x="46" y="296" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Trade-off: recording traffic slows throughput by ~41% while active.</text>
 
-  <!-- Card 4 (Bottom-Right): Known Limits -->
-  <rect x="488" y="210" width="444" height="108" rx="12" fill="#16140d" stroke="#423615"/>
+  <!-- Card 4 (Bottom-Right) -->
+  <rect x="488" y="210" width="444" height="108" rx="12" fill="#14120a" stroke="#3d3214"/>
   <text x="506" y="234" fill="#f5c518" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">What Does NOT Repeat Byte-for-Byte</text>
-  <text x="506" y="258" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">• Heavy parallel traffic (16 users at once) finishes in different orders.</text>
-  <text x="506" y="276" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">  → Makefast checks that final database rows match, ignoring order.</text>
-  <text x="506" y="296" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">• Speed tests always run separately without recording enabled.</text>
+  <text x="506" y="258" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">• Heavy parallel traffic (16 users at once) finishes in different orders.</text>
+  <text x="506" y="276" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">  → Makefast checks that final database rows match, ignoring order.</text>
+  <text x="506" y="296" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">• Speed tests always run separately without recording enabled.</text>
 
   <!-- Footer -->
-  <text x="32" y="340" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Raw data: measurements/browser-determinism, record-replay, replay-concurrency, and real-app Stages C &amp; D.</text>
+  <text x="32" y="340" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Raw data: measurements/browser-determinism, record-replay, replay-concurrency, and real-app Stages C &amp; D.</text>
 </svg>

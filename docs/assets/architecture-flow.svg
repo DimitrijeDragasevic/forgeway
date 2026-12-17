@@ -1,129 +1,129 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="How Makefast Works: Copy, Check, and Share Proof">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-label="How Makefast Tests a Change Before You Merge">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#050506"/>
-      <stop offset="100%" stop-color="#0d0e11"/>
+      <stop offset="100%" stop-color="#090d10"/>
     </linearGradient>
     <linearGradient id="accentGold" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#f5c518"/>
       <stop offset="100%" stop-color="#ffd60a"/>
     </linearGradient>
-    <linearGradient id="accentEmerald" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#28b84c"/>
-      <stop offset="100%" stop-color="#30d158"/>
+    <linearGradient id="accentMint" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14b885"/>
+      <stop offset="100%" stop-color="#1ce8a9"/>
     </linearGradient>
-    <linearGradient id="accentAlabaster" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#a1a1a6"/>
-      <stop offset="100%" stop-color="#f5f5f7"/>
+    <linearGradient id="accentLight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#8ea0ab"/>
+      <stop offset="100%" stop-color="#eef4f6"/>
     </linearGradient>
     <linearGradient id="accentViolet" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#a845db"/>
-      <stop offset="100%" stop-color="#bf5af2"/>
+      <stop offset="0%" stop-color="#7c5ce6"/>
+      <stop offset="100%" stop-color="#9b7bff"/>
     </linearGradient>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#86868b"/>
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#61737f"/>
     </marker>
     <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#f5c518"/>
     </marker>
-    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#30d158"/>
+    <marker id="arrowMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1ce8a9"/>
     </marker>
   </defs>
 
-  <!-- Space Black Canvas -->
-  <rect x="1" y="1" width="958" height="398" rx="16" fill="url(#bg)" stroke="#26272c" stroke-width="1.5"/>
+  <!-- Obsidian Canvas -->
+  <rect x="1" y="1" width="958" height="398" rx="16" fill="url(#bg)" stroke="#1b242a" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="42" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.3">How Makefast Tests a Change Before You Merge</text>
-  <text x="32" y="64" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">Clone your running app and database in milliseconds, run correctness and speed checks separately, and post clear proof on your PR.</text>
+  <text x="32" y="42" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif" font-size="20" font-weight="700" letter-spacing="-0.3">How Makefast Tests a Change Before You Merge</text>
+  <text x="32" y="64" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">Copy your running app and database in milliseconds, check behavior and speed separately, and post the results on your PR.</text>
 
   <!-- Step 1: Your Project -->
-  <rect x="32" y="96" width="176" height="252" rx="12" fill="#111216" stroke="#28292e" stroke-width="1.2"/>
-  <rect x="32" y="96" width="176" height="3.5" rx="2" fill="url(#accentAlabaster)"/>
-  <text x="48" y="124" fill="#a1a1a6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 1</text>
-  <text x="48" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Your Project</text>
+  <rect x="32" y="96" width="176" height="252" rx="12" fill="#090d10" stroke="#1b242a" stroke-width="1.2"/>
+  <rect x="32" y="96" width="176" height="3.5" rx="2" fill="url(#accentLight)"/>
+  <text x="48" y="124" fill="#8ea0ab" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 1</text>
+  <text x="48" y="146" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Your Project</text>
 
-  <rect x="48" y="164" width="144" height="32" rx="8" fill="#181a20" stroke="#262830"/>
+  <rect x="48" y="164" width="144" height="32" rx="8" fill="#0e1419" stroke="#1f2a31"/>
   <text x="60" y="184" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11.5">makefast.toml</text>
 
-  <rect x="48" y="206" width="144" height="32" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="60" y="226" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">App &amp; Database</text>
+  <rect x="48" y="206" width="144" height="32" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="60" y="226" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">App &amp; Database</text>
 
-  <rect x="48" y="248" width="144" height="32" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="60" y="268" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Cloud Config Files</text>
+  <rect x="48" y="248" width="144" height="32" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="60" y="268" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Cloud Config Files</text>
 
-  <rect x="48" y="290" width="144" height="40" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="60" y="308" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Old vs. New Code</text>
-  <text x="60" y="323" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">From your Git branch</text>
+  <rect x="48" y="290" width="144" height="40" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="60" y="308" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Old vs. New Code</text>
+  <text x="60" y="323" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">From your Git branch</text>
 
   <!-- Arrow 1 -> 2 -->
-  <line x1="208" y1="222" x2="238" y2="222" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="208" y1="222" x2="238" y2="222" stroke="#61737f" stroke-width="1.6" marker-end="url(#arrow)"/>
 
   <!-- Step 2: Safe Instant Copy -->
-  <rect x="242" y="96" width="194" height="252" rx="12" fill="#111216" stroke="#28292e" stroke-width="1.2"/>
-  <rect x="242" y="96" width="194" height="3.5" rx="2" fill="url(#accentEmerald)"/>
-  <text x="258" y="124" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 2</text>
-  <text x="258" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Safe Instant Copy</text>
+  <rect x="242" y="96" width="194" height="252" rx="12" fill="#090d10" stroke="#1b242a" stroke-width="1.2"/>
+  <rect x="242" y="96" width="194" height="3.5" rx="2" fill="url(#accentMint)"/>
+  <text x="258" y="124" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 2</text>
+  <text x="258" y="146" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Safe Instant Copy</text>
 
-  <rect x="254" y="164" width="170" height="46" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="266" y="183" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Instant Data Clone</text>
-  <text x="266" y="200" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Shares unchanged disk blocks</text>
+  <rect x="254" y="164" width="170" height="46" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="266" y="183" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Instant Data Copy</text>
+  <text x="266" y="200" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Only stores what changes</text>
 
-  <rect x="254" y="220" width="170" height="46" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="266" y="239" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Instant App Resume</text>
-  <text x="266" y="256" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Skips slow cold boot times</text>
+  <rect x="254" y="220" width="170" height="46" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="266" y="239" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Instant App Resume</text>
+  <text x="266" y="256" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Skips slow fresh startups</text>
 
-  <rect x="254" y="276" width="170" height="54" rx="8" fill="#111d15" stroke="#1f4d2d"/>
-  <text x="266" y="295" fill="#30d158" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Private &amp; Cut Off</text>
-  <text x="266" y="311" fill="#a7e6b7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Real user data scrubbed</text>
-  <text x="266" y="324" fill="#a7e6b7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">No internet or real API calls</text>
+  <rect x="254" y="276" width="170" height="54" rx="8" fill="#091d17" stroke="#164d3d"/>
+  <text x="266" y="295" fill="#1ce8a9" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="600">Private &amp; Offline</text>
+  <text x="266" y="311" fill="#a7ead4" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Real user data scrubbed</text>
+  <text x="266" y="324" fill="#a7ead4" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">No internet or real API calls</text>
 
   <!-- Split Arrows 2 -> Check A & Check B -->
-  <path d="M 436 200 C 454 200, 454 156, 474 156" fill="none" stroke="#30d158" stroke-width="1.6" marker-end="url(#arrowEmerald)"/>
+  <path d="M 436 200 C 454 200, 454 156, 474 156" fill="none" stroke="#1ce8a9" stroke-width="1.6" marker-end="url(#arrowMint)"/>
   <path d="M 436 244 C 454 244, 454 288, 474 288" fill="none" stroke="#f5c518" stroke-width="1.6" marker-end="url(#arrowGold)"/>
 
   <!-- Check A: Does It Work? -->
-  <rect x="478" y="96" width="236" height="118" rx="12" fill="#111216" stroke="#28292e" stroke-width="1.2"/>
-  <rect x="478" y="96" width="236" height="3.5" rx="2" fill="url(#accentEmerald)"/>
-  <text x="494" y="121" fill="#30d158" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">CHECK A · CORRECTNESS</text>
-  <text x="494" y="141" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Does It Still Work?</text>
-  <text x="494" y="162" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Replays real requests, flags diffs</text>
-  <text x="494" y="180" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Compares screenshots pixel by pixel</text>
-  <text x="494" y="198" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Catches unsafe database migrations</text>
+  <rect x="478" y="96" width="236" height="118" rx="12" fill="#090d10" stroke="#1b242a" stroke-width="1.2"/>
+  <rect x="478" y="96" width="236" height="3.5" rx="2" fill="url(#accentMint)"/>
+  <text x="494" y="121" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">CHECK A · BEHAVIOR</text>
+  <text x="494" y="141" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Does It Still Work?</text>
+  <text x="494" y="162" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Replays real requests, flags diffs</text>
+  <text x="494" y="180" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Compares screenshots pixel by pixel</text>
+  <text x="494" y="198" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Catches unsafe database changes</text>
 
   <!-- Check B: Is It Fast? -->
-  <rect x="478" y="230" width="236" height="118" rx="12" fill="#111216" stroke="#3d3418" stroke-width="1.2"/>
+  <rect x="478" y="230" width="236" height="118" rx="12" fill="#090d10" stroke="#362e14" stroke-width="1.2"/>
   <rect x="478" y="230" width="236" height="3.5" rx="2" fill="url(#accentGold)"/>
   <text x="494" y="255" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">CHECK B · SPEED</text>
-  <text x="494" y="275" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Is It Faster or Slower?</text>
-  <text x="494" y="296" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Runs at full speed (no slow tracers)</text>
-  <text x="494" y="314" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Compares old vs. new side by side</text>
-  <text x="494" y="332" fill="#a1a1a6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Measures memory, latency &amp; sizing</text>
+  <text x="494" y="275" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14" font-weight="700">Is It Faster or Slower?</text>
+  <text x="494" y="296" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Runs at full speed (no slow tracers)</text>
+  <text x="494" y="314" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Compares old vs. new side by side</text>
+  <text x="494" y="332" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">• Spots slow functions &amp; SQL queries</text>
 
   <!-- Merge Arrows -> Step 3 -->
-  <path d="M 714 156 C 734 156, 734 200, 750 200" fill="none" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow)"/>
-  <path d="M 714 288 C 734 288, 734 244, 750 244" fill="none" stroke="#86868b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M 714 156 C 734 156, 734 200, 750 200" fill="none" stroke="#61737f" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M 714 288 C 734 288, 734 244, 750 244" fill="none" stroke="#61737f" stroke-width="1.6" marker-end="url(#arrow)"/>
 
   <!-- Step 3: Clear Report -->
-  <rect x="754" y="96" width="174" height="252" rx="12" fill="#111216" stroke="#362345" stroke-width="1.2"/>
+  <rect x="754" y="96" width="174" height="252" rx="12" fill="#090d10" stroke="#2c2445" stroke-width="1.2"/>
   <rect x="754" y="96" width="174" height="3.5" rx="2" fill="url(#accentViolet)"/>
-  <text x="770" y="124" fill="#bf5af2" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 3</text>
-  <text x="770" y="146" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Clear Proof</text>
+  <text x="770" y="124" fill="#9b7bff" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">STEP 3</text>
+  <text x="770" y="146" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="15" font-weight="700">Clear Results</text>
 
-  <rect x="770" y="164" width="142" height="42" rx="8" fill="#1c1424" stroke="#4d2666"/>
-  <text x="781" y="182" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5" font-weight="600">Signed Receipt</text>
-  <text x="781" y="198" fill="#bf5af2" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Tamper-proof results</text>
+  <rect x="770" y="164" width="142" height="42" rx="8" fill="#151224" stroke="#3b2f66"/>
+  <text x="781" y="182" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5" font-weight="600">Signed Summary</text>
+  <text x="781" y="198" fill="#9b7bff" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Cannot be edited</text>
 
-  <rect x="770" y="216" width="142" height="28" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="782" y="234" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">PR Summary Comment</text>
+  <rect x="770" y="216" width="142" height="28" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="782" y="234" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">PR Comment</text>
 
-  <rect x="770" y="252" width="142" height="28" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="782" y="270" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Local Web Dashboard</text>
+  <rect x="770" y="252" width="142" height="28" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="782" y="270" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Web Dashboard</text>
 
-  <rect x="770" y="288" width="142" height="28" rx="8" fill="#181a20" stroke="#262830"/>
-  <text x="782" y="306" fill="#f5f5f7" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">AI Coding Tools</text>
+  <rect x="770" y="288" width="142" height="28" rx="8" fill="#0e1419" stroke="#1f2a31"/>
+  <text x="782" y="306" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">AI Coding Tools</text>
 
   <!-- Footer -->
-  <text x="32" y="378" fill="#86868b" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Why two separate checks? Tracking every click and clock tick slows an app down by 40%–90%. Splitting them keeps both answers honest.</text>
+  <text x="32" y="378" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Why two separate checks? Tracking every click and clock tick slows an app down by 40%–90%. Splitting them keeps both answers honest.</text>
 </svg>
