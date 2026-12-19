@@ -137,6 +137,40 @@ pub struct MatrixCellRecord {
     pub notes: String,
 }
 
+/// Extended record including explicit sub-journey / sub-test counts for combinatorial matrix suites.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CombinatorialCellRecord {
+    pub cell_id: String,
+    pub persona: String,
+    pub stack: String,
+    pub surface: String,
+    pub fault_mode: String,
+    pub sub_tests: usize,
+    pub obs_verified: bool,
+    pub eval_verified: bool,
+    pub opt_verified: bool,
+    pub passed: bool,
+    pub duration_ms: u64,
+    pub notes: String,
+}
+
+/// Appends a combinatorial matrix cell verdict with its executed `sub_tests` count.
+pub fn record_combinatorial_cell(record: &CombinatorialCellRecord) {
+    if let Ok(path) = std::env::var("MAKEFAST_JOURNEY_METRICS_FILE") {
+        if !path.trim().is_empty() {
+            if let Ok(mut file) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                if let Ok(line) = serde_json::to_string(record) {
+                    let _ = writeln!(file, "{line}");
+                }
+            }
+        }
+    }
+}
+
 /// Appends a matrix cell verdict when `MAKEFAST_JOURNEY_METRICS_FILE` is set by `harness/run-journeys.sh`.
 pub fn record_matrix_cell(record: &MatrixCellRecord) {
     if let Ok(path) = std::env::var("MAKEFAST_JOURNEY_METRICS_FILE") {

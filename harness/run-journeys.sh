@@ -1,29 +1,32 @@
 #!/usr/bin/env bash
-# Makefast Multi-User Journey Matrix, Fuzzing & FizzBuzz Ship-Readiness Runner.
+# Makefast Exhaustive Multi-User Journey Matrix, Fuzzing & FizzBuzz Ship-Readiness Runner.
 #
-# Runs clean-room real-install multi-user journeys (J01..J10), FizzBuzz differential &
-# mutation-kill tests, stateful MBT sequence fuzzers, and adversarial protocol fuzzers,
-# then generates a hardware-contextualized Ship-Readiness Matrix Report (with optional
-# baseline-vs-modified comparison).
+# Modes:
+#   --quick   Core Real-Install Matrix (J01..J10) + Fuzzing/FizzBuzz (FUZZ01..FUZZ04)
+#   --matrix  Exhaustive Combinatorial Matrix (adds 100+ sub-tests per journey across CLI/Platform,
+#             all 23 MCP tools, all mf-ui & mf-control HTTP/CSRF/auth routes, 4-viewport real Chrome
+#             CDP, UI Vitest Exhaustive Matrix, and 1,000+ FizzBuzz/grammar/stateful fuzz sub-tests)
+#   --full    Everything in --matrix PLUS Split-Plane E2E/MBT, Live Chrome Console E2E, and all UI tests
 #
 # Usage:
-#   bash harness/run-journeys.sh [--quick | --full] [--baseline <prev.json>] [--out-dir <dir>]
+#   bash harness/run-journeys.sh [--quick | --matrix | --full] [--baseline <prev.json>] [--out-dir <dir>]
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODE="quick"
+MODE="matrix"
 BASELINE_JSON=""
 OUT_DIR=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --quick) MODE="quick"; shift ;;
+    --matrix) MODE="matrix"; shift ;;
     --full) MODE="full"; shift ;;
     --baseline) BASELINE_JSON="${2:-}"; shift 2 ;;
     --out-dir) OUT_DIR="${2:-}"; shift 2 ;;
     -h|--help)
-      sed -n '2,12p' "$0"
+      sed -n '2,14p' "$0"
       exit 0
       ;;
     *)
@@ -43,11 +46,22 @@ METRICS_NDJSON="$WORK_TMP/cells.ndjson"
 : > "$METRICS_NDJSON"
 export MAKEFAST_JOURNEY_METRICS_FILE="$METRICS_NDJSON"
 
-echo "==> [1/4] Building makefast binary and journey test suites..."
-START_EPOCH="$(date +%s)"
-bash "$ROOT/scripts/cargo-safe.sh" test --no-run -p mf-cli \
-  --test user_journey_matrix_e2e \
+TEST_TARGETS=(
+  --test user_journey_matrix_e2e
   --test journey_fuzz_and_fizzbuzz_tests
+)
+if [ "$MODE" = "matrix" ] || [ "$MODE" = "full" ]; then
+  TEST_TARGETS+=(
+    --test journey_matrix_cli_platform_100
+    --test journey_matrix_mcp_api_100
+    --test journey_matrix_chrome_100
+    --test journey_matrix_fizzbuzz_fuzz_100
+  )
+fi
+
+echo "==> [1/5] Building makefast binary and journey matrix suites (mode=$MODE)..."
+START_EPOCH="$(date +%s)"
+bash "$ROOT/scripts/cargo-safe.sh" test --no-run -p mf-cli "${TEST_TARGETS[@]}"
 
 HARDWARE_JSON="{}"
 if [ -x "$ROOT/target/debug/makefast" ]; then
@@ -55,35 +69,51 @@ if [ -x "$ROOT/target/debug/makefast" ]; then
 fi
 
 PASS=1
-echo "==> [2/4] Running Multi-User Real-Install Journey Matrix (J01..J10)..."
-if ! bash "$ROOT/scripts/cargo-safe.sh" test -p mf-cli --test user_journey_matrix_e2e -- --nocapture; then
+echo "==> [2/5] Running Core Multi-User Real-Install Matrix (J01..J10) & Fuzz/FizzBuzz (FUZZ01..FUZZ04)..."
+if ! bash "$ROOT/scripts/cargo-safe.sh" test -p mf-cli \
+  --test user_journey_matrix_e2e \
+  --test journey_fuzz_and_fizzbuzz_tests -- --nocapture; then
   PASS=0
 fi
 
-echo "==> [3/4] Running Fuzzing & FizzBuzz Differential / Stateful MBT Suites (FUZZ01..FUZZ04)..."
-if ! bash "$ROOT/scripts/cargo-safe.sh" test -p mf-cli --test journey_fuzz_and_fizzbuzz_tests -- --nocapture; then
-  PASS=0
+if [ "$MODE" = "matrix" ] || [ "$MODE" = "full" ]; then
+  echo "==> [3/5] Running Exhaustive Combinatorial Matrix (CLI/Platform, 23 MCP Tools, HTTP/CSRF, 4-Viewport Chrome, 1000+ Fuzz/FizzBuzz)..."
+  if ! bash "$ROOT/scripts/cargo-safe.sh" test -p mf-cli \
+    --test journey_matrix_cli_platform_100 \
+    --test journey_matrix_mcp_api_100 \
+    --test journey_matrix_chrome_100 \
+    --test journey_matrix_fizzbuzz_fuzz_100 -- --nocapture; then
+    PASS=0
+  fi
+
+  echo "==> [4/5] Running Exhaustive Web Console UI Interaction Matrix (Vitest)..."
+  if [ -d "$ROOT/ui" ] && command -v npx >/dev/null 2>&1; then
+    if [ "$MODE" = "full" ]; then
+      if ! (cd "$ROOT/ui" && npm test -- --run); then
+        PASS=0
+      fi
+    else
+      if ! (cd "$ROOT/ui" && npx vitest run src/__tests__/ExhaustiveUserJourneysMatrix.test.tsx); then
+        PASS=0
+      fi
+    fi
+  fi
 fi
 
 if [ "$MODE" = "full" ]; then
-  echo "==> [3b/4] Running full ship-gate extensions (Split-Plane, Live Chrome Console, UI MBT)..."
+  echo "==> [4b/5] Running full ship-gate extensions (Split-Plane E2E/MBT & Live Chrome Console E2E)..."
   if ! bash "$ROOT/scripts/cargo-safe.sh" test -p mf-cli \
     --test split_plane_compare_and_oracle_e2e \
     --test split_plane_compare_mbt_tests \
     --test live_console_browser_e2e; then
     PASS=0
   fi
-  if [ -d "$ROOT/ui" ] && command -v npm >/dev/null 2>&1; then
-    if ! (cd "$ROOT/ui" && npm test -- --run); then
-      PASS=0
-    fi
-  fi
 fi
 
 END_EPOCH="$(date +%s)"
 TOTAL_SECS="$((END_EPOCH - START_EPOCH))"
 
-echo "==> [4/4] Generating Ship-Readiness Matrix Report..."
+echo "==> [5/5] Generating Ship-Readiness Matrix Report..."
 REPORT_JSON_PATH="$WORK_TMP/matrix-report.json"
 REPORT_MD_PATH="$WORK_TMP/matrix-report.md"
 if [ -n "$OUT_DIR" ]; then
@@ -119,6 +149,7 @@ if baseline_path and os.path.exists(baseline_path):
 
 passed_count = sum(1 for c in cells if c.get("passed"))
 total_count = len(cells)
+total_sub_tests = sum(int(c.get("sub_tests", 1)) for c in cells)
 overall_passed = (pass_flag == "1") and (total_count > 0) and (passed_count == total_count)
 
 report = {
@@ -128,6 +159,7 @@ report = {
     "total_wall_seconds": int(total_secs),
     "cells_passed": passed_count,
     "cells_total": total_count,
+    "total_sub_tests_executed": total_sub_tests,
     "hardware": hardware,
     "cells": cells,
 }
@@ -154,10 +186,10 @@ with open(out_json, "w", encoding="utf-8") as f:
     json.dump(report, f, indent=2)
 
 lines = [
-    "# Makefast Multi-User Journey Matrix Report",
+    "# Makefast Exhaustive Multi-User Journey Matrix Report",
     "",
     f"- **Verdict:** {'SHIP READY (100% PASS)' if overall_passed else 'BLOCKED (FAILURES DETECTED)'}",
-    f"- **Mode:** `{mode}` · **Cells Passed:** `{passed_count}/{total_count}` · **Total Wall Time:** `{total_secs}s`",
+    f"- **Mode:** `{mode}` · **Journey Cells Passed:** `{passed_count}/{total_count}` · **Total Sub-Tests Executed:** `{total_sub_tests:,}` · **Total Wall Time:** `{total_secs}s`",
 ]
 if hardware:
     lines.append(
@@ -173,16 +205,17 @@ if baseline:
 
 lines += [
     "",
-    "| Cell | Persona | Stack | Surface | Fault Mode | Obs | Eval | Opt | Time (ms) | Status |",
-    "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | ---: | :---: |",
+    "| Cell | Persona | Stack | Surface | Sub-Tests | Obs | Eval | Opt | Time (ms) | Status |",
+    "| :--- | :--- | :--- | :--- | ---: | :---: | :---: | :---: | ---: | :---: |",
 ]
 for c in cells:
     ok = "PASS" if c.get("passed") else "FAIL"
     obs = "OK" if c.get("obs_verified") else "NO"
     ev = "OK" if c.get("eval_verified") else "NO"
     opt = "OK" if c.get("opt_verified") else "NO"
+    st = int(c.get("sub_tests", 1))
     lines.append(
-        f"| `{c['cell_id']}` | {c['persona']} | {c['stack']} | {c['surface']} | {c['fault_mode']} | {obs} | {ev} | {opt} | {c['duration_ms']} | **{ok}** |"
+        f"| `{c['cell_id']}` | {c['persona']} | {c['stack']} | {c['surface']} | {st:,} | {obs} | {ev} | {opt} | {c['duration_ms']} | **{ok}** |"
     )
 
 md = "\n".join(lines) + "\n"
