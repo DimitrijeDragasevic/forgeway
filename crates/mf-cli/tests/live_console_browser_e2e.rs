@@ -139,15 +139,13 @@ mode = "ask"
 
     let engine = MakefastEngine::open_or_default(tmp.path()).expect("open engine");
 
+    let fork_dir = tmp.path().join(".makefast/forks/fork-live-chrome-1");
+    fs::create_dir_all(&fork_dir).expect("create fork dir");
     let fork = ForkHandle {
         fork_id: "fork-live-chrome-1".to_string(),
         created_at_utc: now_utc_rfc3339(),
         source_dir: tmp.path().display().to_string(),
-        fork_dir: tmp
-            .path()
-            .join(".makefast/forks/fork-live-chrome-1")
-            .display()
-            .to_string(),
+        fork_dir: fork_dir.display().to_string(),
         backend_used: StorageBackendKind::ApfsClone,
         duration_ms: 11,
         physical_delta_bytes: 8_192,
@@ -167,6 +165,13 @@ mode = "ask"
         .store()
         .upsert_fork(&fork)
         .expect("upsert active fork");
+    let fork_meta_dir = tmp.path().join(".makefast/fork-meta/forks");
+    fs::create_dir_all(&fork_meta_dir).expect("create fork-meta dir");
+    fs::write(
+        fork_meta_dir.join("fork-live-chrome-1.json"),
+        serde_json::to_vec_pretty(&fork).expect("serialize fork metadata"),
+    )
+    .expect("write fork metadata json");
 
     let alarm = ActiveAlarm {
         alarm_id: "alm-live-chrome-1".to_string(),
@@ -340,7 +345,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         return;
     };
 
-    let (repo, queued_job_id) = setup_populated_console_repo();
+    let (repo, _queued_job_id) = setup_populated_console_repo();
     let (mut daemon_guard, addr) = spawn_makefast_daemon_and_wait_addr(
         repo.path(),
         &["serve", "--bind", "127.0.0.1:0", "--insecure-no-auth"],
@@ -413,7 +418,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
                 title &&
                 title.textContent.includes('live-chrome-console') &&
                 status &&
-                status.textContent.includes('Synced live-chrome-console')
+                status.textContent.includes('Connected')
             );
         })()"#,
         Duration::from_secs(15),
@@ -429,8 +434,8 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
     .await;
     let fork_str = fork_text.as_str().unwrap_or("");
     assert!(
-        fork_str.contains("Fork Topology") && fork_str.contains("fork-live-chrome-1"),
-        "Default Fork panel must display Fork Topology and active CoW fork: {fork_str}"
+        fork_str.contains("Sandboxes") && fork_str.contains("fork-live-chrome-1"),
+        "Default Sandboxes panel must display Sandboxes and active CoW fork: {fork_str}"
     );
     assert!(
         !fork_str.contains("FinOps") && !fork_str.contains("Vercel Pro"),
@@ -489,40 +494,24 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         "Fork object visualizer must maintain equal card heights and zero hover layout shift at 1728x1117 @ 2x Retina: {layout_stability}"
     );
 
-    // 3. Click across primary centered tabs and Infra views, asserting real DOM updates.
-    let tab_expectations: &[(&str, bool, &str)] = &[
-        ("Replay Traces", false, "Replay Traces"),
-        ("Pull Requests", false, "Pull Requests & Branches"),
-        ("Review Queue", false, "PR #404"),
-        ("Sandboxes", false, "Fork Topology"),
-        ("Fleet Overview", true, "Queued VPC Control Plane Jobs"),
-        ("SLO Alarms", true, "Active SLO Alarms"),
-        ("PromQL Metrics", true, "PromQL Query Builder Preview"),
-        (
-            "Cloud & Emulator",
-            true,
-            "Zero-Cloud-Spend Local AWS Sandbox Matrix",
-        ),
+    // 3. Click across the 3 minimal local tabs (Changes, Sandboxes, Traces) and assert real DOM updates.
+    let tab_expectations: &[(&str, &str)] = &[
+        ("Traces", "Traces"),
+        ("Changes", "Changes"),
+        ("Sandboxes", "Sandboxes"),
     ];
 
-    for &(tab_label, is_ops, expected_panel_substring) in tab_expectations {
+    for &(tab_label, expected_panel_substring) in tab_expectations {
         let clicked = eval_js_value(
             &cdp,
             &format!(
                 r#"(() => {{
-                    if ({is_ops}) {{
-                        const opsBtn = document.querySelector('[data-testid="ops-nav-toggle"]');
-                        if (opsBtn && opsBtn.getAttribute('aria-expanded') !== 'true') {{
-                            opsBtn.click();
-                        }}
-                    }}
                     const tabs = Array.from(document.querySelectorAll('button[role="tab"]'));
                     const target = tabs.find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === {label});
                     if (!target) return false;
                     target.click();
                     return true;
                 }})()"#,
-                is_ops = if is_ops { "true" } else { "false" },
                 label = serde_json::to_string(tab_label).unwrap()
             ),
         )
@@ -554,7 +543,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
         )
         .await;
 
-        if tab_label == "Replay Traces" {
+        if tab_label == "Traces" {
             let replay_check = eval_js_value(
                 &cdp,
                 r#"(() => {
@@ -573,55 +562,7 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
             assert_eq!(
                 replay_check.get("ok").and_then(Value::as_bool),
                 Some(true),
-                "Replay Traces must render DevTools APM waterfall rows and span inspector: {replay_check}"
-            );
-        }
-
-        if tab_label == "Review Queue" {
-            let approvals_check = eval_js_value(
-                &cdp,
-                r#"Boolean(
-                    document.querySelector('[data-testid="project-pr-list"]') &&
-                    document.querySelector('[data-testid="selected-pr-inspector"]') &&
-                    !document.querySelector('input[aria-label="Repository"]')
-                )"#,
-            )
-            .await;
-            assert_eq!(
-                approvals_check.as_bool(),
-                Some(true),
-                "Approvals view must list project PRs without any org/repo Repository input"
-            );
-        }
-
-        if tab_label == "Cloud & Emulator" {
-            let emu_check = eval_js_value(
-                &cdp,
-                r#"(() => {
-                    const svg = document.querySelector('[data-testid="aws-emulator-activity-chart"] svg');
-                    if (!svg) return { ok: false };
-                    const h = svg.getBoundingClientRect().height;
-                    return { ok: h > 40 && h <= 270, h };
-                })()"#,
-            )
-            .await;
-            assert_eq!(
-                emu_check.get("ok").and_then(Value::as_bool),
-                Some(true),
-                "AWS Emulator 9-service chart must stay compact at 1728x1117: {emu_check}"
-            );
-        }
-
-        if tab_label == "Fleet Overview" {
-            let overview_text = eval_js_value(
-                &cdp,
-                "document.querySelector('[role=\"tabpanel\"]')?.innerText || ''",
-            )
-            .await;
-            let overview_str = overview_text.as_str().unwrap_or("");
-            assert!(
-                overview_str.contains(&queued_job_id),
-                "Overview panel must display queued control job `{queued_job_id}`: {overview_str}"
+                "Traces must render waterfall rows and span inspector: {replay_check}"
             );
         }
     }
@@ -683,47 +624,44 @@ async fn live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e() {
         .await
         .expect("navigate to makefast ui");
 
-    // Wait for React 19 SPA to hydrate, sync live project_name, and render the firing alarm alert banner.
+    // Wait for React 19 SPA to hydrate and render the minimal 3-tab shell.
     wait_until_js_true(
         &cdp,
         r#"(() => {
             const root = document.getElementById('root');
             const text = root ? root.innerText : '';
+            const tabs = document.querySelectorAll('nav.flat-primary-nav button[role="tab"]').length;
             return text.includes('live-chrome-console')
-                && text.includes('Checkout 5xx SLO Breach')
-                && text.includes('checkout-api');
+                && tabs === 3
+                && !document.querySelector('[data-testid="ops-nav-toggle"]');
         })()"#,
         Duration::from_secs(15),
-        "makefast ui firing alarm banner render",
+        "makefast ui minimal 3-tab render",
     )
     .await;
 
-    // Open Ops menu, click Alarms tab, and verify the firing alarm ID renders in the table.
-    let clicked_alarms = eval_js_value(
+    // Click Sandboxes tab and verify active fork renders.
+    let clicked_sandboxes = eval_js_value(
         &cdp,
         r#"(() => {
-            const opsBtn = document.querySelector('[data-testid="ops-nav-toggle"]');
-            if (opsBtn && opsBtn.getAttribute('aria-expanded') !== 'true') {
-                opsBtn.click();
-            }
             const btn = Array.from(document.querySelectorAll('button[role="tab"]'))
-                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'SLO Alarms');
+                .find((b) => (b.getAttribute('aria-label') || b.textContent || '').trim() === 'Sandboxes');
             if (!btn) return false;
             btn.click();
             return true;
         })()"#,
     )
     .await;
-    assert_eq!(clicked_alarms.as_bool(), Some(true));
+    assert_eq!(clicked_sandboxes.as_bool(), Some(true));
 
     wait_until_js_true(
         &cdp,
         r#"(() => {
             const panel = document.querySelector('[role="tabpanel"]');
-            return Boolean(panel && panel.innerText.includes('alm-live-chrome-1'));
+            return Boolean(panel && panel.querySelector('[data-testid="fork-object-visualizer"]'));
         })()"#,
         Duration::from_secs(5),
-        "Alarms tab displays alm-live-chrome-1",
+        "Sandboxes tab displays fork visualizer",
     )
     .await;
 

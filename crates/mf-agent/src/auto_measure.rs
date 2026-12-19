@@ -47,7 +47,7 @@ use mf_rollout::select_impacted_tests;
 use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
     build_feature_comparison_profile, compute_latency_percentiles, detect_host_hardware_profile,
-    generate_service_observability, ingest_workload_telemetry,
+    enrich_profile_failure_reasons, generate_service_observability, ingest_workload_telemetry,
     measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset,
     parse_latest_v8_cpuprofile_in_dir, sample_process_rss_mb, AlarmEngine, EndpointResponseSample,
     HttpBenchmarkTarget, TelemetryGatewayServer, TelemetryStore,
@@ -117,6 +117,8 @@ struct AgentSubmittedHttpRequest {
     body_utf8: Option<String>,
     #[serde(default)]
     rationale: Option<String>,
+    #[serde(default)]
+    measures: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -127,6 +129,10 @@ struct AgentSubmittedTestCommand {
     #[serde(default)]
     source_file: Option<String>,
     command: Vec<String>,
+    #[serde(default)]
+    rationale: Option<String>,
+    #[serde(default)]
+    measures: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -367,6 +373,7 @@ pub async fn run_auto_measure_pipeline(
 
     // 3. Optional Sandboxed Multi-Turn BYOK LLM Benchmark-Authoring Agent Pass.
     let agent_outcome = run_optional_benchmark_agent(
+        ctx.root_dir,
         &cand_dir,
         ctx.config,
         &refs,
@@ -559,6 +566,7 @@ pub async fn run_auto_measure_pipeline(
 
     let mut baseline_live_trace_captured = false;
     let mut candidate_live_trace_captured = false;
+    let mut captured_genai_delta: Option<mf_protocol::GenAiDelta> = None;
 
     if let Some(ref start_template) = service_plan.start_cmd {
         if !http_targets.is_empty() {
@@ -676,7 +684,9 @@ pub async fn run_auto_measure_pipeline(
                                 .collect();
                             let mut base_sql = 0u64;
                             let mut cand_sql = 0u64;
-                            for (sp, _) in &all_spans {
+                            let mut base_spans_for_genai = Vec::new();
+                            let mut cand_spans_for_genai = Vec::new();
+                            for (sp, epoch) in &all_spans {
                                 let is_sql = sp.attributes.contains_key("db.statement")
                                     || sp.attributes.contains_key("db.system");
                                 if base_tids.contains(sp.trace_id.as_str()) {
@@ -684,11 +694,13 @@ pub async fn run_auto_measure_pipeline(
                                     if is_sql {
                                         base_sql += 1;
                                     }
+                                    base_spans_for_genai.push((sp.clone(), *epoch));
                                 } else if cand_tids.contains(sp.trace_id.as_str()) {
                                     candidate_live_trace_captured = true;
                                     if is_sql {
                                         cand_sql += 1;
                                     }
+                                    cand_spans_for_genai.push((sp.clone(), *epoch));
                                 }
                             }
                             if base_sql > 0 {
@@ -696,6 +708,20 @@ pub async fn run_auto_measure_pipeline(
                             }
                             if cand_sql > 0 {
                                 candidate_wl.sql_queries_total = cand_sql;
+                            }
+                            let base_genai = mf_telemetry::summarize_genai_spans(
+                                &base_spans_for_genai,
+                                baseline_wl.total_requests,
+                            );
+                            let cand_genai = mf_telemetry::summarize_genai_spans(
+                                &cand_spans_for_genai,
+                                candidate_wl.total_requests,
+                            );
+                            if base_genai.is_some() || cand_genai.is_some() {
+                                captured_genai_delta = Some(mf_telemetry::compute_genai_delta(
+                                    base_genai.unwrap_or_default(),
+                                    cand_genai.unwrap_or_default(),
+                                ));
                             }
                         }
 
@@ -836,11 +862,26 @@ pub async fn run_auto_measure_pipeline(
     };
 
     profile.discovery = Some(discovery.clone());
+    if let Some(ref gd) = captured_genai_delta {
+        let genai_failures = mf_telemetry::evaluate_genai_budgets(gd, &ctx.config.genai);
+        if !genai_failures.is_empty() {
+            profile.delta.failure_reasons.extend(genai_failures);
+            profile.delta.verdict = "blocked_regression".to_string();
+        }
+        profile.genai = Some(gd.clone());
+    }
+    enrich_profile_failure_reasons(&mut profile);
 
     let (risk, checks_passed, action) = match profile.delta.verdict.as_str() {
         "blocked_regression" => (RiskLevel::High, false, GateAction::BlockedFailedChecks),
         "review_perf" => (RiskLevel::Medium, true, GateAction::AwaitHumanApproval),
         _ => (RiskLevel::Low, true, GateAction::AutoMergeAllowed),
+    };
+
+    let decision_reasons = if profile.delta.failure_reasons.is_empty() {
+        vec![profile.delta.summary.clone()]
+    } else {
+        profile.delta.failure_reasons.clone()
     };
 
     let proof_bundle = ProofBundleInput {
@@ -860,7 +901,7 @@ pub async fn run_auto_measure_pipeline(
             source: "auto-diff-profiler".to_string(),
             passed: checks_passed,
             raised_risk: Some(risk),
-            summary: profile.delta.summary.clone(),
+            summary: decision_reasons.join("; "),
         }],
     };
     let decision = GateDecision {
@@ -869,7 +910,7 @@ pub async fn run_auto_measure_pipeline(
         checks_passed,
         distinct_approver_satisfied: true,
         action,
-        reasons: vec![profile.delta.summary.clone()],
+        reasons: decision_reasons,
     };
 
     let receipt = sign_receipt(ctx.signer, &proof_bundle, decision)
@@ -1611,6 +1652,8 @@ pub fn discover_workspace_http_routes(
             touched_by_diff: true,
             sample_body_utf8: body,
             headers,
+            rationale: None,
+            measures: None,
         });
     }
 
@@ -1702,6 +1745,8 @@ pub fn discover_workspace_http_routes(
                         touched_by_diff: file_touched,
                         sample_body_utf8: body,
                         headers,
+                        rationale: None,
+                        measures: None,
                     });
                 }
             }
@@ -1739,6 +1784,8 @@ pub fn discover_workspace_http_routes(
                     touched_by_diff: file_touched,
                     sample_body_utf8: body,
                     headers,
+                    rationale: None,
+                    measures: None,
                 });
             }
 
@@ -1758,6 +1805,8 @@ pub fn discover_workspace_http_routes(
                     touched_by_diff: file_touched,
                     sample_body_utf8: body,
                     headers,
+                    rationale: None,
+                    measures: None,
                 });
             }
 
@@ -1777,6 +1826,8 @@ pub fn discover_workspace_http_routes(
                     touched_by_diff: file_touched,
                     sample_body_utf8: body,
                     headers,
+                    rationale: None,
+                    measures: None,
                 });
             }
 
@@ -1808,6 +1859,8 @@ pub fn discover_workspace_http_routes(
                     touched_by_diff: file_touched,
                     sample_body_utf8: body,
                     headers,
+                    rationale: None,
+                    measures: None,
                 });
             }
 
@@ -1836,6 +1889,8 @@ pub fn discover_workspace_http_routes(
                     touched_by_diff: file_touched,
                     sample_body_utf8: body,
                     headers,
+                    rationale: None,
+                    measures: None,
                 });
             }
 
@@ -1865,6 +1920,8 @@ pub fn discover_workspace_http_routes(
                     touched_by_diff: file_touched,
                     sample_body_utf8: body,
                     headers,
+                    rationale: None,
+                    measures: None,
                 });
             }
         }
@@ -1919,6 +1976,8 @@ pub fn discover_workspace_http_routes(
                         touched_by_diff: false,
                         sample_body_utf8: body,
                         headers: ex.inbound_request.headers,
+                        rationale: None,
+                        measures: None,
                     });
                 }
             }
@@ -2164,6 +2223,12 @@ fn discover_test_and_bench_targets(
                             candidate_peak_rss_mb: None,
                             delta_ms: None,
                             passed: true,
+                            rationale: None,
+                            measures: None,
+                            source_code: None,
+                            exit_code: None,
+                            failure_output: None,
+                            timed_out: false,
                         });
                     }
                 }
@@ -2210,6 +2275,12 @@ fn discover_test_and_bench_targets(
             candidate_peak_rss_mb: None,
             delta_ms: None,
             passed: true,
+            rationale: None,
+            measures: Some("Zero-downtime PostgreSQL migration lock hazards".to_string()),
+            source_code: None,
+            exit_code: None,
+            failure_output: None,
+            timed_out: false,
         });
     }
 
@@ -2229,6 +2300,8 @@ fn is_standalone_test_file(rel: &str) -> bool {
         || fname.ends_with(".test.ts")
         || fname.ends_with(".test.tsx")
         || fname.ends_with(".test.js")
+        || fname.ends_with(".test.mjs")
+        || fname.ends_with(".test.cjs")
         || fname.ends_with(".spec.ts")
 }
 
@@ -2272,6 +2345,12 @@ fn build_test_target_for_file(
             candidate_peak_rss_mb: None,
             delta_ms: None,
             passed: true,
+            rationale: None,
+            measures: None,
+            source_code: None,
+            exit_code: None,
+            failure_output: None,
+            timed_out: false,
         })
     } else if rel_path.ends_with(".py") {
         let has_pytest = Command::new("python3")
@@ -2310,6 +2389,12 @@ fn build_test_target_for_file(
             candidate_peak_rss_mb: None,
             delta_ms: None,
             passed: true,
+            rationale: None,
+            measures: None,
+            source_code: None,
+            exit_code: None,
+            failure_output: None,
+            timed_out: false,
         })
     } else if rel_path.ends_with(".go") {
         let parent = Path::new(rel_path)
@@ -2330,11 +2415,19 @@ fn build_test_target_for_file(
             candidate_peak_rss_mb: None,
             delta_ms: None,
             passed: true,
+            rationale: None,
+            measures: None,
+            source_code: None,
+            exit_code: None,
+            failure_output: None,
+            timed_out: false,
         })
     } else if rel_path.ends_with(".ts")
         || rel_path.ends_with(".tsx")
         || rel_path.ends_with(".js")
         || rel_path.ends_with(".jsx")
+        || rel_path.ends_with(".mjs")
+        || rel_path.ends_with(".cjs")
     {
         let pkg_raw = fs::read_to_string(cand_dir.join("package.json")).unwrap_or_default();
         let cmd = if pkg_raw.contains("vitest") {
@@ -2345,7 +2438,11 @@ fn build_test_target_for_file(
                 "run".to_string(),
                 rel_path.to_string(),
             ]
-        } else if rel_path.ends_with(".js") && !pkg_raw.contains("jest") {
+        } else if (rel_path.ends_with(".js")
+            || rel_path.ends_with(".mjs")
+            || rel_path.ends_with(".cjs"))
+            && !pkg_raw.contains("jest")
+        {
             vec![
                 "node".to_string(),
                 "--test".to_string(),
@@ -2366,6 +2463,12 @@ fn build_test_target_for_file(
             candidate_peak_rss_mb: None,
             delta_ms: None,
             passed: true,
+            rationale: None,
+            measures: None,
+            source_code: None,
+            exit_code: None,
+            failure_output: None,
+            timed_out: false,
         })
     } else {
         None
@@ -2412,10 +2515,38 @@ fn has_sql_files(dir: &Path) -> bool {
 // 4. Sandboxed Multi-Turn BYOK LLM Benchmark-Authoring Agent
 // ---------------------------------------------------------------------------
 
+fn parse_model_provider(raw: &str) -> ModelProvider {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" => ModelProvider::Anthropic,
+        "gemini" | "google" | "google_gemini" | "aistudio" => ModelProvider::Gemini,
+        "bedrock" | "aws_bedrock" => ModelProvider::Bedrock,
+        "vertex" | "gcp_vertex" | "google_vertex" => ModelProvider::Vertex,
+        _ => ModelProvider::OpenAi,
+    }
+}
+
+fn default_endpoint_for_provider(provider: &str) -> Option<&'static str> {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "openai" => Some("https://api.openai.com"),
+        "anthropic" | "claude" => Some("https://api.anthropic.com"),
+        "gemini" | "google" | "google_gemini" => Some("https://generativelanguage.googleapis.com"),
+        _ => None,
+    }
+}
+
+fn default_model_for_provider(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "anthropic" | "claude" => "claude-sonnet-4-20250514",
+        "gemini" | "google" | "google_gemini" => "gemini-2.5-flash",
+        _ => "gpt-4o",
+    }
+}
+
 fn resolve_llm_settings(
+    _root_dir: &Path,
     req: &AutoMeasureRequest,
 ) -> Option<(String, ModelProvider, String, String)> {
-    let endpoint = req
+    let explicit_endpoint = req
         .llm_endpoint
         .as_deref()
         .map(str::trim)
@@ -2426,7 +2557,20 @@ fn resolve_llm_settings(
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-        })?;
+        });
+
+    let explicit_key = req
+        .llm_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            std::env::var("MAKEFAST_LLM_API_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
 
     let provider_str = req
         .llm_provider
@@ -2434,15 +2578,24 @@ fn resolve_llm_settings(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .or_else(|| std::env::var("MAKEFAST_LLM_PROVIDER").ok())
+        .or_else(|| {
+            std::env::var("MAKEFAST_LLM_PROVIDER")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "openai".to_string());
 
-    let provider = match provider_str.trim().to_ascii_lowercase().as_str() {
-        "anthropic" | "claude" => ModelProvider::Anthropic,
-        "bedrock" | "aws_bedrock" => ModelProvider::Bedrock,
-        "vertex" | "gcp_vertex" | "google_vertex" => ModelProvider::Vertex,
-        _ => ModelProvider::OpenAi,
-    };
+    let provider = parse_model_provider(&provider_str);
+
+    // Activate LLM synthesis only when explicitly configured via request or MAKEFAST_LLM_* env.
+    let endpoint = explicit_endpoint.or_else(|| {
+        if explicit_key.is_some() {
+            default_endpoint_for_provider(&provider_str).map(str::to_string)
+        } else {
+            None
+        }
+    })?;
 
     let model = req
         .llm_model
@@ -2455,29 +2608,9 @@ fn resolve_llm_settings(
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         })
-        .unwrap_or_else(|| "gpt-4o".to_string());
+        .unwrap_or_else(|| default_model_for_provider(&provider_str).to_string());
 
-    let api_key = req
-        .llm_api_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| {
-            for var in [
-                "MAKEFAST_LLM_API_KEY",
-                "OPENAI_API_KEY",
-                "ANTHROPIC_API_KEY",
-            ] {
-                if let Ok(val) = std::env::var(var) {
-                    if !val.trim().is_empty() {
-                        return Some(val.trim().to_string());
-                    }
-                }
-            }
-            None
-        })
-        .unwrap_or_else(|| "local-byok-key".to_string());
+    let api_key = explicit_key.unwrap_or_else(|| "local-byok-key".to_string());
 
     Some((endpoint, provider, model, api_key))
 }
@@ -2556,7 +2689,8 @@ fn benchmark_agent_tool_specs() -> Vec<AgentToolSpec> {
                                 "path": { "type": "string" },
                                 "headers": { "type": "object" },
                                 "body_utf8": { "type": "string" },
-                                "rationale": { "type": "string" }
+                                "rationale": { "type": "string", "description": "Why this HTTP probe is needed for this change." },
+                                "measures": { "type": "string", "description": "What behavior, status, or latency metric this probe measures." }
                             },
                             "required": ["method", "path"]
                         }
@@ -2572,9 +2706,11 @@ fn benchmark_agent_tool_specs() -> Vec<AgentToolSpec> {
                                 "command": {
                                     "type": "array",
                                     "items": { "type": "string" }
-                                }
+                                },
+                                "rationale": { "type": "string", "description": "Why you wrote this test and what bug or regression in the diff it guards." },
+                                "measures": { "type": "string", "description": "What exact behavior, invariant, latency, or resource metric this test measures." }
                             },
-                            "required": ["name", "command"]
+                            "required": ["name", "command", "rationale", "measures"]
                         }
                     },
                     "build_cmd": { "type": "string" },
@@ -2638,6 +2774,7 @@ fn is_permitted_agent_test_path(rel_path: &str) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 async fn run_optional_benchmark_agent(
+    root_dir: &Path,
     cand_dir: &Path,
     config: &MakefastConfig,
     refs: &ResolvedRefs,
@@ -2648,7 +2785,7 @@ async fn run_optional_benchmark_agent(
     service_plan: &DetectedServicePlan,
     req: &AutoMeasureRequest,
 ) -> Result<AgentSynthesisOutcome, AgentError> {
-    let Some((endpoint, provider, model, api_key)) = resolve_llm_settings(req) else {
+    let Some((endpoint, provider, model, api_key)) = resolve_llm_settings(root_dir, req) else {
         return Ok(AgentSynthesisOutcome {
             summary: AutoMeasureAgentSummary {
                 invoked: false,
@@ -2658,7 +2795,7 @@ async fn run_optional_benchmark_agent(
                 synthesized_endpoints: 0,
                 synthesized_tests: 0,
                 rationale:
-                    "No LLM endpoint configured; executed deterministic static diff, route, and TIA explorer."
+                    "No AI key configured; ran static diff, route, and impacted test discovery."
                         .to_string(),
                 synthesized_files: Vec::new(),
             },
@@ -2694,14 +2831,12 @@ async fn run_optional_benchmark_agent(
     });
 
     let trusted_system = "\
-You are Makefast's Sandboxed Performance Benchmark Synthesis Agent.\n\
-Your goal is to explore the repository inside this isolated CoW fork, inspect the code paths \
-modified in the quarantined git diff, and design high-coverage HTTP benchmark requests and/or \
-test commands that exercise the exact modified functions, handlers, edge cases, and branches.\n\
-STRICT RULES:\n\
+You are Makefast's AI Test & Benchmark Engineer.\n\
+Inspect the code paths changed in the git diff, write focused regression/performance tests for the changed behavior, verify them inside the sandbox, and submit your measurement plan.\n\
+RULES:\n\
 1. NEVER modify production application files; `write_benchmark_test` may ONLY write test files under `tests/`, `__tests__/`, `benches/`, or `*_test.*` / `*.test.*`.\n\
-2. If you write a test file via `write_benchmark_test`, verify it via `run_sandbox_test` when an allowlisted runner (`cargo`, `pytest`, `vitest`, `go`, `npm`) applies.\n\
-3. Call `submit_measurement_plan` as soon as you have concrete `http_requests` (with realistic paths, headers, and JSON `body_utf8` payloads) and/or `test_commands`."
+2. Verify any test you write using `run_sandbox_test` (`cargo`, `python3 -m unittest`/`pytest`, `node --test`, `npx vitest`, `go test`, `npm test`).\n\
+3. Call `submit_measurement_plan` with every test in `test_commands` and/or HTTP probe in `http_requests`, ALWAYS providing a clear `rationale` (why you wrote it) and `measures` (what exact behavior or metric it measures)."
         .to_string();
 
     let mut messages = vec![ChatTurnMessage::User(format!(
@@ -2789,20 +2924,46 @@ STRICT RULES:\n\
             touched_by_diff: true,
             sample_body_utf8: hr.body_utf8.filter(|b| !b.is_empty()),
             headers: hr.headers,
+            rationale: hr
+                .rationale
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            measures: hr
+                .measures
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         });
     }
 
     let mut extra_tests = Vec::new();
+    let mut referenced_authored: BTreeSet<String> = BTreeSet::new();
     for tc in plan.test_commands {
         if tc.command.is_empty() || tc.name.trim().is_empty() {
             continue;
         }
+        let source_file = tc
+            .source_file
+            .unwrap_or_else(|| "agent-generated".to_string());
+        let inline_code = authored_files
+            .get(&source_file)
+            .and_then(|bytes| String::from_utf8(bytes.clone()).ok())
+            .or_else(|| {
+                let p = cand_dir.join(&source_file);
+                if p.is_file() {
+                    fs::read_to_string(&p)
+                        .ok()
+                        .map(|s| s.chars().take(24_000).collect())
+                } else {
+                    None
+                }
+            });
+        if authored_files.contains_key(&source_file) {
+            referenced_authored.insert(source_file.clone());
+        }
         extra_tests.push(DiscoveredTestOrBenchTarget {
             name: tc.name.trim().to_string(),
             language: tc.language.unwrap_or_else(|| "auto".to_string()),
-            source_file: tc
-                .source_file
-                .unwrap_or_else(|| "agent-generated".to_string()),
+            source_file,
             command: tc.command,
             origin: "agent_generated".to_string(),
             baseline_duration_ms: None,
@@ -2811,7 +2972,44 @@ STRICT RULES:\n\
             candidate_peak_rss_mb: None,
             delta_ms: None,
             passed: true,
+            rationale: tc
+                .rationale
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    let top = plan.rationale.trim();
+                    if top.is_empty() {
+                        None
+                    } else {
+                        Some(top.to_string())
+                    }
+                }),
+            measures: tc
+                .measures
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            source_code: inline_code,
+            exit_code: None,
+            failure_output: None,
+            timed_out: false,
         });
+    }
+
+    // Ensure every test file written via `write_benchmark_test` is executed & surfaced even if
+    // the model omitted it from `submit_measurement_plan.test_commands`.
+    for (rel_path, bytes) in &authored_files {
+        if referenced_authored.contains(rel_path) {
+            continue;
+        }
+        if let Some(mut inferred) = build_test_target_for_file(cand_dir, rel_path, "agent_generated")
+        {
+            inferred.source_code = String::from_utf8(bytes.clone()).ok();
+            if !plan.rationale.trim().is_empty() {
+                inferred.rationale = Some(plan.rationale.trim().to_string());
+            }
+            inferred.measures = Some("Pass/fail, execution duration, and peak memory".to_string());
+            extra_tests.push(inferred);
+        }
     }
 
     let synth_ep_count = extra_routes.len();
@@ -3023,7 +3221,10 @@ async fn dispatch_benchmark_agent_tool(
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Err(e) = guard.validate_verification_command(&cmd) {
+            if let Err(e) =
+                validate_auto_command_argv(&cmd, AutoCommandKind::Test, Some(cand_dir))
+                    .or_else(|_| guard.validate_verification_command(&cmd))
+            {
                 return (
                     ChatTurnMessage::ToolResult {
                         call_id: call.call_id.clone(),
@@ -3035,11 +3236,12 @@ async fn dispatch_benchmark_agent_tool(
                     None,
                 );
             }
+            let toolchain_env = collect_host_toolchain_env();
             match run_command_in_sandbox(
                 sandbox_backend,
                 cand_dir,
                 &cmd,
-                &BTreeMap::new(),
+                &toolchain_env,
                 Duration::from_secs(30),
             )
             .await
@@ -3570,31 +3772,66 @@ fn run_optional_build_profile(
     Some(report)
 }
 
+struct TargetRunCapture {
+    report: BuildTimingReport,
+    timed_out: bool,
+    output_excerpt: Option<String>,
+}
+
+fn summarize_masked_output(stdout: &str, stderr: &str) -> Option<String> {
+    let combined = match (stderr.trim().is_empty(), stdout.trim().is_empty()) {
+        (false, false) => format!("{}\n{}", stderr.trim(), stdout.trim()),
+        (false, true) => stderr.trim().to_string(),
+        (true, false) => stdout.trim().to_string(),
+        (true, true) => return None,
+    };
+    let masker = ShadowMasker::new("target-output");
+    let (masked, _, _) = masker.mask_str(&combined);
+    let truncated: String = masked.chars().take(1800).collect();
+    Some(truncated)
+}
+
 fn measure_single_target_in_fork(
     fork_dir: &Path,
     target: &DiscoveredTestOrBenchTarget,
     emulate_target: Option<&str>,
-) -> Option<BuildTimingReport> {
+) -> Option<TargetRunCapture> {
     if target.origin == "sql_migration_lint" {
         let started = Instant::now();
         let mig_dir = fork_dir.join(&target.source_file);
         if !mig_dir.is_dir() {
             return None;
         }
-        let ok = lint_migrations_dir(&mig_dir)
-            .map(|rep| rep.findings.is_empty())
-            .unwrap_or(false);
+        let lint_res = lint_migrations_dir(&mig_dir);
+        let (ok, output_excerpt) = match lint_res {
+            Ok(rep) if rep.findings.is_empty() => (true, None),
+            Ok(rep) => {
+                let summary = rep
+                    .findings
+                    .iter()
+                    .take(5)
+                    .map(|f| format!("[{}] {}: {}", f.rule_id, f.file, f.message))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (false, Some(summary))
+            }
+            Err(err) => (false, Some(err.to_string())),
+        };
         let ms = started.elapsed().as_millis() as u64;
-        return Some(BuildTimingReport {
-            label: target.name.clone(),
-            command: target.command.join(" "),
-            duration_ms: ms,
-            peak_rss_mb: 0.0,
-            cpu_user_ms: 0,
-            cpu_sys_ms: 0,
-            exit_code: if ok { 0 } else { 1 },
-            succeeded: ok,
-            artifact_size_bytes: None,
+        return Some(TargetRunCapture {
+            report: BuildTimingReport {
+                label: target.name.clone(),
+                command: target.command.join(" "),
+                duration_ms: ms,
+                peak_rss_mb: 0.0,
+                cpu_user_ms: 0,
+                cpu_sys_ms: 0,
+                exit_code: if ok { 0 } else { 1 },
+                succeeded: ok,
+                artifact_size_bytes: None,
+            },
+            timed_out: false,
+            output_excerpt,
         });
     }
 
@@ -3604,6 +3841,17 @@ fn measure_single_target_in_fork(
     validate_auto_command_argv(&target.command, AutoCommandKind::Test, Some(fork_dir)).ok()?;
 
     let mut env = collect_host_toolchain_env();
+    let exe_base = Path::new(&target.command[0])
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if matches!(exe_base.as_str(), "python" | "python3" | "pytest")
+        || target.language.eq_ignore_ascii_case("python")
+    {
+        env.entry("PYTHONPATH".to_string())
+            .or_insert_with(|| fork_dir.display().to_string());
+    }
     if let Some(preset) = emulate_target.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(plan) = build_constrained_command(preset, &target.command, None) {
             for (k, v) in plan.env {
@@ -3621,7 +3869,14 @@ fn measure_single_target_in_fork(
         Duration::from_secs(60),
     )
     .ok()
-    .map(|m| m.report)
+    .map(|m| {
+        let output_excerpt = summarize_masked_output(&m.stdout_utf8, &m.stderr_utf8);
+        TargetRunCapture {
+            report: m.report,
+            timed_out: m.timed_out,
+            output_excerpt,
+        }
+    })
 }
 
 fn measure_test_targets_ab(
@@ -3636,31 +3891,57 @@ fn measure_test_targets_ab(
             || target.source_file == "agent-generated"
             || base_dir.join(&target.source_file).exists();
 
-        let base_rep = if base_exists {
+        let base_cap = if base_exists {
             measure_single_target_in_fork(base_dir, target, emulate_target)
         } else {
             None
         };
-        let cand_rep = measure_single_target_in_fork(cand_dir, target, emulate_target);
+        let cand_cap = measure_single_target_in_fork(cand_dir, target, emulate_target);
 
-        if let Some(ref br) = base_rep {
-            if br.succeeded {
-                target.baseline_duration_ms = Some(br.duration_ms);
-                target.baseline_peak_rss_mb = Some(br.peak_rss_mb);
+        if let Some(ref b) = base_cap {
+            if b.report.succeeded {
+                target.baseline_duration_ms = Some(b.report.duration_ms);
+                target.baseline_peak_rss_mb = Some(b.report.peak_rss_mb);
             }
         }
-        if let Some(ref cr) = cand_rep {
-            target.candidate_duration_ms = Some(cr.duration_ms);
-            target.candidate_peak_rss_mb = Some(cr.peak_rss_mb);
-            target.passed = cr.succeeded;
+        if let Some(ref c) = cand_cap {
+            target.candidate_duration_ms = Some(c.report.duration_ms);
+            target.candidate_peak_rss_mb = Some(c.report.peak_rss_mb);
+            target.passed = c.report.succeeded;
+            target.exit_code = Some(c.report.exit_code);
+            target.timed_out = c.timed_out;
+            if !c.report.succeeded {
+                target.failure_output = c.output_excerpt.clone();
+            }
         } else {
             target.passed = false;
+            target.failure_output = Some("Test command could not execute in sandbox".to_string());
         }
 
         if let (Some(b_ms), Some(c_ms)) =
             (target.baseline_duration_ms, target.candidate_duration_ms)
         {
             target.delta_ms = Some((c_ms as i64) - (b_ms as i64));
+        }
+
+        let mut detail_parts = vec![match (
+            target.baseline_duration_ms,
+            target.candidate_duration_ms,
+        ) {
+            (Some(b), Some(c)) => format!("{b}ms -> {c}ms"),
+            (None, Some(c)) => format!("{c}ms"),
+            _ => target.origin.clone(),
+        }];
+        if target.origin == "agent_generated" {
+            detail_parts.push("AI test".to_string());
+        }
+        if !target.passed {
+            if let Some(code) = target.exit_code {
+                detail_parts.push(format!("exit {code}"));
+            }
+            if let Some(why) = target.rationale.as_deref() {
+                detail_parts.push(why.to_string());
+            }
         }
 
         ci_steps.push(CiStepReport {
@@ -3671,15 +3952,7 @@ fn measure_test_targets_ab(
                 "failed".to_string()
             },
             duration_ms: target.candidate_duration_ms.unwrap_or(0),
-            detail: Some(
-                match (target.baseline_duration_ms, target.candidate_duration_ms) {
-                    (Some(b), Some(c)) => {
-                        format!("baseline {b}ms -> candidate {c}ms ({})", target.origin)
-                    }
-                    (None, Some(c)) => format!("new target {c}ms ({})", target.origin),
-                    _ => target.origin.clone(),
-                },
-            ),
+            detail: Some(detail_parts.join(" · ")),
         });
     }
 }
@@ -3832,9 +4105,9 @@ fn synthesize_code_bench_workloads(
             let mut b_rss = target.baseline_peak_rss_mb.unwrap_or(0.0);
             for _ in 0..extra_rounds {
                 if let Some(rep) = measure_single_target_in_fork(base_dir, target, emulate_target) {
-                    if rep.succeeded {
-                        b_samples.push(rep.duration_ms as f64);
-                        b_rss = b_rss.max(rep.peak_rss_mb);
+                    if rep.report.succeeded {
+                        b_samples.push(rep.report.duration_ms as f64);
+                        b_rss = b_rss.max(rep.report.peak_rss_mb);
                     }
                 }
             }
@@ -3877,8 +4150,8 @@ fn synthesize_code_bench_workloads(
             let mut c_rss = target.candidate_peak_rss_mb.unwrap_or(0.0);
             for _ in 0..extra_rounds {
                 if let Some(rep) = measure_single_target_in_fork(cand_dir, target, emulate_target) {
-                    c_samples.push(rep.duration_ms as f64);
-                    c_rss = c_rss.max(rep.peak_rss_mb);
+                    c_samples.push(rep.report.duration_ms as f64);
+                    c_rss = c_rss.max(rep.report.peak_rss_mb);
                 }
             }
             cand_peak_rss = cand_peak_rss.max(c_rss);

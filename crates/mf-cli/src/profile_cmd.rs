@@ -534,13 +534,39 @@ fn print_auto_discovery_summary(resp: &AutoMeasureResponse) {
     );
     if d.agent.invoked {
         println!(
-            "  Benchmark Agent   : {} ({}) — {} turn(s), +{} endpoint(s), +{} test(s)",
+            "  AI Tests          : {} ({}) — {} turn(s), +{} route(s), +{} test(s)",
             d.agent.model.as_deref().unwrap_or("llm"),
             d.agent.provider.as_deref().unwrap_or("byok"),
             d.agent.turns_used,
             d.agent.synthesized_endpoints,
             d.agent.synthesized_tests,
         );
+        for t in d
+            .measured_test_targets
+            .iter()
+            .filter(|t| t.origin == "agent_generated")
+        {
+            let status = if t.passed { "PASS" } else { "FAIL" };
+            println!("    - [{}] {} ({})", status, t.name, t.source_file);
+            if let Some(why) = t.rationale.as_deref() {
+                println!("      Why     : {why}");
+            }
+            if let Some(measures) = t.measures.as_deref() {
+                println!("      Measured: {measures}");
+            }
+            if !t.passed {
+                if let Some(err) = t.failure_output.as_deref() {
+                    let first = err.lines().next().unwrap_or(err).trim();
+                    println!("      Failure : {first}");
+                }
+            }
+        }
+    }
+    if !resp.profile.delta.failure_reasons.is_empty() {
+        println!("  Why PR Failed:");
+        for reason in &resp.profile.delta.failure_reasons {
+            println!("    - {reason}");
+        }
     }
     if let Some(ref corpus) = d.generated_corpus_path {
         println!("  Generated Corpus  : {corpus}");

@@ -15,7 +15,8 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use mf_protocol::{
-    BuildTimingReport, CiStepReport, EndpointLatencyStats, HostHardwareProfile, HttpMessage,
+    AutoMeasureAgentSummary, AutoMeasureDiscoveryReport, BuildTimingReport, CiStepReport,
+    DiscoveredTestOrBenchTarget, EndpointLatencyStats, HostHardwareProfile, HttpMessage,
     OutboundCall, RecordedExchange, ReplayCorpus, WorkloadProfile,
 };
 use mf_telemetry::{
@@ -23,8 +24,9 @@ use mf_telemetry::{
     build_feature_comparison_profile, build_otel_replay_sessions,
     compute_feature_comparison_and_recommendations, compute_host_power_index,
     compute_latency_percentiles, corpus_to_replay_session, detect_host_hardware_profile,
-    ingest_workload_telemetry, measure_command_profile, measure_http_workload,
-    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset, sample_process_rss_mb,
+    enrich_profile_failure_reasons, ingest_workload_telemetry, measure_command_profile,
+    measure_http_workload, measure_http_workload_with_warmup_and_pid,
+    parse_emulated_target_preset, render_feature_profile_markdown, sample_process_rss_mb,
     HttpBenchmarkTarget, SpanRecord, TelemetryStore,
 };
 use proptest::prelude::*;
@@ -1096,4 +1098,113 @@ async fn build_otel_replay_sessions_groups_distributed_traces_and_workload_bench
 
     let _ = stop_tx.send(());
     let _ = server_task.await;
+}
+
+#[test]
+fn enrich_profile_failure_reasons_and_markdown_include_failed_ai_tests() {
+    let hw = detect_host_hardware_profile();
+    let baseline = WorkloadProfile {
+        label: "main".to_string(),
+        origin: "http://127.0.0.1:4101".to_string(),
+        total_requests: 10,
+        total_errors: 0,
+        error_rate: 0.0,
+        p50_ms: 5.0,
+        p95_ms: 9.0,
+        p99_ms: 12.0,
+        max_ms: 15.0,
+        throughput_rps: 100.0,
+        peak_rss_mb: 64.0,
+        estimated_cpu_cores_used: 0.2,
+        sql_queries_total: 2,
+        endpoints: Vec::new(),
+        cpu_profile: None,
+        aws_edge_metrics: None,
+    };
+    let candidate = WorkloadProfile {
+        label: "feat/discount".to_string(),
+        origin: "http://127.0.0.1:4102".to_string(),
+        ..baseline.clone()
+    };
+    let mut profile = build_feature_comparison_profile(
+        "shop",
+        "PR #88 · Discount Clamp",
+        "main",
+        "feat/discount",
+        None,
+        hw,
+        None,
+        None,
+        baseline,
+        candidate,
+        Vec::new(),
+        None,
+        true,
+    );
+    profile.discovery = Some(AutoMeasureDiscoveryReport {
+        mode: "agent_auto".to_string(),
+        baseline_ref: "main".to_string(),
+        candidate_ref: "feat/discount".to_string(),
+        changed_files: Vec::new(),
+        discovered_routes: Vec::new(),
+        measured_test_targets: vec![DiscoveredTestOrBenchTarget {
+            name: "test_discount_bounds".to_string(),
+            language: "python".to_string(),
+            source_file: ".makefast/agent_tests/test_discount_bounds.py".to_string(),
+            command: vec![
+                "python3".to_string(),
+                ".makefast/agent_tests/test_discount_bounds.py".to_string(),
+            ],
+            origin: "agent_generated".to_string(),
+            baseline_duration_ms: Some(12),
+            candidate_duration_ms: Some(18),
+            baseline_peak_rss_mb: Some(16.0),
+            candidate_peak_rss_mb: Some(18.5),
+            delta_ms: Some(6),
+            passed: false,
+            rationale: Some("Verify 100%+ promo codes clamp total at zero.".to_string()),
+            measures: Some("Clamping correctness and latency delta.".to_string()),
+            source_code: Some("assert apply_discount(100, 150) == 0\n".to_string()),
+            exit_code: Some(1),
+            failure_output: Some("AssertionError: got -50 expected 0".to_string()),
+            timed_out: false,
+        }],
+        detected_build_cmd: None,
+        detected_start_cmd: None,
+        generated_corpus_path: None,
+        exported_tests_dir: None,
+        agent: AutoMeasureAgentSummary {
+            invoked: true,
+            provider: Some("openai".to_string()),
+            model: Some("gpt-4o".to_string()),
+            turns_used: 2,
+            synthesized_endpoints: 0,
+            synthesized_tests: 1,
+            rationale: "Targeted discount calculation.".to_string(),
+            synthesized_files: vec![".makefast/agent_tests/test_discount_bounds.py".to_string()],
+        },
+        coverage_notes: Vec::new(),
+    });
+
+    enrich_profile_failure_reasons(&mut profile);
+
+    assert_eq!(profile.delta.verdict, "blocked_regression");
+    assert!(
+        profile
+            .delta
+            .failure_reasons
+            .iter()
+            .any(|r| r.contains("test_discount_bounds")
+                && r.contains("Verify 100%+ promo codes clamp total at zero.")
+                && r.contains("Clamping correctness and latency delta.")
+                && r.contains("AssertionError: got -50 expected 0")),
+        "failure_reasons must explain failed AI test: {:?}",
+        profile.delta.failure_reasons
+    );
+
+    let md = render_feature_profile_markdown(&profile);
+    assert!(md.contains("## Why This PR Failed"));
+    assert!(md.contains("## AI-Written Tests"));
+    assert!(md.contains("test_discount_bounds"));
+    assert!(md.contains("Verify 100%+ promo codes clamp total at zero."));
 }

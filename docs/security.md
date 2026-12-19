@@ -12,11 +12,11 @@ If a required token, sandbox, or test check is missing, Makefast stops instead o
 
 No. Makefast refuses to start an open network server unless you explicitly configure a password/token or opt into local-only mode:
 
-- **Web Dashboard (`makefast ui`):** Needs `--token <secret>` unless you explicitly add `--insecure-no-auth` for local `127.0.0.1` use.
-- **Team Server (`makefast serve`):** Needs both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set), checks tokens on every route, and blocks requests coming from other websites.
-- **AI Tool Server (`makefast mcp`):** By default it runs locally over stdio with no open network port. If you enable HTTP mode (`--http`), it refuses to start without `--token` or an HTTPS OAuth login provider.
+- **Web Dashboard (`makefast ui`):** Needs `--token <secret>` unless you explicitly add `--insecure-no-auth` for local `127.0.0.1` use. Requires zero third-party LLM API keys.
+- **Team Server (`makefast platform serve`):** Needs both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set), checks tokens on every route, and blocks requests coming from other websites.
+- **Verification Oracle MCP Server (`makefast mcp`):** By default runs locally over stdio with no open network port and exposes only the **10 deterministic verification tools**—rejecting enterprise ops tools (`alarm_*`, `drift_detect`, `canary_eval`, `policy_eval`, etc.) unless `--platform-tools` is explicitly passed. HTTP mode (`--http`) refuses to start without `--token` or an HTTPS OAuth login provider.
 - **Shared Build Cache (`makefast reapi-cache`):** Supports `--write-token` and `--read-only-untrusted` so untrusted PRs can read from the cache without overwriting files used by `main`.
-- **Private Cloud Workers (`makefast worker`):** Connect *out* to the team server over TLS and verify signed job instructions before running—no inbound firewall ports needed.
+- **Private Cloud Workers (`makefast platform worker`):** Connect *out* to the team server over TLS and verify signed job instructions before running—no inbound firewall ports needed.
 
 ---
 
@@ -44,9 +44,9 @@ Automated runs (`profile auto` and `agent`) are boxed in:
 
 ## 4. Can a Broken PR Fake a Passing Check?
 
-- **Real results required:** `makefast prove` will not approve a change unless it has real verification evidence (traffic replay, browser check, or database migration check).
-- **No stamps on failure:** Local workflow runs (`run-workflow`) stop on unknown third-party actions instead of silently skipping them, and never create a signed build proof when a step fails.
-- **Offline verification:** Every passing check signs a proof receipt (`Ed25519`) that anyone can verify offline with `makefast receipt-verify <file>`. Operator and tool actions are also written to a signed log (`makefast audit`).
+- **Real results required:** `makefast compare` and `makefast prove` will not approve a change unless real verification checks pass (tests, traffic replay, browser check, or live SQLite/PostgreSQL `pg_locks` migration check). Non-blocking latency warnings (`needs_review`) are surfaced without falsely faking a pass or crash, while any blocking regression (`blocked_regression`) exits `2` with concrete failure reasons.
+- **No stamps on failure:** Local workflow runs (`makefast platform run-workflow`) stop on unknown third-party actions instead of silently skipping them, and never create a signed build proof when a step fails.
+- **Offline verification:** Every comparison or proof run signs a receipt (`Ed25519`) that anyone can verify offline with `makefast platform receipt-verify <file>`. Operator and MCP tool actions are also written to a signed log (`makefast platform audit`).
 
 ---
 

@@ -1,0 +1,710 @@
+//! Unified Split-Plane Verification Oracle engine powering `makefast compare`,
+//! `makefast prove` (with real Postgres `pg_locks` & SQLite migration proof), and
+//! the `makefast mcp` Verification Oracle tools (`compare_branch`, `sql_prove`,
+//! `replay_traffic`, `browser_prove`, `inspect_trace`).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use mf_agent::{run_auto_measure_pipeline, AutoMeasureContext};
+use mf_browser::prove_routes_with_live_browser;
+use mf_gate::{lint_sql_migrations, sign_receipt, verify_receipt};
+use mf_protocol::{
+    now_utc_rfc3339, AutoMeasureRequest, BrowserPolicyConfig, BrowserProofReport,
+    BrowserProveRequest, CiStepReport, CompareBranchRequest, CompareBranchResponse, DbLockProof,
+    ExternalCheckSignal, GateAction, GateDecision, InspectTraceRequest, InspectTraceResponse,
+    ProofBundleInput, ProofRunSummary, ProtocolError, ReplayTrafficRequest, RiskLevel,
+    SqlProveRequest, SqlProveResponse, TriForkProofReport,
+};
+use mf_replay::{
+    load_corpus, prove_postgres_migrations_under_replay, prove_sqlite_migrations_under_replay,
+    run_trifork_proof_measured, PostgresMigrationConfig,
+};
+use mf_telemetry::{
+    enrich_profile_failure_reasons, evaluate_genai_budgets, load_replay_sessions_for_console,
+    render_feature_profile_markdown, AlarmEngine,
+};
+
+use crate::{persist_replay_corpus_in_state_dir, MakefastEngine};
+
+/// Returns true when `live_db` is a PostgreSQL connection URI (`postgres://` or `postgresql://`).
+pub fn is_postgres_dsn(live_db: &str) -> bool {
+    let trimmed = live_db.trim();
+    trimmed.starts_with("postgres://") || trimmed.starts_with("postgresql://")
+}
+
+/// Loads all `.sql` files from a single SQL file or sorted directory.
+pub fn load_sql_migration_files(path: &Path) -> Result<Vec<(String, String)>, ProtocolError> {
+    let mut files = Vec::new();
+    if path.is_file() {
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("migration.sql")
+            .to_string();
+        let sql = fs::read_to_string(path).map_err(|e| {
+            ProtocolError::Operation(format!("failed to read SQL file `{}`: {e}", path.display()))
+        })?;
+        files.push((name, sql));
+        return Ok(files);
+    }
+    if !path.is_dir() {
+        return Err(ProtocolError::Operation(format!(
+            "migrations path `{}` does not exist",
+            path.display()
+        )));
+    }
+    let mut entries: Vec<PathBuf> = fs::read_dir(path)
+        .map_err(|e| {
+            ProtocolError::Operation(format!(
+                "failed to list migrations directory `{}`: {e}",
+                path.display()
+            ))
+        })?
+        .filter_map(|e| e.ok().map(|de| de.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("sql"))
+        })
+        .collect();
+    entries.sort();
+    for p in entries {
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("migration.sql")
+            .to_string();
+        let sql = fs::read_to_string(&p).map_err(|e| {
+            ProtocolError::Operation(format!("failed to read SQL file `{}`: {e}", p.display()))
+        })?;
+        files.push((name, sql));
+    }
+    Ok(files)
+}
+
+/// Executes live migration lock proving against either a live PostgreSQL instance
+/// (`postgres://` / `postgresql://` via `prove_postgres_migrations_under_replay` and `pg_locks`)
+/// or a SQLite database file (via `prove_sqlite_migrations_under_replay`).
+pub async fn prove_live_db_migrations(
+    live_db: &str,
+    migration_files: &[(String, String)],
+    workload_queries: &[String],
+    max_allowed_lock_ms: u64,
+) -> Result<(String, DbLockProof, Vec<String>), ProtocolError> {
+    let mut failure_reasons = Vec::new();
+
+    if is_postgres_dsn(live_db) {
+        let cfg = PostgresMigrationConfig {
+            max_allowed_lock_ms,
+            ..PostgresMigrationConfig::default()
+        };
+        let report = prove_postgres_migrations_under_replay(
+            live_db.trim(),
+            migration_files,
+            workload_queries,
+            &cfg,
+        )
+        .await
+        .map_err(|e| ProtocolError::Operation(format!("postgres migration proof failed: {e}")))?;
+
+        for ddl_err in &report.ddl_errors {
+            failure_reasons.push(format!("PostgreSQL migration DDL error: {ddl_err}"));
+        }
+        for lock_err in &report.lock_timeout_failures {
+            failure_reasons.push(format!(
+                "PostgreSQL migration lock_timeout exceeded: {lock_err}"
+            ));
+        }
+        for reg in &report.plan_regressions {
+            failure_reasons.push(format!(
+                "PostgreSQL query plan regression on `{}`: {} -> {}",
+                reg.query,
+                reg.before_plan.join(" / "),
+                reg.after_plan.join(" / ")
+            ));
+        }
+        if !report.db_lock_proof.passed {
+            failure_reasons.push(format!(
+                "PostgreSQL ACCESS EXCLUSIVE lock duration {}ms exceeded limit {}ms (blocked queries: {})",
+                report.db_lock_proof.max_access_exclusive_ms,
+                report.db_lock_proof.max_allowed_lock_ms,
+                report.db_lock_proof.blocked_queries_observed
+            ));
+        }
+        Ok(("postgres".to_string(), report.db_lock_proof, failure_reasons))
+    } else {
+        let db_path = Path::new(live_db);
+        let res = prove_sqlite_migrations_under_replay(
+            db_path,
+            migration_files,
+            workload_queries,
+            max_allowed_lock_ms,
+            4,
+        )
+        .await
+        .map_err(|e| ProtocolError::Operation(format!("sqlite migration proof failed: {e}")))?;
+
+        if !res.integrity_ok {
+            failure_reasons.push("SQLite PRAGMA integrity_check failed after migration".to_string());
+        }
+        if res.foreign_key_violations > 0 {
+            failure_reasons.push(format!(
+                "SQLite migration introduced {} foreign key violation(s)",
+                res.foreign_key_violations
+            ));
+        }
+        for reg in &res.plan_regressions {
+            failure_reasons.push(format!(
+                "SQLite query plan regression on `{}`: {} -> {}",
+                reg.query,
+                reg.before_plan.join(" / "),
+                reg.after_plan.join(" / ")
+            ));
+        }
+        if !res.db_lock_proof.passed {
+            failure_reasons.push(format!(
+                "SQLite migration write lock {}ms exceeded limit {}ms (blocked readers: {})",
+                res.db_lock_proof.max_access_exclusive_ms,
+                res.db_lock_proof.max_allowed_lock_ms,
+                res.db_lock_proof.blocked_queries_observed
+            ));
+        }
+        Ok(("sqlite".to_string(), res.db_lock_proof, failure_reasons))
+    }
+}
+
+fn resolve_workspace_or_abs_path(root_dir: &Path, raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root_dir.join(p)
+    }
+}
+
+impl MakefastEngine {
+    /// Executes static SQL migration lock lint plus optional live SQLite or PostgreSQL
+    /// (`pg_locks` / `EXPLAIN`) migration lock proving.
+    pub async fn sql_prove_async(
+        &self,
+        req: &SqlProveRequest,
+    ) -> Result<SqlProveResponse, ProtocolError> {
+        let mig_path = resolve_workspace_or_abs_path(self.root_dir(), &req.migrations_dir);
+        let files = load_sql_migration_files(&mig_path)?;
+        let sql_lint = lint_sql_migrations(&files);
+
+        let mut failure_reasons = Vec::new();
+        if !sql_lint.passed {
+            for finding in &sql_lint.findings {
+                failure_reasons.push(format!(
+                    "SQL lint [{}] {}: {}",
+                    finding.rule_id, finding.file, finding.message
+                ));
+            }
+        }
+
+        let max_lock_ms = req
+            .max_allowed_lock_ms
+            .unwrap_or(self.config().fork.max_lock_ms);
+        let (engine_kind, db_lock_proof) = if let Some(ref live_db) = req.live_db {
+            let resolved_db = if is_postgres_dsn(live_db) {
+                live_db.clone()
+            } else {
+                resolve_workspace_or_abs_path(self.root_dir(), live_db)
+                    .display()
+                    .to_string()
+            };
+            let (kind, proof, live_failures) =
+                prove_live_db_migrations(&resolved_db, &files, &req.workload_queries, max_lock_ms)
+                    .await?;
+            failure_reasons.extend(live_failures);
+            (kind, Some(proof))
+        } else {
+            ("static".to_string(), None)
+        };
+
+        let passed = sql_lint.passed
+            && db_lock_proof.as_ref().is_none_or(|p| p.passed)
+            && failure_reasons.is_empty();
+
+        Ok(SqlProveResponse {
+            sql_lint,
+            engine: engine_kind,
+            db_lock_proof,
+            passed,
+            failure_reasons,
+        })
+    }
+
+    /// Blocking wrapper around [`Self::sql_prove_async`] for sync MCP handlers.
+    pub fn sql_prove_blocking(&self, req: &SqlProveRequest) -> Result<SqlProveResponse, ProtocolError> {
+        run_async_from_sync(self.sql_prove_async(req))
+    }
+
+    /// Runs a live Tri-Fork differential HTTP replay against `base_a`, `base_b`, and `candidate`.
+    pub async fn replay_traffic_async(
+        &self,
+        req: &ReplayTrafficRequest,
+    ) -> Result<TriForkProofReport, ProtocolError> {
+        let corpus_path = resolve_workspace_or_abs_path(self.root_dir(), &req.corpus_path);
+        let corpus = load_corpus(&corpus_path).map_err(|e| {
+            ProtocolError::Operation(format!(
+                "failed to load replay corpus `{}`: {e}",
+                corpus_path.display()
+            ))
+        })?;
+        let _ = persist_replay_corpus_in_state_dir(self.state_dir(), &corpus);
+        let measured = run_trifork_proof_measured(
+            &corpus,
+            &req.base_a,
+            &req.base_b,
+            &req.candidate,
+            &self.config().replay,
+        )
+        .await
+        .map_err(|e| ProtocolError::Operation(format!("tri-fork replay failed: {e}")))?;
+        Ok(measured.report)
+    }
+
+    /// Blocking wrapper around [`Self::replay_traffic_async`].
+    pub fn replay_traffic_blocking(
+        &self,
+        req: &ReplayTrafficRequest,
+    ) -> Result<TriForkProofReport, ProtocolError> {
+        run_async_from_sync(self.replay_traffic_async(req))
+    }
+
+    /// Runs a deterministic Headless Chrome screenshot & DOM visual diff proof.
+    pub async fn browser_prove_async(
+        &self,
+        req: &BrowserProveRequest,
+    ) -> Result<BrowserProofReport, ProtocolError> {
+        let mut policy: BrowserPolicyConfig = self.config().browser.clone();
+        if !req.routes.is_empty() {
+            policy.routes = req.routes.clone();
+        } else if policy.routes.is_empty() {
+            policy.routes = vec!["/".to_string()];
+        }
+        let epoch_ms = req.epoch_ms.unwrap_or(1_735_689_600_000);
+        prove_routes_with_live_browser(
+            &policy,
+            &req.base_url,
+            &req.candidate_url,
+            BTreeMap::new(),
+            epoch_ms,
+        )
+        .await
+        .map_err(|e| ProtocolError::Operation(format!("browser visual proof failed: {e}")))
+    }
+
+    /// Blocking wrapper around [`Self::browser_prove_async`].
+    pub fn browser_prove_blocking(
+        &self,
+        req: &BrowserProveRequest,
+    ) -> Result<BrowserProofReport, ProtocolError> {
+        run_async_from_sync(self.browser_prove_async(req))
+    }
+
+    /// Returns live measured profiles (with failure reasons), trace waterfalls, and active sandboxes.
+    pub fn inspect_trace(
+        &self,
+        req: &InspectTraceRequest,
+    ) -> Result<InspectTraceResponse, ProtocolError> {
+        let limit = req.limit.unwrap_or(10).clamp(1, 50);
+        let mut profiles = self
+            .telemetry_store()
+            .list_feature_profiles(limit)
+            .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+        if let Some(ref pid) = req.profile_id {
+            let trimmed = pid.trim();
+            if !trimmed.is_empty() {
+                profiles.retain(|p| p.profile_id == trimmed);
+            }
+        }
+        let active_forks = self.fork_manager().list_forks().unwrap_or_default();
+        let recent_runs = self.store().list_proof_runs(limit).unwrap_or_default();
+        let mut replay_sessions = load_replay_sessions_for_console(
+            Some(self.state_dir()),
+            self.config(),
+            &active_forks,
+            &recent_runs,
+            Some(self.telemetry_store()),
+        );
+        replay_sessions.truncate(limit);
+        Ok(InspectTraceResponse {
+            profiles,
+            replay_sessions,
+            active_forks,
+        })
+    }
+
+    /// Unified Split-Plane branch comparison (`makefast compare` & MCP `compare_branch`):
+    /// runs Plane 2 (CoW dual-fork sandboxed tests + unperturbed A/B profiling + traces)
+    /// alongside Plane 1 (SQL lint + live Postgres/SQLite lock proof + optional Tri-Fork
+    /// replay + optional deterministic Chrome visual diff) and emits ONE verdict,
+    /// ONE `Why This PR Failed` report, and ONE Ed25519 DSSE receipt.
+    pub async fn compare_branch_async(
+        &self,
+        req: &CompareBranchRequest,
+    ) -> Result<CompareBranchResponse, ProtocolError> {
+        let auto_req = AutoMeasureRequest {
+            app_name: req.app_name.clone(),
+            feature_name: req.feature_name.clone(),
+            baseline_ref: req.baseline_ref.clone(),
+            candidate_ref: req.candidate_ref.clone(),
+            rounds: req.rounds,
+            warmup_rounds: req.warmup_rounds,
+            concurrency: req.concurrency,
+            emulate_target: req.emulate_target.clone(),
+            build_cmd: req.build_cmd.clone(),
+            start_cmd: req.start_cmd.clone(),
+            health_path: req.health_path.clone(),
+            extra_endpoints: req.extra_endpoints.clone(),
+            ..Default::default()
+        };
+
+        let alarm_engine = AlarmEngine::new(self.alarm_store().clone());
+        let ctx = AutoMeasureContext {
+            root_dir: self.root_dir(),
+            state_dir: self.state_dir(),
+            config: self.config(),
+            signer: self.signer(),
+            state_store: self.store(),
+            telemetry_store: self.telemetry_store(),
+            alarm_engine: Some(&alarm_engine),
+        };
+
+        let auto_resp = run_auto_measure_pipeline(&ctx, &auto_req)
+            .await
+            .map_err(ProtocolError::from)?;
+
+        let mut profile = auto_resp.profile;
+        let discovery = auto_resp.discovery;
+        let mut plane1_failures: Vec<String> = Vec::new();
+        let mut sql_lint_out = None;
+        let mut db_lock_proof_out = None;
+        let mut tri_fork_out = None;
+        let mut browser_proof_out = None;
+
+        // Plane 1A: SQL migration lint + live SQLite/Postgres `pg_locks` proof
+        let effective_mig_dir = req.migrations_dir.clone().or_else(|| {
+            let default_dir = self.root_dir().join("migrations");
+            if default_dir.is_dir() {
+                Some("migrations".to_string())
+            } else {
+                None
+            }
+        });
+        if let Some(mig_dir) = effective_mig_dir {
+            let started = Instant::now();
+            let sql_resp = self
+                .sql_prove_async(&SqlProveRequest {
+                    migrations_dir: mig_dir.clone(),
+                    live_db: req.live_db.clone(),
+                    workload_queries: req.workload_queries.clone(),
+                    max_allowed_lock_ms: Some(self.config().fork.max_lock_ms),
+                })
+                .await?;
+            let ms = started.elapsed().as_millis() as u64;
+
+            profile.ci_steps.push(CiStepReport {
+                name: "sql-migration-lint".to_string(),
+                status: if sql_resp.sql_lint.passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: ms,
+                detail: Some(format!(
+                    "{} file(s) checked, {} finding(s)",
+                    sql_resp.sql_lint.files_checked,
+                    sql_resp.sql_lint.findings.len()
+                )),
+            });
+
+            if let Some(ref lock_proof) = sql_resp.db_lock_proof {
+                profile.ci_steps.push(CiStepReport {
+                    name: format!("live-{}-lock-proof", sql_resp.engine),
+                    status: if lock_proof.passed {
+                        "passed".to_string()
+                    } else {
+                        "failed".to_string()
+                    },
+                    duration_ms: ms,
+                    detail: Some(format!(
+                        "max_lock={}ms (limit {}ms), blocked={}",
+                        lock_proof.max_access_exclusive_ms,
+                        lock_proof.max_allowed_lock_ms,
+                        lock_proof.blocked_queries_observed
+                    )),
+                });
+            }
+
+            plane1_failures.extend(sql_resp.failure_reasons);
+            sql_lint_out = Some(sql_resp.sql_lint);
+            db_lock_proof_out = sql_resp.db_lock_proof;
+        }
+
+        // Plane 1B: Optional Tri-Fork functional traffic replay
+        if let (Some(corpus), Some(ba), Some(bb), Some(cand)) = (
+            req.corpus_path.as_ref(),
+            req.base_a_url.as_ref(),
+            req.base_b_url.as_ref(),
+            req.candidate_url.as_ref(),
+        ) {
+            let started = Instant::now();
+            let mut report = self
+                .replay_traffic_async(&ReplayTrafficRequest {
+                    corpus_path: corpus.clone(),
+                    base_a: ba.clone(),
+                    base_b: bb.clone(),
+                    candidate: cand.clone(),
+                })
+                .await?;
+            let ms = started.elapsed().as_millis() as u64;
+            if let Some(ref lp) = db_lock_proof_out {
+                if !lp.passed {
+                    report.passed = false;
+                }
+                report.db_lock_proof = Some(lp.clone());
+            }
+            profile.ci_steps.push(CiStepReport {
+                name: "tri-fork-replay".to_string(),
+                status: if report.passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: ms,
+                detail: Some(format!(
+                    "{} exchanges, {} breaking delta(s)",
+                    report.total_exchanges, report.breaking_deltas
+                )),
+            });
+            if !report.passed {
+                for d in report.deltas.iter().filter(|d| d.is_breaking) {
+                    plane1_failures.push(format!(
+                        "Tri-Fork replay regression on {} {}: {} -> {}",
+                        d.method, d.path, d.base_summary, d.candidate_summary
+                    ));
+                }
+                if report.breaking_deltas == 0 {
+                    plane1_failures.push("Tri-Fork differential replay failed".to_string());
+                }
+            }
+            tri_fork_out = Some(report);
+        }
+
+        // Plane 1C: Optional deterministic Headless Chrome visual diff proof
+        if let (Some(b_url), Some(c_url)) = (
+            req.browser_base_url.as_ref(),
+            req.browser_candidate_url.as_ref(),
+        ) {
+            let started = Instant::now();
+            let b_report = self
+                .browser_prove_async(&BrowserProveRequest {
+                    base_url: b_url.clone(),
+                    candidate_url: c_url.clone(),
+                    routes: req.browser_routes.clone(),
+                    epoch_ms: None,
+                })
+                .await?;
+            let ms = started.elapsed().as_millis() as u64;
+            let total_diff_px: u64 = b_report.route_proofs.iter().map(|r| r.diff_pixels).sum();
+            profile.ci_steps.push(CiStepReport {
+                name: "browser-visual-proof".to_string(),
+                status: if b_report.passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: ms,
+                detail: Some(format!(
+                    "{} route(s), {} differing pixel(s)",
+                    b_report.routes_checked, total_diff_px
+                )),
+            });
+            if !b_report.passed {
+                plane1_failures.push(format!(
+                    "Browser visual proof failed ({total_diff_px} differing pixels across {} routes)",
+                    b_report.routes_checked
+                ));
+            }
+            browser_proof_out = Some(b_report);
+        }
+
+        // Merge Plane 1 + Plane 2 failure reasons and escalate verdict if any Plane 1 check failed
+        enrich_profile_failure_reasons(&mut profile);
+        let mut genai_external_signal = None;
+        if let Some(ref gd) = profile.genai {
+            let genai_fails = evaluate_genai_budgets(gd, &self.config().genai);
+            let genai_ok = genai_fails.is_empty();
+            let detail = format!(
+                "${:.4}/req ({:+.1}%), {:.0} tok/req ({:+.1}%)",
+                gd.candidate.cost_per_req_usd,
+                gd.cost_delta_pct,
+                gd.candidate.tokens_per_req,
+                gd.tokens_delta_pct
+            );
+            profile.ci_steps.push(CiStepReport {
+                name: "ai-check".to_string(),
+                status: if genai_ok {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: 0,
+                detail: Some(detail.clone()),
+            });
+            genai_external_signal = Some(ExternalCheckSignal {
+                source: "ai-check".to_string(),
+                passed: genai_ok,
+                raised_risk: if genai_ok { None } else { Some(RiskLevel::High) },
+                summary: if genai_ok {
+                    detail
+                } else {
+                    genai_fails.join("; ")
+                },
+            });
+        }
+        if !plane1_failures.is_empty() {
+            let mut merged = plane1_failures;
+            merged.extend(profile.delta.failure_reasons.drain(..));
+            profile.delta.failure_reasons = merged;
+            profile.delta.verdict = "blocked_regression".to_string();
+        }
+
+        // Non-blocking advisories (`needs_review`, e.g. mild laptop jitter) remain visible in
+        // `failure_reasons`, while only `blocked_regression` fails the gate.
+        let passed = profile.delta.verdict != "blocked_regression";
+        let browser_diff_pixels = browser_proof_out
+            .as_ref()
+            .map(|bp| bp.route_proofs.iter().map(|r| r.diff_pixels).sum());
+
+        // Sign ONE unified Split-Plane Ed25519 DSSE receipt
+        let mut external_signals = vec![ExternalCheckSignal {
+            source: "split-plane-compare".to_string(),
+            passed,
+            raised_risk: if passed { None } else { Some(RiskLevel::High) },
+            summary: if passed {
+                profile.delta.summary.clone()
+            } else {
+                profile
+                    .delta
+                    .failure_reasons
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| profile.delta.summary.clone())
+            },
+        }];
+        if let Some(sig) = genai_external_signal {
+            external_signals.push(sig);
+        }
+        let bundle = ProofBundleInput {
+            repo: format!("local/{}", profile.app_name),
+            pr_number: None,
+            base_commit: profile.baseline_ref.clone(),
+            candidate_commit: profile.candidate_ref.clone(),
+            change_category: Some("split-plane-compare".to_string()),
+            environment: Some("local".to_string()),
+            triggering_actor: "developer".to_string(),
+            approving_actor: None,
+            iac: None,
+            sql_lint: sql_lint_out.clone(),
+            tri_fork: tri_fork_out.clone(),
+            browser: browser_proof_out.clone(),
+            external_signals,
+        };
+
+        let decision = GateDecision {
+            effective_mode: self.config().approval.mode,
+            computed_risk: if passed {
+                RiskLevel::Low
+            } else {
+                RiskLevel::High
+            },
+            checks_passed: passed,
+            distinct_approver_satisfied: true,
+            action: if passed {
+                GateAction::AutoMergeAllowed
+            } else {
+                GateAction::BlockedFailedChecks
+            },
+            reasons: if profile.delta.failure_reasons.is_empty() {
+                vec![profile.delta.summary.clone()]
+            } else {
+                profile.delta.failure_reasons.clone()
+            },
+        };
+
+        let receipt = sign_receipt(self.signer(), &bundle, decision.clone())
+            .map_err(|e| ProtocolError::Operation(format!("failed to sign compare receipt: {e}")))?;
+        let pubkey_hex = self.public_key_hex();
+        let receipt_verified = verify_receipt(&receipt, &pubkey_hex).is_ok();
+        let receipt_id = receipt.receipt_id.clone();
+
+        profile.receipt_id = Some(receipt_id.clone());
+        profile.receipt_verified = receipt_verified;
+
+        // Persist unified profile + proof run + receipt so `Changes` and `Traces` tabs show it immediately
+        let _ = self.telemetry_store().save_feature_profile(&profile);
+        let _ = self.store().save_receipt(&receipt);
+        let _ = self.store().record_proof_run(&ProofRunSummary {
+            run_id: format!("cmp-{}", &profile.profile_id[..profile.profile_id.len().min(12)]),
+            created_at_utc: now_utc_rfc3339(),
+            repo: bundle.repo,
+            pr_number: None,
+            candidate_commit: profile.candidate_ref.clone(),
+            decision,
+            receipt_id: Some(receipt_id.clone()),
+            tri_fork_p99_delta_ms: Some(profile.delta.p99_delta_ms),
+            browser_diff_pixels,
+        });
+
+        let markdown_report = render_feature_profile_markdown(&profile);
+        let verdict = profile.delta.verdict.clone();
+        let failure_reasons = profile.delta.failure_reasons.clone();
+
+        Ok(CompareBranchResponse {
+            profile,
+            discovery,
+            sql_lint: sql_lint_out,
+            db_lock_proof: db_lock_proof_out,
+            tri_fork: tri_fork_out,
+            browser_proof: browser_proof_out,
+            receipt_id,
+            receipt_verified,
+            verdict,
+            passed,
+            failure_reasons,
+            markdown_report,
+        })
+    }
+
+    /// Blocking wrapper around [`Self::compare_branch_async`] for sync MCP handlers.
+    pub fn compare_branch_blocking(
+        &self,
+        req: &CompareBranchRequest,
+    ) -> Result<CompareBranchResponse, ProtocolError> {
+        run_async_from_sync(self.compare_branch_async(req))
+    }
+}
+
+fn run_async_from_sync<F, T>(fut: F) -> Result<T, ProtocolError>
+where
+    F: std::future::Future<Output = Result<T, ProtocolError>>,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        tokio::task::block_in_place(|| handle.block_on(fut))
+    } else {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| ProtocolError::Operation(format!("tokio runtime init failed: {e}")))?;
+        rt.block_on(fut)
+    }
+}

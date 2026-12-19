@@ -8,14 +8,12 @@ import {
 } from '../navigation';
 import type {
   AwsEmulatorStatus,
-  AwsLiveDeploymentOverview,
   FeatureComparisonProfile,
   ForkHandle,
   ForkObjectEdge,
   ForkObjectKind,
   ForkObjectNode,
   ForkTopologyGraph,
-  IncidentReport,
   ProofRunSummary,
   TelemetryConsoleSummary,
 } from '../types';
@@ -25,9 +23,7 @@ export interface ForksViewProps {
   forkTopology?: ForkTopologyGraph | null;
   telemetrySummary?: TelemetryConsoleSummary;
   profiles?: FeatureComparisonProfile[];
-  incidents?: IncidentReport[];
   recentRuns?: ProofRunSummary[];
-  awsLive?: AwsLiveDeploymentOverview | null;
   awsEmulator?: AwsEmulatorStatus | null;
   onDestroyFork: (forkId: string) => Promise<boolean | void> | void;
   navigator?: ConsoleNavigator;
@@ -41,37 +37,37 @@ const KIND_META: Record<
   { label: string; color: string; fill: string; column: 0 | 1 | 2 }
 > = {
   source_snapshot: {
-    label: 'SOURCE',
+    label: 'Snapshot',
     color: '#a1a1aa',
     fill: 'rgba(161, 161, 170, 0.14)',
     column: 0,
   },
   cow_volume: {
-    label: 'COW VOLUME',
+    label: 'Sandbox',
     color: '#f5c518',
     fill: 'rgba(245, 197, 24, 0.14)',
     column: 1,
   },
   service: {
-    label: 'SERVICE',
+    label: 'App',
     color: '#64d2ff',
     fill: 'rgba(100, 210, 255, 0.14)',
     column: 1,
   },
   database: {
-    label: 'DATABASE',
+    label: 'Database',
     color: '#30d158',
     fill: 'rgba(48, 209, 88, 0.14)',
     column: 2,
   },
   egress_seal: {
-    label: 'EGRESS SEAL',
+    label: 'Network',
     color: '#ffd60a',
     fill: 'rgba(255, 214, 10, 0.13)',
     column: 2,
   },
   cloud_dependency: {
-    label: 'CLOUD DEP',
+    label: 'Local AWS',
     color: '#bf5af2',
     fill: 'rgba(191, 90, 242, 0.14)',
     column: 2,
@@ -92,7 +88,6 @@ export function buildForkObjectGraph(params: {
   profiles?: FeatureComparisonProfile[];
   recentRuns?: ProofRunSummary[];
   awsEmulator?: AwsEmulatorStatus | null;
-  awsLive?: AwsLiveDeploymentOverview | null;
 }): ForkTopologyGraph {
   const {
     forks,
@@ -101,7 +96,6 @@ export function buildForkObjectGraph(params: {
     profiles = [],
     recentRuns = [],
     awsEmulator,
-    awsLive,
   } = params;
 
   if (forkTopology && forkTopology.nodes.length > 0) {
@@ -124,7 +118,7 @@ export function buildForkObjectGraph(params: {
   ];
 
   for (const fork of forks) {
-    const srcKey = fork.source_dir || '/golden';
+    const srcKey = fork.source_dir || '/snapshot';
     let srcNodeId = sourceMap.get(srcKey);
     if (!srcNodeId) {
       srcNodeId = `src:${srcKey}`;
@@ -137,12 +131,12 @@ export function buildForkObjectGraph(params: {
         kind: 'source_snapshot',
         parent_id: null,
         source_label: srcKey,
-        status: 'golden',
+        status: `${childCount} ${childCount === 1 ? 'clone' : 'clones'}`,
         endpoint_or_path: srcKey,
         metadata: {
           path: srcKey,
-          cloned_forks: String(childCount),
-          logical_footprint: formatBytes(fork.logical_bytes),
+          clones: String(childCount),
+          size: formatBytes(fork.logical_bytes),
         },
       });
     }
@@ -164,18 +158,17 @@ export function buildForkObjectGraph(params: {
       status: `${formatBackend(fork.backend_used)} · ${fork.duration_ms}ms`,
       endpoint_or_path: fork.fork_dir,
       metadata: {
-        fork_dir: fork.fork_dir,
-        source_dir: fork.source_dir,
-        backend: formatBackend(fork.backend_used),
+        directory: fork.fork_dir,
+        source: fork.source_dir,
+        storage: formatBackend(fork.backend_used),
         clone_time: `${fork.duration_ms} ms`,
-        physical_delta: formatBytes(fork.physical_delta_bytes),
-        logical_size: formatBytes(fork.logical_bytes),
-        cow_saved: `${savingsPct.toFixed(1)}%`,
+        disk_used: `${formatBytes(fork.physical_delta_bytes)} / ${formatBytes(fork.logical_bytes)}`,
+        disk_saved: `${savingsPct.toFixed(1)}%`,
         ...(prNum !== null ? { pull_request: `#${prNum}` } : {}),
         ...(fork.masking
           ? {
               masked_fields: String(fork.masking.fields_masked),
-              secrets_scrubbed: String(fork.masking.secrets_scrubbed),
+              scrubbed_secrets: String(fork.masking.secrets_scrubbed),
             }
           : {}),
       },
@@ -183,7 +176,7 @@ export function buildForkObjectGraph(params: {
     edges.push({
       from_id: srcNodeId,
       to_id: volId,
-      relation: `CoW ${fork.duration_ms}ms`,
+      relation: `${fork.duration_ms}ms`,
     });
 
     const primarySvcName = serviceNames[0] ?? `${shortPathName(srcKey)}-app`;
@@ -196,24 +189,19 @@ export function buildForkObjectGraph(params: {
       kind: 'service',
       parent_id: volId,
       source_label: fork.fork_id,
-      status: fork.network_sealed ? 'sealed' : 'live',
+      status: fork.network_sealed ? 'offline' : 'open',
       endpoint_or_path: fork.fork_dir,
       metadata: {
-        runtime_mount: fork.fork_dir,
-        isolation: fork.network_sealed ? 'Network Sealed (HTTP 599)' : 'Unsealed',
+        directory: fork.fork_dir,
+        network: fork.network_sealed ? 'Isolated (offline)' : 'Open',
         clock_offset: `${fork.virtual_time_offset_sec}s`,
-        ...(svcMetric
-          ? {
-              spans: String(svcMetric.total_spans),
-              p99_latency: `${svcMetric.p99_ms.toFixed(1)} ms`,
-            }
-          : {}),
+        ...(svcMetric ? { p99_latency: `${svcMetric.p99_ms.toFixed(1)} ms` } : {}),
       },
     });
     edges.push({
       from_id: volId,
       to_id: svcId,
-      relation: 'mounts',
+      relation: 'runs',
     });
 
     if (fork.db_port !== null) {
@@ -228,13 +216,10 @@ export function buildForkObjectGraph(params: {
         status: `127.0.0.1:${fork.db_port}`,
         endpoint_or_path: `psql -h 127.0.0.1 -p ${fork.db_port}`,
         metadata: {
-          engine: 'PostgreSQL (CoW Twin)',
+          engine: 'PostgreSQL',
           port: String(fork.db_port),
-          connect_cmd: `psql -h 127.0.0.1 -p ${fork.db_port}`,
+          connect: `psql -h 127.0.0.1 -p ${fork.db_port}`,
           masked_fields: String(fork.masking?.fields_masked ?? 0),
-          ...(fork.masking && fork.masking.seeded_accounts.length > 0
-            ? { seeded_accounts: fork.masking.seeded_accounts.join(', ') }
-            : {}),
         },
       });
       edges.push({
@@ -248,21 +233,21 @@ export function buildForkObjectGraph(params: {
     nodes.push({
       object_id: sealId,
       fork_id: fork.fork_id,
-      name: fork.egress_stub_endpoint ? `standin (${fork.egress_stub_endpoint})` : 'egress-seal',
+      name: fork.egress_stub_endpoint ? 'Local Stub' : 'Offline',
       kind: 'egress_seal',
       parent_id: svcId,
       source_label: primarySvcName,
-      status: fork.network_sealed ? 'HTTP 599' : 'open',
-      endpoint_or_path: fork.egress_stub_endpoint ?? 'sealed',
+      status: fork.network_sealed ? 'blocked' : 'open',
+      endpoint_or_path: fork.egress_stub_endpoint ?? 'isolated',
       metadata: {
-        mode: fork.network_sealed ? 'Sealed (HTTP 599)' : 'Open egress',
-        stub_endpoint: fork.egress_stub_endpoint ?? 'none',
+        network: fork.network_sealed ? 'External calls blocked' : 'External calls open',
+        stub_url: fork.egress_stub_endpoint ?? 'none',
       },
     });
     edges.push({
       from_id: svcId,
       to_id: sealId,
-      relation: 'egress',
+      relation: 'outbound',
     });
   }
 
@@ -275,18 +260,17 @@ export function buildForkObjectGraph(params: {
     nodes.push({
       object_id: depId,
       fork_id: firstSvcNode?.fork_id ?? null,
-      name: `${emu.service.toUpperCase()} Emulator`,
+      name: emu.service.toUpperCase(),
       kind: 'cloud_dependency',
       parent_id: firstSvcNode?.object_id ?? null,
       source_label: awsEmulator?.endpoint ?? '127.0.0.1:4566',
-      status: `${emu.resources} res · ${emu.requests} reqs`,
+      status: `${emu.resources} items · ${emu.requests} calls`,
       endpoint_or_path: awsEmulator?.endpoint ?? '127.0.0.1:4566',
       metadata: {
-        provider: 'Local AWS Emulator',
         endpoint: awsEmulator?.endpoint ?? '127.0.0.1:4566',
         region: awsEmulator?.region ?? 'local',
-        resources: String(emu.resources),
-        requests: String(emu.requests),
+        items: String(emu.resources),
+        calls: String(emu.requests),
         detail: emu.detail,
       },
     });
@@ -294,34 +278,9 @@ export function buildForkObjectGraph(params: {
       edges.push({
         from_id: firstSvcNode.object_id,
         to_id: depId,
-        relation: 'emulated',
+        relation: 'local',
       });
     }
-  }
-
-  if (activeEmuServices.length === 0 && awsLive?.region && firstSvcNode) {
-    const cloudId = `cloud:live:${awsLive.region}`;
-    nodes.push({
-      object_id: cloudId,
-      fork_id: firstSvcNode.fork_id ?? null,
-      name: `AWS ${awsLive.region}`,
-      kind: 'cloud_dependency',
-      parent_id: firstSvcNode.object_id,
-      source_label: awsLive.architecture,
-      status: awsLive.lambda_function_name ?? awsLive.architecture,
-      endpoint_or_path: awsLive.live_url ?? null,
-      metadata: {
-        region: awsLive.region,
-        architecture: awsLive.architecture,
-        ...(awsLive.lambda_function_name ? { lambda: awsLive.lambda_function_name } : {}),
-        ...(awsLive.s3_assets_bucket ? { s3_bucket: awsLive.s3_assets_bucket } : {}),
-      },
-    });
-    edges.push({
-      from_id: firstSvcNode.object_id,
-      to_id: cloudId,
-      relation: 'cloud',
-    });
   }
 
   return { nodes, edges };
@@ -332,9 +291,7 @@ export function ForksView({
   forkTopology = null,
   telemetrySummary,
   profiles = [],
-  incidents = [],
   recentRuns = [],
-  awsLive,
   awsEmulator,
   onDestroyFork,
   navigator,
@@ -368,7 +325,7 @@ export function ForksView({
         setExpandedForks((prev) => ({ ...prev, [intent.focusForkId!]: true }));
         scrollToElementId(`fork-row-${intent.focusForkId}`);
       } else {
-        setMissingForkNotice(`Fork "${intent.focusForkId}" is no longer active.`);
+        setMissingForkNotice(`Sandbox "${intent.focusForkId}" is no longer running.`);
       }
     }
     navigator?.consumeIntent(intent.seq);
@@ -383,18 +340,13 @@ export function ForksView({
         profiles,
         recentRuns,
         awsEmulator,
-        awsLive,
       }),
-    [forks, forkTopology, telemetrySummary, profiles, recentRuns, awsEmulator, awsLive]
+    [forks, forkTopology, telemetrySummary, profiles, recentRuns, awsEmulator]
   );
 
   const filteredGraph = useMemo(() => {
     const allowedNodes = fullGraph.nodes.filter((node) => {
-      if (
-        forkFilter !== 'all' &&
-        node.fork_id &&
-        node.fork_id !== forkFilter
-      ) {
+      if (forkFilter !== 'all' && node.fork_id && node.fork_id !== forkFilter) {
         return false;
       }
       if (kindFilter !== 'all' && node.kind !== kindFilter) {
@@ -440,7 +392,6 @@ export function ForksView({
     }
   };
 
-  // Compute deterministic 3-column layout positions for the SVG object visualizer
   const layout = useMemo(() => {
     const cols: [ForkObjectNode[], ForkObjectNode[], ForkObjectNode[]] = [[], [], []];
     for (const node of filteredGraph.nodes) {
@@ -454,7 +405,10 @@ export function ForksView({
     const padTop = 28;
     const padBottom = 28;
     const svgW = 860;
-    const svgH = Math.max(240, padTop + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap + padBottom);
+    const svgH = Math.max(
+      220,
+      padTop + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap + padBottom
+    );
     const colXs = [28, 318, 608];
 
     const posMap = new Map<string, { x: number; y: number; w: number; h: number }>();
@@ -492,33 +446,25 @@ export function ForksView({
   }, [activeObject, filteredGraph.edges]);
 
   const kindOptions: Array<{ id: ObjectKindFilter; label: string }> = [
-    { id: 'all', label: 'All Objects' },
-    { id: 'service', label: 'Services' },
-    { id: 'cow_volume', label: 'CoW Volumes' },
+    { id: 'all', label: 'All' },
+    { id: 'cow_volume', label: 'Sandboxes' },
+    { id: 'service', label: 'Apps' },
     { id: 'database', label: 'Databases' },
-    { id: 'egress_seal', label: 'Egress' },
-    { id: 'cloud_dependency', label: 'Cloud' },
+    { id: 'egress_seal', label: 'Network' },
+    { id: 'cloud_dependency', label: 'Local AWS' },
   ];
 
   return (
-    <section aria-label="Fork Topology" className="view-stack">
+    <section aria-label="Sandboxes" className="view-stack">
       <div className="compact-view-bar">
         <div className="compact-view-title-group">
-          <div className="compact-view-heading-stack">
-            <h2 className="compact-view-title">Fork Topology</h2>
-            <p className="view-guidance">
-              Inspect isolated CoW sandboxes, attached PostgreSQL twins, and egress seals—or safely tear down idle forks.
-            </p>
-          </div>
-          <Badge
-            label={`${fullGraph.nodes.length} ${fullGraph.nodes.length === 1 ? 'object' : 'objects'}`}
-            tone="info"
-          />
+          <h2 className="compact-view-title">Sandboxes</h2>
           {forks.length > 0 && (
             <>
-              <Badge label={`${aggregateSavingsPct.toFixed(1)}% CoW saved`} tone="ok" />
+              <Badge label={`${forks.length} active`} tone="info" />
+              <Badge label={`${aggregateSavingsPct.toFixed(1)}% disk saved`} tone="ok" />
               <Badge
-                label={`${Math.min(...forks.map((f) => f.duration_ms))}ms fastest clone`}
+                label={`${Math.min(...forks.map((f) => f.duration_ms))}ms fastest`}
                 tone="neutral"
               />
             </>
@@ -526,7 +472,7 @@ export function ForksView({
         </div>
 
         {forks.length > 0 && (
-          <div className="filter-pills" role="group" aria-label="Filter forked objects by type">
+          <div className="filter-pills" role="group" aria-label="Filter by type">
             {kindOptions.map((opt) => {
               const count =
                 opt.id === 'all'
@@ -551,14 +497,14 @@ export function ForksView({
       </div>
 
       {forks.length > 1 && (
-        <div className="filter-pills" role="group" aria-label="Filter by fork instance">
+        <div className="filter-pills" role="group" aria-label="Filter by sandbox">
           <button
             type="button"
             className={`filter-pill ${forkFilter === 'all' ? 'filter-pill-active' : ''}`}
             aria-pressed={forkFilter === 'all'}
             onClick={() => setForkFilter('all')}
           >
-            {`All Forks (${forks.length})`}
+            {`All (${forks.length})`}
           </button>
           {forks.map((f) => (
             <button
@@ -589,30 +535,29 @@ export function ForksView({
 
       {forks.length === 0 && fullGraph.nodes.length === 0 ? (
         <div className="panel-card empty-state-card">
-          <div className="empty">No active CoW system forks.</div>
+          <div className="empty">No active sandboxes.</div>
           <div className="empty-cli-row">
-            <code className="mono">makefast fork create --id dev-twin</code>
+            <code className="mono">makefast fork create dev-twin</code>
             {navigator && (
               <button
                 type="button"
                 className="btn-ghost-sm"
                 onClick={() =>
-                  navigator.copyText('makefast fork create --id dev-twin', 'Fork CLI Command')
+                  navigator.copyText('makefast fork create dev-twin', 'CLI command')
                 }
               >
-                Copy CLI
+                Copy
               </button>
             )}
           </div>
         </div>
       ) : (
         <div className="visualizer-split-grid">
-          {/* Interactive Object Topology Visualizer */}
           <div className="panel-card visualizer-canvas-card" data-testid="fork-object-visualizer">
             <div className="visualizer-col-headers mono">
-              <span>SOURCE</span>
-              <span>FORKED COMPUTE &amp; STORAGE</span>
-              <span>STATE &amp; DEPENDENCIES</span>
+              <span>SNAPSHOT</span>
+              <span>SANDBOX</span>
+              <span>SERVICES</span>
             </div>
 
             <div className="kinetic-svg-stage">
@@ -620,7 +565,7 @@ export function ForksView({
                 viewBox={`0 0 ${layout.svgW} ${layout.svgH}`}
                 className="kinetic-svg"
                 role="group"
-                aria-label="Interactive forked system object visualizer"
+                aria-label="Sandbox map"
                 onMouseLeave={() => setHoveredObjectId(null)}
               >
                 <defs>
@@ -642,7 +587,6 @@ export function ForksView({
                   fill="url(#fork-obj-grid)"
                 />
 
-                {/* Directed Lineage & Dependency Edges */}
                 {filteredGraph.edges.map((edge) => {
                   const fromPos = layout.posMap.get(edge.from_id);
                   const toPos = layout.posMap.get(edge.to_id);
@@ -682,7 +626,6 @@ export function ForksView({
                   );
                 })}
 
-                {/* Interactive Forked Object Cards (Zero SVG group-opacity buffers for flicker-free Retina hover) */}
                 {filteredGraph.nodes.map((node) => {
                   const pos = layout.posMap.get(node.object_id);
                   if (!pos) return null;
@@ -747,7 +690,7 @@ export function ForksView({
                         y={pos.y + 21}
                         fill={meta.color}
                         fillOpacity={isDimmed ? 0.65 : 1}
-                        style={{ fontSize: '9.5px', fontWeight: 700, letterSpacing: '0.05em' }}
+                        style={{ fontSize: '9.5px', fontWeight: 700, letterSpacing: '0.04em' }}
                         className="mono"
                         pointerEvents="none"
                       >
@@ -786,26 +729,18 @@ export function ForksView({
             </div>
           </div>
 
-          {/* Attached Object Data Inspector (Height-locked to canvas row for zero hover reflow) */}
           <aside className="panel-card object-inspector-card" data-testid="fork-object-inspector">
             <div className="object-inspector-scroll">
               {activeObject ? (
                 <>
                   <div className="inspector-head">
                     <div>
-                      <span className="eyebrow-tag">
-                        {KIND_META[activeObject.kind]?.label ?? activeObject.kind.toUpperCase()}
+                      <span className="muted-text mono" style={{ fontSize: '0.72rem' }}>
+                        {KIND_META[activeObject.kind]?.label ?? activeObject.kind}
                       </span>
                       <h3 className="panel-card-title mono">{activeObject.name}</h3>
                     </div>
                     <Badge label={activeObject.status} tone="ok" />
-                  </div>
-
-                  <div className="inspector-lineage-row mono">
-                    <span className="muted-text">Parent:</span>
-                    <span className="truncate-text" title={activeObject.source_label}>
-                      {activeObject.source_label}
-                    </span>
                   </div>
 
                   <dl className="inspector-kv-list">
@@ -825,13 +760,10 @@ export function ForksView({
                         type="button"
                         className="btn-ghost-sm"
                         onClick={() =>
-                          navigator.copyText(
-                            activeObject.endpoint_or_path!,
-                            `${activeObject.name} endpoint`
-                          )
+                          navigator.copyText(activeObject.endpoint_or_path!, activeObject.name)
                         }
                       >
-                        Copy Endpoint / Path
+                        Copy Path
                       </button>
                     )}
                     {navigator && activeForkHandle?.db_port != null && (
@@ -841,7 +773,7 @@ export function ForksView({
                         onClick={() =>
                           navigator.copyText(
                             `psql -h 127.0.0.1 -p ${activeForkHandle.db_port}`,
-                            `psql (${activeForkHandle.fork_id})`
+                            `psql :${activeForkHandle.db_port}`
                           )
                         }
                       >
@@ -858,11 +790,11 @@ export function ForksView({
                             prNumber: activeForkHandle
                               ? (extractPrNumberFromForkId(activeForkHandle.fork_id) ?? undefined)
                               : undefined,
-                            reason: `Fork ${activeObject.name} → Replay`,
+                            reason: `Traces for ${activeObject.name}`,
                           })
                         }
                       >
-                        Open Replay →
+                        Traces →
                       </button>
                     )}
                     {navigator && (
@@ -872,35 +804,34 @@ export function ForksView({
                         onClick={() =>
                           navigator.navigate({
                             tab: 'profiles',
-                            reason: `Fork ${activeObject.name} → Measure`,
+                            reason: `Changes for ${activeObject.name}`,
                           })
                         }
                       >
-                        Open Measure →
+                        Changes →
                       </button>
                     )}
                   </div>
                 </>
               ) : (
-                <div className="empty">Select any object node to inspect attached data.</div>
+                <div className="empty">Select an item to inspect.</div>
               )}
             </div>
           </aside>
         </div>
       )}
 
-      {/* Compact Fork Instances Table */}
       {forks.length > 0 && (
         <div className="table-wrap" id="forks-active-table">
           <table>
             <thead>
               <tr>
-                <th>Fork</th>
-                <th>Backend</th>
+                <th>Name</th>
+                <th>Storage</th>
                 <th>Clone</th>
-                <th>Delta / Logical</th>
+                <th>Disk</th>
                 <th>Database</th>
-                <th>Isolation</th>
+                <th>Network</th>
                 <th>Actions</th>
               </tr>
             </thead>
@@ -910,7 +841,6 @@ export function ForksView({
                 const isDestroying = destroyingForkId === fork.fork_id;
                 const isExpanded = Boolean(expandedForks[fork.fork_id]);
                 const prNum = extractPrNumberFromForkId(fork.fork_id);
-                const linkedIncident = incidents.find((i) => i.repro_fork_id === fork.fork_id);
 
                 return (
                   <Fragment key={fork.fork_id}>
@@ -927,22 +857,36 @@ export function ForksView({
                         {`${formatBytes(fork.physical_delta_bytes)} / ${formatBytes(fork.logical_bytes)}`}
                       </td>
                       <td className="mono tabular">
-                        {fork.db_port ? `PostgreSQL :${fork.db_port}` : '—'}
+                        {fork.db_port ? `postgres :${fork.db_port}` : '—'}
                       </td>
                       <td>
                         <div className="meta-pills">
                           {prNum !== null && <Badge label={`PR #${prNum}`} tone="info" />}
                           <Badge
-                            label={fork.network_sealed ? 'Sealed 599' : 'Unsealed'}
+                            label={fork.network_sealed ? 'Offline' : 'Open'}
                             tone={fork.network_sealed ? 'ok' : 'warn'}
                           />
-                          {fork.masking && (
+                          {fork.masking && fork.masking.fields_masked > 0 && (
                             <Badge label={`${fork.masking.fields_masked} masked`} tone="ok" />
                           )}
                         </div>
                       </td>
                       <td>
                         <div className="row-actions-inline">
+                          {navigator && fork.db_port !== null && (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              onClick={() =>
+                                navigator.copyText(
+                                  `psql -h 127.0.0.1 -p ${fork.db_port}`,
+                                  `psql :${fork.db_port}`
+                                )
+                              }
+                            >
+                              Copy psql
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn-ghost-sm"
@@ -955,7 +899,7 @@ export function ForksView({
                               }));
                             }}
                           >
-                            {isExpanded ? 'Hide' : 'Inspect'}
+                            {isExpanded ? 'Hide' : 'Details'}
                           </button>
                           {isConfirming ? (
                             <div className="confirm-inline-group">
@@ -965,7 +909,7 @@ export function ForksView({
                                 disabled={isDestroying}
                                 onClick={() => void handleConfirmDestroy(fork.fork_id)}
                               >
-                                {isDestroying ? 'Destroying…' : 'Confirm Destroy'}
+                                {isDestroying ? 'Removing…' : 'Confirm'}
                               </button>
                               <button
                                 type="button"
@@ -982,7 +926,7 @@ export function ForksView({
                               className="btn-danger"
                               onClick={() => setConfirmingForkId(fork.fork_id)}
                             >
-                              Destroy Fork
+                              Destroy
                             </button>
                           )}
                         </div>
@@ -993,26 +937,8 @@ export function ForksView({
                         <td colSpan={7}>
                           <div className="diff-drawer" data-testid={`fork-drawer-${fork.fork_id}`}>
                             <div className="mono">
-                              {`Source: ${fork.source_dir} → Fork: ${fork.fork_dir} • Egress: ${fork.egress_stub_endpoint ?? 'sealed'} • Clock: ${fork.virtual_time_offset_sec}s`}
+                              {`${fork.source_dir} → ${fork.fork_dir} · Stub: ${fork.egress_stub_endpoint ?? 'none'} · Clock: ${fork.virtual_time_offset_sec}s`}
                             </div>
-                            {linkedIncident && navigator && (
-                              <div style={{ marginTop: '0.4rem' }}>
-                                <button
-                                  type="button"
-                                  className="btn-ghost-sm"
-                                  onClick={() =>
-                                    navigator.navigate({
-                                      tab: 'alarms',
-                                      focusIncidentId: linkedIncident.incident_id,
-                                      focusSection: 'incidents',
-                                      reason: `Fork ${fork.fork_id} → Incident ${linkedIncident.incident_id}`,
-                                    })
-                                  }
-                                >
-                                  {`Incident ${linkedIncident.incident_id} →`}
-                                </button>
-                              </div>
-                            )}
                           </div>
                         </td>
                       </tr>

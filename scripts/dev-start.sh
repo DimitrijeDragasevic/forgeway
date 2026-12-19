@@ -112,9 +112,15 @@ if is_matching_pid_alive "$DEV_DIR/backend.pid" "makefast" || \
   exit 0
 fi
 
-# Resolve or build the makefast binary.
+# Resolve or build the makefast binary (prefer whichever of debug/release is newer).
 MAKEFAST_BIN=""
-if [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/makefast" ]; then
+if [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/makefast" ] && [ -x "$REPO_ROOT/target/debug/makefast" ]; then
+  if [ "$REPO_ROOT/target/debug/makefast" -nt "$REPO_ROOT/target/release/makefast" ]; then
+    MAKEFAST_BIN="$REPO_ROOT/target/debug/makefast"
+  else
+    MAKEFAST_BIN="$REPO_ROOT/target/release/makefast"
+  fi
+elif [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/makefast" ]; then
   MAKEFAST_BIN="$REPO_ROOT/target/release/makefast"
 elif [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/debug/makefast" ]; then
   MAKEFAST_BIN="$REPO_ROOT/target/debug/makefast"

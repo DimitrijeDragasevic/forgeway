@@ -18,7 +18,8 @@ Makefast gives you real copies without the wait:
 
 1. **Instant, Private Copies.** Instead of duplicating a 10 GB database file by file, Makefast shares unchanged disk blocks with the original and only stores what your test changes. Real customer info is replaced with fake data, and the copy has no internet access—so tests can never email a real user or charge a real card.
 2. **Honest Results.** Behavior checks freeze the clock and randomness so flaky tests disappear. Speed checks run separately at full native speed so tracing never skews your numbers.
-3. **Clear Proof on Every PR.** Every check posts a signed, uneditable summary to your pull request and opens in the built-in local web dashboard—including request timelines and slow CPU functions.
+3. **Clear Proof on Every PR.** One command (`makefast compare`) runs behavior, database lock, speed, and OpenTelemetry `gen_ai.*` checks (LLM latency, cost, tokens, handoffs, guardrails), explains **why a PR failed**, signs a proof receipt, and opens in the 3-tab dashboard (**Changes**, **Sandboxes**, **Traces**).
+4. **Built as a Verification Oracle for AI Coding Agents.** Connect Claude Code, Cursor, or Codex over `makefast mcp` (10 focused verification tools, zero API keys in Makefast) so your agent verifies edits against real sandboxes, databases, and traces before asking you to merge.
 
 ---
 
@@ -48,11 +49,12 @@ Requires Rust `1.88+`. For the full 5-minute walkthrough (`makefast.toml` exampl
 # 2. Scan your project and create makefast.toml
 makefast --root ./my-service init
 
-# 3. Preview infrastructure changes (secrets are hidden automatically)
-makefast --root ./my-service plan
+# 3. Compare your current branch against main on isolated copies
+#    (tests, SQL/Postgres lock checks, speed, traces, PR report & signed receipt)
+makefast --root ./my-service compare
 
-# 4. Compare your current branch against main on two private copies
-makefast --root ./my-service profile auto
+# 4. Open the 3-tab local dashboard (Changes, Sandboxes, Traces)
+makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 ```
 
 ### Open the Built-In Web Dashboard
@@ -100,3 +102,7 @@ Use [`action.yml`](action.yml) to automatically block broken or slow pull reques
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
+
+---
+
+Built by [Dimitrije Dragašević](https://dimitrije.sh).

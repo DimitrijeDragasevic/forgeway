@@ -2582,6 +2582,68 @@ pub fn compute_feature_comparison_and_recommendations(
         peak_rss_delta_mb,
     );
 
+    let mut failure_reasons: Vec<String> = Vec::new();
+    if build_failed {
+        if let Some(b) = candidate_build {
+            failure_reasons.push(format!(
+                "Build failed (exit {}): `{}` ({}ms)",
+                b.exit_code, b.command, b.duration_ms
+            ));
+        }
+    }
+    for step in ci_steps {
+        if step.status.eq_ignore_ascii_case("failed") {
+            let detail = step
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|d| format!(" — {d}"))
+                .unwrap_or_default();
+            failure_reasons.push(format!(
+                "Check `{}` failed ({}ms){detail}",
+                step.name, step.duration_ms
+            ));
+        }
+    }
+    if error_rate_delta > 0.02 {
+        failure_reasons.push(format!(
+            "Error rate increased by {:+.2}pp ({} -> {} errors)",
+            error_rate_delta * 100.0,
+            baseline_wl.total_errors,
+            candidate_wl.total_errors
+        ));
+    } else if error_rate_delta > 0.001 {
+        failure_reasons.push(format!(
+            "Error rate nudged up by {:+.2}pp ({} -> {} errors)",
+            error_rate_delta * 100.0,
+            baseline_wl.total_errors,
+            candidate_wl.total_errors
+        ));
+    }
+    if p99_delta_pct > 50.0 && p99_delta_ms > 25.0 {
+        failure_reasons.push(format!(
+            "p99 latency regressed by {:+.1}ms ({:+.1}%): {:.1}ms -> {:.1}ms",
+            p99_delta_ms, p99_delta_pct, baseline_wl.p99_ms, candidate_wl.p99_ms
+        ));
+    } else if p99_delta_pct > 15.0 && p99_delta_ms > 5.0 {
+        failure_reasons.push(format!(
+            "p99 latency slowed by {:+.1}ms ({:+.1}%): {:.1}ms -> {:.1}ms",
+            p99_delta_ms, p99_delta_pct, baseline_wl.p99_ms, candidate_wl.p99_ms
+        ));
+    }
+    if endpoints_regressed > 0 {
+        failure_reasons.push(format!(
+            "{endpoints_regressed} HTTP route(s) regressed in status, errors, or latency"
+        ));
+    }
+    if peak_rss_delta_mb > 64.0 {
+        failure_reasons.push(format!(
+            "Peak memory increased by {:+.1}MB ({:.1}MB -> {:.1}MB)",
+            peak_rss_delta_mb, baseline_wl.peak_rss_mb, candidate_wl.peak_rss_mb
+        ));
+    }
+
     let delta = FeatureComparisonDelta {
         p50_delta_ms,
         p95_delta_ms,
@@ -2598,9 +2660,259 @@ pub fn compute_feature_comparison_and_recommendations(
         endpoints_regressed,
         verdict,
         summary,
+        failure_reasons,
     };
 
     (delta, recommendations)
+}
+
+/// Enriches `profile.delta.failure_reasons` and `profile.delta.summary` with detailed
+/// provenance for any failed AI-written tests (why AI wrote the test, what it measured,
+/// exit code, timing, and failure output excerpt) as well as failed workspace tests.
+pub fn enrich_profile_failure_reasons(profile: &mut FeatureComparisonProfile) {
+    let Some(discovery) = profile.discovery.as_ref() else {
+        return;
+    };
+
+    let mut ai_reasons: Vec<String> = Vec::new();
+    let mut covered_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for target in &discovery.measured_test_targets {
+        if target.passed {
+            continue;
+        }
+        covered_names.insert(target.name.clone());
+        let is_ai = target.origin == "agent_generated";
+        let prefix = if is_ai { "AI test" } else { "Test" };
+        let exit_str = target
+            .exit_code
+            .map(|c| format!("exit {c}"))
+            .unwrap_or_else(|| {
+                if target.timed_out {
+                    "timed out".to_string()
+                } else {
+                    "failed".to_string()
+                }
+            });
+        let timing_str = match (target.baseline_duration_ms, target.candidate_duration_ms) {
+            (Some(b), Some(c)) => format!("{b}ms -> {c}ms"),
+            (None, Some(c)) => format!("{c}ms"),
+            _ => "n/a".to_string(),
+        };
+
+        let mut parts = vec![format!(
+            "{prefix} `{}` failed ({exit_str}, {timing_str})",
+            target.name
+        )];
+        if let Some(why) = target
+            .rationale
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("Why: {why}"));
+        }
+        if let Some(measures) = target
+            .measures
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(format!("Measured: {measures}"));
+        }
+        if let Some(err) = target
+            .failure_output
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let non_empty: Vec<&str> = err
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            let chosen = non_empty
+                .iter()
+                .rev()
+                .find(|l| {
+                    l.contains("AssertionError")
+                        || l.contains("Error:")
+                        || l.contains("Exception")
+                        || l.contains("panicked at")
+                        || l.contains("FAILED")
+                        || l.contains("FAIL:")
+                })
+                .copied()
+                .or_else(|| {
+                    if non_empty
+                        .first()
+                        .is_some_and(|l| l.starts_with("Traceback (most recent call last)"))
+                    {
+                        non_empty.last().copied()
+                    } else {
+                        non_empty.first().copied()
+                    }
+                })
+                .unwrap_or(err);
+            let clipped = if chosen.chars().count() > 180 {
+                let prefix: String = chosen.chars().take(180).collect();
+                format!("{prefix}…")
+            } else {
+                chosen.to_string()
+            };
+            parts.push(format!("Output: {clipped}"));
+        }
+        ai_reasons.push(parts.join(" | "));
+    }
+
+    if !ai_reasons.is_empty() {
+        // Replace generic `Check \`<name>\` failed` entries with the richer per-test explanation.
+        profile.delta.failure_reasons.retain(|r| {
+            !covered_names
+                .iter()
+                .any(|name| r.starts_with(&format!("Check `{name}` failed")))
+        });
+        let mut combined = ai_reasons;
+        combined.extend(profile.delta.failure_reasons.drain(..));
+        profile.delta.failure_reasons = combined;
+
+        profile.delta.verdict = "blocked_regression".to_string();
+        if let Some(first) = profile.delta.failure_reasons.first() {
+            profile.delta.summary = format!("{} Failed: {first}", profile.delta.summary);
+        }
+    }
+}
+
+/// Renders a clean, structured Markdown PR report for a [`FeatureComparisonProfile`],
+/// including why a PR failed and every AI-written test (why it was written, what it measured,
+/// and failure details).
+pub fn render_feature_profile_markdown(profile: &FeatureComparisonProfile) -> String {
+    let mut out = String::new();
+    let verdict_label = match profile.delta.verdict.as_str() {
+        "ship_ready" => "PASSED",
+        "blocked_regression" => "FAILED",
+        _ => "NEEDS REVIEW",
+    };
+    out.push_str(&format!(
+        "## Makefast Report — **{}** (`{}`)\n\n",
+        verdict_label, profile.feature_name
+    ));
+    out.push_str(&format!(
+        "**Refs:** `{}` -> `{}` | **p99:** {:.1}ms ({:+.1}%) | **Memory:** {:.1}MB ({:+.1}MB)\n\n",
+        profile.baseline_ref,
+        profile.candidate_ref,
+        profile.candidate_workload.p99_ms,
+        profile.delta.p99_delta_pct,
+        profile.candidate_workload.peak_rss_mb,
+        profile.delta.peak_rss_delta_mb
+    ));
+
+    if !profile.delta.failure_reasons.is_empty() {
+        out.push_str("### Why This PR Failed\n");
+        for reason in &profile.delta.failure_reasons {
+            out.push_str(&format!("- {reason}\n"));
+        }
+        out.push('\n');
+    }
+
+    if let Some(discovery) = &profile.discovery {
+        let ai_tests: Vec<_> = discovery
+            .measured_test_targets
+            .iter()
+            .filter(|t| t.origin == "agent_generated")
+            .collect();
+        if !ai_tests.is_empty() {
+            out.push_str("### AI-Written Tests\n\n");
+            if !discovery.agent.rationale.trim().is_empty() {
+                out.push_str(&format!("{}\n\n", discovery.agent.rationale.trim()));
+            }
+            out.push_str("| Test | Status | Why Written | What It Measured | Timing |\n");
+            out.push_str("| :--- | :---: | :--- | :--- | ---: |\n");
+            for t in ai_tests {
+                let status = if t.passed { "PASS" } else { "FAIL" };
+                let why = t
+                    .rationale
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("—");
+                let measures = t
+                    .measures
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("—");
+                let timing = match (t.baseline_duration_ms, t.candidate_duration_ms) {
+                    (Some(b), Some(c)) => format!("{b}ms -> {c}ms"),
+                    (None, Some(c)) => format!("{c}ms"),
+                    _ => "—".to_string(),
+                };
+                out.push_str(&format!(
+                    "| `{}` (`{}`) | `{}` | {} | {} | {} |\n",
+                    t.name,
+                    t.source_file,
+                    status,
+                    why.replace('|', "\\|"),
+                    measures.replace('|', "\\|"),
+                    timing
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    if let Some(g) = &profile.genai {
+        out.push_str("### AI\n\n");
+        out.push_str("| Metric | Base | Change | Delta |\n");
+        out.push_str("| :--- | ---: | ---: | ---: |\n");
+        out.push_str(&format!(
+            "| Cost/req | ${:.4} | ${:.4} | {:+.1}% |\n",
+            g.base.cost_per_req_usd, g.candidate.cost_per_req_usd, g.cost_delta_pct
+        ));
+        out.push_str(&format!(
+            "| Tokens/req | {:.0} | {:.0} | {:+.1}% |\n",
+            g.base.tokens_per_req, g.candidate.tokens_per_req, g.tokens_delta_pct
+        ));
+        out.push_str(&format!(
+            "| LLM p95 | {:.1}ms | {:.1}ms | {:+.1}ms |\n",
+            g.base.llm_p95_ms, g.candidate.llm_p95_ms, g.llm_p95_delta_ms
+        ));
+        if g.base.handoffs > 0 || g.candidate.handoffs > 0 {
+            out.push_str(&format!(
+                "| Handoff p95 | {:.1}ms | {:.1}ms | {:+.1}ms |\n",
+                g.base.handoff_p95_ms, g.candidate.handoff_p95_ms, g.handoff_p95_delta_ms
+            ));
+            out.push_str(&format!(
+                "| Handoff OK | {:.1}% | {:.1}% | {:+.1}pp |\n",
+                g.base.handoff_success_rate * 100.0,
+                g.candidate.handoff_success_rate * 100.0,
+                g.handoff_success_delta * 100.0
+            ));
+        }
+        if g.base.guardrail_violations > 0 || g.candidate.guardrail_violations > 0 {
+            out.push_str(&format!(
+                "| Guardrails | {:.1}% | {:.1}% | {:+.1}pp |\n",
+                g.base.guardrail_rate * 100.0,
+                g.candidate.guardrail_rate * 100.0,
+                g.guardrail_rate_delta * 100.0
+            ));
+        }
+        for (name, cand_val) in &g.candidate.eval_scores {
+            let base_str = g
+                .base
+                .eval_scores
+                .get(name)
+                .map(|v| format!("{:.2}", v))
+                .unwrap_or_else(|| "—".to_string());
+            let delta_str = g
+                .eval_deltas
+                .get(name)
+                .map(|d| format!("{:+.2}", d))
+                .unwrap_or_else(|| "—".to_string());
+            out.push_str(&format!("| `{name}` | {base_str} | {:.2} | {delta_str} |\n", cand_val));
+        }
+        out.push('\n');
+    }
+
+    out
 }
 
 /// Convenience builder assembling a full [`FeatureComparisonProfile`] with deterministic ID
@@ -2672,6 +2984,7 @@ pub fn build_feature_comparison_profile(
         emulated_target: None,
         discovery: None,
         cpu_profile_delta,
+        genai: None,
     }
 }
 

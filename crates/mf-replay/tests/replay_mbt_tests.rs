@@ -1047,6 +1047,7 @@ fn mbt_trifork_multi_exchange_differential_oracle() {
                         fail_on_5xx_increase,
                         fail_on_schema_break,
                         ignore_headers: Vec::new(),
+                        canonical_json_matching: false,
                     };
 
                     let mut base_a_routes = HashMap::new();

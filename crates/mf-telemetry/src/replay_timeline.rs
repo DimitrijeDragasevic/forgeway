@@ -412,6 +412,7 @@ pub fn corpus_to_replay_session(
                 child_count,
                 self_duration_ms: Some(hop_duration_ms),
                 sql_statement: None,
+                ..Default::default()
             });
             root_id
         };
@@ -458,6 +459,7 @@ pub fn corpus_to_replay_session(
                 child_count: 0,
                 self_duration_ms: Some(hop_duration_ms),
                 sql_statement: Some(sql_stmt),
+                ..Default::default()
             });
         }
 
@@ -518,6 +520,7 @@ pub fn corpus_to_replay_session(
                 child_count: 0,
                 self_duration_ms: Some(hop_duration_ms),
                 sql_statement: None,
+                ..Default::default()
             });
         }
 
@@ -553,6 +556,7 @@ pub fn corpus_to_replay_session(
                 child_count: 0,
                 self_duration_ms: Some(hop_duration_ms),
                 sql_statement: None,
+                ..Default::default()
             });
         }
 
@@ -772,6 +776,30 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
         .attributes
         .get("otel.span_kind")
         .map(|s| s.trim().to_ascii_uppercase());
+
+    // 0. OpenTelemetry GenAI (`gen_ai.*`) spans
+    if let Some(info) = crate::extract_span_genai_info(span) {
+        let method = match info.operation.as_deref() {
+            Some("invoke_agent") => "AGENT",
+            Some("invoke_workflow") => "FLOW",
+            Some("execute_tool") => "TOOL",
+            Some("handoff") => "HANDOFF",
+            Some("embeddings") => "EMBED",
+            _ => "LLM",
+        };
+        let route = info
+            .agent
+            .or(info.tool)
+            .or(info.model)
+            .unwrap_or_else(|| {
+                if op_trimmed.is_empty() {
+                    "genai".to_string()
+                } else {
+                    op_trimmed.to_string()
+                }
+            });
+        return ("GENAI".to_string(), method.to_string(), route);
+    }
 
     // 1. Cache / Redis / SQL database spans
     if let Some(db_sys) = span
@@ -1211,6 +1239,29 @@ fn build_session_from_span_group(
                         }
                         nid
                     }
+                    "GENAI" => {
+                        let target_name = span
+                            .attributes
+                            .get("gen_ai.agent.name")
+                            .or_else(|| span.attributes.get("gen_ai.provider.name"))
+                            .or_else(|| span.attributes.get("gen_ai.system"))
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "llm".to_string());
+                        let nid = format!("genai:{target_name}");
+                        if seen_nodes.insert(nid.clone()) {
+                            nodes.push(ReplayDiagramNode {
+                                node_id: nid.clone(),
+                                label: target_name,
+                                role: "egress".to_string(),
+                                detail: span
+                                    .attributes
+                                    .get("gen_ai.request.model")
+                                    .cloned(),
+                            });
+                        }
+                        nid
+                    }
                     "EGRESS" => {
                         let host = span
                             .attributes
@@ -1305,6 +1356,13 @@ fn build_session_from_span_group(
             })
             .or_else(|| sql_statement.as_deref().and_then(short_body_sha256));
 
+        let genai_info = crate::extract_span_genai_info(span);
+        let genai_model = genai_info.as_ref().and_then(|g| g.model.clone());
+        let genai_input_tokens = genai_info.as_ref().and_then(|g| g.input_tokens);
+        let genai_output_tokens = genai_info.as_ref().and_then(|g| g.output_tokens);
+        let genai_cost_usd = genai_info.as_ref().and_then(|g| g.cost_usd);
+        let genai_agent = genai_info.as_ref().and_then(|g| g.agent.clone());
+
         let sql_queries = if protocol == "SQL" || sql_statement.is_some() {
             1
         } else {
@@ -1317,7 +1375,8 @@ fn build_session_from_span_group(
             .or_else(|| {
                 if depth == 0 && protocol == "HTTP" {
                     Some("SERVER".to_string())
-                } else if matches!(protocol.as_str(), "SQL" | "REDIS" | "EGRESS" | "GRPC") {
+                } else if matches!(protocol.as_str(), "SQL" | "REDIS" | "EGRESS" | "GRPC" | "GENAI")
+                {
                     Some("CLIENT".to_string())
                 } else if protocol == "INTERNAL" {
                     Some("INTERNAL".to_string())
@@ -1354,6 +1413,11 @@ fn build_session_from_span_group(
             child_count: child_indices.len(),
             self_duration_ms,
             sql_statement,
+            genai_model,
+            genai_input_tokens,
+            genai_output_tokens,
+            genai_cost_usd,
+            genai_agent,
         });
     }
 

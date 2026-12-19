@@ -2693,7 +2693,10 @@ async fn handle_interactive_ui_request(
             | "/api/actions/destroy-fork"
             | "/api/push/subscribe"
             | "/api/v1/tests/replay"
-            | "/api/v1/profiles/auto-measure",
+            | "/api/v1/profiles/auto-measure"
+            | "/api/v1/profiles/export-tests"
+            | "/api/v1/ci/init"
+            | "/api/v1/ci/optimize",
         ) => full_to_ui_body(method_not_allowed_response("POST")),
         _ if is_known_static_asset_path(&path) => {
             full_to_ui_body(method_not_allowed_response("GET"))

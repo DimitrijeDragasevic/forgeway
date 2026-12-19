@@ -2,8 +2,8 @@
 # Stage S7 — Control plane, unified embedded React console/PWA, and MCP tool server.
 #
 # CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
-# CHECK: S7-02 new — makefast mcp serves 18 platform tools (including profile_auto_measure and ci_optimize_pipeline) over stdio JSON-RPC 2.0 and writes a verified Ed25519 audit log entry
-# CHECK: S7-03 new — embedded Web Console enforces flat Fork / Replay / Measure / Approvals navigation (flat-primary-nav, apple-stage-header, #050506, #f5c518, kineticMarch, zero Protoss/Three.js, zero legacy blue tokens)
+# CHECK: S7-02 new — makefast mcp defaults to the 10-tool Verification Oracle (compare_branch, sql_prove, replay_traffic, browser_prove, inspect_trace, etc.) and supports --platform-tools (23 tools) over stdio JSON-RPC 2.0 with verified Ed25519 audit log
+# CHECK: S7-03 new — embedded Web Console enforces minimal 3-tab Changes / Sandboxes / Traces navigation (flat-primary-nav, #050506, #f5c518, zero ops dropdown, zero legacy blue tokens)
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -14,7 +14,7 @@ mkdir -p "$S7_DIR/repo"
 printf '[project]\nname = "s7-control"\n\n[approval]\nmode = "ask"\n' > "$S7_DIR/repo/makefast.toml"
 
 CP_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-"$MAKEFAST_BIN" --root "$S7_DIR/repo" serve --bind "127.0.0.1:${CP_PORT}" >"$S7_DIR/serve.log" 2>&1 &
+"$MAKEFAST_BIN" --root "$S7_DIR/repo" serve --bind "127.0.0.1:${CP_PORT}" --insecure-no-auth >"$S7_DIR/serve.log" 2>&1 &
 CP_PID=$!
 trap 'kill "$CP_PID" 2>/dev/null || true; wait "$CP_PID" 2>/dev/null || true' EXIT
 
@@ -56,19 +56,16 @@ fi
 DESIGN_BUNDLE="${SPA_HTML}${MANIFEST_JSON}${ICON_SVG}${SPA_CSS}"
 if jq -e '.theme_color == "#050506" and .background_color == "#050506"' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
    grep -qi '#f5c518' <<<"$ICON_SVG" && \
-   grep -q 'kineticMarch' <<<"$SPA_CSS" && \
-   grep -q 'apple-stage-header' <<<"$SPA_CSS" && \
    grep -q 'flat-primary-nav' <<<"$SPA_CSS" && \
    ! grep -q 'pipeline-overview-strip' <<<"$SPA_CSS" && \
-   grep -q 'graph-context-strip' <<<"$SPA_CSS" && \
    grep -qi '#f5c518' <<<"$SPA_CSS" && \
-   [[ "$SPA_JS" == *"Fork"* ]] && \
-   [[ "$SPA_JS" == *"Replay"* ]] && \
-   [[ "$SPA_JS" == *"Measure"* ]] && \
-   [[ "$SPA_JS" == *"Approvals"* ]] && \
-   [[ "$SPA_JS" == *"Tested Pull Requests"* ]] && \
+   [[ "$SPA_JS" == *"Changes"* ]] && \
+   [[ "$SPA_JS" == *"Sandboxes"* ]] && \
+   [[ "$SPA_JS" == *"Traces"* ]] && \
+   [[ "$SPA_JS" != *"ops-nav-toggle"* ]] && \
+   [[ "$SPA_JS" != *"AI Provider"* ]] && \
    ! grep -qiE '#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb' <<<"$DESIGN_BUNDLE"; then
-  pass_check "S7-03" "embedded Web Console enforced flat Fork / Replay / Measure / Approvals navigation and lightweight 2D design system (zero legacy blue tokens)"
+  pass_check "S7-03" "embedded Web Console enforced minimal 3-tab Changes / Sandboxes / Traces navigation and clean design system"
 else
   fail_check "S7-03" "embedded Web Console design system enforcement failed (css_href=${CSS_HREF:-none} js_href=${JS_HREF:-none})"
 fi
@@ -78,20 +75,24 @@ MCP_REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersio
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status_snapshot","arguments":{}}}'
 
 MCP_OUT="$(printf '%s\n' "$MCP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp 2>/dev/null || true)"
+MCP_PLAT_OUT="$(printf '%s\n' "$MCP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp --platform-tools 2>/dev/null || true)"
 run_cmd S7_AUDIT_LIST "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit list --limit 5
 jq '.[0]' <<<"$S7_AUDIT_LIST_OUT" > "$S7_DIR/audit0.json"
 run_cmd S7_AUDIT "$MAKEFAST_BIN" --root "$S7_DIR/repo" --json audit verify "$S7_DIR/audit0.json"
 
-TOOL_COUNT="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
-HAS_AUTO_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "profile_auto_measure")' 2>/dev/null || echo false)"
-HAS_CI_OPT_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "ci_optimize_pipeline")' 2>/dev/null || echo false)"
-if [ "$TOOL_COUNT" -eq 18 ] && [ "$HAS_AUTO_TOOL" = "true" ] && [ "$HAS_CI_OPT_TOOL" = "true" ] && \
+ORACLE_TOOL_COUNT="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
+HAS_COMPARE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "compare_branch")' 2>/dev/null || echo false)"
+HAS_SQL_PROVE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "sql_prove")' 2>/dev/null || echo false)"
+HAS_TRACE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "inspect_trace")' 2>/dev/null || echo false)"
+PLAT_TOOL_COUNT="$(printf '%s\n' "$MCP_PLAT_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
+if [ "$ORACLE_TOOL_COUNT" -eq 10 ] && [ "$HAS_COMPARE_TOOL" = "true" ] && [ "$HAS_SQL_PROVE_TOOL" = "true" ] && \
+   [ "$HAS_TRACE_TOOL" = "true" ] && [ "$PLAT_TOOL_COUNT" -eq 23 ] && \
    printf '%s\n' "$MCP_OUT" | sed -n '3p' | grep -q 's7-control' && \
    [ "$S7_AUDIT_LIST_RC" -eq 0 ] && \
    jq -e 'length >= 1' <<<"$S7_AUDIT_LIST_OUT" >/dev/null 2>&1 && \
    [ "$S7_AUDIT_RC" -eq 0 ] && \
    jq -e '.verified == true' <<<"$S7_AUDIT_OUT" >/dev/null 2>&1; then
-  pass_check "S7-02" "makefast mcp answered initialize, tools/list (18 tools incl. profile_auto_measure & ci_optimize_pipeline), and status_snapshot over stdio with verified Ed25519 audit log"
+  pass_check "S7-02" "makefast mcp served 10-tool Verification Oracle by default (compare_branch, sql_prove, inspect_trace) + 23-tool --platform-tools over stdio with verified Ed25519 audit log"
 else
-  fail_check "S7-02" "MCP stdio or audit verification failed (tools=$TOOL_COUNT list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
+  fail_check "S7-02" "MCP stdio or audit verification failed (oracle=$ORACLE_TOOL_COUNT plat=$PLAT_TOOL_COUNT list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
 fi

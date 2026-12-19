@@ -20,10 +20,12 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
-    AutoMeasureRequest, AutoMeasureResponse, CanarySloEvaluation, CiOptimizationReport,
-    CiOptimizationRequest, CloudProvider, DashboardSnapshot, DriftAndImportReport, ForkSpec,
-    IncidentReport, MakefastOperations, ProofBundleInput, ProtocolError, SignedAuditReceipt,
-    StackComponentEntry,
+    AutoMeasureRequest, AutoMeasureResponse, BrowserProofReport, BrowserProveRequest,
+    CanarySloEvaluation, CiOptimizationReport, CiOptimizationRequest, CloudProvider,
+    CompareBranchRequest, CompareBranchResponse, DashboardSnapshot, DriftAndImportReport, ForkSpec,
+    IncidentReport, InspectTraceRequest, InspectTraceResponse, MakefastOperations,
+    ProofBundleInput, ProtocolError, ReplayTrafficRequest, SignedAuditReceipt, SqlProveRequest,
+    SqlProveResponse, StackComponentEntry, TriForkProofReport,
 };
 use mf_telemetry::ActiveAlarm;
 use serde::{Deserialize, Serialize};
@@ -175,6 +177,68 @@ pub trait MakefastPlatformExtensions: Send + Sync {
             "ci_optimize_pipeline requires a live MakefastEngine workspace".to_string(),
         ))
     }
+
+    /// Unified Split-Plane branch comparison (`compare_branch`): Plane 1 correctness (tests,
+    /// SQL/Postgres migration lock proof, replay, visual diff) + Plane 2 speed/traces + DSSE receipt.
+    fn compare_branch(
+        &self,
+        _req: CompareBranchRequest,
+    ) -> Result<CompareBranchResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "compare_branch requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Static SQL migration lock lint plus optional live SQLite or PostgreSQL (`pg_locks`) lock proof (`sql_prove`).
+    fn sql_prove(&self, _req: SqlProveRequest) -> Result<SqlProveResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "sql_prove requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Tri-Fork differential HTTP traffic replay proof (`replay_traffic`).
+    fn replay_traffic(
+        &self,
+        _req: ReplayTrafficRequest,
+    ) -> Result<TriForkProofReport, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "replay_traffic requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Deterministic Headless Chrome screenshot & DOM visual diff proof (`browser_prove`).
+    fn browser_prove(
+        &self,
+        _req: BrowserProveRequest,
+    ) -> Result<BrowserProofReport, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "browser_prove requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Inspects recent branch comparison profiles, failure reasons, L7/SQL/CPU trace waterfalls,
+    /// and active CoW sandboxes (`inspect_trace`).
+    fn inspect_trace(
+        &self,
+        _req: InspectTraceRequest,
+    ) -> Result<InspectTraceResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "inspect_trace requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+}
+
+/// Tool surface profile exposed by [`McpServer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpToolProfile {
+    /// 6 minimal `MakefastOperations` core proof tools (`McpServer::new`).
+    CoreOnly,
+    /// 10 focused Verification Oracle tools for AI coding agents (`makefast mcp` default):
+    /// `fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`,
+    /// `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`.
+    VerificationOracle,
+    /// Full enterprise platform surface (all core + verification oracle + ops/platform tools).
+    FullPlatform,
 }
 
 /// Stateless `2026-07-28` MCP server dispatching typed tool invocations to `O`
@@ -186,6 +250,7 @@ pub struct McpServer<O: MakefastOperations> {
     async_bearer_validator: Option<McpAsyncBearerValidator>,
     oauth_resource_metadata: Option<OAuthProtectedResourceMetadata>,
     platform_extensions: Option<Arc<dyn MakefastPlatformExtensions>>,
+    tool_profile: McpToolProfile,
     tool_observer: Option<McpToolObserver>,
 }
 
@@ -221,6 +286,7 @@ impl<O: MakefastOperations> McpServer<O> {
             async_bearer_validator: None,
             oauth_resource_metadata: None,
             platform_extensions: None,
+            tool_profile: McpToolProfile::CoreOnly,
             tool_observer: None,
         }
     }
@@ -267,13 +333,25 @@ impl<O: MakefastOperations> McpServer<O> {
         self
     }
 
-    /// Attaches [`MakefastPlatformExtensions`], expanding `tools/list` and `tools/call`
-    /// from 6 core tools to all 16 Makefast platform tools.
+    /// Attaches [`MakefastPlatformExtensions`] in focused **Verification Oracle** mode
+    /// (the default for `makefast mcp` — 10 crisp verification tools for coding agents).
+    pub fn with_verification_oracle(
+        mut self,
+        extensions: Arc<dyn MakefastPlatformExtensions>,
+    ) -> Self {
+        self.platform_extensions = Some(extensions);
+        self.tool_profile = McpToolProfile::VerificationOracle;
+        self
+    }
+
+    /// Attaches [`MakefastPlatformExtensions`] in full enterprise platform mode
+    /// (`makefast mcp --platform-tools` — all core, oracle, and enterprise ops tools).
     pub fn with_platform_extensions(
         mut self,
         extensions: Arc<dyn MakefastPlatformExtensions>,
     ) -> Self {
         self.platform_extensions = Some(extensions);
+        self.tool_profile = McpToolProfile::FullPlatform;
         self
     }
 
@@ -419,7 +497,7 @@ impl<O: MakefastOperations> McpServer<O> {
             "tools/list" => Some(jsonrpc_ok_response(
                 id,
                 json!({
-                    "tools": tool_definitions(self.platform_extensions.is_some())
+                    "tools": tool_definitions_for_profile(self.tool_profile)
                 }),
             )),
             "tools/call" => Some(self.handle_tools_call(id, params)),
@@ -575,17 +653,76 @@ impl<O: MakefastOperations> McpServer<O> {
                 let Some(ext) = &self.platform_extensions else {
                     return Err(format!("Unknown tool: {other}"));
                 };
-                Self::dispatch_platform_tool(ext.as_ref(), other, raw_args)
+                Self::dispatch_platform_tool(ext.as_ref(), self.tool_profile, other, raw_args)
             }
         }
     }
 
     fn dispatch_platform_tool(
         ext: &dyn MakefastPlatformExtensions,
+        profile: McpToolProfile,
         tool_name: &str,
         raw_args: Value,
     ) -> Result<Result<Value, ProtocolError>, String> {
+        let is_oracle_tool = matches!(
+            tool_name,
+            "status_snapshot"
+                | "compare_branch"
+                | "sql_prove"
+                | "replay_traffic"
+                | "browser_prove"
+                | "inspect_trace"
+        );
+        if profile == McpToolProfile::VerificationOracle && !is_oracle_tool {
+            return Err(format!(
+                "Unknown tool in Verification Oracle mode: {tool_name} (start with `makefast mcp --platform-tools` for enterprise platform tools)"
+            ));
+        }
+
         match tool_name {
+            "compare_branch" => {
+                let req: CompareBranchRequest = if raw_args.is_null() {
+                    CompareBranchRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'compare_branch': {e}"))?
+                };
+                Ok(ext
+                    .compare_branch(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "sql_prove" => {
+                let req: SqlProveRequest = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'sql_prove': {e}"))?;
+                Ok(ext
+                    .sql_prove(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "replay_traffic" => {
+                let req: ReplayTrafficRequest = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'replay_traffic': {e}"))?;
+                Ok(ext
+                    .replay_traffic(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "browser_prove" => {
+                let req: BrowserProveRequest = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'browser_prove': {e}"))?;
+                Ok(ext
+                    .browser_prove(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "inspect_trace" => {
+                let req: InspectTraceRequest = if raw_args.is_null() {
+                    InspectTraceRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'inspect_trace': {e}"))?
+                };
+                Ok(ext
+                    .inspect_trace(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
             "status_snapshot" => {
                 if !raw_args.is_object() && !raw_args.is_null() {
                     return Err(
@@ -1586,12 +1723,128 @@ fn platform_extension_tool_definitions() -> Vec<Value> {
     ]
 }
 
-fn tool_definitions(include_platform_extensions: bool) -> Value {
-    let mut tools = core_tool_definitions();
-    if include_platform_extensions {
-        tools.extend(platform_extension_tool_definitions());
+fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "compare_branch",
+            "description": "Unified Split-Plane branch verification: forks base vs. head, runs sandboxed tests, SQL/Postgres lock proof, optional replay & browser diff, A/B latency/RSS/trace profiling, and returns one verdict, Why-This-PR-Failed report, and Ed25519 DSSE receipt.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app_name": { "type": ["string", "null"] },
+                    "feature_name": { "type": ["string", "null"] },
+                    "baseline_ref": { "type": ["string", "null"], "description": "Baseline git ref (defaults to main or HEAD~1)" },
+                    "candidate_ref": { "type": ["string", "null"], "description": "Candidate git ref or WORKTREE" },
+                    "rounds": { "type": ["integer", "null"], "minimum": 1, "maximum": 50 },
+                    "warmup_rounds": { "type": ["integer", "null"], "minimum": 0, "maximum": 10 },
+                    "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 32 },
+                    "emulate_target": { "type": ["string", "null"] },
+                    "build_cmd": { "type": ["string", "null"] },
+                    "start_cmd": { "type": ["string", "null"] },
+                    "health_path": { "type": ["string", "null"] },
+                    "extra_endpoints": { "type": "array", "items": { "type": "string" } },
+                    "migrations_dir": { "type": ["string", "null"] },
+                    "live_db": { "type": ["string", "null"], "description": "SQLite file path or postgres:// URI for live pg_locks proof" },
+                    "workload_queries": { "type": "array", "items": { "type": "string" } },
+                    "corpus_path": { "type": ["string", "null"] },
+                    "base_a_url": { "type": ["string", "null"] },
+                    "base_b_url": { "type": ["string", "null"] },
+                    "candidate_url": { "type": ["string", "null"] },
+                    "browser_base_url": { "type": ["string", "null"] },
+                    "browser_candidate_url": { "type": ["string", "null"] },
+                    "browser_routes": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sql_prove",
+            "description": "Lint SQL migrations for dangerous table locks and optionally execute live SQLite or PostgreSQL (pg_locks / EXPLAIN) migration lock proving under concurrent probe queries.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "migrations_dir": { "type": "string", "description": "Workspace-relative or absolute path to SQL migrations directory or file" },
+                    "live_db": { "type": ["string", "null"], "description": "Optional SQLite path or postgres:// / postgresql:// DSN" },
+                    "workload_queries": { "type": "array", "items": { "type": "string" } },
+                    "max_allowed_lock_ms": { "type": ["integer", "null"], "minimum": 1 }
+                },
+                "required": ["migrations_dir"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "replay_traffic",
+            "description": "Run a deterministic Tri-Fork (base-a, base-b, candidate) differential HTTP replay proof filtering baseline jitter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "corpus_path": { "type": "string" },
+                    "base_a": { "type": "string" },
+                    "base_b": { "type": "string" },
+                    "candidate": { "type": "string" }
+                },
+                "required": ["corpus_path", "base_a", "base_b", "candidate"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "browser_prove",
+            "description": "Run deterministic headless Chrome screenshot and DOM diff verification between base and candidate URLs.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base_url": { "type": "string" },
+                    "candidate_url": { "type": "string" },
+                    "routes": { "type": "array", "items": { "type": "string" } },
+                    "epoch_ms": { "type": ["integer", "null"] }
+                },
+                "required": ["base_url", "candidate_url"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "inspect_trace",
+            "description": "Return recent branch comparison profiles (with failure_reasons and metrics), L7/SQL/CPU trace waterfalls, and active CoW sandboxes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 50 },
+                    "profile_id": { "type": ["string", "null"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+    ]
+}
+
+fn tool_definitions_for_profile(profile: McpToolProfile) -> Value {
+    match profile {
+        McpToolProfile::CoreOnly => Value::Array(core_tool_definitions()),
+        McpToolProfile::VerificationOracle => {
+            let core = core_tool_definitions();
+            let mut tools = Vec::with_capacity(10);
+            for name in ["fork_create", "fork_list", "fork_destroy"] {
+                if let Some(def) = core.iter().find(|t| t["name"] == name) {
+                    tools.push(def.clone());
+                }
+            }
+            tools.extend(verification_oracle_extra_tool_definitions());
+            if let Some(def) = core.iter().find(|t| t["name"] == "receipt_verify") {
+                tools.push(def.clone());
+            }
+            let platform = platform_extension_tool_definitions();
+            if let Some(def) = platform.iter().find(|t| t["name"] == "status_snapshot") {
+                tools.push(def.clone());
+            }
+            Value::Array(tools)
+        }
+        McpToolProfile::FullPlatform => {
+            let mut tools = core_tool_definitions();
+            tools.extend(platform_extension_tool_definitions());
+            tools.extend(verification_oracle_extra_tool_definitions());
+            Value::Array(tools)
+        }
     }
-    Value::Array(tools)
 }
 
 #[cfg(test)]

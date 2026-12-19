@@ -364,6 +364,7 @@ fn arb_replay_policy_config() -> impl Strategy<Value = ReplayPolicyConfig> {
                     fail_on_5xx_increase,
                     fail_on_schema_break,
                     ignore_headers,
+                    canonical_json_matching: false,
                 }
             },
         )
@@ -417,6 +418,7 @@ fn arb_makefast_config() -> impl Strategy<Value = MakefastConfig> {
                     replay,
                     browser,
                     aws: Default::default(),
+                    genai: Default::default(),
                 }
             },
         )

@@ -1,4 +1,5 @@
 mod ci_cmd;
+mod compare_cmd;
 mod fork_cmd;
 mod profile_cmd;
 
@@ -14,6 +15,7 @@ use std::time::Duration;
 use anyhow::Context;
 use ci_cmd::{run_ci_command, CiCommands};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use compare_cmd::{run_compare_command, CompareArgs};
 use fork_cmd::ForkCommands;
 use indicatif::{ProgressBar, ProgressStyle};
 use mf_agent::{
@@ -25,6 +27,7 @@ use mf_browser::{
     build_deterministic_preload_js, build_headless_chromium_args, export_playwright_test_ts,
     prove_routes_with_live_browser, prove_session_determinism, RecordedBrowserSession,
 };
+use mf_cli::compare_engine::prove_live_db_migrations;
 use mf_cli::iac_setup::{plan_comment_marker, render_plan_comment, resolve_plan_engine};
 use mf_cli::init::{InitFlags, InquirePrompter, Prompter};
 use mf_cli::MakefastEngine;
@@ -59,13 +62,13 @@ use mf_gate::{
 use mf_incident::{parse_alert_webhook, reproduce_and_prove_incident, IncidentReproRequest};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
-    CloudProvider, DbLockProof, GateAction, GoldenSnapshotEntry, IacConfig, IncidentReproStatus,
-    MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
+    CloudProvider, DbLockProof, ExternalCheckSignal, GateAction, GoldenSnapshotEntry, IacConfig,
+    IncidentReproStatus, MakefastConfig, MakefastOperations, ProofBundleInput, SignedAuditReceipt,
     StorageBackendPreference,
 };
 use mf_replay::{
-    load_corpus, prove_sqlite_migrations_under_replay, render_measured_proof_markdown,
-    replay_corpus_repeatedly, run_trifork_proof_measured, save_corpus, start_recording_proxy,
+    load_corpus, render_measured_proof_markdown, replay_corpus_repeatedly,
+    run_trifork_proof_measured, save_corpus, start_recording_proxy,
 };
 use mf_rollout::{
     evaluate_canary_slo, execute_impacted_tests_and_record_flakes, select_impacted_tests,
@@ -93,7 +96,7 @@ use profile_cmd::{run_profile_command, ProfileCommands};
 #[command(
     name = "makefast",
     version,
-    about = "Stateful system fork, deterministic replay, PR proof gate, CI runner, agent sandbox, and cloud platform"
+    about = "Test code changes on fast, isolated copies of your app and database"
 )]
 struct Cli {
     /// Repository root containing `makefast.toml` and `.makefast/` state.
@@ -221,8 +224,7 @@ impl From<SandboxBackendArg> for AgentSandboxBackend {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Find what this repository holds, ask about what cannot be read from it, and write a
-    /// minimal `makefast.toml`. See docs/init.md.
+    /// Inspect this repository and create `makefast.toml`.
     Init {
         /// Project name (default: the directory name).
         #[arg(long)]
@@ -259,13 +261,18 @@ enum Commands {
         ci: bool,
     },
 
-    /// Create, list, or destroy isolated Copy-on-Write system/database forks.
+    /// Compare branch vs. base on isolated sandboxes (tests, SQL/Postgres locks, speed, traces, PR report).
+    #[command(visible_alias = "check")]
+    Compare(Box<CompareArgs>),
+
+    /// Create, list, or destroy isolated app and database sandboxes.
     Fork {
         #[command(subcommand)]
         action: ForkCommands,
     },
 
-    /// Run the OpenTofu or Terraform plan and show what it creates, changes and destroys.
+    /// Preview OpenTofu or Terraform infrastructure changes.
+    #[command(hide = true)]
     Plan {
         /// Root module to plan, relative to `--root` (default: `[iac].dir`). It must be
         /// inside the repository.
@@ -304,10 +311,11 @@ enum Commands {
         github_api_url: Option<String>,
     },
 
-    /// Lint PostgreSQL SQL migration file(s) for zero-downtime lock hazards.
+    /// Check PostgreSQL migrations for locking hazards.
     SqlLint { path: PathBuf },
 
     /// Evaluate expand-contract migration governance and synthesize `pgroll` / `gh-ost` plans.
+    #[command(hide = true)]
     MigrationGov {
         path: PathBuf,
         #[arg(long)]
@@ -318,10 +326,11 @@ enum Commands {
         ghost_alter: Option<String>,
     },
 
-    /// Run Tri-Fork replay / bundle evaluation, sign a DSSE SOC 2 receipt, and render PR proof.
+    /// Compare base vs. change and check for regressions.
     Prove(Box<ProveArgs>),
 
     /// Verify a signed Ed25519 DSSE (`in-toto` v1) audit receipt.
+    #[command(hide = true)]
     ReceiptVerify {
         receipt_path: PathBuf,
         #[arg(long)]
@@ -329,6 +338,7 @@ enum Commands {
     },
 
     /// Emit stock `chrome-headless-shell` deterministic flags or JS preload script.
+    #[command(hide = true)]
     BrowserConfig {
         #[arg(long, default_value_t = 1280)]
         width: u32,
@@ -343,6 +353,7 @@ enum Commands {
     },
 
     /// Spawn a supervised headless Chrome/Chromium instance and run Twin-Fork pixel proof.
+    #[command(hide = true)]
     BrowserProve {
         #[arg(long)]
         base: String,
@@ -357,6 +368,7 @@ enum Commands {
     },
 
     /// Export a `RecordedBrowserSession` JSON file into a runnable `@playwright/test` `.spec.ts` file.
+    #[command(hide = true)]
     BrowserExportPlaywright {
         session_path: PathBuf,
         #[arg(long)]
@@ -364,6 +376,7 @@ enum Commands {
     },
 
     /// Replay a recorded browser user session N times against headless Chrome to prove determinism.
+    #[command(hide = true)]
     BrowserReplaySession {
         session_path: PathBuf,
         #[arg(long)]
@@ -374,7 +387,7 @@ enum Commands {
         binary: Option<String>,
     },
 
-    /// Record live HTTP traffic through a scrubbing reverse proxy into a `ReplayCorpus` JSON file.
+    /// Record HTTP traffic into a replay file.
     Record {
         #[arg(long)]
         upstream: String,
@@ -388,7 +401,7 @@ enum Commands {
         max_requests: Option<usize>,
     },
 
-    /// Replay a recorded HTTP `ReplayCorpus` N times against a fork/target to verify identical responses.
+    /// Replay recorded HTTP traffic against a sandbox or URL.
     Replay {
         #[arg(long)]
         corpus: PathBuf,
@@ -401,12 +414,14 @@ enum Commands {
     },
 
     /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
+    #[command(hide = true)]
     Incident {
         #[command(subcommand)]
         action: Box<IncidentCommands>,
     },
 
     /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT/JWKS auth, Postgres/SQLite job queue).
+    #[command(hide = true)]
     Serve {
         #[arg(long, default_value = "127.0.0.1:8788")]
         bind: SocketAddr,
@@ -435,12 +450,15 @@ enum Commands {
     },
 
     /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
+    #[command(hide = true)]
     Worker(Box<WorkerArgs>),
 
     /// Execute a GitHub Actions workflow locally with CoW step snapshots and SLSA v1.0 provenance.
+    #[command(hide = true)]
     RunWorkflow(Box<RunWorkflowArgs>),
 
     /// Deterministically replay a recorded cloud/CI workflow bundle on any machine.
+    #[command(hide = true)]
     ReplayWorkflow {
         bundle_path: PathBuf,
         #[arg(long)]
@@ -452,6 +470,7 @@ enum Commands {
     },
 
     /// Start the Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache server.
+    #[command(hide = true)]
     ReapiCache {
         #[arg(long, default_value = "127.0.0.1:8980")]
         bind: SocketAddr,
@@ -464,21 +483,25 @@ enum Commands {
     },
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
+    #[command(hide = true)]
     Agent {
         #[command(subcommand)]
         action: Box<AgentCommands>,
     },
 
     /// Detect brownfield cloud drift and emit `0-diff` OpenTofu `import` + `resource` HCL.
+    #[command(hide = true)]
     Drift(Box<DriftArgs>),
 
     /// Inspect and license-audit the digest-pinned Makefast Stack Catalogue.
+    #[command(hide = true)]
     Stack {
         #[arg(long)]
         audit: bool,
     },
 
     /// Evaluate CEL-subset declarative policy rules against JSON documents or proof bundles.
+    #[command(hide = true)]
     Policy {
         #[arg(long)]
         rules: PathBuf,
@@ -487,18 +510,20 @@ enum Commands {
     },
 
     /// Execute or package fuel-metered pure-Rust WebAssembly 1.0 policy check extensions.
+    #[command(hide = true)]
     WasmCheck {
         #[command(subcommand)]
         action: Box<WasmCommands>,
     },
 
     /// Canary SLO analysis, speculative bisecting Merge Queue, cross-language TIA, Flaky Quarantine, and `flagd` evaluation.
+    #[command(hide = true)]
     Rollout {
         #[command(subcommand)]
         action: Box<RolloutCommands>,
     },
 
-    /// Start the embedded air-gapped interactive Web Console + PWA on localhost.
+    /// Open the local web dashboard on localhost.
     Ui {
         #[arg(long, default_value = "127.0.0.1:8789")]
         bind: SocketAddr,
@@ -509,6 +534,7 @@ enum Commands {
     },
 
     /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
+    #[command(hide = true)]
     Tui {
         #[arg(long)]
         once: bool,
@@ -520,10 +546,12 @@ enum Commands {
         height: u16,
     },
 
-    /// Generate OpenTofu (`MPL-2.0`) AWS, GCP, or Azure BYOC Fork-Pool, OIDC, K8s & Flux manifests.
+    /// Generate cloud infrastructure manifests (AWS, GCP, Azure).
+    #[command(hide = true)]
     Up(Box<UpArgs>),
 
     /// Render cross-cloud Kubernetes node autoscaling manifests (AWS Karpenter, GCP NAP, Azure Karpenter/NAP).
+    #[command(hide = true)]
     Autoscale {
         #[arg(long, value_enum)]
         cloud: CloudArg,
@@ -545,7 +573,7 @@ enum Commands {
         out: Option<PathBuf>,
     },
 
-    /// Start the `2026-07-28` 16-tool MCP server over stdio (default) or Streamable HTTP (CI token or hosted OAuth).
+    /// Start the Verification Oracle MCP server for AI coding agents.
     Mcp {
         #[arg(long)]
         http: Option<SocketAddr>,
@@ -559,21 +587,27 @@ enum Commands {
         oauth_audience: Option<String>,
         #[arg(long)]
         oauth_ca_cert: Option<PathBuf>,
+        /// Also expose enterprise platform tools (alarms, drift, policy, canary, CI optimizer).
+        #[arg(long)]
+        platform_tools: bool,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
+    #[command(hide = true)]
     Telemetry {
         #[command(subcommand)]
         action: Box<TelemetryCommands>,
     },
 
     /// Inspect, evaluate, acknowledge, or resolve active service alarms.
+    #[command(hide = true)]
     Alarm {
         #[command(subcommand)]
         action: Box<AlarmCommands>,
     },
 
-    /// Start the local AWS 9-service emulator (S3/SQS/DynamoDB/STS/KMS/SecretsManager/SSM/IAM/EventBridge).
+    /// Start the local AWS emulator (S3, SQS, DynamoDB, KMS, etc.).
+    #[command(hide = true)]
     AwsEmulator {
         #[arg(long, default_value = "127.0.0.1:4566")]
         bind: SocketAddr,
@@ -585,12 +619,14 @@ enum Commands {
     },
 
     /// Inspect or verify Ed25519-signed Makefast Change Log entries.
+    #[command(hide = true)]
     Changelog {
         #[command(subcommand)]
         action: Box<ChangelogCommands>,
     },
 
     /// Verify a Slack `v0` HMAC interactive callback and record PR human approval/rejection.
+    #[command(hide = true)]
     SlackApprove {
         payload_path: PathBuf,
         #[arg(long, env = "MAKEFAST_SLACK_SECRET")]
@@ -604,25 +640,222 @@ enum Commands {
     },
 
     /// Inspect or verify tamper-evident Ed25519-signed operator, webhook, console, and MCP audit log entries.
+    #[command(hide = true)]
     Audit {
         #[command(subcommand)]
         action: Box<AuditCommands>,
     },
 
-    /// Hardware-aware build/HTTP workload profiler, target-sandbox emulation, and machine-capacity sizing.
+    /// Measure branch latency, memory, routes, and machine sizing.
     Profile {
         #[command(subcommand)]
         action: ProfileCommands,
     },
 
     /// Bootstrap automated CI workflows (`ci init`) or empirically optimize CI pipeline critical paths (`ci optimize`).
+    #[command(hide = true)]
     Ci {
         #[command(subcommand)]
         action: CiCommands,
     },
 
-    /// Show active forks, recent proof verdicts, incidents, queued jobs, and Ed25519 pubkey.
+    /// Show active sandboxes and recent runs.
     Status,
+
+    /// Enterprise & platform operations (control plane, cloud IaC, drift, telemetry, alarms, CI, rollouts).
+    Platform {
+        #[command(subcommand)]
+        action: Box<PlatformCommands>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PlatformCommands {
+    /// Generate cloud infrastructure manifests (AWS, GCP, Azure).
+    Up(Box<UpArgs>),
+    /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
+    Worker(Box<WorkerArgs>),
+    /// Execute a GitHub Actions workflow locally with CoW step snapshots and SLSA v1.0 provenance.
+    RunWorkflow(Box<RunWorkflowArgs>),
+    /// Detect brownfield cloud drift and emit `0-diff` OpenTofu `import` + `resource` HCL.
+    Drift(Box<DriftArgs>),
+    /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
+    Incident {
+        #[command(subcommand)]
+        action: Box<IncidentCommands>,
+    },
+    /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
+    Agent {
+        #[command(subcommand)]
+        action: Box<AgentCommands>,
+    },
+    /// Execute or package fuel-metered pure-Rust WebAssembly 1.0 policy check extensions.
+    WasmCheck {
+        #[command(subcommand)]
+        action: Box<WasmCommands>,
+    },
+    /// Canary SLO analysis, Merge Queue, cross-language TIA, Flaky Quarantine, and `flagd`.
+    Rollout {
+        #[command(subcommand)]
+        action: Box<RolloutCommands>,
+    },
+    /// OTLP Telemetry Gateway, Perses dashboards/SLO rules, and ClickHouse DDL.
+    Telemetry {
+        #[command(subcommand)]
+        action: Box<TelemetryCommands>,
+    },
+    /// Inspect, evaluate, acknowledge, or resolve active service alarms.
+    Alarm {
+        #[command(subcommand)]
+        action: Box<AlarmCommands>,
+    },
+    /// Inspect or verify Ed25519-signed Makefast Change Log entries.
+    Changelog {
+        #[command(subcommand)]
+        action: Box<ChangelogCommands>,
+    },
+    /// Inspect or verify tamper-evident Ed25519-signed operator, webhook, console, and MCP audit logs.
+    Audit {
+        #[command(subcommand)]
+        action: Box<AuditCommands>,
+    },
+    /// Bootstrap automated CI workflows (`ci init`) or optimize CI critical paths (`ci optimize`).
+    Ci {
+        #[command(subcommand)]
+        action: Box<CiCommands>,
+    },
+    /// Start the local AWS emulator (S3, SQS, DynamoDB, KMS, etc.).
+    AwsEmulator {
+        #[arg(long, default_value = "127.0.0.1:4566")]
+        bind: SocketAddr,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long)]
+        region: Option<String>,
+    },
+    /// Start the HTTP/SSE Control Plane server (GitHub webhooks, OIDC JWT/JWKS, job queue).
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8788")]
+        bind: SocketAddr,
+        #[arg(long, env = "MAKEFAST_WEBHOOK_SECRET")]
+        webhook_secret: Option<String>,
+        #[arg(long, env = "MAKEFAST_AGENT_TOKEN")]
+        agent_token: Option<String>,
+        #[arg(long)]
+        insecure_no_auth: bool,
+        #[arg(long, env = "DATABASE_URL")]
+        database_url: Option<String>,
+        #[arg(long)]
+        postgres_ca_cert: Option<PathBuf>,
+        #[arg(long)]
+        postgres_insecure_notls: bool,
+        #[arg(long)]
+        oidc_issuer: Option<String>,
+        #[arg(long)]
+        oidc_audience: Option<String>,
+        #[arg(long)]
+        oidc_eddsa_pubkey: Option<String>,
+        #[arg(long)]
+        oidc_jwks_discovery: bool,
+        #[arg(long)]
+        oidc_ca_cert: Option<PathBuf>,
+    },
+    /// Verify a signed Ed25519 DSSE (`in-toto` v1) audit receipt.
+    ReceiptVerify {
+        receipt_path: PathBuf,
+        #[arg(long)]
+        pubkey: Option<String>,
+    },
+    /// Spawn a supervised headless Chrome instance and run Twin-Fork pixel proof.
+    BrowserProve {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        candidate: String,
+        #[arg(long, value_delimiter = ',', default_value = "/")]
+        routes: Vec<String>,
+        #[arg(long, env = "MAKEFAST_BROWSER_BINARY")]
+        binary: Option<String>,
+        #[arg(long, default_value_t = 1_764_250_000_000)]
+        epoch_ms: i64,
+    },
+}
+
+fn unwrap_platform_command(cmd: Commands) -> Commands {
+    match cmd {
+        Commands::Platform { action } => match *action {
+            PlatformCommands::Up(args) => Commands::Up(args),
+            PlatformCommands::Worker(args) => Commands::Worker(args),
+            PlatformCommands::RunWorkflow(args) => Commands::RunWorkflow(args),
+            PlatformCommands::Drift(args) => Commands::Drift(args),
+            PlatformCommands::Incident { action } => Commands::Incident { action },
+            PlatformCommands::Agent { action } => Commands::Agent { action },
+            PlatformCommands::WasmCheck { action } => Commands::WasmCheck { action },
+            PlatformCommands::Rollout { action } => Commands::Rollout { action },
+            PlatformCommands::Telemetry { action } => Commands::Telemetry { action },
+            PlatformCommands::Alarm { action } => Commands::Alarm { action },
+            PlatformCommands::Changelog { action } => Commands::Changelog { action },
+            PlatformCommands::Audit { action } => Commands::Audit { action },
+            PlatformCommands::Ci { action } => Commands::Ci { action: *action },
+            PlatformCommands::AwsEmulator {
+                bind,
+                state_dir,
+                region,
+            } => Commands::AwsEmulator {
+                bind,
+                state_dir,
+                region,
+            },
+            PlatformCommands::Serve {
+                bind,
+                webhook_secret,
+                agent_token,
+                insecure_no_auth,
+                database_url,
+                postgres_ca_cert,
+                postgres_insecure_notls,
+                oidc_issuer,
+                oidc_audience,
+                oidc_eddsa_pubkey,
+                oidc_jwks_discovery,
+                oidc_ca_cert,
+            } => Commands::Serve {
+                bind,
+                webhook_secret,
+                agent_token,
+                insecure_no_auth,
+                database_url,
+                postgres_ca_cert,
+                postgres_insecure_notls,
+                oidc_issuer,
+                oidc_audience,
+                oidc_eddsa_pubkey,
+                oidc_jwks_discovery,
+                oidc_ca_cert,
+            },
+            PlatformCommands::ReceiptVerify {
+                receipt_path,
+                pubkey,
+            } => Commands::ReceiptVerify {
+                receipt_path,
+                pubkey,
+            },
+            PlatformCommands::BrowserProve {
+                base,
+                candidate,
+                routes,
+                binary,
+                epoch_ms,
+            } => Commands::BrowserProve {
+                base,
+                candidate,
+                routes,
+                binary,
+                epoch_ms,
+            },
+        },
+        other => other,
+    }
 }
 
 #[derive(Debug, Args)]
@@ -641,8 +874,9 @@ struct ProveArgs {
     plan: Option<PathBuf>,
     #[arg(long)]
     migrations: Option<PathBuf>,
+    /// SQLite file path or `postgres://` / `postgresql://` DSN for live migration lock proof.
     #[arg(long)]
-    live_db: Option<PathBuf>,
+    live_db: Option<String>,
     #[arg(long, value_delimiter = ';')]
     workload_query: Vec<String>,
     #[arg(long)]
@@ -1235,7 +1469,8 @@ fn maybe_tty_spinner(enabled: bool, message: &str) -> Option<ProgressBar> {
     Some(pb)
 }
 
-async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
+    cli.command = unwrap_platform_command(cli.command);
     if !matches!(&cli.command, Commands::Alarm { action } if matches!(**action, AlarmCommands::Ack { .. } | AlarmCommands::Resolve { .. }))
     {
         emit_active_alarm_warning_if_any(&cli.root);
@@ -1244,6 +1479,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         !cli.no_prompt && !cli.json && io::stdin().is_terminal() && io::stdout().is_terminal();
 
     match cli.command {
+        Commands::Compare(args) => {
+            let engine = MakefastEngine::open_or_default(&cli.root)?;
+            run_compare_command(&engine, *args, cli.json).await
+        }
+
         Commands::Init {
             name,
             default_branch,
@@ -1758,16 +1998,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 input.sql_lint = Some(sql_report);
             }
 
-            let live_lock_proof = if let Some(ref db_path) = live_db {
-                let res = prove_sqlite_migrations_under_replay(
-                    db_path,
+            let mut live_db_failures: Vec<String> = Vec::new();
+            let mut live_db_engine = "static".to_string();
+            let live_lock_proof = if let Some(ref db_target) = live_db {
+                let (eng, proof, failures) = prove_live_db_migrations(
+                    db_target,
                     &loaded_mig_files,
                     &workload_query,
                     engine.config().fork.max_lock_ms,
-                    4,
                 )
                 .await?;
-                Some(res.db_lock_proof)
+                live_db_engine = eng;
+                live_db_failures = failures;
+                Some(proof)
             } else {
                 measured_lock_ms.map(|ms| {
                     let max_allowed = engine.config().fork.max_lock_ms;
@@ -1801,7 +2044,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 )
                 .await?;
                 if let Some(lock_proof) = live_lock_proof {
-                    if !lock_proof.passed {
+                    if !lock_proof.passed || !live_db_failures.is_empty() {
                         measured.report.passed = false;
                     }
                     measured.report.db_lock_proof = Some(lock_proof);
@@ -1812,6 +2055,27 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     input.pr_number.or(github_pr),
                 ));
                 input.tri_fork = Some(measured.report);
+            } else if let Some(lock_proof) = live_lock_proof {
+                let passed = lock_proof.passed && live_db_failures.is_empty();
+                let summary = if passed {
+                    format!(
+                        "{live_db_engine} live migration proof passed (max_lock={}ms <= {}ms)",
+                        lock_proof.max_access_exclusive_ms, lock_proof.max_allowed_lock_ms
+                    )
+                } else if !live_db_failures.is_empty() {
+                    live_db_failures.join("; ")
+                } else {
+                    format!(
+                        "{live_db_engine} live migration lock {}ms exceeded limit {}ms",
+                        lock_proof.max_access_exclusive_ms, lock_proof.max_allowed_lock_ms
+                    )
+                };
+                input.external_signals.push(ExternalCheckSignal {
+                    source: format!("live-{live_db_engine}-lock-proof"),
+                    passed,
+                    raised_risk: if passed { None } else { Some(mf_protocol::RiskLevel::High) },
+                    summary,
+                });
             }
 
             let patch_str = match diff_patch {
@@ -3797,14 +4061,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             oauth_resource,
             oauth_audience,
             oauth_ca_cert,
+            platform_tools,
         } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let ext: Arc<dyn MakefastPlatformExtensions> =
                 Arc::clone(&engine) as Arc<dyn MakefastPlatformExtensions>;
             let audit_engine = Arc::clone(&engine);
-            let mut server = McpServer::new(engine)
-                .with_platform_extensions(ext)
-                .with_tool_observer(move |ev| {
+            let server_base = if platform_tools {
+                McpServer::new(engine).with_platform_extensions(ext)
+            } else {
+                McpServer::new(engine).with_verification_oracle(ext)
+            };
+            let mut server = server_base.with_tool_observer(move |ev| {
                     let detail = serde_json::json!({
                         "arguments_json": ev.arguments_json,
                         "error_message": ev.error_message,
@@ -4307,6 +4575,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             run_ci_command(&engine, action, cli.json)
         }
+
+        Commands::Platform { .. } => unreachable!("unwrapped before dispatch"),
 
         Commands::Status => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;

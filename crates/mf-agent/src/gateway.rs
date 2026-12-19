@@ -3,7 +3,7 @@
 //! and OpenTelemetry GenAI (`gen_ai.*`) telemetry (`product-plan.md §1 Rule 5, §3.3`).
 
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
@@ -33,9 +33,17 @@ static RE_URL_USERINFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)([^/\s?#]+)@").expect("valid URL userinfo regex")
 });
 
-/// Strips any embedded `user:pass@` userinfo from URLs appearing inside `raw`.
+static RE_URL_SECRET_QUERY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)([?&](?:key|api_key|apikey|token|access_token|secret)=)([^&\s#]+)")
+        .expect("valid URL query secret regex")
+});
+
+/// Strips any embedded `user:pass@` userinfo and secret query parameters from URLs in `raw`.
 pub(crate) fn strip_url_userinfo(raw: &str) -> String {
-    RE_URL_USERINFO.replace_all(raw, "$1").into_owned()
+    let no_userinfo = RE_URL_USERINFO.replace_all(raw, "$1");
+    RE_URL_SECRET_QUERY
+        .replace_all(&no_userinfo, "${1}[REDACTED]")
+        .into_owned()
 }
 
 /// Returns `true` only when `host` is a strict loopback host (`127.0.0.1`, `[::1]`, or `localhost`).
@@ -63,6 +71,7 @@ pub enum ModelProvider {
     OpenAi,
     Bedrock,
     Vertex,
+    Gemini,
 }
 
 impl ModelProvider {
@@ -81,6 +90,7 @@ impl ModelProvider {
             ModelProvider::OpenAi => "openai",
             ModelProvider::Bedrock => "aws.bedrock",
             ModelProvider::Vertex => "gcp.vertex_ai",
+            ModelProvider::Gemini => "google.gemini",
         }
     }
 }
@@ -718,8 +728,12 @@ impl ModelGateway {
                 });
                 Ok((path, payload))
             }
-            ModelProvider::Vertex => {
-                let path = vertex_generate_content_path(model);
+            ModelProvider::Vertex | ModelProvider::Gemini => {
+                let path = if req.provider == ModelProvider::Gemini {
+                    gemini_generate_content_path(model)
+                } else {
+                    vertex_generate_content_path(model)
+                };
                 let payload = json!({
                     "systemInstruction": {
                         "parts": [
@@ -1033,8 +1047,12 @@ impl ModelGateway {
                 }
                 Ok((path, payload))
             }
-            ModelProvider::Vertex => {
-                let path = vertex_generate_content_path(model);
+            ModelProvider::Vertex | ModelProvider::Gemini => {
+                let path = if req.provider == ModelProvider::Gemini {
+                    gemini_generate_content_path(model)
+                } else {
+                    vertex_generate_content_path(model)
+                };
                 let mut contents: Vec<Value> = Vec::new();
                 let mut idx = 0usize;
                 while idx < normalized_msgs.len() {
@@ -1194,14 +1212,14 @@ impl ModelGateway {
                 let (input_tokens, output_tokens) = parse_bedrock_usage(provider_label, body)?;
                 Ok((assistant_text, input_tokens, output_tokens))
             }
-            ModelProvider::Vertex => {
+            ModelProvider::Vertex | ModelProvider::Gemini => {
                 let candidates = body
                     .get("candidates")
                     .and_then(Value::as_array)
                     .filter(|c| !c.is_empty())
                     .ok_or_else(|| AgentError::InvalidProviderPayload {
                         provider: provider_label.to_string(),
-                        reason: "missing non-empty `candidates` array in Vertex response"
+                        reason: "missing non-empty `candidates` array in Gemini/Vertex response"
                             .to_string(),
                     })?;
 
@@ -1211,7 +1229,7 @@ impl ModelGateway {
                     .and_then(Value::as_array)
                     .ok_or_else(|| AgentError::InvalidProviderPayload {
                         provider: provider_label.to_string(),
-                        reason: "missing `candidates[0].content.parts` in Vertex response"
+                        reason: "missing `candidates[0].content.parts` in Gemini/Vertex response"
                             .to_string(),
                     })?;
 
@@ -1439,14 +1457,14 @@ impl ModelGateway {
                     ))
                 }
             }
-            ModelProvider::Vertex => {
+            ModelProvider::Vertex | ModelProvider::Gemini => {
                 let candidates = body
                     .get("candidates")
                     .and_then(Value::as_array)
                     .filter(|c| !c.is_empty())
                     .ok_or_else(|| AgentError::InvalidProviderPayload {
                         provider: provider_label.to_string(),
-                        reason: "missing non-empty `candidates` array in Vertex response"
+                        reason: "missing non-empty `candidates` array in Gemini/Vertex response"
                             .to_string(),
                     })?;
 
@@ -1456,7 +1474,7 @@ impl ModelGateway {
                     .and_then(Value::as_array)
                     .ok_or_else(|| AgentError::InvalidProviderPayload {
                         provider: provider_label.to_string(),
-                        reason: "missing `candidates[0].content.parts` in Vertex response"
+                        reason: "missing `candidates[0].content.parts` in Gemini/Vertex response"
                             .to_string(),
                     })?;
 
@@ -1515,9 +1533,11 @@ impl ModelGateway {
     /// records an [`OtelGenAiSpan`] with zero credential/PII leakage, and returns [`ModelResponse`].
     pub async fn complete(&self, req: &ModelRequest) -> Result<ModelResponse, AgentError> {
         let (provider_path, payload) = Self::format_provider_request(req)?;
+        let started = Instant::now();
         let resp_json = self
             .dispatch_provider_json(req.provider, &provider_path, &payload)
             .await?;
+        let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
 
         let (assistant_text, input_tokens, output_tokens) =
             Self::parse_provider_response(req.provider, &resp_json)?;
@@ -1528,6 +1548,7 @@ impl ModelGateway {
             &req.quarantined_inputs,
             input_tokens,
             output_tokens,
+            duration_ms,
         );
         self.recorded_spans
             .lock()
@@ -1552,9 +1573,11 @@ impl ModelGateway {
         req: &ChatTurnRequest,
     ) -> Result<ModelTurnOutput, AgentError> {
         let (provider_path, payload) = Self::format_tool_turn_request(req)?;
+        let started = Instant::now();
         let resp_json = self
             .dispatch_provider_json(req.provider, &provider_path, &payload)
             .await?;
+        let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
 
         let (decision, input_tokens, output_tokens) =
             Self::parse_tool_turn_response(req.provider, &resp_json)?;
@@ -1565,6 +1588,7 @@ impl ModelGateway {
             &req.quarantined_inputs,
             input_tokens,
             output_tokens,
+            duration_ms,
         );
         self.recorded_spans
             .lock()
@@ -1661,6 +1685,16 @@ impl ModelGateway {
                     );
                 }
             }
+            ModelProvider::Gemini => {
+                headers.insert(
+                    HeaderName::from_static("x-goog-api-key"),
+                    HeaderValue::from_str(&self.api_key).map_err(|_| {
+                        AgentError::InvalidGatewayConfig(
+                            "api_key is not a valid HTTP header value".to_string(),
+                        )
+                    })?,
+                );
+            }
             ModelProvider::OpenAi | ModelProvider::Bedrock | ModelProvider::Vertex => {
                 let bearer = format!("Bearer {}", self.api_key);
                 headers.insert(
@@ -1682,7 +1716,8 @@ impl ModelGateway {
             .send()
             .await
             .map_err(|e| {
-                let safe_err = strip_url_userinfo(&e.to_string());
+                let safe_err = strip_url_userinfo(&e.to_string())
+                    .replace(&self.api_key, "[REDACTED]");
                 AgentError::GatewayTransport(format!(
                     "request to `{}` failed: {safe_err}",
                     self.endpoint.sanitized_raw
@@ -1700,7 +1735,8 @@ impl ModelGateway {
 
         let mut collected = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
-            let safe_err = strip_url_userinfo(&e.to_string());
+            let safe_err = strip_url_userinfo(&e.to_string())
+                .replace(&self.api_key, "[REDACTED]");
             AgentError::GatewayTransport(format!("reading response body failed: {safe_err}"))
         })? {
             if collected.len() + chunk.len() > MAX_GATEWAY_RESPONSE_BYTES {
@@ -1763,6 +1799,14 @@ fn vertex_generate_content_path(model: &str) -> String {
         format!("/v1/{model}:generateContent")
     } else {
         format!("/v1/models/{model}:generateContent")
+    }
+}
+
+fn gemini_generate_content_path(model: &str) -> String {
+    if model.starts_with("models/") {
+        format!("/v1beta/{model}:generateContent")
+    } else {
+        format!("/v1beta/models/{model}:generateContent")
     }
 }
 
@@ -1936,6 +1980,8 @@ pub fn to_otlp_genai_span_json(span: &OtelGenAiSpan) -> Value {
             "gen_ai.request.model": safe_model,
             "gen_ai.usage.input_tokens": span.input_tokens,
             "gen_ai.usage.output_tokens": span.output_tokens,
+            "gen_ai.usage.cost": span.cost_usd,
+            "makefast.genai.duration_ms": span.duration_ms,
             "makefast.security.quarantine_nonce": safe_nonce,
             "makefast.security.injection_attempts_stripped": span.injection_attempts_stripped,
             "makefast.security.pii_redacted_count": span.pii_redacted_count,
@@ -1985,6 +2031,7 @@ fn build_otel_genai_span(
     quarantined_inputs: &[QuarantinedInput],
     input_tokens: u64,
     output_tokens: u64,
+    duration_ms: f64,
 ) -> OtelGenAiSpan {
     let mut trace_bytes = [0u8; 16];
     let mut span_bytes = [0u8; 8];
@@ -2011,6 +2058,7 @@ fn build_otel_genai_span(
         .sum();
 
     let clean_model = scrub_telemetry_string(model.trim());
+    let cost_usd = mf_telemetry::estimate_llm_cost_usd(&clean_model, input_tokens, output_tokens, 0);
 
     OtelGenAiSpan {
         trace_id: hex::encode(trace_bytes),
@@ -2019,6 +2067,8 @@ fn build_otel_genai_span(
         request_model: clean_model,
         input_tokens,
         output_tokens,
+        duration_ms: (duration_ms * 100.0).round() / 100.0,
+        cost_usd,
         quarantine_nonce,
         injection_attempts_stripped,
         pii_redacted_count,

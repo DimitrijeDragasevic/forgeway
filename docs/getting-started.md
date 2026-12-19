@@ -8,8 +8,8 @@ Get Makefast running on your project in about 5 minutes.
 
 - **Rust `1.88+`** to build the `makefast` binary.
 - **Node.js `20+`** *(optional)* — only if you want to edit the web dashboard (`ui/`). A prebuilt copy is already inside the binary.
-- **OpenTofu or Terraform** *(optional)* — only for `makefast plan`.
-- **Chrome or Chromium** *(optional)* — only for screenshot diffs (`browser-prove`).
+- **OpenTofu or Terraform** *(optional)* — only for `makefast plan` / `makefast platform up`.
+- **Chrome or Chromium** *(optional)* — only for screenshot diffs (`makefast compare --browser-base ...` or `makefast platform browser-prove`).
 
 ---
 
@@ -76,9 +76,16 @@ mask_pii = true                  # Replace real user info with fake data in copi
 max_lock_ms = 250                # Flag SQL migrations that lock tables over 250 ms
 
 [replay]
-fail_on_5xx_increase = true      # Fail if new code causes more 500 errors
-fail_on_schema_break = true      # Fail if response structure breaks
-max_added_queries_per_req = 2    # Catch sudden extra SQL queries per request
+fail_on_5xx_increase = true      # Fail on more 500 errors
+fail_on_schema_break = true      # Fail on response schema breaks
+max_added_queries_per_req = 2    # Catch extra SQL queries per request
+canonical_json_matching = false  # Set true for LLM/API JSON cassettes
+
+[genai]                          # Optional AI/agent budgets (zero API keys)
+max_cost_regression_pct = 20.0   # Fail if LLM $/req jumps over 20%
+max_token_regression_pct = 25.0  # Fail if tokens/req jumps over 25%
+max_guardrail_rate = 0.05        # Fail if guardrail rate exceeds 5%
+min_handoff_success_rate = 0.95  # Fail if agent handoffs drop under 95%
 
 [browser]
 viewport_width = 1280
@@ -92,13 +99,14 @@ routes = ["/"]
 ## 3. Run Your First Checks
 
 ```bash
-# Preview infrastructure changes (secrets are hidden automatically)
-makefast --root ./my-service plan
+# Compare your current branch against main on isolated copies
+# (runs tests, SQL/Postgres migration lock checks, speed & traces, and signs one PR receipt)
+makefast --root ./my-service compare
 
-# Compare your current branch against main on two private copies
-makefast --root ./my-service profile auto
+# Include a live PostgreSQL or SQLite database for real lock-duration proving (`pg_locks`)
+makefast --root ./my-service compare --migrations migrations --live-db postgres://user:pass@127.0.0.1:5432/app
 
-# See running copies, recent test results, and open alerts
+# See running copies and recent test verdicts
 makefast --root ./my-service status
 ```
 
@@ -125,13 +133,11 @@ makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 ./scripts/dev-stop.sh
 ```
 
-The dashboard works completely offline and centers around your pull requests:
+The dashboard works completely offline with **3 focused tabs** and zero API-key setup:
 
-- **Pull Requests** — Pick a PR or branch to see test results, speed diffs, and changed routes.
-- **Replay Traces** — Inspect request timelines (like Chrome DevTools), SQL queries, and hot CPU functions to see exactly why something got slower.
-- **Sandboxes** — View or delete running copies of your app and database.
-- **Review Queue** — Approve PRs and inspect the signed change history.
-- **Cloud & Emulator / Alarms / Metrics / Overview** — Local AWS simulator, service alerts, live metrics, and running jobs.
+- **Changes** — Pick a branch or PR to see the verdict, **Why this PR failed** report (with failing assertions, SQL lock findings, and inline **Inspect →** code + sandbox re-run), latency/memory deltas, changed routes, sizing, and one-click Markdown report copy.
+- **Sandboxes** — Inspect the live topology of active app/database copies, copy `psql` commands, or tear down sandboxes.
+- **Traces** — Scrub through Chrome DevTools-style request timelines, nested SQL queries, and hot CPU functions to pinpoint regressions.
 
 Prefer staying in the terminal? Run `makefast --root ./my-service tui`.
 
@@ -154,13 +160,15 @@ Add this to your editor's MCP config file:
 }
 ```
 
-This gives your assistant **18 tools** for creating/deleting copies (`fork_*`), running checks (`plan_score`, `prove_evaluate`, `receipt_verify`, `policy_eval`), profiling speed (`profile_auto_measure`, `ci_optimize_pipeline`), and inspecting alerts or cloud drift.
+This starts Makefast's **Verification Oracle** with **10 focused tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`)—keeping your agent's context clean and deterministic with zero API keys inside Makefast.
+
+Need enterprise ops tools (alarms, cloud drift, canary evaluation, policy rules, CI optimizer) too? Pass `--platform-tools` to expose all **23 tools**.
 
 ---
 
 ## 6. Add to GitHub Actions
 
-Drop [`action.yml`](../action.yml) into your workflow (or run `makefast ci init --write` to generate a ready-to-use file):
+Drop [`action.yml`](../action.yml) into your workflow (or run `makefast platform ci init --write` to generate a ready-to-use file):
 
 ```yaml
 - name: Makefast PR Check
@@ -173,8 +181,8 @@ Drop [`action.yml`](../action.yml) into your workflow (or run `makefast ci init 
 
 Every run returns a `verdict`:
 - `ship_ready` — passed.
-- `review_perf` — minor slowdown; worth a quick human look.
-- `blocked_regression` — broke a check or got noticeably slower; blocks the merge.
+- `needs_review` — non-blocking warning (e.g. minor latency shift); worth a quick look without blocking merge.
+- `blocked_regression` — failed test, SQL lock hazard, broken route, or major slowdown; exits `2` and blocks the merge.
 
 ---
 

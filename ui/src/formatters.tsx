@@ -60,34 +60,13 @@ export function formatNumber(n: number): string {
 
 export function formatBackend(backend: string): string {
   const map: Record<string, string> = {
-    apfs_clone: 'ApfsClone',
+    apfs_clone: 'APFS',
     btrfs: 'Btrfs',
-    zfs: 'Zfs',
-    xfs_reflink: 'XfsReflink',
-    hardlink_copy: 'HardlinkCopy',
+    zfs: 'ZFS',
+    xfs_reflink: 'XFS',
+    hardlink_copy: 'Copy',
   };
   return map[backend] ?? backend;
-}
-
-export function formatReproStatus(status: string): string {
-  const map: Record<string, string> = {
-    pending: 'Pending',
-    reproduced: 'Reproduced',
-    not_reproduced: 'NotReproduced',
-    fix_proven: 'FixProven',
-    fix_failed: 'FixFailed',
-  };
-  return map[status] ?? status;
-}
-
-export function formatAlertSource(source: string): string {
-  const map: Record<string, string> = {
-    pager_duty: 'PagerDuty',
-    datadog: 'Datadog',
-    open_telemetry: 'OpenTelemetry',
-    generic: 'Generic',
-  };
-  return map[source] ?? source;
 }
 
 export function riskTone(risk: string): BadgeTone {
@@ -104,15 +83,34 @@ export function gateActionTone(action: string): BadgeTone {
   return 'warn';
 }
 
+export function formatGateAction(action: string): string {
+  switch (action.toLowerCase()) {
+    case 'auto_merge_allowed':
+      return 'Passed';
+    case 'await_human_approval':
+      return 'Ready';
+    case 'blocked_failed_checks':
+      return 'Failed';
+    case 'blocked_self_approval':
+      return 'Needs reviewer';
+    case 'propose_only':
+      return 'Proposed';
+    case 'shadow_report_only':
+      return 'Report only';
+    default:
+      return action.replace(/_/g, ' ');
+  }
+}
+
 export function verdictDisplay(verdict: string): { label: string; tone: BadgeTone } {
   const normalized = verdict.toLowerCase();
   if (normalized === 'ship_ready') {
-    return { label: 'Ship Ready', tone: 'ok' };
+    return { label: 'Passed', tone: 'ok' };
   }
   if (normalized === 'blocked_regression') {
-    return { label: 'Blocked Regression', tone: 'err' };
+    return { label: 'Blocked', tone: 'err' };
   }
-  return { label: 'Review Perf', tone: 'warn' };
+  return { label: 'Review', tone: 'warn' };
 }
 
 export function Badge({ label, tone = 'info' }: { label: string; tone?: BadgeTone }) {

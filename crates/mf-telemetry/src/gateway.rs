@@ -1406,12 +1406,38 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                             .or_insert_with(|| events.len().to_string());
                         for ev in events {
                             if let Some(ev_obj) = ev.as_object() {
+                                let ev_name = ev_obj
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
                                 let ev_attrs = parse_otel_attributes(ev_obj.get("attributes"));
                                 if let Some(exc_msg) = ev_attrs.get("exception.message") {
                                     attributes
                                         .entry("error.message".to_string())
                                         .or_insert_with(|| exc_msg.clone());
-                                    break;
+                                }
+                                if ev_name == "gen_ai.evaluation.result"
+                                    || ev_attrs.contains_key("gen_ai.evaluation.name")
+                                {
+                                    if let Some(name) = ev_attrs.get("gen_ai.evaluation.name") {
+                                        if let Some(score) = ev_attrs
+                                            .get("gen_ai.evaluation.score.value")
+                                            .or_else(|| ev_attrs.get("gen_ai.evaluation.score.label"))
+                                        {
+                                            attributes.insert(
+                                                format!("gen_ai.eval.{}", name.trim()),
+                                                score.clone(),
+                                            );
+                                        }
+                                    }
+                                }
+                                if ev_name.to_ascii_lowercase().contains("guardrail")
+                                    || ev_attrs
+                                        .get("guardrail.triggered")
+                                        .is_some_and(|v| v == "true" || v == "1")
+                                {
+                                    attributes
+                                        .insert("guardrail.triggered".to_string(), "true".to_string());
                                 }
                             }
                         }

@@ -22,17 +22,17 @@ So Makefast runs two separate checks on identical copies of your app:
 
 | Check | Question it answers | What Makefast does |
 | :--- | :--- | :--- |
-| **1. Behavior** | *"Did anything break?"* | Freezes clocks and random numbers, replays recorded requests (running the old code twice and new code once so random jitter gets filtered out), checks database migrations for table locks, and compares browser screenshots pixel by pixel. |
-| **2. Speed** | *"Did it get slower or heavier?"* | Turns off proxies and frozen clocks. Runs old and new code side by side at full speed, measuring response times, memory, build time, and capturing request timelines (showing which SQL query or CPU function caused a slowdown). |
+| **1. Behavior** | *"Did anything break?"* | Freezes clocks and random numbers, replays recorded requests (including optional canonical JSON + SSE cassettes for LLM APIs), checks database migrations for table locks, and compares browser screenshots pixel by pixel. |
+| **2. Speed** | *"Did it get slower or heavier?"* | Turns off proxies and frozen clocks. Runs old and new code side by side at full speed, measuring response times, memory, build time, SQL/CPU traces, and OpenTelemetry `gen_ai.*` spans (LLM latency, cost/req, tokens/req, agent handoffs, guardrails, and external evals). |
 
-Both checks combine into a single **signed summary** (using `Ed25519` signing so nobody can fake or edit the results) posted to your pull request and local dashboard.
+`makefast compare` orchestrates both checks in one run and combines them into a single **Why This PR Failed** report and **signed summary** (using `Ed25519` signing so nobody can fake or edit the results) posted to your pull request and local dashboard.
 
 ---
 
 ## Two Ways to Run It
 
-- **On your laptop or in CI (default):** Run the single `makefast` binary. Everything saves locally in SQLite, with a built-in web dashboard (`makefast ui`), terminal view (`makefast tui`), and 18 tools for AI coding editors (`makefast mcp`).
-- **For a larger team or private cloud:** Run `makefast serve` (central server using PostgreSQL) and `makefast worker` on your cloud machines. Workers connect *out* to the server, so you never have to open inbound firewall ports into your network.
+- **On your laptop or in CI (default):** Run the single `makefast` binary (`makefast compare`, `makefast fork`, `makefast prove`). Everything saves locally in SQLite, with a 3-tab built-in web dashboard (**Changes**, **Sandboxes**, **Traces** via `makefast ui`), terminal view (`makefast tui`), and a **10-tool Verification Oracle** MCP server for AI coding editors (`makefast mcp`; pass `--platform-tools` for all 23 enterprise tools).
+- **For a larger team or private cloud:** Use `makefast platform serve` (central server using PostgreSQL) and `makefast platform worker` on your cloud machines. Workers connect *out* to the server, so you never have to open inbound firewall ports into your network.
 
 ---
 
@@ -40,7 +40,8 @@ Both checks combine into a single **signed summary** (using `Ed25519` signing so
 
 Makefast tests itself against real software instead of faking it:
 - A **12-stage end-to-end test suite** (`bash harness/run-proven.sh`) runs the real binary against a sample repo inside a VM.
-- Integration tests run real **PostgreSQL 17**, real **headless Chrome**, real **OpenTofu / Terraform**, and real **OS sandboxes**.
+- **24 Model-Based Test (MBT) suites** across Rust crates and `ui/` exercise randomized state machines against real git repos, SQLite WAL stores, MCP stdio/HTTP servers, OS sandboxes, and PR failure reports.
+- Integration tests run real **PostgreSQL 17** (including live `pg_locks` migration proving), real **headless Chrome**, real **OpenTofu / Terraform**, and real **OS sandboxes**.
 
 ---
 

@@ -1,433 +1,325 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
+import { subscribeLiveEvents } from '../api';
 import type { ConsoleExtendedSnapshot } from '../types';
 
-function createMockExtendedSnapshot(): ConsoleExtendedSnapshot {
+function makeSnapshot(overrides?: Partial<ConsoleExtendedSnapshot>): ConsoleExtendedSnapshot {
   return {
     snapshot: {
-      project_name: 'payments-core',
+      project_name: 'makefast',
       approval_mode: 'ask',
-      cloud: 'aws',
-      public_key_hex: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
+      cloud: null,
+      public_key_hex: 'aabbccddeeff001122334455',
       active_forks: [
         {
-          fork_id: 'fork-pr-108',
-          created_at_utc: '2026-11-29T12:00:00Z',
-          source_dir: '/golden/main',
-          fork_dir: '/forks/fork-pr-108',
+          fork_id: 'fork-pr-101',
+          created_at_utc: '2026-12-17T12:00:00Z',
+          source_dir: '/repo/.makefast/golden',
+          fork_dir: '/repo/.makefast/forks/fork-pr-101',
           backend_used: 'apfs_clone',
-          duration_ms: 14,
-          physical_delta_bytes: 32768,
-          logical_bytes: 1073741824,
-          db_port: 15432,
+          duration_ms: 120,
+          physical_delta_bytes: 4096,
+          logical_bytes: 1024 * 1024,
+          db_port: 55432,
           virtual_time_offset_sec: 0,
           network_sealed: true,
-          egress_stub_endpoint: '127.0.0.1:19080',
+          egress_stub_endpoint: 'http://127.0.0.1:49001',
           masking: {
-            files_scanned: 8,
-            fields_masked: 24,
-            secrets_scrubbed: 2,
-            seeded_accounts: ['alice@example.test'],
+            files_scanned: 4,
+            fields_masked: 2,
+            secrets_scrubbed: 1,
+            seeded_accounts: [],
           },
         },
       ],
       recent_runs: [
         {
-          run_id: 'run-501',
-          created_at_utc: '2026-11-29T12:05:00Z',
-          repo: 'acme/payments',
-          pr_number: 108,
-          candidate_commit: '99887766554433221100ff',
+          run_id: 'run-101',
+          created_at_utc: '2026-12-17T12:01:00Z',
+          repo: 'acme/app',
+          pr_number: 101,
+          candidate_commit: 'fe4eab812345',
           decision: {
             effective_mode: 'ask',
             computed_risk: 'low',
             checks_passed: true,
-            distinct_approver_satisfied: true,
-            action: 'auto_merge_allowed',
-            reasons: ['All Tri-Fork and browser checks passed'],
+            distinct_approver_satisfied: false,
+            action: 'await_human_approval',
+            reasons: ['All checks passed'],
           },
-          receipt_id: 'rcpt-501',
-          tri_fork_p99_delta_ms: -1.4,
+          receipt_id: 'rcpt-101',
+          tri_fork_p99_delta_ms: -2.5,
           browser_diff_pixels: 0,
         },
       ],
-      recent_receipts: [
-        {
-          receipt_id: 'rcpt-501',
-          created_at_utc: '2026-11-29T12:05:02Z',
-          statement_sha256:
-            'deadbeefcafebabe00112233445566778899aabbccddeeff0011223344556677',
-          compliance_controls: ['SOC2-CC8.1'],
-          decision: {
-            effective_mode: 'ask',
-            computed_risk: 'low',
-            checks_passed: true,
-            distinct_approver_satisfied: true,
-            action: 'auto_merge_allowed',
-            reasons: [],
-          },
-          envelope: {
-            payload_type: 'application/vnd.in-toto+json',
-            payload_base64: 'e30=',
-            signatures: [{ keyid: 'a1b2c3d4', sig_base64: 'c2ln' }],
-          },
-        },
-      ],
+      recent_receipts: [],
       recent_incidents: [],
-      queued_jobs: [
-        {
-          job_id: 'job-77',
-          kind: 'pr_proof',
-          status: 'running',
-          repo: 'acme/payments',
-          pr_number: 108,
-          commit_sha: '998877665544',
-          payload_json: '{}',
-          worker_id: 'vpc-worker-01',
-          created_at_utc: '2026-11-29T12:04:00Z',
-          updated_at_utc: '2026-11-29T12:04:02Z',
-          attempts: 1,
-          last_error: null,
-        },
-      ],
+      queued_jobs: [],
     },
-    active_alarms: [
-      {
-        alarm_id: 'alm-burn-01',
-        rule_id: 'payments-slo-burn',
-        service: 'payments-api',
-        severity: 'critical',
-        state: 'firing',
-        title: '5xx error rate above 0.10% SLO budget',
-        summary: 'error_rate=4.20%, p99=390ms',
-        error_rate: 0.042,
-        p99_ms: 390.0,
-        failing_route: 'POST /v1/charges',
-        triggered_at_utc: '2026-11-29T12:06:00Z',
-        acknowledged_by: null,
-        acknowledged_at_utc: null,
-        escalation_level: 1,
-        assigned_oncall: 'sre-primary',
-      },
-    ],
-    dashboards: [
-      {
-        kind: 'Dashboard',
-        metadata: {
-          name: 'payments-api-slo',
-          project: 'payments-core',
-          version: 1,
-        },
-        spec: {
-          display: { name: 'payments-api Golden Signals' },
-          duration: '1h',
-          datasources: {},
-          panels: {
-            error_rate: {
-              kind: 'Panel',
-              spec: {
-                display: { name: '5xx Error Rate' },
-                plugin: { kind: 'TimeSeriesChart', spec: {} },
-                queries: [
-                  {
-                    kind: 'TimeSeriesQuery',
-                    spec: {
-                      kind: 'PrometheusTimeSeriesQuery',
-                      spec: { query: 'rate(http_requests_total[5m])' },
-                    },
-                  },
-                ],
-              },
-            },
-          },
-          layouts: [],
-        },
-      },
-    ],
-    changelog: [
-      {
-        entry_id: 'chg-001',
-        created_at_utc: '2026-11-29T12:05:10Z',
-        repo: 'acme/payments',
-        pr_number: 108,
-        commit_sha: '9988776655443322',
-        what_changed: 'Add idempotency index on charges',
-        why_changed: 'Eliminate duplicate retries',
-        checks_ran: ['tri-fork-replay', 'browser-proof'],
-        ai_council_passed: true,
-        approved_by: 'staff-sre',
-        approval_source: 'console',
-        gate_action: 'auto_merge_allowed',
-        receipt_id: 'rcpt-501',
-        payload_sha256: 'aa'.repeat(32),
-        key_id: 'a1b2c3d4',
-        signature_hex: 'bb'.repeat(64),
-      },
-    ],
+    active_alarms: [],
+    dashboards: [],
+    changelog: [],
+    pr_approvals: [],
     push_subscriptions_count: 0,
+    feature_profiles: [
+      {
+        profile_id: 'prof-101',
+        created_at_utc: '2026-12-17T12:02:00Z',
+        app_name: 'app',
+        feature_name: 'PR #101 · Fast Checkout',
+        baseline_ref: 'main',
+        candidate_ref: 'feat/fast-checkout@fe4eab8',
+        hardware: {
+          hostname: 'macbook-local',
+          os: 'macos',
+          arch: 'aarch64',
+          cpu_model: 'Apple M3',
+          physical_cores: 8,
+          logical_cores: 8,
+          total_ram_gib: 32,
+          available_ram_gib: 24,
+          disk_total_gib: 512,
+          disk_free_gib: 220,
+          load_avg_1m: 1.2,
+          load_avg_5m: 1.0,
+          load_avg_15m: 0.9,
+          compute_power_index: 2.1,
+          machine_tier: 'workstation',
+        },
+        baseline_workload: {
+          label: 'main',
+          origin: 'http://127.0.0.1:4101',
+          total_requests: 100,
+          total_errors: 0,
+          error_rate: 0,
+          p50_ms: 4.0,
+          p95_ms: 9.0,
+          p99_ms: 12.0,
+          max_ms: 18.0,
+          throughput_rps: 250,
+          peak_rss_mb: 64,
+          estimated_cpu_cores_used: 0.4,
+          sql_queries_total: 10,
+          endpoints: [
+            {
+              method: 'GET',
+              path: '/api/health',
+              requests: 100,
+              errors: 0,
+              min_ms: 1.0,
+              p50_ms: 4.0,
+              p90_ms: 8.0,
+              p95_ms: 9.0,
+              p99_ms: 12.0,
+              max_ms: 18.0,
+              rps: 250,
+              avg_bytes: 128,
+              status_codes: { '200': 100 },
+              baseline_status: 200,
+              candidate_status: 200,
+            },
+          ],
+        },
+        candidate_workload: {
+          label: 'feat/fast-checkout',
+          origin: 'http://127.0.0.1:4102',
+          total_requests: 100,
+          total_errors: 0,
+          error_rate: 0,
+          p50_ms: 3.0,
+          p95_ms: 7.0,
+          p99_ms: 9.5,
+          max_ms: 14.0,
+          throughput_rps: 310,
+          peak_rss_mb: 66,
+          estimated_cpu_cores_used: 0.4,
+          sql_queries_total: 8,
+          endpoints: [
+            {
+              method: 'GET',
+              path: '/api/health',
+              requests: 100,
+              errors: 0,
+              min_ms: 0.8,
+              p50_ms: 3.0,
+              p90_ms: 6.0,
+              p95_ms: 7.0,
+              p99_ms: 9.5,
+              max_ms: 14.0,
+              rps: 310,
+              avg_bytes: 128,
+              status_codes: { '200': 100 },
+              baseline_status: 200,
+              candidate_status: 200,
+            },
+          ],
+        },
+        delta: {
+          p50_delta_ms: -1.0,
+          p95_delta_ms: -2.0,
+          p99_delta_ms: -2.5,
+          p99_delta_pct: -20.8,
+          rps_delta_pct: 24.0,
+          error_rate_delta: 0,
+          build_duration_delta_ms: 0,
+          build_duration_delta_pct: 0,
+          peak_rss_delta_mb: 2.0,
+          sql_queries_delta: -2,
+          endpoints_added: 0,
+          endpoints_changed: 0,
+          endpoints_regressed: 0,
+          verdict: 'ship_ready',
+          summary: 'Faster p99 latency with zero errors.',
+        },
+        ci_steps: [{ name: 'unit-tests', status: 'passed', duration_ms: 420 }],
+        recommendations: [
+          {
+            tier_name: 'Staging',
+            target_rpm: 1000,
+            compute_instance: 't4g.small',
+            compute_vcpus: 2,
+            compute_ram_gib: 2,
+            replicas: 1,
+            database_instance: 'db.t4g.micro',
+            ci_runner_class: '2-core',
+            projected_ci_build_secs: 15,
+            projected_p99_ms: 11.2,
+            headroom_pct: 68,
+            rationale: 'Fits within 2 GiB RAM.',
+          },
+        ],
+        receipt_id: 'rcpt-101',
+        receipt_verified: true,
+        fork_latency_ms: 120,
+      },
+    ],
+    replay_sessions: [],
+    ...overrides,
   };
 }
 
-describe('Makefast Air-Gapped React Console', () => {
-  let state: ConsoleExtendedSnapshot;
-  const calls: Array<{ url: string; method: string; body: unknown; auth: string | null }> = [];
+describe('App (3-tab local console)', () => {
+  const originalFetch = globalThis.fetch;
 
   beforeEach(() => {
-    state = createMockExtendedSnapshot();
-    calls.length = 0;
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === 'string' ? input : input.toString();
-        const method = init?.method ?? 'GET';
-        const headersObj = (init?.headers ?? {}) as Record<string, string>;
-        const auth = headersObj['Authorization'] ?? null;
-        const parsedBody =
-          typeof init?.body === 'string' ? JSON.parse(init.body) : null;
-        calls.push({ url, method, body: parsedBody, auth });
-
-        if (url === '/api/extended-snapshot' && method === 'GET') {
-          return new Response(JSON.stringify(state), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-
-        if (url === '/api/actions/ack-alarm' && method === 'POST') {
-          const req = parsedBody as { alarm_id: string; actor: string };
-          const target = state.active_alarms.find((a) => a.alarm_id === req.alarm_id)!;
-          target.state = 'acknowledged';
-          target.acknowledged_by = req.actor;
-          return new Response(
-            JSON.stringify({ acknowledged: true, alarm: target }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (url === '/api/actions/approve-pr' && method === 'POST') {
-          return new Response(
-            JSON.stringify({
-              recorded: true,
-              ...(parsedBody as object),
-              detail: { total_recorded_approvals: 1 },
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (url === '/api/actions/destroy-fork' && method === 'POST') {
-          const req = parsedBody as { fork_id: string };
-          state.snapshot.active_forks = state.snapshot.active_forks.filter(
-            (f) => f.fork_id !== req.fork_id
-          );
-          return new Response(
-            JSON.stringify({ fork_id: req.fork_id, removed: true }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (url === '/api/push/vapid-public-key' && method === 'GET') {
-          return new Response(
-            JSON.stringify({
-              public_key:
-                'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM',
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-
-        if (url === '/api/push/subscribe' && method === 'POST') {
-          state.push_subscriptions_count += 1;
-          return new Response(
-            JSON.stringify({
-              subscribed: true,
-              push_subscriptions_count: state.push_subscriptions_count,
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-
-        return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
-      })
-    );
+    window.localStorage.clear();
   });
 
-  it('navigates flat primary views (Fork, Replay, Measure) and Ops views with live state', async () => {
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('renders Changes, Sandboxes, and Traces tabs and switches cleanly', async () => {
+    const snap = makeSnapshot();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/extended-snapshot')) {
+        return new Response(JSON.stringify(snap), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText('payments-core')).toBeInTheDocument();
+      expect(screen.getByText('PR #101 · Fast Checkout')).toBeInTheDocument();
     });
 
-    // Starts on Fork view when active forks exist, showing the interactive object visualizer
-    expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
-    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-108');
-    expect(screen.getAllByText('ApfsClone').length).toBeGreaterThan(0);
+    const tabs = screen.getAllByRole('tab', { name: /^(Changes|Sandboxes|Traces)$/ });
+    expect(tabs).toHaveLength(3);
+    expect(screen.queryByRole('tab', { name: 'AI' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('ops-nav-toggle')).not.toBeInTheDocument();
 
-    // Switch to Replay Traces -> renders timeline editor + run-501
-    fireEvent.click(screen.getByRole('tab', { name: 'Replay Traces' }));
-    expect(screen.getByTestId('replay-timeline-editor')).toBeInTheDocument();
-    expect(screen.getByText('run-501')).toBeInTheDocument();
-    expect(screen.getByText('0 px')).toBeInTheDocument();
-
-    // Switch to Pull Requests -> shows test breakdown matrix from recorded run & changelog
-    fireEvent.click(screen.getByRole('tab', { name: 'Pull Requests' }));
-    expect(screen.getByTestId('measure-tests-matrix')).toHaveTextContent('acme/payments#108');
-
-    // Switch to Infra & Review Queue views
-    fireEvent.click(screen.getByRole('tab', { name: 'Fleet Overview' }));
-    expect(screen.getByText('job-77')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: 'SLO Alarms' }));
-    expect(
-      screen.getByText('Active SLO Alarms & On-Call Escalation')
-    ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
-    expect(screen.getByText('Add idempotency index on charges')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: 'PromQL Metrics' }));
-    expect(screen.getByText('payments-api Golden Signals')).toBeInTheDocument();
-    expect(screen.getByTestId('promql-preview')).toHaveTextContent(
-      'http_requests_total{service="payments-api"'
-    );
-  });
-
-  it('acknowledges a firing alarm with Bearer token and hides the firing banner', async () => {
-    render(<App />);
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert')).toBeInTheDocument();
-    });
-
-    fireEvent.change(screen.getByLabelText('Bearer token'), {
-      target: { value: 'oidc-tok-123' },
-    });
-    fireEvent.change(screen.getByLabelText('Operator handle'), {
-      target: { value: 'sre-dana' },
-    });
-
-    const banner = screen.getByRole('alert');
-    fireEvent.click(within(banner).getByRole('button', { name: 'Acknowledge' }));
-
-    await waitFor(() => {
-      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    });
-
-    const ackCall = calls.find((c) => c.url === '/api/actions/ack-alarm');
-    expect(ackCall).toBeDefined();
-    expect(ackCall?.auth).toBe('Bearer oidc-tok-123');
-    expect(ackCall?.body).toEqual({
-      alarm_id: 'alm-burn-01',
-      actor: 'sre-dana',
-    });
-  });
-
-  it('submits human PR approval and tears down a CoW system fork', async () => {
-    render(<App />);
-
-    await waitFor(() => {
-      expect(screen.getByText('payments-core')).toBeInTheDocument();
-    });
-
-    // Submit project-bound PR approval (no org/repo picker required!)
-    fireEvent.click(screen.getByRole('tab', { name: 'Review Queue' }));
-    expect(screen.queryByLabelText('Repository')).toBeNull();
-    expect(screen.getByTestId('project-pr-list')).toHaveTextContent('PR #108');
-
-    fireEvent.click(screen.getByTestId('toggle-custom-pr-btn'));
-    fireEvent.change(screen.getByLabelText('PR Number'), {
-      target: { value: '77' },
-    });
-    fireEvent.change(screen.getByLabelText('Commit SHA'), {
-      target: { value: 'deadbeef77' },
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Approve PR #77' }));
-
-    await waitFor(() => {
-      expect(
-        calls.some((c) => c.url === '/api/actions/approve-pr')
-      ).toBe(true);
-    });
-    const prCall = calls.find((c) => c.url === '/api/actions/approve-pr');
-    expect(prCall?.body).toEqual({
-      repo: 'acme/payments',
-      pr_number: 77,
-      commit_sha: 'deadbeef77',
-      actor: 'console-operator',
-      approved: true,
-    });
-
-    // Tear down CoW fork (2-click safe confirmation)
+    // Switch to Sandboxes
     fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
-    expect(screen.getByTestId('fork-object-inspector')).toHaveTextContent('fork-pr-108');
-    fireEvent.click(screen.getByRole('button', { name: 'Destroy Fork' }));
-    expect(calls.some((c) => c.url === '/api/actions/destroy-fork')).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Destroy' }));
-
     await waitFor(() => {
-      expect(
-        screen.getByText('No active CoW system forks.')
-      ).toBeInTheDocument();
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+      expect(screen.getAllByText('fork-pr-101').length).toBeGreaterThan(0);
     });
-    const forkCall = calls.find((c) => c.url === '/api/actions/destroy-fork');
-    expect(forkCall?.body).toEqual({ fork_id: 'fork-pr-108' });
+
+    // Switch to Traces
+    fireEvent.click(screen.getByRole('tab', { name: 'Traces' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('replay-waterfall-list')).toBeInTheDocument();
+      expect(screen.getByText('run-101')).toBeInTheDocument();
+    });
   });
 
-  it('fetches VAPID public key and registers Web Push subscription', async () => {
-    const fakeKey = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer;
-    const mockSubscribe = vi.fn().mockResolvedValue({
-      endpoint: 'https://push.makefast.internal/subscriptions/sub-001',
-      getKey: (name: string) => (name === 'p256dh' || name === 'auth' ? fakeKey : null),
-    });
-    const origServiceWorker = Object.getOwnPropertyDescriptor(navigator, 'serviceWorker');
-    const origPushManager = Object.getOwnPropertyDescriptor(window, 'PushManager');
-
-    Object.defineProperty(navigator, 'serviceWorker', {
-      configurable: true,
-      value: {
-        ready: Promise.resolve({
-          pushManager: { subscribe: mockSubscribe },
-        }),
-      },
-    });
-    Object.defineProperty(window, 'PushManager', {
-      configurable: true,
-      value: function MockPushManager() {},
-    });
-
-    try {
-      render(<App />);
-
-      await waitFor(() => {
-        expect(screen.getByText('PUSH SUBS: 0')).toBeInTheDocument();
-      });
-
-      fireEvent.click(screen.getByRole('button', { name: 'Enable Push Alerts' }));
-
-      await waitFor(() => {
-        expect(screen.getByText('PUSH SUBS: 1')).toBeInTheDocument();
-      });
-
-      expect(calls.some((c) => c.url === '/api/push/vapid-public-key')).toBe(true);
-      const pushCall = calls.find((c) => c.url === '/api/push/subscribe');
-      expect(pushCall).toBeDefined();
-      expect((pushCall?.body as { endpoint: string }).endpoint).toBe(
-        'https://push.makefast.internal/subscriptions/sub-001'
-      );
-    } finally {
-      if (origServiceWorker) {
-        Object.defineProperty(navigator, 'serviceWorker', origServiceWorker);
-      } else {
-        delete (navigator as unknown as Record<string, unknown>).serviceWorker;
+  it('destroys a sandbox with inline confirmation and refreshes snapshot', async () => {
+    let forksActive = true;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/actions/destroy-fork')) {
+        expect(init?.method).toBe('POST');
+        forksActive = false;
+        return new Response(JSON.stringify({ fork_id: 'fork-pr-101', removed: true }), {
+          status: 200,
+        });
       }
-      if (origPushManager) {
-        Object.defineProperty(window, 'PushManager', origPushManager);
-      } else {
-        delete (window as unknown as Record<string, unknown>).PushManager;
+      if (url.includes('/api/extended-snapshot')) {
+        const s = makeSnapshot();
+        if (!forksActive) s.snapshot.active_forks = [];
+        return new Response(JSON.stringify(s), { status: 200 });
       }
-    }
+      return new Response('{}', { status: 200 });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    render(<App />);
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Sandboxes' })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Sandboxes' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Destroy' })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Destroy' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('No active sandboxes.')).toBeInTheDocument();
+    });
+  });
+
+  it('falls back to /api/snapshot when /api/extended-snapshot returns 404 and supports theme toggle', async () => {
+    const snap = makeSnapshot();
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/extended-snapshot')) {
+        return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+      }
+      if (url.includes('/api/snapshot')) {
+        return new Response(JSON.stringify(snap.snapshot), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    const { container } = render(<App />);
+
+    // With no profiles in /api/snapshot fallback, auto-focuses Sandboxes since active_forks > 0
+    await waitFor(() => {
+      expect(screen.getByTestId('fork-object-visualizer')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Light Theme' }));
+    expect(container.querySelector('.console-shell')?.getAttribute('data-theme')).toBe('light');
+  });
+
+  it('streams authenticated SSE with Authorization Bearer header', async () => {
+    let sawAuth = false;
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      if (headers['Authorization'] === 'Bearer secret-token') sawAuth = true;
+      return new Response('event: makefast\ndata: {"event_type":"refresh"}\n\n', { status: 200 });
+    }) as typeof fetch;
+
+    const onUpdate = vi.fn();
+    const stop = subscribeLiveEvents(onUpdate, undefined, 'secret-token');
+    await waitFor(() => {
+      expect(sawAuth).toBe(true);
+      expect(onUpdate).toHaveBeenCalled();
+    });
+    stop();
   });
 });

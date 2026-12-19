@@ -107,7 +107,7 @@ All 4 real-world targets (**Next.js/Node + Postgres + S3**, **FastAPI + RDS + SQ
 
 ## 7. Immediate Execution Milestones
 
-### Milestone A — Credibility & Correctness Hardening (Now)
+### Milestone A — Credibility & Correctness Hardening (Completed)
 1. **Honest Profiler & Cost Engine (`mf-telemetry/src/profiler.rs`, `mf-cli/src/profile_cmd.rs`):**
    - Remove the rigged Vercel price floor (`monthly_total_usd * 1.25 + 5.0`) so AWS vs. Vercel comparisons reflect pure, verifiable published pricing (even when Vercel is cheaper at low traffic).
    - Fix macOS `sandbox-run` to honestly report `enforced: false` when only language-runtime env vars are set without OS cgroups/VM limits.
@@ -121,10 +121,12 @@ All 4 real-world targets (**Next.js/Node + Postgres + S3**, **FastAPI + RDS + SQ
    - Add real **PostgreSQL migration lock & `EXPLAIN` prover** (`pg_locks` / `ACCESS EXCLUSIVE` / `lock_timeout` verification) alongside SQLite.
 4. **Harness Integrity:** Raise `harness/proven` to `12` and eliminate fake stubs as real capabilities land.
 
-### Milestone B — Curated Hero CLI, Split-Plane Wiring & Console Re-Centering
-- Wire top-level `init`, `clone`/`base`, `fork`, `compare` (Split-Plane: Plane 1 + Plane 2 in one DSSE receipt), `improve`, `ui`, and `mcp`, moving secondary commands under `platform`.
-- Wrap high-fidelity AWS local emulator (AWS Official / Floci / LocalEmu) behind our CoW-snapshot & seeding orchestrator and expand AWS live discovery to RDS, ECS, DynamoDB, Secrets/SSM, KMS, EventBridge, and ALB.
-- Fix `mf-browser` SPA settling (hydration wait, virtual time progression, parallel HAR/dependency-aware fulfillment, `base`-anchored `beginFrame` animations).
+### Milestone B — Curated Hero CLI, Split-Plane Wiring & Console Re-Centering (In Progress — Core Landed)
+- **Done:** Unified Split-Plane `makefast compare` (alias `check`) combining Plane 1 (sandboxed tests, SQL lint + live SQLite/PostgreSQL `pg_locks` migration proof, optional Tri-Fork replay & Chrome visual diff) and Plane 2 (A/B latency, RSS, SQL & CPU traces) into one verdict, one **Why This PR Failed** report, and one verified Ed25519 DSSE receipt (`crates/mf-cli/src/compare_engine.rs`, `compare_cmd.rs`).
+- **Done:** Wired live PostgreSQL `pg_locks` migration proving into both `makefast compare` and `makefast prove --live-db postgres://...`.
+- **Done:** Re-centered the local Web Console into 3 crisp tabs (**Changes**, **Sandboxes**, **Traces**) with zero API-key setup and inline **Why this PR failed** + code/sandbox inspection.
+- **Done:** Upgraded `makefast mcp` to default to the **10-tool Verification Oracle** (`fork_*`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`), with `--platform-tools` exposing all 23 tools, and quarantined enterprise operations under `makefast platform <subcommand>` (covered by 4 new MBT suites + harness `S7`).
+- **Remaining:** Wrap high-fidelity AWS local emulator (AWS Official / Floci / LocalEmu) behind our CoW-snapshot & seeding orchestrator and expand AWS live discovery to RDS, ECS, DynamoDB, Secrets/SSM, KMS, EventBridge, and ALB; finish `mf-browser` SPA settling enhancements.
 
 ### Milestone C — Real-World AWS Proving Gate (4 Targets)
 - Prove Next.js+Postgres+S3, FastAPI+RDS+SQS+DynamoDB, Go+CloudFront, and self-hosting end-to-end in `harness/`.

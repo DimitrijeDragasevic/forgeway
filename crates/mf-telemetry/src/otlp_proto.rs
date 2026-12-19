@@ -358,7 +358,28 @@ pub fn convert_trace_export_request(
                             attributes
                                 .entry("error.message".to_string())
                                 .or_insert_with(|| exc_msg.clone());
-                            break;
+                        }
+                        if ev.name == "gen_ai.evaluation.result"
+                            || ev_attrs.contains_key("gen_ai.evaluation.name")
+                        {
+                            if let Some(name) = ev_attrs.get("gen_ai.evaluation.name") {
+                                if let Some(score) = ev_attrs
+                                    .get("gen_ai.evaluation.score.value")
+                                    .or_else(|| ev_attrs.get("gen_ai.evaluation.score.label"))
+                                {
+                                    attributes.insert(
+                                        format!("gen_ai.eval.{}", name.trim()),
+                                        score.clone(),
+                                    );
+                                }
+                            }
+                        }
+                        if ev.name.to_ascii_lowercase().contains("guardrail")
+                            || ev_attrs
+                                .get("guardrail.triggered")
+                                .is_some_and(|v| v == "true" || v == "1")
+                        {
+                            attributes.insert("guardrail.triggered".to_string(), "true".to_string());
                         }
                     }
                 }

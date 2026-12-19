@@ -82,6 +82,31 @@ pub struct MakefastConfig {
     /// Optional `[aws]` live production deployment metadata (account, region, CloudFront, Lambda, S3, ECR, ACM).
     #[serde(default, skip_serializing_if = "AwsDeploymentConfig::is_empty")]
     pub aws: AwsDeploymentConfig,
+    /// Optional `[genai]` budget thresholds for pre-merge AI/agent checks.
+    #[serde(default, skip_serializing_if = "GenAiBudgetConfig::is_empty")]
+    pub genai: GenAiBudgetConfig,
+}
+
+/// Optional `[genai]` budget thresholds in `makefast.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GenAiBudgetConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cost_regression_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_token_regression_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_guardrail_rate: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_handoff_success_rate: Option<f64>,
+}
+
+impl GenAiBudgetConfig {
+    pub fn is_empty(&self) -> bool {
+        self.max_cost_regression_pct.is_none()
+            && self.max_token_regression_pct.is_none()
+            && self.max_guardrail_rate.is_none()
+            && self.min_handoff_success_rate.is_none()
+    }
 }
 
 /// `[aws]` section of `makefast.toml` linking a project to its live AWS Serverless or BYOC stack.
@@ -505,6 +530,9 @@ pub struct ReplayPolicyConfig {
     pub fail_on_schema_break: bool,
     #[serde(default)]
     pub ignore_headers: Vec<String>,
+    /// Match recorded JSON POST cassettes after stripping volatile keys (`timestamp`, `request_id`, etc.).
+    #[serde(default)]
+    pub canonical_json_matching: bool,
 }
 
 impl Default for ReplayPolicyConfig {
@@ -514,6 +542,7 @@ impl Default for ReplayPolicyConfig {
             fail_on_5xx_increase: true,
             fail_on_schema_break: true,
             ignore_headers: vec!["date".to_string(), "x-request-id".to_string()],
+            canonical_json_matching: false,
         }
     }
 }
@@ -588,6 +617,7 @@ impl MakefastConfig {
             replay: ReplayPolicyConfig::default(),
             browser: BrowserPolicyConfig::default(),
             aws: AwsDeploymentConfig::default(),
+            genai: GenAiBudgetConfig::default(),
         }
     }
 
@@ -1496,6 +1526,10 @@ pub struct OtelGenAiSpan {
     pub request_model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub duration_ms: f64,
+    #[serde(default)]
+    pub cost_usd: f64,
     pub quarantine_nonce: String,
     pub injection_attempts_stripped: usize,
     pub pii_redacted_count: usize,
@@ -1918,6 +1952,9 @@ pub struct FeatureComparisonDelta {
     /// `"ship_ready" | "review_perf" | "blocked_regression"`
     pub verdict: String,
     pub summary: String,
+    /// Concrete human-readable reasons why the PR failed or needs review (including failed AI-written tests).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failure_reasons: Vec<String>,
 }
 
 /// Complete persisted A/B feature performance comparison, hardware calibration,
@@ -1954,6 +1991,45 @@ pub struct FeatureComparisonProfile {
     pub discovery: Option<AutoMeasureDiscoveryReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu_profile_delta: Option<CpuProfileDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genai: Option<GenAiDelta>,
+}
+
+/// Aggregated GenAI observability, cost, efficiency, guardrail, and eval metrics.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GenAiMetrics {
+    pub calls: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    pub tokens_per_req: f64,
+    pub cache_hit_rate: f64,
+    pub total_cost_usd: f64,
+    pub cost_per_req_usd: f64,
+    pub llm_p95_ms: f64,
+    pub handoffs: u64,
+    pub handoff_p95_ms: f64,
+    pub handoff_success_rate: f64,
+    pub guardrail_violations: u64,
+    pub guardrail_rate: f64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub eval_scores: BTreeMap<String, f64>,
+}
+
+/// Baseline vs. candidate GenAI comparison delta.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GenAiDelta {
+    pub base: GenAiMetrics,
+    pub candidate: GenAiMetrics,
+    pub cost_delta_pct: f64,
+    pub tokens_delta_pct: f64,
+    pub llm_p95_delta_ms: f64,
+    pub handoff_p95_delta_ms: f64,
+    pub handoff_success_delta: f64,
+    pub guardrail_rate_delta: f64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub eval_deltas: BTreeMap<String, f64>,
 }
 
 /// Exact descriptive statistics computed over a series of feature measurements.
@@ -2194,6 +2270,16 @@ pub struct ReplayFlowHop {
     pub self_duration_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_statement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genai_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genai_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genai_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genai_cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genai_agent: Option<String>,
 }
 
 /// Scrubbable recorded traffic or distributed trace session surfaced in the Replay view.
@@ -2321,6 +2407,12 @@ pub struct DiscoveredHttpRoute {
     pub sample_body_utf8: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
+    /// Why this route probe was added (especially for AI-synthesized routes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// What this route probe verifies or measures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measures: Option<String>,
 }
 
 /// Impacted or agent-generated unit test, microbenchmark, CLI command, or SQL migration
@@ -2344,6 +2436,28 @@ pub struct DiscoveredTestOrBenchTarget {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta_ms: Option<i64>,
     pub passed: bool,
+    /// Why this test was written (populated for AI-authored tests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// What this test measures or verifies (e.g. latency, status contract, invariant, memory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measures: Option<String>,
+    /// Full source code of the test (captured verbatim for AI-authored tests).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_code: Option<String>,
+    /// Real exit code returned when executed in the isolated sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Masked, bounded stdout/stderr excerpt when the test fails (or key output).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_output: Option<String>,
+    /// True if execution hit the sandbox timeout.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub timed_out: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// Audit summary of the optional sandboxed BYOK LLM benchmark-authoring agent pass.
@@ -2486,6 +2600,151 @@ pub struct ExportProfileTestsResponse {
     pub exported_files: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_corpus_path: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// 8d-bis. Unified Split-Plane Verification Oracle (`compare_branch`, `sql_prove`,
+//         `replay_traffic`, `browser_prove`, `inspect_trace`)
+// ---------------------------------------------------------------------------
+
+/// Request payload for unified Split-Plane branch comparison (`makefast compare` & MCP `compare_branch`).
+/// Runs Plane 1 (correctness: tests, SQL/Postgres migration lock proof, traffic replay, browser visual diff)
+/// and Plane 2 (unperturbed A/B speed, RSS, SQL & CPU traces) into one verdict and one Ed25519 DSSE receipt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareBranchRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feature_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounds: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmup_rounds: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emulate_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_cmd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_path: Option<String>,
+    #[serde(default)]
+    pub extra_endpoints: Vec<String>,
+    /// Optional SQL migrations directory (auto-detected `migrations/` when omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations_dir: Option<String>,
+    /// Optional SQLite file path or `postgres://` / `postgresql://` connection URI for live lock proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_db: Option<String>,
+    /// Concurrent read probe queries executed during live migration lock proof.
+    #[serde(default)]
+    pub workload_queries: Vec<String>,
+    /// Optional recorded HTTP corpus path for Plane 1 Tri-Fork functional replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_a_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_b_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_url: Option<String>,
+    /// Optional Plane 1 deterministic Headless Chrome visual diff endpoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_candidate_url: Option<String>,
+    #[serde(default)]
+    pub browser_routes: Vec<String>,
+}
+
+/// Complete Split-Plane comparison result combining Plane 1 correctness + Plane 2 speed + signed DSSE receipt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompareBranchResponse {
+    pub profile: FeatureComparisonProfile,
+    pub discovery: AutoMeasureDiscoveryReport,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql_lint: Option<SqlMigrationLintReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_lock_proof: Option<DbLockProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tri_fork: Option<TriForkProofReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_proof: Option<BrowserProofReport>,
+    pub receipt_id: String,
+    pub receipt_verified: bool,
+    pub verdict: String,
+    pub passed: bool,
+    #[serde(default)]
+    pub failure_reasons: Vec<String>,
+    pub markdown_report: String,
+}
+
+/// Request payload for `sql_prove` (static SQL migration lock lint + optional live SQLite/Postgres `pg_locks` proof).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlProveRequest {
+    pub migrations_dir: String,
+    /// Optional SQLite file path or `postgres://` / `postgresql://` connection URI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_db: Option<String>,
+    #[serde(default)]
+    pub workload_queries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_allowed_lock_ms: Option<u64>,
+}
+
+/// Response payload returned by `sql_prove`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SqlProveResponse {
+    pub sql_lint: SqlMigrationLintReport,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_lock_proof: Option<DbLockProof>,
+    pub passed: bool,
+    #[serde(default)]
+    pub failure_reasons: Vec<String>,
+}
+
+/// Request payload for `replay_traffic` (Tri-Fork differential HTTP traffic proof).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayTrafficRequest {
+    pub corpus_path: String,
+    pub base_a: String,
+    pub base_b: String,
+    pub candidate: String,
+}
+
+/// Request payload for `browser_prove` (deterministic Headless Chrome screenshot & DOM proof).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserProveRequest {
+    pub base_url: String,
+    pub candidate_url: String,
+    #[serde(default)]
+    pub routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epoch_ms: Option<i64>,
+}
+
+/// Request payload for `inspect_trace` (live profiles, failure reasons, trace waterfalls, active sandboxes).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InspectTraceRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+}
+
+/// Response payload for `inspect_trace`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InspectTraceResponse {
+    pub profiles: Vec<FeatureComparisonProfile>,
+    pub replay_sessions: Vec<ReplayTimelineSession>,
+    pub active_forks: Vec<ForkHandle>,
 }
 
 // ---------------------------------------------------------------------------

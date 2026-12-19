@@ -485,6 +485,7 @@ export interface FeatureComparisonDelta {
   endpoints_regressed: number;
   verdict: string;
   summary: string;
+  failure_reasons?: string[];
 }
 
 export interface DiscoveredChangedFile {
@@ -504,6 +505,8 @@ export interface DiscoveredHttpRoute {
   touched_by_diff: boolean;
   sample_body_utf8?: string | null;
   headers?: Record<string, string>;
+  rationale?: string | null;
+  measures?: string | null;
 }
 
 export interface DiscoveredTestOrBenchTarget {
@@ -518,6 +521,12 @@ export interface DiscoveredTestOrBenchTarget {
   candidate_peak_rss_mb?: number | null;
   delta_ms?: number | null;
   passed: boolean;
+  rationale?: string | null;
+  measures?: string | null;
+  source_code?: string | null;
+  exit_code?: number | null;
+  failure_output?: string | null;
+  timed_out?: boolean;
 }
 
 export interface AutoMeasureAgentSummary {
@@ -682,6 +691,37 @@ export interface FeatureComparisonProfile {
   emulated_target?: EmulatedTargetSpec | null;
   discovery?: AutoMeasureDiscoveryReport | null;
   cpu_profile_delta?: CpuProfileDelta | null;
+  genai?: GenAiDelta | null;
+}
+
+export interface GenAiMetrics {
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens?: number;
+  tokens_per_req: number;
+  cache_hit_rate: number;
+  total_cost_usd: number;
+  cost_per_req_usd: number;
+  llm_p95_ms: number;
+  handoffs: number;
+  handoff_p95_ms: number;
+  handoff_success_rate: number;
+  guardrail_violations: number;
+  guardrail_rate: number;
+  eval_scores?: Record<string, number>;
+}
+
+export interface GenAiDelta {
+  base: GenAiMetrics;
+  candidate: GenAiMetrics;
+  cost_delta_pct: number;
+  tokens_delta_pct: number;
+  llm_p95_delta_ms: number;
+  handoff_p95_delta_ms: number;
+  handoff_success_delta: number;
+  guardrail_rate_delta: number;
+  eval_deltas?: Record<string, number>;
 }
 
 export interface MetricDistributionStats {
@@ -847,6 +887,7 @@ export interface ReplayFlowHop {
     | 'REDIS'
     | 'QUEUE'
     | 'EGRESS'
+    | 'GENAI'
     | 'INTERNAL'
     | 'TRACE'
     | string;
@@ -869,6 +910,11 @@ export interface ReplayFlowHop {
   child_count?: number;
   self_duration_ms?: number | null;
   sql_statement?: string | null;
+  genai_model?: string | null;
+  genai_input_tokens?: number | null;
+  genai_output_tokens?: number | null;
+  genai_cost_usd?: number | null;
+  genai_agent?: string | null;
 }
 
 export interface ConsolePrApproval {
@@ -1005,12 +1051,4 @@ export interface PushSubscribeResponse {
   push_subscriptions_count: number;
 }
 
-export type ConsoleTabId =
-  | 'profiles'
-  | 'aws'
-  | 'overview'
-  | 'alarms'
-  | 'forks'
-  | 'runs'
-  | 'approvals'
-  | 'observability';
+export type ConsoleTabId = 'profiles' | 'forks' | 'runs';

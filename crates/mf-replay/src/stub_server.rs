@@ -1,6 +1,6 @@
 //! Network-sealed outbound egress stub server returning recorded stubs or HTTP `599`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -393,9 +393,69 @@ fn normalize_path_and_query(pq: &str) -> String {
     }
 }
 
+/// Options configuring outbound egress stub matching and cassette replay.
+#[derive(Debug, Clone, Default)]
+pub struct EgressStubOptions {
+    /// When `true`, JSON POST/PUT/PATCH requests that miss exact SHA-256 matching retry
+    /// against a canonicalized JSON SHA-256 (volatile keys stripped, object keys sorted).
+    pub canonical_json_matching: bool,
+}
+
+const VOLATILE_JSON_KEYS: &[&str] = &[
+    "timestamp",
+    "created_at",
+    "updated_at",
+    "request_id",
+    "req_id",
+    "trace_id",
+    "span_id",
+    "idempotency_key",
+    "nonce",
+    "session_id",
+    "client_request_id",
+    "x-request-id",
+    "x_request_id",
+];
+
+fn canonicalize_json_value(val: serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut sorted: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+            for (k, v) in map {
+                if VOLATILE_JSON_KEYS
+                    .iter()
+                    .any(|vk| vk.eq_ignore_ascii_case(k.as_str()))
+                {
+                    continue;
+                }
+                sorted.insert(k, canonicalize_json_value(v));
+            }
+            let mut out = serde_json::Map::new();
+            for (k, v) in sorted {
+                out.insert(k, v);
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(canonicalize_json_value).collect())
+        }
+        other => other,
+    }
+}
+
+/// Computes a deterministic SHA-256 hash of a JSON payload after stripping volatile request
+/// keys (`timestamp`, `request_id`, `trace_id`, etc.) and sorting object keys.
+pub fn canonical_json_sha256(raw: &[u8]) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let canonical = canonicalize_json_value(parsed);
+    let bytes = serde_json::to_vec(&canonical).ok()?;
+    Some(sha256_hex(&bytes))
+}
+
 struct EgressStubState {
     local_addr: SocketAddr,
     index: Mutex<StubIndex>,
+    options: EgressStubOptions,
     matched_calls: AtomicUsize,
     unmatched_blocked_calls: AtomicUsize,
     ca: StubCaMaterial,
@@ -469,6 +529,16 @@ pub async fn start_egress_stub_server(
     bind_addr: SocketAddr,
     stubs: Vec<OutboundCall>,
 ) -> Result<EgressStubHandle, ReplayError> {
+    start_egress_stub_server_with_options(bind_addr, stubs, EgressStubOptions::default()).await
+}
+
+/// Starts a network-sealed outbound egress stub server with explicit [`EgressStubOptions`]
+/// (e.g. canonical JSON cassette matching for LLM/API replay).
+pub async fn start_egress_stub_server_with_options(
+    bind_addr: SocketAddr,
+    stubs: Vec<OutboundCall>,
+    options: EgressStubOptions,
+) -> Result<EgressStubHandle, ReplayError> {
     let ca = generate_stub_ca()?;
     let ca_cert_pem = ca.ca_cert_pem.clone();
     let listener = TcpListener::bind(bind_addr).await?;
@@ -477,6 +547,7 @@ pub async fn start_egress_stub_server(
     let state = Arc::new(EgressStubState {
         local_addr,
         index: Mutex::new(StubIndex::new(stubs)),
+        options,
         matched_calls: AtomicUsize::new(0),
         unmatched_blocked_calls: AtomicUsize::new(0),
         ca,
@@ -616,7 +687,7 @@ async fn handle_stub_request_inner(
 
     let matched = {
         let mut guard = state.index.lock().unwrap_or_else(|e| e.into_inner());
-        guard
+        let exact = guard
             .resolve(
                 request_host.as_deref(),
                 allow_host_agnostic_fallback,
@@ -624,7 +695,22 @@ async fn handle_stub_request_inner(
                 &path_and_query,
                 &body_sha256,
             )
-            .cloned()
+            .cloned();
+        if exact.is_some() || !state.options.canonical_json_matching {
+            exact
+        } else if let Some(canon_sha) = canonical_json_sha256(&body_bytes) {
+            guard
+                .resolve(
+                    request_host.as_deref(),
+                    allow_host_agnostic_fallback,
+                    &method,
+                    &path_and_query,
+                    &canon_sha,
+                )
+                .cloned()
+        } else {
+            None
+        }
     };
 
     if let Some(stub) = matched {
@@ -632,11 +718,21 @@ async fn handle_stub_request_inner(
         let status = StatusCode::from_u16(stub.status).unwrap_or(StatusCode::OK);
         let mut builder = Response::builder().status(status);
         let nominated = extract_connection_nominated_from_btree(&stub.response_headers);
+        let mut is_sse = false;
+        let mut has_cache_control = false;
         if let Some(hdr_map) = builder.headers_mut() {
             for (k, v) in &stub.response_headers {
                 let lower = k.to_ascii_lowercase();
                 if is_hop_by_hop_or_framing(&lower) || nominated.contains(&lower) {
                     continue;
+                }
+                if lower == "content-type"
+                    && v.to_ascii_lowercase().starts_with("text/event-stream")
+                {
+                    is_sse = true;
+                }
+                if lower == "cache-control" {
+                    has_cache_control = true;
                 }
                 if let Ok(hn) = HeaderName::from_bytes(lower.as_bytes()) {
                     if lower == "set-cookie" && v.contains('\n') {
@@ -652,9 +748,22 @@ async fn handle_stub_request_inner(
                     }
                 }
             }
+            if is_sse && !has_cache_control {
+                hdr_map.insert(
+                    HeaderName::from_static("cache-control"),
+                    HeaderValue::from_static("no-cache"),
+                );
+            }
         }
 
-        let resp_body = stub.raw_body_bytes();
+        let mut resp_body = stub.raw_body_bytes();
+        if is_sse && !resp_body.is_empty() && !resp_body.ends_with(b"\n\n") {
+            if resp_body.ends_with(b"\n") {
+                resp_body.push(b'\n');
+            } else {
+                resp_body.extend_from_slice(b"\n\n");
+            }
+        }
         let resp = builder
             .body(Full::new(Bytes::from(resp_body)))
             .unwrap_or_else(|_| sealed_599_response());

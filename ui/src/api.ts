@@ -1,31 +1,16 @@
 import type {
-  AckAlarmRequest,
-  AckAlarmResponse,
-  ApprovePrRequest,
-  ApprovePrResponse,
   AutoMeasureRequest,
   AutoMeasureResponse,
-  CiInitRequest,
-  CiInitResponse,
-  CiOptimizationReport,
-  CiOptimizationRequest,
   ConsoleExtendedSnapshot,
   DashboardSnapshot,
   DestroyForkRequest,
   DestroyForkResponse,
   ExportProfileTestsRequest,
   ExportProfileTestsResponse,
-  FeaturePortfolioAggregate,
-  PromqlInstantResponse,
-  PromqlLabelsResponse,
-  PromqlRangeResponse,
-  PushSubscribeResponse,
-  PushSubscriptionRequest,
   SseConnectionState,
   TestReplayRequest,
   TestReplayResult,
   TestSourceInspection,
-  VapidPublicKeyResponse,
 } from './types';
 
 function buildHeaders(token?: string, jsonBody = false): Record<string, string> {
@@ -85,88 +70,6 @@ export async function fetchExtendedSnapshot(token?: string): Promise<ConsoleExte
     };
   }
   return parseJsonOrError<ConsoleExtendedSnapshot>(res);
-}
-
-export async function fetchFeaturePortfolioAggregate(
-  token?: string
-): Promise<FeaturePortfolioAggregate | null> {
-  const res = await fetch('/api/v1/profiles/aggregate', {
-    method: 'GET',
-    cache: 'no-store',
-    headers: buildHeaders(token),
-  });
-  if (res.status === 404) {
-    return null;
-  }
-  return parseJsonOrError<FeaturePortfolioAggregate | null>(res);
-}
-
-export async function queryPromqlInstant(
-  query: string,
-  token?: string
-): Promise<PromqlInstantResponse> {
-  const params = new URLSearchParams({ query });
-  const res = await fetch(`/api/v1/query?${params.toString()}`, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: buildHeaders(token),
-  });
-  return parseJsonOrError<PromqlInstantResponse>(res);
-}
-
-export async function queryPromqlRange(
-  query: string,
-  startSec: number,
-  endSec: number,
-  stepSec: number,
-  token?: string
-): Promise<PromqlRangeResponse> {
-  const params = new URLSearchParams({
-    query,
-    start: String(Math.floor(startSec)),
-    end: String(Math.floor(endSec)),
-    step: String(Math.max(1, Math.floor(stepSec))),
-  });
-  const res = await fetch(`/api/v1/query_range?${params.toString()}`, {
-    method: 'GET',
-    cache: 'no-store',
-    headers: buildHeaders(token),
-  });
-  return parseJsonOrError<PromqlRangeResponse>(res);
-}
-
-export async function fetchPromqlLabels(token?: string): Promise<string[]> {
-  const res = await fetch('/api/v1/labels', {
-    method: 'GET',
-    cache: 'no-store',
-    headers: buildHeaders(token),
-  });
-  const payload = await parseJsonOrError<PromqlLabelsResponse>(res);
-  return Array.isArray(payload.data) ? payload.data : [];
-}
-
-export async function ackAlarm(
-  req: AckAlarmRequest,
-  token?: string
-): Promise<AckAlarmResponse> {
-  const res = await fetch('/api/actions/ack-alarm', {
-    method: 'POST',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify(req),
-  });
-  return parseJsonOrError<AckAlarmResponse>(res);
-}
-
-export async function approvePr(
-  req: ApprovePrRequest,
-  token?: string
-): Promise<ApprovePrResponse> {
-  const res = await fetch('/api/actions/approve-pr', {
-    method: 'POST',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify(req),
-  });
-  return parseJsonOrError<ApprovePrResponse>(res);
 }
 
 export async function destroyFork(
@@ -231,75 +134,6 @@ export async function exportProfileTests(
     body: JSON.stringify(req),
   });
   return parseJsonOrError<ExportProfileTestsResponse>(res);
-}
-
-export async function initCiWorkflow(
-  req: CiInitRequest,
-  bearerToken?: string
-): Promise<CiInitResponse> {
-  const res = await fetch('/api/v1/ci/init', {
-    method: 'POST',
-    headers: buildHeaders(bearerToken, true),
-    body: JSON.stringify(req),
-  });
-  return parseJsonOrError<CiInitResponse>(res);
-}
-
-export async function optimizeCiPipeline(
-  req: CiOptimizationRequest,
-  bearerToken?: string
-): Promise<CiOptimizationReport> {
-  const res = await fetch('/api/v1/ci/optimize', {
-    method: 'POST',
-    headers: buildHeaders(bearerToken, true),
-    body: JSON.stringify(req),
-  });
-  return parseJsonOrError<CiOptimizationReport>(res);
-}
-
-export async function fetchVapidPublicKey(token?: string): Promise<VapidPublicKeyResponse> {
-  const res = await fetch('/api/push/vapid-public-key', {
-    method: 'GET',
-    cache: 'no-store',
-    headers: buildHeaders(token),
-  });
-  return parseJsonOrError<VapidPublicKeyResponse>(res);
-}
-
-export async function subscribePush(
-  req: PushSubscriptionRequest,
-  token?: string
-): Promise<PushSubscribeResponse> {
-  const res = await fetch('/api/push/subscribe', {
-    method: 'POST',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify(req),
-  });
-  return parseJsonOrError<PushSubscribeResponse>(res);
-}
-
-export function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
-  const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
-  const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = atob(base64);
-  const buffer = new ArrayBuffer(rawData.length);
-  const output = new Uint8Array(buffer);
-  for (let i = 0; i < rawData.length; i += 1) {
-    output[i] = rawData.charCodeAt(i);
-  }
-  return output;
-}
-
-export function arrayBufferToBase64Url(buf: ArrayBuffer | null): string {
-  if (!buf) {
-    return '';
-  }
-  const bytes = new Uint8Array(buf);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i += 1) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 function handleSsePayload(
@@ -392,7 +226,6 @@ function subscribeAuthenticatedSse(
 
       const body = res.body;
       if (!body || typeof body.getReader !== 'function') {
-        // Fallback for non-streaming environments (e.g. basic test Response bodies)
         const text = await res.text();
         if (closed) return;
         const frames = text.split(/\r?\n\r?\n/);

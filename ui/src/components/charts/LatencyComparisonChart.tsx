@@ -1,17 +1,12 @@
 import { useId, useState } from 'react';
 import { formatDeltaMs, formatDeltaPct, formatDurationMs } from '../../formatters';
-import type { ConsoleNavigator } from '../../navigation';
-import type { GraphLineageContext } from '../../prLineage';
 import type { WorkloadProfile } from '../../types';
-import { GraphContextStrip } from '../GraphContextStrip';
 
 interface LatencyComparisonChartProps {
   baseline: WorkloadProfile;
   candidate: WorkloadProfile;
   baselineLabel?: string;
   candidateLabel?: string;
-  lineage?: GraphLineageContext;
-  navigator?: ConsoleNavigator;
 }
 
 interface MetricPair {
@@ -74,10 +69,8 @@ function buildSmoothCurvePath(pts: Array<{ x: number; y: number }>): string {
 export function LatencyComparisonChart({
   baseline,
   candidate,
-  baselineLabel = 'Baseline',
-  candidateLabel = 'Feature X',
-  lineage,
-  navigator,
+  baselineLabel = 'Base',
+  candidateLabel = 'Change',
 }: LatencyComparisonChartProps) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [pinnedKey, setPinnedKey] = useState<string | null>(null);
@@ -140,13 +133,7 @@ export function LatencyComparisonChart({
   return (
     <div className="panel-card" data-testid="latency-comparison-chart">
       <div className="panel-card-header">
-        <div>
-          <span className="eyebrow-tag">EMPIRICAL LATENCY PERCENTILES</span>
-          <h3 className="panel-card-title">Latency Distribution Comparison</h3>
-          <p className="panel-card-subtitle">
-            Baseline vs. candidate HTTP response distribution (click any percentile to pin)
-          </p>
-        </div>
+        <h3 className="panel-card-title">Latency</h3>
         <div className="chart-legend" aria-label="Chart legend">
           <span className="legend-item">
             <span className="legend-swatch swatch-baseline" aria-hidden="true" />
@@ -159,18 +146,16 @@ export function LatencyComparisonChart({
         </div>
       </div>
 
-      {lineage && <GraphContextStrip lineage={lineage} navigator={navigator} />}
-
       <div className="svg-chart-wrap chart-interactive-host">
         <svg
           viewBox={`0 0 ${svgWidth} ${svgHeight}`}
           className="precision-svg latency-compact-svg"
           role="group"
-          aria-label={`Latency distribution comparison between ${baselineLabel} and ${candidateLabel}`}
+          aria-label={`Latency comparison between ${baselineLabel} and ${candidateLabel}`}
           onMouseLeave={() => setHoveredKey(null)}
         >
           <defs>
-            <linearGradient id={`instruments-lat-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={`lat-area-${uid}`} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor={curveColor} stopOpacity="0.16" />
               <stop offset="100%" stopColor={curveColor} stopOpacity="0.0" />
             </linearGradient>
@@ -201,10 +186,8 @@ export function LatencyComparisonChart({
             );
           })}
 
-          {/* Subtle Instruments Area Fill */}
-          {areaD && <path d={areaD} fill={`url(#instruments-lat-area-${uid})`} />}
+          {areaD && <path d={areaD} fill={`url(#lat-area-${uid})`} />}
 
-          {/* Baseline Machined-Silver Dashed Reference Curve */}
           <path
             d={baseCurveD}
             fill="none"
@@ -215,22 +198,12 @@ export function LatencyComparisonChart({
             opacity={0.9}
           />
 
-          {/* Candidate Continuous Optical Precision Curve */}
           <path
             d={candCurveD}
             fill="none"
             stroke={curveColor}
             strokeWidth={2.3}
             strokeLinecap="round"
-          />
-          <path
-            d={candCurveD}
-            fill="none"
-            stroke={curveColor}
-            strokeWidth={2.6}
-            strokeLinecap="round"
-            opacity={0.85}
-            className="khala-force-surge-beam"
           />
 
           {pairs.map((pair, idx) => {
@@ -254,7 +227,6 @@ export function LatencyComparisonChart({
                   ? 'svg-delta-warn'
                   : 'svg-delta-ok';
 
-            // Guaranteed 2D collision-free label placement inside compact 172px height
             const vGap = Math.abs(yCand - yBase);
             const bottomLimit = padTop + plotH - 4;
             let baseLabelX = cx;
@@ -289,7 +261,7 @@ export function LatencyComparisonChart({
                 className="svg-interactive-group"
                 tabIndex={0}
                 role="button"
-                aria-label={`${pair.label}: ${baselineLabel} ${formatDurationMs(pair.baseVal)} vs ${candidateLabel} ${formatDurationMs(pair.candVal)} (${formatDeltaPct(deltaPct)})`}
+                aria-label={`${pair.label}: ${baselineLabel} ${formatDurationMs(pair.baseVal)} vs ${candidateLabel} ${formatDurationMs(pair.candVal)}`}
                 aria-pressed={isPinned}
                 onMouseEnter={() => setHoveredKey(pair.key)}
                 onFocus={() => setHoveredKey(pair.key)}
@@ -317,7 +289,6 @@ export function LatencyComparisonChart({
                   }
                 />
 
-                {/* Subtle vertical delta connector between baseline and candidate */}
                 <line
                   x1={cx}
                   y1={yBase}
@@ -328,7 +299,6 @@ export function LatencyComparisonChart({
                   strokeDasharray="2 2"
                 />
 
-                {/* Baseline Machined-Silver Ring Marker */}
                 <circle
                   cx={cx}
                   cy={yBase}
@@ -346,7 +316,6 @@ export function LatencyComparisonChart({
                   {formatNodeLabel(pair.baseVal)}
                 </text>
 
-                {/* Candidate White-Rimmed Precision Marker */}
                 <circle
                   cx={cx}
                   cy={yCand}
@@ -410,9 +379,7 @@ export function LatencyComparisonChart({
               </span>
             </div>
           ) : (
-            <div className="chart-tooltip-idle mono">
-              Hover or click any percentile marker to inspect baseline vs. candidate values
-            </div>
+            <div className="chart-tooltip-idle mono">Hover or click a point to compare</div>
           )}
         </div>
       </div>

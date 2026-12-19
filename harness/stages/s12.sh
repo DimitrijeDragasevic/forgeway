@@ -9,6 +9,7 @@
 # CHECK: S12-05 new — makefast profile auto explores a real git diff, discovers HTTP routes + TIA unit tests + SQL migrations, auto-boots ephemeral baseline and candidate CoW forks without dirtying git status, writes .makefast/replays/auto-*.json, signs a verified DSSE receipt, and serves POST /api/v1/profiles/auto-measure over makefast ui
 # CHECK: S12-06 new — POST /api/v1/tests/replay executes real unit test inside OS-sandboxed CoW fork (live_fork_test_execution, exit 0) and POST /api/v1/profiles/export-tests exports verified artifacts while rejecting path traversal
 # CHECK: S12-07 new — makefast ci init --write bootstraps .github/workflows/makefast.yml and makefast ci optimize --verify empirically measures Baseline vs Optimized CI DAG across Dual CoW Forks with hardware context, runner sizing, and zero dropped tests
+# CHECK: S12-08 new — makefast compare captures live OTLP gen_ai.* spans across forked baseline vs candidate servers, populates profile.genai, enforces [genai] budgets, and signs a verified Ed25519 receipt
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -513,4 +514,91 @@ if [ "$S12_CI_INIT_RC" -eq 0 ] && [ -f "$AUTO_REPO/.github/workflows/makefast.ym
   pass_check "S12-07" "ci init bootstrapped .github/workflows/makefast.yml and ci optimize --verify empirically measured ${ci_speedup}x Dual-Fork speedup (runner=${ci_tier}, 0 dropped tests)"
 else
   fail_check "S12-07" "ci init or ci optimize --verify failed (init_rc=$S12_CI_INIT_RC opt_rc=$S12_CI_OPT_RC out=${S12_CI_OPT_OUT:0:240})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-08: Live OTLP gen_ai.* span capture & [genai] budget gate in makefast compare
+# ---------------------------------------------------------------------------
+GENAI_REPO="$S12_DIR/genai-repo"
+mkdir -p "$GENAI_REPO"
+git -C "$GENAI_REPO" init -q -b main
+git -C "$GENAI_REPO" config user.email "harness@makefast.dev"
+git -C "$GENAI_REPO" config user.name "Makefast Harness"
+cat > "$GENAI_REPO/makefast.toml" <<'TOML'
+[project]
+name = "genai-harness"
+default_branch = "main"
+
+[approval]
+mode = "ask"
+
+[genai]
+max_cost_regression_pct = 20.0
+max_token_regression_pct = 25.0
+min_handoff_success_rate = 0.95
+TOML
+
+cat > "$GENAI_REPO/server.py" <<'PY'
+import http.server, json, os, time, urllib.request
+
+PORT = int(os.environ.get("PORT", "8080"))
+OTLP = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").rstrip("/")
+MODEL = "gpt-4o-mini"
+IN_TOK = 500
+
+def emit(tid):
+    if not OTLP or not tid:
+        return
+    ns = int(time.time() * 1_000_000_000)
+    payload = {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "genai-harness"}}]}, "scopeSpans": [{"spans": [
+        {"traceId": tid, "spanId": "1111111111111111", "name": "invoke_agent router", "kind": 1, "startTimeUnixNano": str(ns), "endTimeUnixNano": str(ns + 20_000_000),
+         "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "invoke_agent"}}, {"key": "gen_ai.agent.name", "value": {"stringValue": "router"}}]},
+        {"traceId": tid, "spanId": "2222222222222222", "parentSpanId": "1111111111111111", "name": "chat " + MODEL, "kind": 3, "startTimeUnixNano": str(ns + 2_000_000), "endTimeUnixNano": str(ns + 15_000_000),
+         "attributes": [{"key": "gen_ai.operation.name", "value": {"stringValue": "chat"}}, {"key": "gen_ai.request.model", "value": {"stringValue": MODEL}}, {"key": "gen_ai.usage.input_tokens", "value": {"intValue": IN_TOK}}, {"key": "gen_ai.usage.output_tokens", "value": {"intValue": 100}}]}
+    ]}]}]}
+    req = urllib.request.Request(OTLP + "/v1/traces", data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        urllib.request.urlopen(req, timeout=1.0).read()
+    except Exception:
+        pass
+
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        tp = self.headers.get("traceparent", "").split("-")
+        if self.path == "/api/chat":
+            emit(tp[1] if len(tp) >= 3 else "")
+        body = b'{"ok":true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *args): pass
+
+http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+PY
+git -C "$GENAI_REPO" add .
+git -C "$GENAI_REPO" commit -q -m "base"
+git -C "$GENAI_REPO" checkout -q -b feat/expensive
+sed -i.bak 's/gpt-4o-mini/gpt-4o/; s/IN_TOK = 500/IN_TOK = 2000/' "$GENAI_REPO/server.py" && rm -f "$GENAI_REPO/server.py.bak"
+git -C "$GENAI_REPO" add server.py
+git -C "$GENAI_REPO" commit -q -m "regress cost"
+
+run_cmd S12_GENAI "$MAKEFAST_BIN" --root "$GENAI_REPO" --json compare \
+  --baseline-ref main --candidate-ref HEAD \
+  --rounds 2 --warmup-rounds 1 --concurrency 1 \
+  --start-cmd "python3 server.py" --health-path /health --endpoint "GET /api/chat"
+
+if [ "$S12_GENAI_RC" -eq 2 ] && \
+   jq -e '
+     (.passed == false) and
+     (.verdict == "blocked_regression") and
+     (.receipt_verified == true) and
+     (.profile.genai.cost_delta_pct > 20) and
+     (.profile.genai.tokens_delta_pct > 25) and
+     (.markdown_report | contains("### AI"))
+   ' <<<"$S12_GENAI_OUT" >/dev/null 2>&1; then
+  pass_check "S12-08" "makefast compare captured live OTLP gen_ai.* spans, blocked cost/token regression, and signed verified DSSE receipt"
+else
+  fail_check "S12-08" "makefast compare genai check failed (rc=$S12_GENAI_RC out=${S12_GENAI_OUT:0:260})"
 fi

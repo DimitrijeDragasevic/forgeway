@@ -16,6 +16,7 @@
 //! - `mf-rollout` (Canary SLO `provider.web`, Merge Queue, cross-language TIA, Flaky Quarantine & Release Feedback)
 //! - `mf-telemetry` (OTLP Telemetry Gateway, Prometheus scraper, Perses dashboards, SLO alarms & AWS emulator)
 
+pub mod compare_engine;
 pub mod detect;
 pub mod iac_setup;
 pub mod init;
@@ -1325,6 +1326,41 @@ impl MakefastPlatformExtensions for MakefastEngine {
         req: CiOptimizationRequest,
     ) -> Result<CiOptimizationReport, ProtocolError> {
         self.ci_optimize(&req)
+    }
+
+    fn compare_branch(
+        &self,
+        req: mf_protocol::CompareBranchRequest,
+    ) -> Result<mf_protocol::CompareBranchResponse, ProtocolError> {
+        self.compare_branch_blocking(&req)
+    }
+
+    fn sql_prove(
+        &self,
+        req: mf_protocol::SqlProveRequest,
+    ) -> Result<mf_protocol::SqlProveResponse, ProtocolError> {
+        self.sql_prove_blocking(&req)
+    }
+
+    fn replay_traffic(
+        &self,
+        req: mf_protocol::ReplayTrafficRequest,
+    ) -> Result<mf_protocol::TriForkProofReport, ProtocolError> {
+        self.replay_traffic_blocking(&req)
+    }
+
+    fn browser_prove(
+        &self,
+        req: mf_protocol::BrowserProveRequest,
+    ) -> Result<mf_protocol::BrowserProofReport, ProtocolError> {
+        self.browser_prove_blocking(&req)
+    }
+
+    fn inspect_trace(
+        &self,
+        req: mf_protocol::InspectTraceRequest,
+    ) -> Result<mf_protocol::InspectTraceResponse, ProtocolError> {
+        self.inspect_trace(&req)
     }
 }
 

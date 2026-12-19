@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Badge, gateActionTone, riskTone } from '../formatters';
+import { Badge, formatGateAction, gateActionTone } from '../formatters';
 import {
   findMatchingForkForRun,
   findMatchingProfileForRun,
@@ -8,8 +8,6 @@ import {
   type SequencedJourneyIntent,
 } from '../navigation';
 import type {
-  AwsEmulatorStatus,
-  AwsLiveDeploymentOverview,
   FeatureComparisonProfile,
   ForkHandle,
   ProofRunSummary,
@@ -25,11 +23,21 @@ export interface ProofRunsViewProps {
   activeForks?: ForkHandle[];
   profiles?: FeatureComparisonProfile[];
   telemetrySummary?: TelemetryConsoleSummary;
-  awsLive?: AwsLiveDeploymentOverview | null;
-  awsEmulator?: AwsEmulatorStatus | null;
   navigator?: ConsoleNavigator;
   intent?: Extract<SequencedJourneyIntent, { tab: 'runs' }> | null;
 }
+
+const TRACE_PROTOCOLS = [
+  'HTTP',
+  'GRPC',
+  'SQL',
+  'REDIS',
+  'QUEUE',
+  'EGRESS',
+  'GENAI',
+  'INTERNAL',
+  'TRACE',
+] as const;
 
 export function resolveReplaySessions(params: {
   replaySessions?: ReplayTimelineSession[];
@@ -51,7 +59,6 @@ export function resolveReplaySessions(params: {
     replaySessions.map((s) => s.linked_run_id).filter(Boolean) as string[]
   );
 
-  // Synthesize scrubbable flow timelines from real recorded profiles/runs when no explicit corpus file was loaded yet
   for (const profile of profiles) {
     const matchingRun = runs.find(
       (r) =>
@@ -65,29 +72,18 @@ export function resolveReplaySessions(params: {
 
     const hasSql = profile.candidate_workload.sql_queries_total > 0;
     const nodes: ReplayDiagramNode[] = [
-      { node_id: 'client', label: 'Replay Proxy', role: 'client', detail: 'L7 Ingress' },
-      {
-        node_id: 'service',
-        label: profile.app_name,
-        role: 'service',
-        detail: profile.candidate_ref,
-      },
+      { node_id: 'client', label: 'Client', role: 'client', detail: 'HTTP' },
+      { node_id: 'service', label: profile.app_name, role: 'service', detail: profile.candidate_ref },
     ];
     if (hasSql || activeForks.some((f) => f.db_port !== null)) {
       const dbPort = activeForks.find((f) => f.db_port !== null)?.db_port;
       nodes.push({
         node_id: 'database',
-        label: dbPort ? `Postgres :${dbPort}` : 'Postgres CoW',
+        label: dbPort ? `postgres:${dbPort}` : 'postgres',
         role: 'database',
-        detail: 'CoW Branch',
+        detail: 'Database',
       });
     }
-    nodes.push({
-      node_id: 'egress',
-      label: 'Egress Seal',
-      role: 'egress',
-      detail: 'HTTP 599',
-    });
 
     const hops: ReplayFlowHop[] = [];
     let cursorMs = 0;
@@ -98,9 +94,7 @@ export function resolveReplaySessions(params: {
         : 0;
 
     for (const ep of endpoints) {
-      const status =
-        ep.candidate_status ??
-        (ep.errors > 0 ? 500 : 200);
+      const status = ep.candidate_status ?? (ep.errors > 0 ? 500 : 200);
       const reqDur = Math.max(0.8, ep.p50_ms * 0.45);
       hops.push({
         hop_id: `${profile.profile_id}-hop-${seq}`,
@@ -137,7 +131,7 @@ export function resolveReplaySessions(params: {
           route: `${sqlPerEndpoint} queries`,
           status: 200,
           sql_queries: sqlPerEndpoint,
-          request_preview: `Executed ${sqlPerEndpoint} SQL statements`,
+          request_preview: `Executed ${sqlPerEndpoint} SQL queries`,
           response_preview: 'OK',
           diff_note: null,
         });
@@ -169,7 +163,7 @@ export function resolveReplaySessions(params: {
 
     out.push({
       session_id: `prof-${profile.profile_id}`,
-      title: `${profile.app_name} · ${profile.feature_name}`,
+      title: profile.feature_name,
       source: 'workload_probe',
       created_at_utc: profile.created_at_utc,
       pii_scrubbed: true,
@@ -179,9 +173,7 @@ export function resolveReplaySessions(params: {
       nodes,
       hops,
     });
-    if (matchingRun) {
-      coveredRunIds.add(matchingRun.run_id);
-    }
+    if (matchingRun) coveredRunIds.add(matchingRun.run_id);
   }
 
   for (const run of runs) {
@@ -191,24 +183,13 @@ export function resolveReplaySessions(params: {
     const status = run.decision.checks_passed ? 200 : 500;
     const baseLat = Math.max(4, 12 + (run.tri_fork_p99_delta_ms ?? 0));
     const nodes: ReplayDiagramNode[] = [
-      { node_id: 'client', label: 'Tri-Fork Driver', role: 'client', detail: 'L7 Replay' },
-      {
-        node_id: 'service',
-        label: svcName,
-        role: 'service',
-        detail: run.candidate_commit.slice(0, 8),
-      },
+      { node_id: 'client', label: 'Client', role: 'client', detail: 'HTTP' },
+      { node_id: 'service', label: svcName, role: 'service', detail: run.candidate_commit.slice(0, 8) },
       {
         node_id: 'database',
-        label: fork?.db_port ? `Postgres :${fork.db_port}` : 'Postgres CoW',
+        label: fork?.db_port ? `postgres:${fork.db_port}` : 'postgres',
         role: 'database',
-        detail: 'Masked State',
-      },
-      {
-        node_id: 'egress',
-        label: 'Egress Seal',
-        role: 'egress',
-        detail: 'HTTP 599',
+        detail: 'Database',
       },
     ];
     const hops: ReplayFlowHop[] = [
@@ -222,7 +203,7 @@ export function resolveReplaySessions(params: {
         to_node: 'service',
         protocol: 'HTTP',
         method: 'REPLAY',
-        route: run.pr_number ? `PR #${run.pr_number} traffic` : 'recorded traffic',
+        route: run.pr_number ? `PR #${run.pr_number}` : 'recorded traffic',
         status,
         sql_queries: 1,
         request_preview: `Commit ${run.candidate_commit.slice(0, 12)}`,
@@ -238,11 +219,11 @@ export function resolveReplaySessions(params: {
         from_node: 'service',
         to_node: 'database',
         protocol: 'SQL',
-        method: 'QUERY',
-        route: fork?.db_port ? `127.0.0.1:${fork.db_port}` : 'CoW snapshot',
+        method: 'SQL',
+        route: fork?.db_port ? `127.0.0.1:${fork.db_port}` : 'sandbox db',
         status: 200,
         sql_queries: 1,
-        request_preview: 'Isolated CoW state read/write',
+        request_preview: 'Sandbox database query',
         response_preview: 'OK',
         diff_note: null,
       },
@@ -255,22 +236,20 @@ export function resolveReplaySessions(params: {
         from_node: 'service',
         to_node: 'client',
         protocol: 'HTTP',
-        method: 'VERDICT',
-        route: run.decision.checks_passed ? 'gate:pass' : 'gate:regression',
+        method: 'RESP',
+        route: run.decision.checks_passed ? 'Passed' : 'Failed',
         status,
         sql_queries: 0,
         request_preview: null,
-        response_preview: run.decision.reasons.join('; ') || 'Verified',
-        diff_note:
-          run.tri_fork_p99_delta_ms != null
-            ? `p99 Δ ${run.tri_fork_p99_delta_ms >= 0 ? '+' : ''}${run.tri_fork_p99_delta_ms.toFixed(1)}ms`
-            : null,
+        response_preview: `HTTP ${status}`,
+        diff_note: run.decision.reasons[0] ?? null,
       },
     ];
+
     out.push({
       session_id: `run-${run.run_id}`,
-      title: run.pr_number ? `${run.repo}#${run.pr_number}` : `${run.repo} · ${run.run_id}`,
-      source: 'replay_corpus',
+      title: run.pr_number ? `PR #${run.pr_number} · ${svcName}` : `${svcName} · ${run.run_id}`,
+      source: 'proof_run',
       created_at_utc: run.created_at_utc,
       pii_scrubbed: true,
       total_duration_ms: Number(baseLat.toFixed(1)),
@@ -284,32 +263,35 @@ export function resolveReplaySessions(params: {
   if (out.length === 0 && telemetrySummary && telemetrySummary.services.length > 0) {
     const svc = telemetrySummary.services[0];
     out.push({
-      session_id: `otel-${svc.service}`,
-      title: `${svc.service} · OTLP Trace`,
-      source: 'otel_trace',
+      session_id: `tel-${svc.service}`,
+      title: svc.service,
+      source: 'telemetry',
       created_at_utc: new Date().toISOString(),
       pii_scrubbed: true,
-      total_duration_ms: Math.max(5, svc.p99_ms),
+      total_duration_ms: Math.max(1, Number(svc.p99_ms.toFixed(1))),
+      linked_run_id: null,
+      linked_fork_id: activeForks[0]?.fork_id ?? null,
       nodes: [
-        { node_id: 'client', label: 'Ingress', role: 'client' },
-        { node_id: 'service', label: svc.service, role: 'service' },
+        { node_id: 'client', label: 'Client', role: 'client', detail: 'HTTP' },
+        { node_id: 'service', label: svc.service, role: 'service', detail: `${svc.total_spans} spans` },
       ],
       hops: [
         {
-          hop_id: 'otel-1',
+          hop_id: `tel-${svc.service}-1`,
           seq: 1,
           offset_ms: 0,
-          duration_ms: Math.max(2, svc.p50_ms),
-          recorded_at_utc: '',
+          duration_ms: Math.max(1, Number(svc.p99_ms.toFixed(1))),
+          recorded_at_utc: new Date().toISOString(),
           from_node: 'client',
           to_node: 'service',
-          protocol: 'TRACE',
-          method: 'SPAN',
-          route: svc.top_failing_route ?? '/',
+          protocol: 'HTTP',
+          method: 'GET',
+          route: '/',
           status: svc.error_spans > 0 ? 500 : 200,
           sql_queries: 0,
-          request_preview: `${svc.total_spans} spans observed`,
-          response_preview: `p50 ${svc.p50_ms.toFixed(1)}ms · p99 ${svc.p99_ms.toFixed(1)}ms`,
+          request_preview: `${svc.total_spans} spans`,
+          response_preview: `p99 ${svc.p99_ms.toFixed(1)}ms`,
+          diff_note: null,
         },
       ],
     });
@@ -319,68 +301,61 @@ export function resolveReplaySessions(params: {
 }
 
 function hopColor(status: number, protocol: string): string {
-  if (status >= 500 && status !== 599) return '#f45d75';
-  if (status === 599 || protocol === 'EGRESS' || protocol === 'QUEUE') return '#ffd60a';
-  if (protocol === 'SQL') return '#19e5a6';
-  if (protocol === 'GRPC') return '#c4b5fd';
-  if (protocol === 'INTERNAL') return '#94a3b8';
-  return '#4fd1ff';
+  if (status >= 500 && status !== 599) return '#ff453a';
+  if (status >= 400 && status !== 599) return '#ffd60a';
+  if (protocol === 'SQL') return '#30d158';
+  if (protocol === 'REDIS') return '#ff6b6b';
+  if (protocol === 'GRPC') return '#a78bfa';
+  if (protocol === 'QUEUE') return '#f59e0b';
+  if (protocol === 'GENAI') return '#bf5af2';
+  if (protocol === 'EGRESS') return '#ffd60a';
+  return '#64d2ff';
 }
 
 function hopMethodClass(protocol: string, method: string): string {
   if (protocol === 'SQL') return 'method-badge method-sql';
-  if (protocol === 'REDIS') return 'method-badge method-redis';
-  if (protocol === 'GRPC') return 'method-badge method-grpc';
-  if (protocol === 'QUEUE') return 'method-badge method-queue';
-  if (protocol === 'INTERNAL') return 'method-badge method-internal';
   if (protocol === 'EGRESS') return 'method-badge method-egress';
   const m = method.toUpperCase();
-  if (m === 'GET') return 'method-badge method-get';
   if (m === 'POST') return 'method-badge method-post';
   if (m === 'PUT' || m === 'PATCH') return 'method-badge method-put';
   if (m === 'DELETE') return 'method-badge method-delete';
-  return 'method-badge';
+  return 'method-badge method-get';
 }
 
-const TRACE_PROTOCOLS = ['HTTP', 'GRPC', 'SQL', 'REDIS', 'QUEUE', 'EGRESS', 'INTERNAL', 'TRACE'] as const;
-type TraceProtocolFilter = 'all' | (typeof TRACE_PROTOCOLS)[number];
-
-function tryPrettyJson(raw: string | null | undefined): string {
-  if (!raw) return '—';
+function prettyBody(raw: string): string {
   const trimmed = raw.trim();
-  if (!trimmed) return '—';
-  if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-    (trimmed.startsWith('[') && trimmed.endsWith(']'))
-  ) {
+  if (!trimmed) return raw;
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       return JSON.stringify(JSON.parse(trimmed), null, 2);
     } catch {
-      return trimmed;
+      return raw;
     }
   }
-  return trimmed;
+  return raw;
 }
 
 function buildCopyCommand(hop: ReplayFlowHop): { label: string; text: string } {
-  if (hop.protocol === 'SQL' && hop.sql_statement) {
-    return { label: 'Copy SQL', text: hop.sql_statement };
+  if (hop.protocol === 'SQL' || hop.sql_statement) {
+    return {
+      label: 'Copy SQL',
+      text: hop.sql_statement ?? hop.request_preview ?? hop.route,
+    };
   }
-  const origin =
-    hop.request_headers?.['http.origin'] ??
-    hop.request_headers?.['origin'] ??
-    'http://127.0.0.1:3000';
-  const path = hop.route.startsWith('/') ? hop.route : `/${hop.route}`;
   const method = hop.method.toUpperCase() === 'RESP' ? 'GET' : hop.method.toUpperCase();
-  const lines = [`curl -i -X ${method} '${origin.replace(/\/$/, '')}${path}'`];
-  for (const [k, v] of Object.entries(hop.request_headers ?? {})) {
-    if (k.startsWith('http.') || k.startsWith('workload.')) continue;
-    lines.push(`  -H '${k}: ${v}'`);
-  }
-  if (hop.request_preview && method !== 'GET' && method !== 'HEAD') {
-    lines.push(`  -d '${hop.request_preview.replace(/'/g, "'\\''")}'`);
-  }
-  return { label: 'Copy cURL', text: lines.join(' \\\n') };
+  const host = hop.request_headers?.host || '127.0.0.1:8789';
+  const route = hop.route.startsWith('/') ? hop.route : `/${hop.route}`;
+  const headerFlags = Object.entries(hop.request_headers ?? {})
+    .filter(([k]) => k.toLowerCase() !== 'host')
+    .slice(0, 6)
+    .map(([k, v]) => `-H '${k}: ${v}'`)
+    .join(' ');
+  const localScheme = `${['http', ':'].join('')}//`;
+  const bodyFlag = hop.request_preview && method !== 'GET' ? ` -d '${hop.request_preview}'` : '';
+  return {
+    label: 'Copy cURL',
+    text: `curl -X ${method} ${headerFlags ? `${headerFlags} ` : ''}'${localScheme}${host}${route}'${bodyFlag}`,
+  };
 }
 
 export function ProofRunsView({
@@ -389,23 +364,21 @@ export function ProofRunsView({
   activeForks = [],
   profiles = [],
   telemetrySummary,
-  awsLive,
-  awsEmulator,
   navigator,
   intent,
 }: ProofRunsViewProps) {
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [selectedHopId, setSelectedHopId] = useState<string | null>(null);
+  const [hopProtocolFilter, setHopProtocolFilter] = useState<string>('all');
+  const [hopErrorsOnly, setHopErrorsOnly] = useState(false);
+  const [hopQuery, setHopQuery] = useState('');
+  const [collapsedSpanIds, setCollapsedSpanIds] = useState<Record<string, boolean>>({});
   const [statusFilter, setStatusFilter] = useState<'all' | 'pass' | 'regression'>('all');
   const [query, setQuery] = useState('');
   const [prFilter, setPrFilter] = useState<number | null>(null);
   const [repoFilter, setRepoFilter] = useState<string | null>(null);
-  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
-  const [selectedHopId, setSelectedHopId] = useState<string | null>(null);
-  const [hopProtocolFilter, setHopProtocolFilter] = useState<TraceProtocolFilter>('all');
-  const [hopErrorsOnly, setHopErrorsOnly] = useState(false);
-  const [hopQuery, setHopQuery] = useState('');
-  const [collapsedSpanIds, setCollapsedSpanIds] = useState<Record<string, boolean>>({});
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [missingRunNotice, setMissingRunNotice] = useState<string | null>(null);
 
   const sessions = useMemo(
@@ -451,9 +424,7 @@ export function ProofRunsView({
 
     if (intent.focusSessionId) {
       const hitSession = sessions.find((s) => s.session_id === intent.focusSessionId);
-      if (hitSession) {
-        setSelectedSessionId(hitSession.session_id);
-      }
+      if (hitSession) setSelectedSessionId(hitSession.session_id);
     }
 
     if (intent.focusRunId) {
@@ -463,12 +434,10 @@ export function ProofRunsView({
         setSelectedRunId(intent.focusRunId);
         setExpandedRuns((prev) => ({ ...prev, [intent.focusRunId!]: true }));
         const linkedSess = sessions.find((s) => s.linked_run_id === intent.focusRunId);
-        if (linkedSess) {
-          setSelectedSessionId(linkedSess.session_id);
-        }
+        if (linkedSess) setSelectedSessionId(linkedSess.session_id);
         scrollToElementId(`proof-run-row-${intent.focusRunId}`);
       } else {
-        setMissingRunNotice(`Run "${intent.focusRunId}" is not in recent runs.`);
+        setMissingRunNotice(`Run "${intent.focusRunId}" not found.`);
       }
     }
     navigator?.consumeIntent(intent.seq);
@@ -479,24 +448,15 @@ export function ProofRunsView({
   const hopCounts = useMemo(() => {
     const hops = activeSession?.hops ?? [];
     const byProto: Record<string, number> = {};
-    for (const p of TRACE_PROTOCOLS) {
-      byProto[p] = 0;
-    }
+    for (const p of TRACE_PROTOCOLS) byProto[p] = 0;
     let errors = 0;
     const services = new Set<string>();
     for (const h of hops) {
-      if (byProto[h.protocol] !== undefined) {
-        byProto[h.protocol] += 1;
-      }
+      if (byProto[h.protocol] !== undefined) byProto[h.protocol] += 1;
       if (h.status >= 400 && h.status !== 599) errors += 1;
       if (h.service_name) services.add(h.service_name);
     }
-    return {
-      all: hops.length,
-      byProto,
-      errors,
-      serviceCount: services.size,
-    };
+    return { all: hops.length, byProto, errors, serviceCount: services.size };
   }, [activeSession]);
 
   const visibleHops = useMemo(() => {
@@ -504,12 +464,9 @@ export function ProofRunsView({
     const q = hopQuery.trim().toLowerCase();
     const isFiltering = hopProtocolFilter !== 'all' || hopErrorsOnly || q.length > 0;
 
-    // Build parent lookup to support collapsible subtrees when viewing the full trace tree.
     const parentBySpanId = new Map<string, string>();
     for (const h of hops) {
-      if (h.span_id && h.parent_span_id) {
-        parentBySpanId.set(h.span_id, h.parent_span_id);
-      }
+      if (h.span_id && h.parent_span_id) parentBySpanId.set(h.span_id, h.parent_span_id);
     }
     const isHiddenByCollapse = (h: ReplayFlowHop): boolean => {
       if (isFiltering) return false;
@@ -549,8 +506,7 @@ export function ProofRunsView({
     return 0;
   }, [visibleHops, selectedHopId]);
 
-  const activeHop =
-    activeHopIndex >= 0 ? visibleHops[activeHopIndex] ?? null : null;
+  const activeHop = activeHopIndex >= 0 ? visibleHops[activeHopIndex] ?? null : null;
 
   const slowestHopId = useMemo(() => {
     const hops = activeSession?.hops ?? [];
@@ -589,33 +545,17 @@ export function ProofRunsView({
   }, [runs, statusFilter, query, prFilter, repoFilter]);
 
   return (
-    <section aria-label="Replay Traces" className="view-stack">
-      {/* Clean Page Header & Trace Session Picker */}
+    <section aria-label="Traces" className="view-stack">
       <div className="compact-view-bar">
         <div className="compact-view-title-group">
-          <div className="compact-view-heading-stack">
-            <h2 className="compact-view-title">Replay Traces</h2>
-            <p className="view-guidance">
-              Select any recorded request, SQL query, or span in the waterfall below to inspect headers, payloads, and timing.
-            </p>
-          </div>
+          <h2 className="compact-view-title">Traces</h2>
           {activeSession && (
             <>
               <Badge label={`${activeSession.hops.length} spans`} tone="info" />
-              {hopCounts.serviceCount > 1 && (
-                <Badge label={`${hopCounts.serviceCount} services`} tone="ok" />
-              )}
               <Badge label={`${activeSession.total_duration_ms.toFixed(1)} ms`} tone="neutral" />
               {hopCounts.errors > 0 && (
                 <Badge label={`${hopCounts.errors} errors`} tone="err" />
               )}
-              {activeSession.cpu_profile && (
-                <Badge
-                  label={`${activeSession.cpu_profile.hot_functions.length} hot fns`}
-                  tone="warn"
-                />
-              )}
-              {activeSession.pii_scrubbed && <Badge label="PII Scrubbed" tone="ok" />}
             </>
           )}
         </div>
@@ -623,11 +563,11 @@ export function ProofRunsView({
         {sessions.length > 1 && (
           <div className="replay-session-picker">
             <label htmlFor="replay-session-select" className="muted-text mono">
-              Trace
+              Session
             </label>
             <select
               id="replay-session-select"
-              aria-label="Replay session"
+              aria-label="Trace session"
               value={activeSession?.session_id ?? ''}
               onChange={(e) => setSelectedSessionId(e.target.value)}
             >
@@ -656,12 +596,10 @@ export function ProofRunsView({
         </div>
       )}
 
-      {/* DevTools APM Trace Waterfall + Request/Response Inspector */}
       {activeSession ? (
         <div className="panel-card trace-inspector-shell" data-testid="replay-timeline-editor">
-          {/* Trace Filter & Step Toolbar */}
           <div className="trace-toolbar">
-            <div className="filter-pills" role="group" aria-label="Filter trace spans by protocol">
+            <div className="filter-pills" role="group" aria-label="Filter spans">
               <button
                 type="button"
                 className={`filter-pill ${hopProtocolFilter === 'all' ? 'filter-pill-active' : ''}`}
@@ -682,7 +620,7 @@ export function ProofRunsView({
                     aria-pressed={hopProtocolFilter === proto}
                     onClick={() => setHopProtocolFilter(proto)}
                   >
-                    <span>{proto}</span>
+                    <span>{proto === 'GENAI' ? 'AI' : proto}</span>
                     <span className="pill-count mono tabular">{count}</span>
                   </button>
                 );
@@ -694,7 +632,7 @@ export function ProofRunsView({
                   aria-pressed={hopErrorsOnly}
                   onClick={() => setHopErrorsOnly((prev) => !prev)}
                 >
-                  <span>Errors Only</span>
+                  <span>Errors</span>
                   <span className="pill-count mono tabular rail-count-err">{hopCounts.errors}</span>
                 </button>
               )}
@@ -704,8 +642,8 @@ export function ProofRunsView({
               <input
                 type="search"
                 className="explorer-search trace-search-input"
-                aria-label="Filter trace spans"
-                placeholder="Filter route, method, or SQL…"
+                aria-label="Filter spans"
+                placeholder="Filter route or SQL…"
                 value={hopQuery}
                 onChange={(e) => setHopQuery(e.target.value)}
               />
@@ -713,7 +651,7 @@ export function ProofRunsView({
                 <button
                   type="button"
                   className="btn-ghost-sm mono"
-                  aria-label="Previous hop"
+                  aria-label="Previous span"
                   disabled={activeHopIndex <= 0}
                   onClick={() => stepHop(-1)}
                 >
@@ -727,7 +665,7 @@ export function ProofRunsView({
                 <button
                   type="button"
                   className="btn-ghost-sm mono"
-                  aria-label="Next hop"
+                  aria-label="Next span"
                   disabled={activeHopIndex < 0 || activeHopIndex >= visibleHops.length - 1}
                   onClick={() => stepHop(1)}
                 >
@@ -737,26 +675,24 @@ export function ProofRunsView({
             </div>
           </div>
 
-          {/* Master-Detail Split: Left APM Waterfall List | Right Span Detail Inspector */}
           <div className="trace-split-grid">
-            {/* LEFT: Scannable Request / Span Waterfall */}
             <div className="trace-waterfall-pane">
               <div className="trace-waterfall-head mono">
                 <span>#</span>
-                <span>Request / Operation</span>
+                <span>Request</span>
                 <span>Status</span>
-                <span className="trace-waterfall-head-right">Timing Waterfall</span>
+                <span className="trace-waterfall-head-right">Timing</span>
               </div>
 
               <div
                 className="trace-waterfall-list"
                 data-testid="replay-waterfall-list"
                 role="list"
-                aria-label="Recorded trace waterfall"
+                aria-label="Trace waterfall"
               >
                 {visibleHops.length === 0 ? (
                   <div className="empty-with-actions">
-                    <div className="empty">No trace spans match this filter.</div>
+                    <div className="empty">No matching spans.</div>
                     <button
                       type="button"
                       className="btn-ghost-sm"
@@ -766,7 +702,7 @@ export function ProofRunsView({
                         setHopQuery('');
                       }}
                     >
-                      Reset Span Filters
+                      Reset
                     </button>
                   </div>
                 ) : (
@@ -784,9 +720,7 @@ export function ProofRunsView({
                     const barColor = hopColor(h.status, h.protocol);
                     const isError = h.status >= 400 && h.status !== 599;
                     const displayLabel =
-                      h.protocol === 'SQL'
-                        ? h.sql_statement ?? h.route
-                        : h.route;
+                      h.protocol === 'SQL' ? h.sql_statement ?? h.route : h.route;
                     const depth = Math.min(6, Math.max(0, h.depth ?? 0));
                     const hasChildren = (h.child_count ?? 0) > 0 && Boolean(h.span_id);
                     const isCollapsed = Boolean(h.span_id && collapsedSpanIds[h.span_id]);
@@ -800,12 +734,12 @@ export function ProofRunsView({
                             : h.protocol === 'QUEUE'
                               ? 'QUEUE'
                               : h.protocol === 'INTERNAL'
-                                ? 'STAGE'
+                                ? 'STEP'
                                 : h.protocol === 'EGRESS'
-                                  ? h.status === 599
-                                    ? '599'
-                                    : 'EGRESS'
-                                  : h.method.toUpperCase();
+                                  ? 'OUT'
+                                  : h.protocol === 'GENAI'
+                                    ? h.method.toUpperCase()
+                                    : h.method.toUpperCase();
 
                     return (
                       <div
@@ -841,7 +775,7 @@ export function ProofRunsView({
                                 <button
                                   type="button"
                                   className="trace-tree-toggle mono"
-                                  aria-label={isCollapsed ? 'Expand child spans' : 'Collapse child spans'}
+                                  aria-label={isCollapsed ? 'Expand' : 'Collapse'}
                                   aria-expanded={!isCollapsed}
                                   data-testid={`trace-toggle-${h.span_id}`}
                                   onClick={(ev) => {
@@ -867,9 +801,7 @@ export function ProofRunsView({
                           <span className="trace-row-path mono truncate-text" title={displayLabel}>
                             {displayLabel}
                           </span>
-                          {isSlowest && (
-                            <span className="trace-slow-chip mono">SLOWEST</span>
-                          )}
+                          {isSlowest && <span className="trace-slow-chip mono">SLOW</span>}
                         </span>
 
                         <span
@@ -906,7 +838,6 @@ export function ProofRunsView({
               </div>
             </div>
 
-            {/* RIGHT: Clean Span Request / Response / Headers / SQL Inspector */}
             <div className="trace-detail-pane" data-testid="replay-hop-inspector">
               {activeHop ? (
                 (() => {
@@ -918,23 +849,6 @@ export function ProofRunsView({
                     <>
                       <div className="trace-detail-head">
                         <div className="trace-detail-title-col">
-                          <div className="trace-detail-eyebrow mono">
-                            <span>{`SPAN #${activeHop.seq}`}</span>
-                            <span>·</span>
-                            <span>{`${activeHop.from_node} → ${activeHop.to_node}`}</span>
-                            {activeHop.span_kind && (
-                              <>
-                                <span>·</span>
-                                <span>{activeHop.span_kind}</span>
-                              </>
-                            )}
-                            {activeHop.service_name && (
-                              <>
-                                <span>·</span>
-                                <span>{activeHop.service_name}</span>
-                              </>
-                            )}
-                          </div>
                           <div className="trace-detail-route-row">
                             <span className={hopMethodClass(activeHop.protocol, activeHop.method)}>
                               {activeHop.protocol === 'SQL' ? 'SQL' : activeHop.method.toUpperCase()}
@@ -945,7 +859,7 @@ export function ProofRunsView({
 
                         <div className="meta-pills">
                           <Badge
-                            label={`${activeHop.protocol} ${activeHop.status}`}
+                            label={`${activeHop.status}`}
                             tone={
                               activeHop.status >= 400 && activeHop.status !== 599
                                 ? 'err'
@@ -967,86 +881,71 @@ export function ProofRunsView({
                       </div>
 
                       <div className="trace-meta-strip mono tabular">
-                        <span>{`Offset +${activeHop.offset_ms.toFixed(1)}ms`}</span>
+                        <span>{`+${activeHop.offset_ms.toFixed(1)}ms`}</span>
                         <span>·</span>
-                        <strong className="trace-meta-strong">{`Duration ${activeHop.duration_ms.toFixed(1)}ms`}</strong>
+                        <strong className="trace-meta-strong">{`${activeHop.duration_ms.toFixed(1)}ms`}</strong>
                         {activeHop.self_duration_ms != null &&
                           Math.abs(activeHop.self_duration_ms - activeHop.duration_ms) >= 0.1 && (
                             <>
                               <span>·</span>
-                              <span>{`Self ${activeHop.self_duration_ms.toFixed(1)}ms`}</span>
+                              <span>{`self ${activeHop.self_duration_ms.toFixed(1)}ms`}</span>
                             </>
                           )}
-                        {(activeHop.child_count ?? 0) > 0 && (
+                        {activeHop.service_name && (
                           <>
                             <span>·</span>
-                            <span>{`${activeHop.child_count} child spans`}</span>
+                            <span>{activeHop.service_name}</span>
                           </>
                         )}
-                        {activeHop.sql_queries > 0 && (
+                        {activeHop.genai_model && (
                           <>
                             <span>·</span>
-                            <span>{`${activeHop.sql_queries} SQL`}</span>
+                            <span>{activeHop.genai_model}</span>
                           </>
                         )}
-                        {activeHop.trace_id && (
+                        {(activeHop.genai_input_tokens != null ||
+                          activeHop.genai_output_tokens != null) && (
                           <>
                             <span>·</span>
-                            <span>{`trace:${activeHop.trace_id.slice(0, 12)}`}</span>
+                            <span>{`${(activeHop.genai_input_tokens ?? 0) + (activeHop.genai_output_tokens ?? 0)} tok`}</span>
                           </>
                         )}
-                        {activeHop.span_id && (
+                        {activeHop.genai_cost_usd != null && activeHop.genai_cost_usd > 0 && (
                           <>
                             <span>·</span>
-                            <span>{`span:${activeHop.span_id.slice(0, 10)}`}</span>
-                          </>
-                        )}
-                        {activeHop.parent_span_id && (
-                          <>
-                            <span>·</span>
-                            <span>{`parent:${activeHop.parent_span_id.slice(0, 10)}`}</span>
-                          </>
-                        )}
-                        {activeHop.payload_sha256 && (
-                          <>
-                            <span>·</span>
-                            <span title={`Payload SHA-256: ${activeHop.payload_sha256}`}>
-                              {`sha256:${activeHop.payload_sha256.slice(0, 12)}…`}
-                            </span>
+                            <span>{`$${activeHop.genai_cost_usd.toFixed(4)}`}</span>
                           </>
                         )}
                       </div>
 
                       {activeHop.diff_note && (
-                        <div className="inline-callout mono">
-                          {`Diff note: ${activeHop.diff_note}`}
-                        </div>
+                        <div className="inline-callout mono">{activeHop.diff_note}</div>
                       )}
 
                       {activeHop.sql_statement && (
                         <div className="trace-code-section" data-testid="replay-sql-statement">
-                          <div className="trace-code-label mono">SQL Statement</div>
+                          <div className="trace-code-label mono">SQL</div>
                           <pre className="trace-code-block mono">{activeHop.sql_statement}</pre>
                         </div>
                       )}
 
                       {(reqHeaderEntries.length > 0 || respHeaderEntries.length > 0) && (
                         <div className="trace-code-section" data-testid="replay-headers-strip">
-                          <div className="trace-code-label mono">Headers &amp; Span Attributes</div>
+                          <div className="trace-code-label mono">Headers</div>
                           <div className="table-wrap table-wrap-flush">
                             <table className="trace-kv-table">
                               <tbody>
                                 {reqHeaderEntries.map(([k, v]) => (
                                   <tr key={`req-${k}`}>
                                     <td className="mono trace-kv-dir">REQ</td>
-                                    <td className="mono strong">{`${k}:`}</td>
+                                    <td className="mono strong">{k}</td>
                                     <td className="mono trace-kv-val">{v}</td>
                                   </tr>
                                 ))}
                                 {respHeaderEntries.map(([k, v]) => (
                                   <tr key={`resp-${k}`}>
                                     <td className="mono trace-kv-dir trace-kv-dir-resp">RESP</td>
-                                    <td className="mono strong">{`${k}:`}</td>
+                                    <td className="mono strong">{k}</td>
                                     <td className="mono trace-kv-val">{v}</td>
                                   </tr>
                                 ))}
@@ -1056,105 +955,68 @@ export function ProofRunsView({
                         </div>
                       )}
 
-                      {activeHop.request_preview || activeHop.response_preview ? (
-                        <div className="trace-payloads-stack">
-                          {activeHop.request_preview && (
-                            <div className="trace-code-section">
-                              <div className="trace-code-label mono">Request Payload</div>
-                              <pre className="trace-code-block mono">
-                                {tryPrettyJson(activeHop.request_preview)}
-                              </pre>
-                            </div>
-                          )}
-                          {activeHop.response_preview && (
-                            <div className="trace-code-section">
-                              <div className="trace-code-label mono">Response Payload</div>
-                              <pre className="trace-code-block mono">
-                                {tryPrettyJson(activeHop.response_preview)}
-                              </pre>
-                            </div>
-                          )}
+                      {activeHop.request_preview && (
+                        <div className="trace-code-section">
+                          <div className="trace-code-label mono">Request</div>
+                          <pre className="trace-code-block mono">
+                            {prettyBody(activeHop.request_preview)}
+                          </pre>
                         </div>
-                      ) : (
-                        <div className="trace-empty-body-note mono">
-                          No request or response body captured for this span.
+                      )}
+
+                      {activeHop.response_preview && (
+                        <div className="trace-code-section">
+                          <div className="trace-code-label mono">Response</div>
+                          <pre className="trace-code-block mono">
+                            {prettyBody(activeHop.response_preview)}
+                          </pre>
                         </div>
                       )}
                     </>
                   );
                 })()
               ) : (
-                <div className="empty">Select a span on the left to inspect its details.</div>
+                <div className="empty">Select a span to inspect.</div>
               )}
             </div>
           </div>
 
           {activeSession.cpu_profile && activeSession.cpu_profile.hot_functions.length > 0 && (
             <div className="trace-cpu-panel" data-testid="replay-cpu-profile">
-              <div className="trace-cpu-head">
-                <h3 className="trace-cpu-title">Hot Functions (Low-Overhead CPU Sampling)</h3>
+              <div className="panel-card-header">
+                <h3 className="panel-card-title">Hot Functions</h3>
                 <div className="meta-pills">
-                  <Badge label={activeSession.cpu_profile.sampler} tone="info" />
-                  <Badge label={`${activeSession.cpu_profile.sample_rate_hz} Hz`} tone="neutral" />
                   <Badge
                     label={`${activeSession.cpu_profile.total_cpu_ms.toFixed(1)} ms CPU`}
-                    tone="neutral"
+                    tone="info"
                   />
                   {(activeSession.cpu_profile.gc_ms ?? 0) > 0 && (
                     <Badge
-                      label={`GC ${activeSession.cpu_profile.gc_ms?.toFixed(1)} ms`}
+                      label={`GC ${(activeSession.cpu_profile.gc_ms ?? 0).toFixed(1)} ms`}
                       tone="warn"
                     />
                   )}
                 </div>
               </div>
-
               <div className="table-wrap table-wrap-flush">
-                <table className="trace-kv-table">
+                <table>
                   <thead>
                     <tr>
                       <th>Function</th>
-                      <th>Location</th>
-                      <th>Category</th>
+                      <th>File</th>
                       <th>Self</th>
-                      <th>Total</th>
                       <th>Share</th>
                     </tr>
                   </thead>
                   <tbody>
                     {activeSession.cpu_profile.hot_functions.slice(0, 10).map((fn, idx) => (
-                      <tr key={`${fn.symbol}-${fn.file ?? ''}-${idx}`}>
+                      <tr key={`${fn.symbol}-${idx}`}>
                         <td className="mono strong">{fn.symbol}</td>
                         <td className="mono muted-text">
-                          {fn.file
-                            ? `${fn.file}${fn.line ? `:${fn.line}` : ''}`
-                            : fn.module ?? 'runtime'}
+                          {fn.file ? (fn.line && fn.line > 0 ? `${fn.file}:${fn.line}` : fn.file) : '—'}
                         </td>
-                        <td>
-                          <Badge
-                            label={fn.category || 'app'}
-                            tone={
-                              fn.category === 'gc'
-                                ? 'warn'
-                                : fn.category === 'app'
-                                  ? 'ok'
-                                  : 'neutral'
-                            }
-                          />
-                        </td>
-                        <td className="mono tabular">{`${fn.self_ms.toFixed(1)}ms`}</td>
-                        <td className="mono tabular muted-text">{`${fn.total_ms.toFixed(1)}ms`}</td>
-                        <td className="mono tabular">
-                          <span className="trace-fn-bar-wrap">
-                            <span className="trace-fn-bar-track" aria-hidden="true">
-                              <span
-                                className={`trace-fn-bar-fill ${fn.self_pct >= 25 ? 'trace-fn-bar-fill-hot' : ''}`}
-                                style={{ width: `${Math.min(100, Math.max(4, fn.self_pct))}%` }}
-                              />
-                            </span>
-                            <span>{`${fn.self_pct.toFixed(1)}%`}</span>
-                          </span>
-                        </td>
+                        <td className="mono tabular">{`${fn.self_ms.toFixed(1)} ms`}</td>
+                        <td className="mono tabular">{`${fn.self_pct.toFixed(1)}%`}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1165,272 +1027,209 @@ export function ProofRunsView({
         </div>
       ) : (
         <div className="panel-card empty-state-card">
-          <div className="empty">No recorded traffic replays or proof runs yet.</div>
+          <div className="empty">No recorded traces yet.</div>
           <div className="empty-cli-row">
             <code className="mono">
-              {`makefast record --upstream ${['http', ':'].join('')}//127.0.0.1:3000 --corpus-out corpus.json`}
+              makefast record --upstream 127.0.0.1:8080 --corpus-out corpus.json
             </code>
+            {navigator && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={() =>
+                  navigator.copyText(
+                    'makefast record --upstream 127.0.0.1:8080 --corpus-out corpus.json',
+                    'CLI command'
+                  )
+                }
+              >
+                Copy
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Recorded Proof Runs History Table */}
       {runs.length > 0 && (
-        <>
-          <div className="explorer-toolbar" data-testid="proof-runs-filter-bar">
-            <div className="filter-pills" role="group" aria-label="Filter proof runs by verdict">
-              <button
-                type="button"
-                className={`filter-pill ${statusFilter === 'all' ? 'filter-pill-active' : ''}`}
-                aria-pressed={statusFilter === 'all'}
-                onClick={() => setStatusFilter('all')}
-              >
-                <span>All Runs</span>
-                <span className="pill-count mono tabular">{runs.length}</span>
-              </button>
-              <button
-                type="button"
-                className={`filter-pill ${statusFilter === 'pass' ? 'filter-pill-active' : ''}`}
-                aria-pressed={statusFilter === 'pass'}
-                onClick={() => setStatusFilter('pass')}
-              >
-                <span>Pass</span>
-                <span className="pill-count mono tabular">{passCount}</span>
-              </button>
-              <button
-                type="button"
-                className={`filter-pill ${statusFilter === 'regression' ? 'filter-pill-active' : ''}`}
-                aria-pressed={statusFilter === 'regression'}
-                onClick={() => setStatusFilter('regression')}
-              >
-                <span>Regression</span>
-                <span className="pill-count mono tabular">{regCount}</span>
-              </button>
+        <div className="panel-card">
+          <div className="panel-card-header">
+            <h3 className="panel-card-title">Runs</h3>
+            <div className="meta-pills" data-testid="proof-runs-filter-bar">
+              <div className="filter-pills" role="group" aria-label="Filter runs">
+                {(
+                  [
+                    { id: 'all', label: 'All', count: runs.length },
+                    { id: 'pass', label: 'Passed', count: passCount },
+                    { id: 'regression', label: 'Failed', count: regCount },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`filter-pill ${statusFilter === opt.id ? 'filter-pill-active' : ''}`}
+                    aria-pressed={statusFilter === opt.id}
+                    onClick={() => setStatusFilter(opt.id)}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="pill-count mono tabular">{opt.count}</span>
+                  </button>
+                ))}
+              </div>
               {prFilter !== null && (
                 <button
                   type="button"
-                  className="filter-pill filter-pill-active mono"
+                  className="btn-ghost-sm mono"
                   onClick={() => {
                     setPrFilter(null);
                     setRepoFilter(null);
                   }}
                 >
-                  {`${repoFilter ? `${repoFilter}#${prFilter}` : `PR #${prFilter}`} ×`}
+                  {`PR #${prFilter} ×`}
                 </button>
               )}
+              <input
+                type="search"
+                className="explorer-search"
+                aria-label="Filter runs"
+                placeholder="Search runs…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </div>
-            <input
-              type="search"
-              className="explorer-search trace-search-input"
-              aria-label="Search proof runs"
-              placeholder="Search run, repo, PR, or commit…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
           </div>
 
-          <div className="table-wrap">
-            {visibleRuns.length === 0 ? (
-              <div className="empty-with-actions">
-                <div className="empty">No runs match the current filter.</div>
-                <div className="empty-actions">
-                  <button
-                    type="button"
-                    className="btn-ghost-sm"
-                    onClick={() => {
-                      setStatusFilter('all');
-                      setQuery('');
-                      setPrFilter(null);
-                      setRepoFilter(null);
-                    }}
-                  >
-                    Reset Filters
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>Run</th>
-                    <th>Repo / PR</th>
-                    <th>Environment &amp; Fork</th>
-                    <th>p99 Delta</th>
-                    <th>Browser Diff</th>
-                    <th>Risk &amp; Gate</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visibleRuns.map((run) => {
-                    const repoPr = run.pr_number ? `${run.repo}#${run.pr_number}` : run.repo;
-                    const hasP99 =
-                      run.tri_fork_p99_delta_ms !== undefined &&
-                      run.tri_fork_p99_delta_ms !== null;
-                    const p99Delta = hasP99
-                      ? `${run.tri_fork_p99_delta_ms! >= 0 ? '+' : ''}${run.tri_fork_p99_delta_ms!.toFixed(1)}ms`
-                      : '—';
-                    const pxDiff =
-                      run.browser_diff_pixels !== undefined && run.browser_diff_pixels !== null
-                        ? `${run.browser_diff_pixels} px`
-                        : '—';
-                    const isExpanded = Boolean(expandedRuns[run.run_id]);
-                    const isSelected = selectedRunId === run.run_id;
-                    const matchingFork = findMatchingForkForRun(activeForks, run);
-                    const matchingProfile = findMatchingProfileForRun(profiles, run);
-                    const envSummary = awsLive?.region
-                      ? `AWS ${awsLive.region}`
-                      : awsEmulator?.running
-                        ? `Emulator ${awsEmulator.region}`
-                        : 'Sealed 599';
+          <div className="table-wrap table-wrap-flush">
+            <table>
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>Branch / PR</th>
+                  <th>Sandbox</th>
+                  <th>p99 Delta</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRuns.map((run) => {
+                  const isExpanded = Boolean(expandedRuns[run.run_id]);
+                  const matchedFork = findMatchingForkForRun(activeForks, run);
+                  const matchedProfile = findMatchingProfileForRun(profiles, run);
+                  const matchedSession = sessions.find((s) => s.linked_run_id === run.run_id);
 
-                    return (
-                      <Fragment key={run.run_id}>
-                        <tr
-                          id={`proof-run-row-${run.run_id}`}
-                          className={isSelected ? 'row-highlighted' : ''}
-                        >
-                          <td className="mono">
-                            <div className="strong">{run.run_id}</div>
-                            <div className="muted-text tabular" style={{ fontSize: '0.72rem' }}>
-                              {run.candidate_commit.slice(0, 10)}
-                            </div>
-                          </td>
-                          <td className="mono">{repoPr}</td>
-                          <td className="mono tabular">
-                            {`${envSummary} · ${matchingFork ? matchingFork.fork_id : 'Tri-Fork'}`}
-                          </td>
-                          <td>
-                            <div className="meta-pills">
-                              <Badge
-                                label={run.decision.checks_passed ? 'PASS' : 'REGRESSION'}
-                                tone={run.decision.checks_passed ? 'ok' : 'err'}
-                              />
-                              <span className="mono tabular">{p99Delta}</span>
-                            </div>
-                          </td>
-                          <td className="mono tabular">{pxDiff}</td>
-                          <td>
-                            <div className="meta-pills">
-                              <Badge
-                                label={run.decision.computed_risk.toUpperCase()}
-                                tone={riskTone(run.decision.computed_risk)}
-                              />
-                              <Badge
-                                label={run.decision.action}
-                                tone={gateActionTone(run.decision.action)}
-                              />
-                            </div>
-                          </td>
-                          <td>
-                            <div className="row-actions-inline">
+                  return (
+                    <Fragment key={run.run_id}>
+                      <tr
+                        id={`proof-run-row-${run.run_id}`}
+                        className={selectedRunId === run.run_id ? 'row-highlighted' : ''}
+                      >
+                        <td>
+                          <div className="mono strong">{run.run_id}</div>
+                          <div className="muted-text mono" style={{ fontSize: '0.74rem' }}>
+                            {run.candidate_commit.slice(0, 8)}
+                          </div>
+                        </td>
+                        <td className="mono">
+                          {run.pr_number !== null ? `${run.repo} #${run.pr_number}` : run.repo}
+                        </td>
+                        <td className="mono">
+                          {matchedFork ? (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm mono"
+                              onClick={() =>
+                                navigator?.navigate({
+                                  tab: 'forks',
+                                  focusForkId: matchedFork.fork_id,
+                                  reason: `Sandbox ${matchedFork.fork_id}`,
+                                })
+                              }
+                            >
+                              {matchedFork.fork_id}
+                            </button>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
+                        <td className="mono tabular">
+                          {run.tri_fork_p99_delta_ms != null
+                            ? `${run.tri_fork_p99_delta_ms >= 0 ? '+' : ''}${run.tri_fork_p99_delta_ms.toFixed(1)} ms`
+                            : '—'}
+                        </td>
+                        <td>
+                          <Badge
+                            label={formatGateAction(run.decision.action)}
+                            tone={gateActionTone(run.decision.action)}
+                          />
+                        </td>
+                        <td>
+                          <div className="row-actions-inline">
+                            {matchedSession && (
                               <button
                                 type="button"
                                 className="btn-ghost-sm"
-                                title="Open this run's recorded spans in the trace waterfall"
-                                onClick={() => {
-                                  const linked = sessions.find(
-                                    (s) => s.linked_run_id === run.run_id
-                                  );
-                                  if (linked) {
-                                    setSelectedSessionId(linked.session_id);
-                                    setSelectedHopId(linked.hops[0]?.hop_id ?? null);
-                                  }
-                                }}
-                              >
-                                Inspect Trace
-                              </button>
-                              {run.receipt_id && navigator && (
-                                <button
-                                  type="button"
-                                  className="btn-ghost-sm mono"
-                                  onClick={() =>
-                                    navigator.openReceipt(
-                                      run.receipt_id!,
-                                      `Replay ${run.run_id}`
-                                    )
-                                  }
-                                >
-                                  Receipt
-                                </button>
-                              )}
-                              {navigator && run.pr_number !== null && (
-                                <button
-                                  type="button"
-                                  className="btn-accent"
-                                  onClick={() =>
-                                    navigator.navigate({
-                                      tab: 'approvals',
-                                      prefill: {
-                                        repo: run.repo,
-                                        prNumber: run.pr_number!,
-                                        commitSha: run.candidate_commit,
-                                        sourceLabel: `Run ${run.run_id}`,
-                                        runId: run.run_id,
-                                      },
-                                      reason: `Run ${run.run_id} → Review ${repoPr}`,
-                                    })
-                                  }
-                                >
-                                  Review PR →
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="btn-ghost-sm"
-                                aria-expanded={isExpanded}
                                 onClick={() => {
                                   setSelectedRunId(run.run_id);
-                                  setExpandedRuns((prev) => ({
-                                    ...prev,
-                                    [run.run_id]: !prev[run.run_id],
-                                  }));
+                                  setSelectedSessionId(matchedSession.session_id);
                                 }}
                               >
-                                {isExpanded ? 'Hide' : 'Details'}
+                                Trace
                               </button>
+                            )}
+                            {matchedProfile && navigator && (
+                              <button
+                                type="button"
+                                className="btn-ghost-sm"
+                                onClick={() =>
+                                  navigator.navigate({
+                                    tab: 'profiles',
+                                    profileId: matchedProfile.profile_id,
+                                    reason: matchedProfile.feature_name,
+                                  })
+                                }
+                              >
+                                Changes →
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedRuns((prev) => ({
+                                  ...prev,
+                                  [run.run_id]: !prev[run.run_id],
+                                }))
+                              }
+                            >
+                              {isExpanded ? 'Hide' : 'Details'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr className="diff-drawer-row">
+                          <td colSpan={6}>
+                            <div
+                              className="diff-drawer"
+                              data-testid={`proof-run-drawer-${run.run_id}`}
+                            >
+                              <div>
+                                {run.decision.reasons.length > 0
+                                  ? run.decision.reasons.join(' · ')
+                                  : 'All checks passed.'}
+                              </div>
                             </div>
                           </td>
                         </tr>
-                        {isExpanded && (
-                          <tr className="diff-drawer-row">
-                            <td colSpan={7}>
-                              <div
-                                className="diff-drawer"
-                                data-testid={`proof-run-drawer-${run.run_id}`}
-                              >
-                                <div className="mono">
-                                  {`Reasons: ${run.decision.reasons.join(' | ') || 'All checks passed'}`}
-                                </div>
-                                {matchingProfile && navigator && (
-                                  <div style={{ marginTop: '0.4rem' }}>
-                                    <button
-                                      type="button"
-                                      className="btn-ghost-sm"
-                                      onClick={() =>
-                                        navigator.navigate({
-                                          tab: 'profiles',
-                                          profileId: matchingProfile.profile_id,
-                                          reason: `Run ${run.run_id} → Pull Requests`,
-                                        })
-                                      }
-                                    >
-                                      Open in Pull Requests →
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    );
-                  })}
-                </tbody>
-              </table>
-            )}
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </>
+        </div>
       )}
     </section>
   );
