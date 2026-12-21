@@ -264,6 +264,7 @@ unsafe fn offset<P, O>(dst: P, offset: O) -> P;
 #[rustc_intrinsic]
 fn three_way_compare<T: Copy>(lhs: T, rhs: T) -> Ordering;
 
+#[cfg(need_drop_in_place)]
 #[lang = "drop_in_place"]
 unsafe fn drop_in_place<T: ?Sized>(_p: *mut T) {}
 #[lang = "receiver"]
@@ -374,19 +375,27 @@ pub unsafe extern "C" fn _start() {
 "#;
     fs::write(&core_src_path, freestanding_rust_src).expect("write freestanding WASI source");
 
-    let output = Command::new("rustc")
-        .env("RUSTC_BOOTSTRAP", "1")
-        .args([
-            "--target",
-            "wasm32-wasip1",
-            "-O",
-            "--emit=obj",
-            core_src_path.to_str().unwrap(),
-            "-o",
-            core_obj_path.to_str().unwrap(),
-        ])
-        .output()
-        .expect("invoke rustc --target wasm32-wasip1");
+    let run_rustc = |extra_args: &[&str]| {
+        Command::new("rustc")
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args([
+                "--target",
+                "wasm32-wasip1",
+                "-O",
+                "--emit=obj",
+                core_src_path.to_str().unwrap(),
+                "-o",
+                core_obj_path.to_str().unwrap(),
+            ])
+            .args(extra_args)
+            .output()
+            .expect("invoke rustc --target wasm32-wasip1")
+    };
+    let mut output = run_rustc(&[]);
+    if !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("drop_in_place")
+    {
+        output = run_rustc(&["--cfg", "need_drop_in_place"]);
+    }
 
     assert!(
         output.status.success(),

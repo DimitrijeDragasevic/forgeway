@@ -578,16 +578,18 @@ K8S_SRC
     kubectl -n "$KSRC_NS" rollout status deploy/app --timeout=120s >/dev/null 2>&1 || true
   fi
 
-  # Seed source Postgres table (wait for pg_isready first)
+  # Seed source Postgres table (retry psql until initdb restart finishes and table is committed)
   SRC_PG_POD="$(kubectl -n "$KSRC_NS" get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   if [ -n "$SRC_PG_POD" ]; then
-    for _ in $(seq 1 45); do
-      if kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- pg_isready -U postgres >/dev/null 2>&1; then
-        break
+    for _ in $(seq 1 60); do
+      if kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- psql -U postgres -c "CREATE TABLE IF NOT EXISTS items(name TEXT PRIMARY KEY); INSERT INTO items VALUES ('cluster-seed') ON CONFLICT DO NOTHING; CHECKPOINT;" >/dev/null 2>&1; then
+        # Verify the row is durable across the entrypoint startup window.
+        if [ "$(kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- psql -U postgres -tAc "SELECT count(*) FROM items WHERE name='cluster-seed';" 2>/dev/null || echo 0)" = "1" ]; then
+          break
+        fi
       fi
       sleep 1
     done
-    kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- psql -U postgres -c "CREATE TABLE IF NOT EXISTS items(name TEXT PRIMARY KEY); INSERT INTO items VALUES ('cluster-seed') ON CONFLICT DO NOTHING; CHECKPOINT;" >/dev/null 2>&1 || true
   fi
 
   CF_JSON="$RUN_DIR/cf.json"
@@ -610,6 +612,12 @@ K8S_SRC
   FORK_PG_POD="$(kubectl -n mf-fork-kfork1 get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   FORK_APP_POD="$(kubectl -n mf-fork-kfork1 get pods -l app=app -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   if [ -n "$FORK_PG_POD" ] && [ -n "$FORK_APP_POD" ]; then
+    for _ in $(seq 1 30); do
+      if kubectl -n mf-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -tAc "SELECT 1;" >/dev/null 2>&1; then
+        break
+      fi
+      sleep 1
+    done
     HAS_SEED="$(kubectl -n mf-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -tAc "SELECT count(*) FROM items WHERE name='cluster-seed';" 2>/dev/null || echo 0)"
     kubectl -n mf-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -c "INSERT INTO items VALUES ('fork-only') ON CONFLICT DO NOTHING;" >/dev/null 2>&1 || true
     SRC_LEAK="$(kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- psql -U postgres -tAc "SELECT count(*) FROM items WHERE name='fork-only';" 2>/dev/null || echo 1)"

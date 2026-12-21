@@ -75,7 +75,7 @@ async fn http_req(
     (code, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-// Real ephemeral local PostgreSQL 17 instance (`initdb` + `postgres`) backing `PostgresControlStore`
+// Real ephemeral local PostgreSQL instance (`initdb` + `postgres`) backing `PostgresControlStore`
 fn find_pg_binary(name: &str) -> PathBuf {
     if let Ok(path_env) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_env) {
@@ -85,12 +85,40 @@ fn find_pg_binary(name: &str) -> PathBuf {
             }
         }
     }
+    if let Ok(entries) = std::fs::read_dir("/usr/lib/postgresql") {
+        let mut versions: Vec<(u32, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let ver = e.file_name().to_string_lossy().parse::<u32>().ok()?;
+                let candidate = e.path().join("bin").join(name);
+                candidate.is_file().then_some((ver, candidate))
+            })
+            .collect();
+        versions.sort_by_key(|b| std::cmp::Reverse(b.0));
+        if let Some((_, path)) = versions.into_iter().next() {
+            return path;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/opt/homebrew/opt") {
+        let mut candidates: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|e| {
+                let fname = e.file_name().to_string_lossy().into_owned();
+                if !fname.starts_with("postgresql") {
+                    return None;
+                }
+                let candidate = e.path().join("bin").join(name);
+                candidate.is_file().then_some(candidate)
+            })
+            .collect();
+        candidates.sort();
+        if let Some(path) = candidates.into_iter().next_back() {
+            return path;
+        }
+    }
     for candidate in [
         format!("/opt/homebrew/bin/{name}"),
         format!("/usr/local/bin/{name}"),
-        format!("/usr/lib/postgresql/17/bin/{name}"),
-        format!("/usr/lib/postgresql/16/bin/{name}"),
-        format!("/usr/lib/postgresql/15/bin/{name}"),
     ] {
         let p = PathBuf::from(candidate);
         if p.is_file() {

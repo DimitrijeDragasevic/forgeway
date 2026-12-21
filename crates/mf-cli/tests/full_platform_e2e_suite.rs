@@ -1061,7 +1061,18 @@ async fn e2e_3_control_plane_worker_spa_mcp_and_audit() {
     let oa_json: Value = serde_json::from_slice(&oa_body).expect("openapi json");
     assert_eq!(oa_json["openapi"], "3.1.0");
 
-    let (snap_st, snap_body) = http_req(cp_addr, "GET", "/api/snapshot", &[], b"").await;
+    let auth_header = format!("Bearer {agent_token}");
+    let (unauth_snap_st, _) = http_req(cp_addr, "GET", "/api/snapshot", &[], b"").await;
+    assert_eq!(unauth_snap_st, 401);
+
+    let (snap_st, snap_body) = http_req(
+        cp_addr,
+        "GET",
+        "/api/snapshot",
+        &[("Authorization", auth_header.as_str())],
+        b"",
+    )
+    .await;
     assert_eq!(snap_st, 200);
     let snap_json: Value = serde_json::from_slice(&snap_body).expect("snapshot json");
     assert_eq!(snap_json["project_name"], "control-e2e-app");
@@ -1126,7 +1137,14 @@ async fn e2e_3_control_plane_worker_spa_mcp_and_audit() {
         .to_string();
 
     // 5. Verify completed job `result_summary` in `/api/v1/state`
-    let (state_st, state_body) = http_req(cp_addr, "GET", "/api/v1/state", &[], b"").await;
+    let (state_st, state_body) = http_req(
+        cp_addr,
+        "GET",
+        "/api/v1/state",
+        &[("Authorization", auth_header.as_str())],
+        b"",
+    )
+    .await;
     assert_eq!(state_st, 200);
     let state_json: Value = serde_json::from_slice(&state_body).expect("state json");
     let completed = state_json["completed_job_results"]

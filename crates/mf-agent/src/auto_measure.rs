@@ -3855,8 +3855,14 @@ fn measure_single_target_in_fork(
     if matches!(exe_base.as_str(), "python" | "python3" | "pytest")
         || target.language.eq_ignore_ascii_case("python")
     {
+        // Inside Linux bubblewrap sandboxes, `fork_dir` is bind-mounted at `/workspace`.
+        let runtime_pythonpath = if cfg!(target_os = "linux") {
+            "/workspace".to_string()
+        } else {
+            fork_dir.display().to_string()
+        };
         env.entry("PYTHONPATH".to_string())
-            .or_insert_with(|| fork_dir.display().to_string());
+            .or_insert(runtime_pythonpath);
     }
     if let Some(preset) = emulate_target.map(str::trim).filter(|s| !s.is_empty()) {
         if let Ok(plan) = build_constrained_command(preset, &target.command, None) {

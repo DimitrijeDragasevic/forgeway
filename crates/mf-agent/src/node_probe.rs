@@ -628,6 +628,43 @@ pub fn prepare_node_probe_for_fork(
     workload_label: &str,
     env: &mut BTreeMap<String, String>,
 ) -> Result<PathBuf, AgentError> {
+    prepare_node_probe_inner(
+        fork_dir,
+        otlp_endpoint,
+        service_name,
+        workload_label,
+        true,
+        env,
+    )
+}
+
+/// Same as [`prepare_node_probe_for_fork`], but uses host filesystem paths directly (for
+/// non-sandboxed host Node.js processes outside Linux bubblewrap `/workspace`).
+pub fn prepare_node_probe_for_host(
+    fork_dir: &Path,
+    otlp_endpoint: &str,
+    service_name: &str,
+    workload_label: &str,
+    env: &mut BTreeMap<String, String>,
+) -> Result<PathBuf, AgentError> {
+    prepare_node_probe_inner(
+        fork_dir,
+        otlp_endpoint,
+        service_name,
+        workload_label,
+        false,
+        env,
+    )
+}
+
+fn prepare_node_probe_inner(
+    fork_dir: &Path,
+    otlp_endpoint: &str,
+    service_name: &str,
+    workload_label: &str,
+    sandboxed: bool,
+    env: &mut BTreeMap<String, String>,
+) -> Result<PathBuf, AgentError> {
     let canonical_fork = fs::canonicalize(fork_dir).unwrap_or_else(|_| fork_dir.to_path_buf());
     let probe_path = canonical_fork.join(NODE_PROBE_FILENAME);
     let cpuprof_dir = canonical_fork.join(NODE_CPUPROF_DIRNAME);
@@ -635,7 +672,7 @@ pub fn prepare_node_probe_for_fork(
     fs::write(&probe_path, MAKEFAST_NODE_PROBE_CJS)?;
 
     // In Linux bubblewrap sandboxes, the worktree is mounted at `/workspace`.
-    let (runtime_probe_path, runtime_cpuprof_dir) = if cfg!(target_os = "linux") {
+    let (runtime_probe_path, runtime_cpuprof_dir) = if sandboxed && cfg!(target_os = "linux") {
         (
             format!("/workspace/{NODE_PROBE_FILENAME}"),
             format!("/workspace/{NODE_CPUPROF_DIRNAME}"),
@@ -768,7 +805,7 @@ srv.listen({port_a}, '127.0.0.1');
         fs::create_dir_all(&dir_a).unwrap();
 
         let mut env_b = BTreeMap::new();
-        let prof_dir_b = prepare_node_probe_for_fork(
+        let prof_dir_b = prepare_node_probe_for_host(
             &dir_b,
             &otlp_url,
             "pricing-backend",
@@ -778,7 +815,7 @@ srv.listen({port_a}, '127.0.0.1');
         .unwrap();
         let mut env_a = BTreeMap::new();
         let _prof_dir_a =
-            prepare_node_probe_for_fork(&dir_a, &otlp_url, "web-frontend", "candidate", &mut env_a)
+            prepare_node_probe_for_host(&dir_a, &otlp_url, "web-frontend", "candidate", &mut env_a)
                 .unwrap();
 
         let mut child_b = Command::new("node")

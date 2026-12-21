@@ -150,7 +150,7 @@ pub enum Ordering { Less = 255u8 as i8, Equal = 0, Greater = 1 }
 #[rustc_intrinsic] unsafe fn unchecked_add<T>(x: T, y: T) -> T;
 #[rustc_intrinsic] unsafe fn offset<P, O>(dst: P, offset: O) -> P;
 #[rustc_intrinsic] fn three_way_compare<T: Copy>(lhs: T, rhs: T) -> Ordering;
-#[lang = "drop_in_place"] unsafe fn drop_in_place<T: ?Sized>(_p: *mut T) {}
+#[cfg(need_drop_in_place)] #[lang = "drop_in_place"] unsafe fn drop_in_place<T: ?Sized>(_p: *mut T) {}
 #[lang = "receiver"] pub trait Receiver {}
 impl<T: ?Sized> Receiver for &T {}
 
@@ -222,19 +222,26 @@ pub unsafe extern "C" fn _start() {
 "#,
     )
     .unwrap();
-    let out = Command::new("rustc")
-        .env("RUSTC_BOOTSTRAP", "1")
-        .args([
-            "--target",
-            "wasm32-wasip1",
-            "-O",
-            "--emit=obj",
-            core_src.to_str().unwrap(),
-            "-o",
-            core_obj.to_str().unwrap(),
-        ])
-        .output()
-        .expect("rustc --target wasm32-wasip1 --emit=obj");
+    let run_rustc = |extra_args: &[&str]| {
+        Command::new("rustc")
+            .env("RUSTC_BOOTSTRAP", "1")
+            .args([
+                "--target",
+                "wasm32-wasip1",
+                "-O",
+                "--emit=obj",
+                core_src.to_str().unwrap(),
+                "-o",
+                core_obj.to_str().unwrap(),
+            ])
+            .args(extra_args)
+            .output()
+            .expect("rustc --target wasm32-wasip1 --emit=obj")
+    };
+    let mut out = run_rustc(&[]);
+    if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("drop_in_place") {
+        out = run_rustc(&["--cfg", "need_drop_in_place"]);
+    }
     assert!(
         out.status.success(),
         "rustc wasm32-wasip1 failed: {}",

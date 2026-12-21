@@ -320,6 +320,7 @@ async fn cli_mcp_http_with_oauth_issuer_enforces_real_oidc_jwks_jwt_verification
             expected_audience,
             "--oauth-ca-cert",
             ca_pem_path.to_str().unwrap(),
+            "--platform-tools",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

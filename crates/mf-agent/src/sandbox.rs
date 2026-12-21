@@ -293,10 +293,19 @@ pub fn build_sandbox_command_with_policy(
             env.insert("TMP".to_string(), "/tmp".to_string());
             env.insert("TEMP".to_string(), "/tmp".to_string());
 
-            // Inside bubblewrap only `/usr`, `/bin`, `/lib`, `/lib64`, and `/workspace` are
-            // mounted, so ensure standard Linux system bin dirs are present on `PATH` even
-            // when the caller ran under a restricted `env -i` PATH.
-            let mut path_entries: Vec<String> = env
+            // Keep `plan.env` consistent with `MacosSeatbelt` (scrubbed caller env + synthetic
+            // temp/home vars), while tuning the concrete `--setenv` map passed to `bwrap` so
+            // read-only toolchain mounts (`~/.cargo/bin`, `~/.rustup`, `/opt`, etc.) and writable
+            // `/tmp` caches work seamlessly under `HOME=/tmp`.
+            let sensitive_homes = collect_sensitive_home_dirs(&canonical_wt, raw_env);
+            let (extra_read_dirs, cargo_homes) =
+                collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
+
+            let mut bwrap_env = env.clone();
+            // Inside bubblewrap only `/usr`, `/bin`, `/lib`, `/lib64`, `/opt`, safe toolchain
+            // dirs, and `/workspace` are mounted, so ensure standard Linux system bin dirs are
+            // present when the caller ran under a restricted `env -i` PATH lacking `/usr/bin`.
+            let mut path_entries: Vec<String> = bwrap_env
                 .get("PATH")
                 .map(|p| {
                     p.split(':')
@@ -305,12 +314,108 @@ pub fn build_sandbox_command_with_policy(
                         .collect()
                 })
                 .unwrap_or_default();
-            for sys_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
-                if !path_entries.iter().any(|p| p == sys_dir) {
-                    path_entries.push(sys_dir.to_string());
+            if !path_entries.iter().any(|p| p == "/usr/bin") {
+                for sys_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+                    if !path_entries.iter().any(|p| p == sys_dir) {
+                        path_entries.push(sys_dir.to_string());
+                    }
+                }
+                bwrap_env.insert("PATH".to_string(), path_entries.join(":"));
+            }
+
+            // `HOME` is rewritten to `/tmp` inside `bwrap`, so point `RUSTUP_HOME` at the host's
+            // read-only mounted rustup directory when present, and keep mutable caches (`CARGO_HOME`,
+            // `GOCACHE`) inside writable `/tmp`.
+            if !bwrap_env.contains_key("RUSTUP_HOME") {
+                let host_rustup = std::env::var("RUSTUP_HOME").ok().or_else(|| {
+                    sensitive_homes
+                        .iter()
+                        .map(|h| format!("{h}/.rustup"))
+                        .find(|p| Path::new(p).is_dir())
+                });
+                if let Some(rustup_dir) = host_rustup {
+                    if let Ok(canon) = fs::canonicalize(&rustup_dir) {
+                        if let Some(s) = canon.to_str() {
+                            let clean = s.trim_end_matches('/');
+                            if is_safe_sbpl_path(clean)
+                                && !is_disallowed_toolchain_dir(clean, &sensitive_homes)
+                            {
+                                bwrap_env.insert("RUSTUP_HOME".to_string(), clean.to_string());
+                            }
+                        }
+                    }
                 }
             }
-            env.insert("PATH".to_string(), path_entries.join(":"));
+            if let Some(ch) = bwrap_env.get("CARGO_HOME") {
+                if !ch.starts_with("/tmp/") && ch != "/tmp" {
+                    bwrap_env.insert("CARGO_HOME".to_string(), "/tmp/.cargo".to_string());
+                }
+            }
+            if let Some(gc) = bwrap_env.get("GOCACHE") {
+                if !gc.starts_with("/tmp/") && gc != "/tmp" {
+                    bwrap_env.insert("GOCACHE".to_string(), "/tmp/.cache/go-build".to_string());
+                }
+            }
+
+            // Collect read-only host toolchain mounts (e.g. `~/.cargo/bin`, `~/.rustup`, pyenv/nvm)
+            // while never exposing `~/.cargo` root (which may hold `credentials.toml`) or any
+            // path already covered by `/usr`, `/bin`, `/lib`, `/lib64`, `/opt`, `/tmp`, or `/workspace`.
+            let mut ro_toolchain_mounts: Vec<String> = Vec::new();
+            let mut register_ro_mount = |dir: &str| {
+                let clean = dir.trim_end_matches('/');
+                if !is_safe_sbpl_path(clean)
+                    || is_disallowed_toolchain_dir(clean, &sensitive_homes)
+                    || !Path::new(clean).exists()
+                {
+                    return;
+                }
+                if clean == "/usr"
+                    || clean.starts_with("/usr/")
+                    || clean == "/bin"
+                    || clean.starts_with("/bin/")
+                    || clean == "/lib"
+                    || clean.starts_with("/lib/")
+                    || clean == "/lib64"
+                    || clean.starts_with("/lib64/")
+                    || clean == "/opt"
+                    || clean.starts_with("/opt/")
+                    || clean == "/etc/alternatives"
+                    || clean.starts_with("/etc/alternatives/")
+                    || clean == "/proc"
+                    || clean.starts_with("/proc/")
+                    || clean == "/dev"
+                    || clean.starts_with("/dev/")
+                    || clean == "/tmp"
+                    || clean.starts_with("/tmp/")
+                    || clean == "/workspace"
+                    || clean.starts_with("/workspace/")
+                    || clean == canonical_wt
+                    || canonical_wt.starts_with(&format!("{clean}/"))
+                {
+                    return;
+                }
+                if !ro_toolchain_mounts.iter().any(|existing| existing == clean) {
+                    ro_toolchain_mounts.push(clean.to_string());
+                }
+            };
+            for dir in &extra_read_dirs {
+                let is_cargo_root = cargo_homes
+                    .iter()
+                    .any(|ch| dir == ch || dir.starts_with(&format!("{ch}/")));
+                if is_cargo_root {
+                    let cargo_bin = format!("{}/bin", dir.trim_end_matches('/'));
+                    if dir.ends_with("/bin") {
+                        register_ro_mount(dir);
+                    } else if Path::new(&cargo_bin).is_dir() {
+                        register_ro_mount(&cargo_bin);
+                    }
+                } else {
+                    register_ro_mount(dir);
+                }
+            }
+            if let Some(rustup_dir) = bwrap_env.get("RUSTUP_HOME") {
+                register_ro_mount(rustup_dir);
+            }
 
             let git_host_path = format!("{canonical_wt}/.git");
             let git_ro_flag = if fs::symlink_metadata(&git_host_path).is_ok() {
@@ -319,7 +424,9 @@ pub fn build_sandbox_command_with_policy(
                 "--ro-bind-try"
             };
 
-            let mut args = Vec::with_capacity(48 + env.len() * 3 + inner_cmd.len());
+            let mut args = Vec::with_capacity(
+                52 + bwrap_env.len() * 3 + ro_toolchain_mounts.len() * 3 + inner_cmd.len(),
+            );
             if network_denied {
                 args.push("--unshare-all".to_string());
                 args.push("--unshare-net".to_string());
@@ -340,7 +447,7 @@ pub fn build_sandbox_command_with_policy(
                 "--die-with-parent".to_string(),
                 "--clearenv".to_string(),
             ]);
-            for (k, v) in &env {
+            for (k, v) in &bwrap_env {
                 args.push("--setenv".to_string());
                 args.push(k.clone());
                 args.push(v.clone());
@@ -359,8 +466,18 @@ pub fn build_sandbox_command_with_policy(
                 "/lib64".to_string(),
                 "/lib64".to_string(),
                 "--ro-bind-try".to_string(),
+                "/opt".to_string(),
+                "/opt".to_string(),
+                "--ro-bind-try".to_string(),
                 "/etc/alternatives".to_string(),
                 "/etc/alternatives".to_string(),
+            ]);
+            for mount_dir in &ro_toolchain_mounts {
+                args.push("--ro-bind".to_string());
+                args.push(mount_dir.clone());
+                args.push(mount_dir.clone());
+            }
+            args.extend([
                 "--proc".to_string(),
                 "/proc".to_string(),
                 "--dev".to_string(),
@@ -548,6 +665,8 @@ fn is_disallowed_toolchain_dir(clean: &str, homes: &[String]) -> bool {
     if matches!(
         clean,
         "/" | "/Users"
+            | "/home"
+            | "/root"
             | "/private"
             | "/var"
             | "/private/var"
