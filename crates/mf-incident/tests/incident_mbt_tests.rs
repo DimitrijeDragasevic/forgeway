@@ -968,7 +968,7 @@ proptest! {
                             sig_hdr = format!("v1={}", "a".repeat(64));
                         }
                         TamperKind::EmptySignature => {
-                            sig_hdr = String::new();
+                            sig_hdr.clear();
                         }
                         TamperKind::InvalidTimestamp => {
                             ts_hdr = "not-a-timestamp".to_string();

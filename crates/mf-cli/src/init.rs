@@ -1002,16 +1002,14 @@ fn interpolate_depth(value: &str, depth: usize) -> Option<String> {
                 out.push(UNKNOWN_VALUE);
             } else if let Some(default) = op.strip_prefix(":-").or_else(|| op.strip_prefix('-')) {
                 out.push_str(&interpolate_depth(default, depth + 1)?);
-            } else if let Some(other) = op
-                .strip_prefix(":?")
-                .or_else(|| op.strip_prefix('?'))
-                .or_else(|| op.strip_prefix(":+"))
-                .or_else(|| op.strip_prefix('+'))
-            {
+            } else {
+                let other = op
+                    .strip_prefix(":?")
+                    .or_else(|| op.strip_prefix('?'))
+                    .or_else(|| op.strip_prefix(":+"))
+                    .or_else(|| op.strip_prefix('+'))?;
                 interpolate_depth(other, depth + 1)?;
                 out.push(UNKNOWN_VALUE);
-            } else {
-                return None;
             }
             rest = &inner[end + 1..];
         } else {

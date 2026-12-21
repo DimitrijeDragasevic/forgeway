@@ -387,10 +387,9 @@ pub fn parse_engine_version(stdout: &str) -> Option<(IacEngineKind, String)> {
     let first = stdout.lines().next()?.trim();
     let (engine, rest) = if let Some(rest) = first.strip_prefix("OpenTofu v") {
         (IacEngineKind::OpenTofu, rest)
-    } else if let Some(rest) = first.strip_prefix("Terraform v") {
-        (IacEngineKind::Terraform, rest)
     } else {
-        return None;
+        let rest = first.strip_prefix("Terraform v")?;
+        (IacEngineKind::Terraform, rest)
     };
     let version = rest.split_whitespace().next()?.to_string();
     Some((engine, version))
