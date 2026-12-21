@@ -17,6 +17,7 @@
 //!    + `proptest` equivalence against a small-input oracle.
 
 use std::collections::BTreeMap;
+#[cfg(target_os = "macos")]
 use std::convert::Infallible;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -27,13 +28,20 @@ use std::time::Instant;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use bytes::Bytes;
-use http::{header, Method, Request, Response, StatusCode};
+#[cfg(target_os = "macos")]
+use http::Response;
+use http::{header, Method, Request, StatusCode};
 use http_body_util::Full;
+#[cfg(target_os = "macos")]
 use hyper::body::Incoming;
+#[cfg(target_os = "macos")]
 use hyper::server::conn::http1;
+#[cfg(target_os = "macos")]
 use hyper::service::service_fn;
 use hyper_util::client::legacy::Client;
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioExecutor;
+#[cfg(target_os = "macos")]
+use hyper_util::rt::TokioIo;
 use mf_gate::ReceiptSigner;
 use mf_protocol::sha256_hex;
 use mf_runner::{
@@ -48,6 +56,7 @@ use mf_runner::{
 };
 use proptest::prelude::*;
 use tempfile::TempDir;
+#[cfg(target_os = "macos")]
 use tokio::net::TcpListener;
 
 // ---------------------------------------------------------------------------

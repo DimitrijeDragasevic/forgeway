@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fs;
 use std::net::SocketAddr;
+#[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,12 +28,15 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+#[cfg(target_os = "macos")]
 use mf_agent::{
-    build_sandbox_command, default_host_sandbox_backend, execute_sandbox_command,
-    load_pinned_base_policy, parse_remediation_plan_json, run_autonomous_remediation,
-    run_command_in_sandbox, to_otlp_genai_span_json, AgentError, AgentToolGuard,
+    build_sandbox_command, execute_sandbox_command, run_command_in_sandbox, MAX_OUTPUT_BYTES,
+};
+use mf_agent::{
+    default_host_sandbox_backend, load_pinned_base_policy, parse_remediation_plan_json,
+    run_autonomous_remediation, to_otlp_genai_span_json, AgentError, AgentToolGuard,
     AutonomousDisposition, AutonomousRemediationRequest, ModelGateway, ModelProvider,
-    TrustedAgentPolicy, MAX_OUTPUT_BYTES,
+    TrustedAgentPolicy,
 };
 use mf_forge_mcp::GitHubRestAdapter;
 use mf_protocol::{AgentSandboxBackend, ApprovalMode, MakefastConfig};

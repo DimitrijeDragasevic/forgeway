@@ -1,3 +1,4 @@
+#[cfg(target_os = "macos")]
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::SocketAddr;
@@ -10,14 +11,16 @@ use std::time::Duration;
 use mf_fork::{
     allocate_free_loopback_port, clone_directory_cow,
     create_and_verify_sealed_network_with_options, discover_pg_ctl, http_get_with_fork_retry,
-    launch_fork_service, probe_fork_isolation, probe_postgres_ready_with_retry,
-    remove_fork_storage, resolve_app_runtime, start_detached_postgres, start_standin_server,
-    stop_detached_postgres, stop_pid_gracefully, teardown_sealed_network, wait_for_http_health,
-    ComputeLaunchSpec, PostgresBackupBarrier, SealedNetworkOptions, StandinServerConfig,
+    probe_fork_isolation, probe_postgres_ready_with_retry, remove_fork_storage,
+    resolve_app_runtime, start_detached_postgres, start_standin_server, stop_detached_postgres,
+    teardown_sealed_network, PostgresBackupBarrier, SealedNetworkOptions, StandinServerConfig,
 };
+#[cfg(target_os = "macos")]
+use mf_fork::{launch_fork_service, stop_pid_gracefully, wait_for_http_health, ComputeLaunchSpec};
+#[cfg(target_os = "macos")]
+use mf_protocol::ForkComputeMode;
 use mf_protocol::{
-    ForkComputeMode, ForkRuntimeState, ForkRuntimeStatus, ForkStandinRule, MakefastConfig,
-    StorageBackendPreference,
+    ForkRuntimeState, ForkRuntimeStatus, ForkStandinRule, MakefastConfig, StorageBackendPreference,
 };
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

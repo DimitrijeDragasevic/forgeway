@@ -15,11 +15,13 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use mf_gate::ReceiptSigner;
 use mf_protocol::sha256_hex;
+#[cfg(target_os = "macos")]
+use mf_runner::detect_preferred_local_runtime;
 use mf_runner::{
-    detect_preferred_local_runtime, record_workflow_job_run, replay_recorded_workflow_job,
-    verify_slsa_provenance, IsolationRuntimeKind, IsolationRuntimeSpec, PinnedImageDigest,
-    RecordedWorkflowBundle, RunnerError, SecretReference, SlsaInTotoStatement,
-    WorkflowRecordRequest, SLSA_PROVENANCE_V1_TYPE,
+    record_workflow_job_run, replay_recorded_workflow_job, verify_slsa_provenance,
+    IsolationRuntimeKind, IsolationRuntimeSpec, PinnedImageDigest, RecordedWorkflowBundle,
+    RunnerError, SecretReference, SlsaInTotoStatement, WorkflowRecordRequest,
+    SLSA_PROVENANCE_V1_TYPE,
 };
 
 #[test]

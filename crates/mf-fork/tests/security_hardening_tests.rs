@@ -4,15 +4,16 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use mf_fork::{allocate_free_loopback_port, teardown_sealed_network};
 use mf_fork::{
-    allocate_free_loopback_port, build_fork_namespace_manifest, build_fork_network_policy_manifest,
-    extract_authority_host, host_matches_pattern, is_pid_alive, launch_fork_service,
-    mask_pg_dump_sql, mask_secret_manifest, mask_sqlite_file, parse_criu_restored_pid,
-    prepare_postgres_fork, remove_fork_storage_with_zfs_meta, render_macos_seatbelt_profile,
-    resolve_non_root_uid_gid, sanitize_deployment_for_fork, start_standin_server,
-    teardown_sealed_network, validate_pg_socket_dir, validate_zfs_clone_dataset,
-    validate_zfs_snapshot_name, ComputeLaunchSpec, FirecrackerDriver, ForkCreateOptions, ForkError,
-    ForkManager, ShadowMasker, StandinServerConfig,
+    build_fork_namespace_manifest, build_fork_network_policy_manifest, extract_authority_host,
+    host_matches_pattern, is_pid_alive, launch_fork_service, mask_pg_dump_sql,
+    mask_secret_manifest, mask_sqlite_file, parse_criu_restored_pid, prepare_postgres_fork,
+    remove_fork_storage_with_zfs_meta, render_macos_seatbelt_profile, resolve_non_root_uid_gid,
+    sanitize_deployment_for_fork, start_standin_server, validate_pg_socket_dir,
+    validate_zfs_clone_dataset, validate_zfs_snapshot_name, ComputeLaunchSpec, FirecrackerDriver,
+    ForkCreateOptions, ForkError, ForkManager, ShadowMasker, StandinServerConfig,
 };
 use mf_protocol::{
     ForkComputeMode, ForkSpec, ForkStandinRule, StorageBackendKind, StorageBackendPreference,
