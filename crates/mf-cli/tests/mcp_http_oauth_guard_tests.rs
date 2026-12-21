@@ -83,7 +83,12 @@ async fn http_req(
         .get("www-authenticate")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let bytes = resp.into_body().collect().await.expect("read body").to_bytes();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .expect("read body")
+        .to_bytes();
     (code, String::from_utf8_lossy(&bytes).into_owned(), www_auth)
 }
 
@@ -244,7 +249,9 @@ async fn cli_mcp_http_with_oauth_issuer_enforces_real_oidc_jwks_jwt_verification
     tls_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = TlsAcceptor::from(Arc::new(tls_cfg));
 
-    let tls_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind TLS IdP");
+    let tls_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind TLS IdP");
     let tls_port = tls_listener.local_addr().unwrap().port();
     let issuer_url = format!("https://localhost:{tls_port}");
     let issuer_for_srv = issuer_url.clone();
@@ -478,7 +485,10 @@ async fn cli_mcp_http_with_oauth_issuer_enforces_real_oidc_jwks_jwt_verification
         &pr_approve_rpc,
     )
     .await;
-    assert_eq!(ok_code, 200, "expected 200 OK for valid JWT, got: {ok_body}");
+    assert_eq!(
+        ok_code, 200,
+        "expected 200 OK for valid JWT, got: {ok_body}"
+    );
     let rpc_resp: Value = serde_json::from_str(&ok_body).expect("parse MCP JSON-RPC response");
     assert_eq!(rpc_resp["result"]["isError"], false);
     assert_eq!(

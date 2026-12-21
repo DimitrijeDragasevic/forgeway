@@ -411,7 +411,8 @@ print("SEATBELT_OK")
 
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn macos_seatbelt_restricts_file_reads_to_worktree_system_and_toolchains_blocking_home_secrets() {
+async fn macos_seatbelt_restricts_file_reads_to_worktree_system_and_toolchains_blocking_home_secrets(
+) {
     let tmp_work = tempfile::tempdir().expect("worktree tempdir");
     let worktree = tmp_work.path().join("isolated-worktree");
     fs::create_dir_all(worktree.join("src")).expect("create worktree/src");
@@ -485,7 +486,9 @@ async fn macos_seatbelt_restricts_file_reads_to_worktree_system_and_toolchains_b
     assert!(!list_sim_home.succeeded());
     assert!(
         list_sim_home.stderr_utf8.contains("PermissionError")
-            || list_sim_home.stderr_utf8.contains("Operation not permitted"),
+            || list_sim_home
+                .stderr_utf8
+                .contains("Operation not permitted"),
         "expected PermissionError / EPERM listing HOME, got: {}",
         list_sim_home.stderr_utf8
     );

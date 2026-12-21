@@ -66,29 +66,34 @@ fn split_plane_compare_runs_tests_and_live_sql_lock_proof_into_one_receipt() {
     )
     .unwrap();
     git(repo, &["add", "."]);
-    git(repo, &["commit", "-m", "baseline: clean calc and migration"]);
+    git(
+        repo,
+        &["commit", "-m", "baseline: clean calc and migration"],
+    );
 
     // Create a real SQLite DB for live lock proof
     let db_path = tmp.path().join("live.sqlite");
     {
         let conn = Connection::open(&db_path).unwrap();
-        conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)", [])
-            .unwrap();
+        conn.execute(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT)",
+            [],
+        )
+        .unwrap();
     }
 
     // Candidate commit breaks calc.py (drops clamp) AND adds a dangerous migration lock hazard
-    fs::write(
-        repo.join("calc.py"),
-        "def total(a, b):\n    return a - b\n",
-    )
-    .unwrap();
+    fs::write(repo.join("calc.py"), "def total(a, b):\n    return a - b\n").unwrap();
     fs::write(
         repo.join("migrations/002_unsafe_index.sql"),
         "CREATE INDEX idx_orders_amount ON orders(amount);\n",
     )
     .unwrap();
     git(repo, &["add", "."]);
-    git(repo, &["commit", "-m", "candidate: broken clamp and unsafe index"]);
+    git(
+        repo,
+        &["commit", "-m", "candidate: broken clamp and unsafe index"],
+    );
 
     let md_out = tmp.path().join("report.md");
     let out = Command::new(BIN)
@@ -136,11 +141,15 @@ fn split_plane_compare_runs_tests_and_live_sql_lock_proof_into_one_receipt() {
         .as_array()
         .expect("failure_reasons array");
     assert!(
-        reasons.iter().any(|r| r.as_str().unwrap_or("").contains("SQL lint")),
+        reasons
+            .iter()
+            .any(|r| r.as_str().unwrap_or("").contains("SQL lint")),
         "failure_reasons must include SQL migration lint finding: {reasons:?}"
     );
     assert!(
-        reasons.iter().any(|r| r.as_str().unwrap_or("").contains("test_calc")),
+        reasons
+            .iter()
+            .any(|r| r.as_str().unwrap_or("").contains("test_calc")),
         "failure_reasons must include failing workspace test: {reasons:?}"
     );
 
@@ -237,10 +246,9 @@ fn mcp_verification_oracle_default_and_platform_namespace_work_end_to_end() {
         ]
     );
     assert_eq!(replies[1]["result"]["isError"], false);
-    let sql_res: Value = serde_json::from_str(
-        replies[1]["result"]["content"][0]["text"].as_str().unwrap(),
-    )
-    .expect("parse sql_prove JSON text");
+    let sql_res: Value =
+        serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap())
+            .expect("parse sql_prove JSON text");
     assert_eq!(sql_res["passed"], true);
     assert_eq!(sql_res["engine"], "static");
     assert_eq!(replies[2]["result"]["isError"], false);
@@ -267,7 +275,14 @@ fn mcp_verification_oracle_default_and_platform_namespace_work_end_to_end() {
     assert!(plat_text.contains("aws-emulator"));
 
     let plat_audit = Command::new(BIN)
-        .args(["--root", &repo.display().to_string(), "--json", "platform", "audit", "list"])
+        .args([
+            "--root",
+            &repo.display().to_string(),
+            "--json",
+            "platform",
+            "audit",
+            "list",
+        ])
         .output()
         .unwrap();
     assert!(

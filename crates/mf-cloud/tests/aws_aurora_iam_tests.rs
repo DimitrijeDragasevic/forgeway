@@ -17,7 +17,11 @@ fn standalone_aurora_iam_plan_generates_least_privilege_oidc_and_fork_scoped_del
     })
     .expect("generate Aurora IAM plan");
 
-    let paths: Vec<&str> = plan.files.iter().map(|f| f.relative_path.as_str()).collect();
+    let paths: Vec<&str> = plan
+        .files
+        .iter()
+        .map(|f| f.relative_path.as_str())
+        .collect();
     assert_eq!(
         paths,
         vec![
@@ -84,8 +88,9 @@ fn fork_pool_with_aurora_addon_attaches_policy_to_fork_worker_role() {
         include_flux_gitops: false,
         control_plane_url: "https://control.makefast.io".to_string(),
     };
-    let plan = generate_cloud_plan_with_aurora_addon(&opts, IacEngineKind::OpenTofu, "shop-prod-db")
-        .expect("generate fork pool + aurora addon");
+    let plan =
+        generate_cloud_plan_with_aurora_addon(&opts, IacEngineKind::OpenTofu, "shop-prod-db")
+            .expect("generate fork pool + aurora addon");
     let addon = plan
         .files
         .iter()

@@ -178,13 +178,7 @@ pub fn normalize_aurora_clone_id(fork_id: &str) -> Result<String, ForkError> {
     let without_prefix = trimmed.strip_prefix(AURORA_FORK_PREFIX).unwrap_or(&trimmed);
     let sanitized: String = without_prefix
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c
-            } else {
-                '-'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect::<String>()
         .trim_matches('-')
         .to_string();
@@ -379,7 +373,10 @@ impl AuroraCloneClient {
             "makefast-aurora-clone".to_string(),
         );
         params.insert("Tags.Tag.2.Key".to_string(), "MakefastForkId".to_string());
-        params.insert("Tags.Tag.2.Value".to_string(), req.fork_id.trim().to_string());
+        params.insert(
+            "Tags.Tag.2.Value".to_string(),
+            req.fork_id.trim().to_string(),
+        );
         params.insert("Tags.Tag.3.Key".to_string(), "SourceCluster".to_string());
         params.insert("Tags.Tag.3.Value".to_string(), source.to_string());
 
@@ -474,7 +471,10 @@ impl AuroraCloneClient {
 
     /// Deletes a `makefast-fork-*` Aurora clone and all its member DB instances.
     /// Hard-refuses any cluster ID that does not start with `makefast-fork-`.
-    pub async fn delete_clone(&self, fork_or_cluster_id: &str) -> Result<AuroraDeleteReport, ForkError> {
+    pub async fn delete_clone(
+        &self,
+        fork_or_cluster_id: &str,
+    ) -> Result<AuroraDeleteReport, ForkError> {
         let trimmed = fork_or_cluster_id.trim();
         ensure_aurora_fork_prefix(trimmed)?;
 
@@ -642,9 +642,8 @@ pub fn sign_aws_rds_sigv4(
         .collect();
     let signed_headers: String = header_map.keys().copied().collect::<Vec<_>>().join(";");
 
-    let canonical_request = format!(
-        "POST\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
-    );
+    let canonical_request =
+        format!("POST\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_sha256}");
     let canonical_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
 
     let credential_scope = format!("{date_stamp}/{region}/{RDS_SERVICE_NAME}/aws4_request");

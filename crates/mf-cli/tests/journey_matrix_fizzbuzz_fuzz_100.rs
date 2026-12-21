@@ -45,7 +45,17 @@ async fn http_call(url: &str, method: Method, body: &[u8]) -> (u16, String) {
     (st, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn record(id: &str, persona: &str, stack: &str, surface: &str, fault: &str, sub_tests: usize, start: Instant, notes: &str) {
+#[allow(clippy::too_many_arguments)]
+fn record(
+    id: &str,
+    persona: &str,
+    stack: &str,
+    surface: &str,
+    fault: &str,
+    sub_tests: usize,
+    start: Instant,
+    notes: &str,
+) {
     assert!(sub_tests >= 100);
     record_combinatorial_cell(&CombinatorialCellRecord {
         cell_id: id.into(),
@@ -83,7 +93,8 @@ async fn j101_fizzbuzz_350_live_http_and_16_client_concurrency_matrix() {
         let chunk_v = chunk.to_vec();
         handles.push(tokio::spawn(async move {
             for n in chunk_v {
-                let (st, body) = http_call(&format!("{base_c}/fizzbuzz/{n}"), Method::GET, b"").await;
+                let (st, body) =
+                    http_call(&format!("{base_c}/fizzbuzz/{n}"), Method::GET, b"").await;
                 assert_eq!(st, 200);
                 let v: Value = serde_json::from_str(&body).unwrap();
                 assert_eq!(v["n"].as_i64(), Some(n));
@@ -120,24 +131,42 @@ async fn j101_fizzbuzz_350_live_http_and_16_client_concurrency_matrix() {
     for b in 0..100i64 {
         let batch_nums: Vec<i64> = (0..10).map(|k| b * 7 + k - 20).collect();
         let payload = json!({ "numbers": batch_nums }).to_string();
-        let (st, body) = http_call(&format!("{base}/fizzbuzz/batch"), Method::POST, payload.as_bytes()).await;
+        let (st, body) = http_call(
+            &format!("{base}/fizzbuzz/batch"),
+            Method::POST,
+            payload.as_bytes(),
+        )
+        .await;
         assert_eq!(st, 200);
         let v: Value = serde_json::from_str(&body).unwrap();
         let results = v["results"].as_array().unwrap();
         assert_eq!(results.len(), batch_nums.len());
         for (item, n) in results.iter().zip(batch_nums.iter()) {
-            assert_eq!(item["value"].as_str(), Some(canonical_fizzbuzz(*n).as_str()));
+            assert_eq!(
+                item["value"].as_str(),
+                Some(canonical_fizzbuzz(*n).as_str())
+            );
         }
         sub_tests += 1;
     }
 
     // 4. 30 malformed / adversarial FizzBuzz HTTP requests (must return 400 or 404, NEVER 500!)
     let bad_paths = [
-        "/fizzbuzz/abc", "/fizzbuzz/", "/fizzbuzz/1.5", "/fizzbuzz/15;drop",
-        "/fizzbuzz/15;DROP%20TABLE", "/fizzbuzz/NaN", "/fizzbuzz/null",
-        "/fizzbuzz/range?start=20&end=10", "/fizzbuzz/range?start=a&end=b",
-        "/fizzbuzz/range?start=1&end=9999", "/nope", "/admin", "/../etc/passwd",
-        "/fizzbuzz/%00", "/fizzbuzz/true",
+        "/fizzbuzz/abc",
+        "/fizzbuzz/",
+        "/fizzbuzz/1.5",
+        "/fizzbuzz/15;drop",
+        "/fizzbuzz/15;DROP%20TABLE",
+        "/fizzbuzz/NaN",
+        "/fizzbuzz/null",
+        "/fizzbuzz/range?start=20&end=10",
+        "/fizzbuzz/range?start=a&end=b",
+        "/fizzbuzz/range?start=1&end=9999",
+        "/nope",
+        "/admin",
+        "/../etc/passwd",
+        "/fizzbuzz/%00",
+        "/fizzbuzz/true",
     ];
     for p in bad_paths {
         let (st, _) = http_call(&format!("{base}{p}"), Method::GET, b"").await;
@@ -162,12 +191,24 @@ async fn j101_fizzbuzz_350_live_http_and_16_client_concurrency_matrix() {
         b"\"string\"",
     ] {
         let (st, _) = http_call(&format!("{base}/fizzbuzz/batch"), Method::POST, bad_body).await;
-        assert!(st == 200 || st == 400, "unexpected status {st} on malformed batch");
+        assert!(
+            st == 200 || st == 400,
+            "unexpected status {st} on malformed batch"
+        );
         sub_tests += 1;
     }
 
     srv_guard.stop();
-    record("J101", "FizzBuzzConcurrentFleet", "Python-FizzBuzz-HTTP", "16Client-HTTP+Range+Batch+Fuzz", "130Single+100Range+100Batch+30Bad", sub_tests, start, "360 live FizzBuzz HTTP differential & 16-client concurrency sub-tests");
+    record(
+        "J101",
+        "FizzBuzzConcurrentFleet",
+        "Python-FizzBuzz-HTTP",
+        "16Client-HTTP+Range+Batch+Fuzz",
+        "130Single+100Range+100Batch+30Bad",
+        sub_tests,
+        start,
+        "360 live FizzBuzz HTTP differential & 16-client concurrency sub-tests",
+    );
 }
 
 /// J102: 600-Case Multi-Layer Property & Grammar Fuzzer across SQL Linter, PromQL,
@@ -182,19 +223,25 @@ fn j102_multi_layer_600_case_grammar_and_security_fuzzer() {
     // 1. 150 SQL DDL fuzz cases (proving zero panics + 100% catch of injected lock hazards)
     let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(150));
     runner
-        .run(&("[a-zA-Z0-9_ ;()'\\-\\n]{0,180}", any::<bool>()), |(noise, inject_lock)| {
-            let sql = if inject_lock {
-                let comment_line = noise.replace('\n', " ");
-                format!("-- {comment_line}\nLOCK TABLE orders IN ACCESS EXCLUSIVE MODE;\n")
-            } else {
-                noise
-            };
-            let rep = lint_sql_migrations(&[("fuzz.sql".into(), sql)]);
-            if inject_lock {
-                prop_assert!(!rep.passed, "injected ACCESS EXCLUSIVE lock escaped linter!");
-            }
-            Ok(())
-        })
+        .run(
+            &("[a-zA-Z0-9_ ;()'\\-\\n]{0,180}", any::<bool>()),
+            |(noise, inject_lock)| {
+                let sql = if inject_lock {
+                    let comment_line = noise.replace('\n', " ");
+                    format!("-- {comment_line}\nLOCK TABLE orders IN ACCESS EXCLUSIVE MODE;\n")
+                } else {
+                    noise
+                };
+                let rep = lint_sql_migrations(&[("fuzz.sql".into(), sql)]);
+                if inject_lock {
+                    prop_assert!(
+                        !rep.passed,
+                        "injected ACCESS EXCLUSIVE lock escaped linter!"
+                    );
+                }
+                Ok(())
+            },
+        )
         .unwrap();
     sub_tests += 150;
 
@@ -211,18 +258,27 @@ fn j102_multi_layer_600_case_grammar_and_security_fuzzer() {
     // 3. 150 PII & Secret ShadowMasker + Agent Quarantine fuzz cases (0 raw leaks!)
     let mut runner3 = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(150));
     runner3
-        .run(&("[a-z]{3,10}", "[a-z]{4,10}", 1000u32..9999u32), |(user, dom, num)| {
-            let email = format!("{user}.{num}@{dom}corp.io");
-            let secret = format!("sk_live_fuzz_{user}_{num}_secretkey999");
-            let text = format!("user={email} token={secret} n={num} fb={}", canonical_fizzbuzz(num as i64));
-            let (masked, _, _) = masker.mask_str(&text);
-            prop_assert!(!masked.contains(&email), "email leaked: {masked}");
-            prop_assert!(!masked.contains(&secret), "secret leaked: {masked}");
-            let q = quarantine_untrusted_data("pr_diff", &text);
-            prop_assert!(!q.tagged_block.contains(&email), "quarantine leaked email");
-            prop_assert!(!q.tagged_block.contains(&secret), "quarantine leaked secret");
-            Ok(())
-        })
+        .run(
+            &("[a-z]{3,10}", "[a-z]{4,10}", 1000u32..9999u32),
+            |(user, dom, num)| {
+                let email = format!("{user}.{num}@{dom}corp.io");
+                let secret = format!("sk_live_fuzz_{user}_{num}_secretkey999");
+                let text = format!(
+                    "user={email} token={secret} n={num} fb={}",
+                    canonical_fizzbuzz(num as i64)
+                );
+                let (masked, _, _) = masker.mask_str(&text);
+                prop_assert!(!masked.contains(&email), "email leaked: {masked}");
+                prop_assert!(!masked.contains(&secret), "secret leaked: {masked}");
+                let q = quarantine_untrusted_data("pr_diff", &text);
+                prop_assert!(!q.tagged_block.contains(&email), "quarantine leaked email");
+                prop_assert!(
+                    !q.tagged_block.contains(&secret),
+                    "quarantine leaked secret"
+                );
+                Ok(())
+            },
+        )
         .unwrap();
     sub_tests += 150;
 
@@ -244,7 +300,8 @@ fn j102_multi_layer_600_case_grammar_and_security_fuzzer() {
                     severity: RiskLevel::Medium,
                 },
             ];
-            let input = json!({ "iac": { "actions": { "delete": deletes } }, "perf": { "p99_ms": p99 } });
+            let input =
+                json!({ "iac": { "actions": { "delete": deletes } }, "perf": { "p99_ms": p99 } });
             let eval = evaluate_policies(&rules, &input).unwrap();
             prop_assert_eq!(eval.passed, deletes == 0 && p99 <= 200);
             Ok(())
@@ -252,7 +309,16 @@ fn j102_multi_layer_600_case_grammar_and_security_fuzzer() {
         .unwrap();
     sub_tests += 150;
 
-    record("J102", "MultiLayerFuzzer", "SQL+PromQL+PII+Quarantine+CEL", "600Case-GrammarFuzz", "150SQL+150PromQL+150PII+150CEL", sub_tests, start, "600 property/grammar fuzzing sub-tests across 4 core engines");
+    record(
+        "J102",
+        "MultiLayerFuzzer",
+        "SQL+PromQL+PII+Quarantine+CEL",
+        "600Case-GrammarFuzz",
+        "150SQL+150PromQL+150PII+150CEL",
+        sub_tests,
+        start,
+        "600 property/grammar fuzzing sub-tests across 4 core engines",
+    );
 }
 
 /// J103: High-Depth Stateful Multi-User Journey Sequence Fuzzer (100+ randomized state transitions
@@ -281,25 +347,63 @@ fn j103_high_depth_stateful_100_transition_journey_fuzzer() {
             0 => {
                 // Toggle SQL migration safety & verify `sql-lint` matches WorldModel
                 let new_state = match next_u64() % 4 {
-                    0 => { sql_safe = true; SqlMigrationState::SafeInit }
-                    1 => { sql_safe = true; SqlMigrationState::SafeConcurrentIndex }
-                    2 => { sql_safe = false; SqlMigrationState::UnsafeLockingIndex }
-                    _ => { sql_safe = false; SqlMigrationState::UnsafeDropColumn }
+                    0 => {
+                        sql_safe = true;
+                        SqlMigrationState::SafeInit
+                    }
+                    1 => {
+                        sql_safe = true;
+                        SqlMigrationState::SafeConcurrentIndex
+                    }
+                    2 => {
+                        sql_safe = false;
+                        SqlMigrationState::UnsafeLockingIndex
+                    }
+                    _ => {
+                        sql_safe = false;
+                        SqlMigrationState::UnsafeDropColumn
+                    }
                 };
                 write_python_fizzbuzz_files(&env.repo_dir, FizzBuzzFault::Clean, new_state);
-                let lint = env.run(true, &["sql-lint", "migrations"]).parse_json("j103 sql-lint");
-                assert_eq!(lint["passed"].as_bool(), Some(sql_safe), "step {step} sql-lint mismatch");
+                let lint = env
+                    .run(true, &["sql-lint", "migrations"])
+                    .parse_json("j103 sql-lint");
+                assert_eq!(
+                    lint["passed"].as_bool(),
+                    Some(sql_safe),
+                    "step {step} sql-lint mismatch"
+                );
             }
             1 => {
                 // Create fork in slot 0..4
                 let fid = format!("deep-fk-{}", next_u64() % 4);
                 if !active_forks.contains(&fid) {
-                    let c = env.run(true, &["fork", "create", &fid, "--source", &env.repo_dir.join("data").display().to_string()]);
-                    assert!(c.success, "step {step} fork create {fid} failed: {}", c.stderr);
+                    let c = env.run(
+                        true,
+                        &[
+                            "fork",
+                            "create",
+                            &fid,
+                            "--source",
+                            &env.repo_dir.join("data").display().to_string(),
+                        ],
+                    );
+                    assert!(
+                        c.success,
+                        "step {step} fork create {fid} failed: {}",
+                        c.stderr
+                    );
                     active_forks.insert(fid);
                 } else {
-                    let s = env.run(true, &["fork", "list"]).parse_json("j103 fork list");
-                    let listed: BTreeSet<String> = s.as_array().unwrap().iter().map(|x| x["fork_id"].as_str().unwrap().to_string()).collect();
+                    let s = env
+                        .run(true, &["fork", "list"])
+                        .parse_json("j103 fork list");
+                    let listed: BTreeSet<String> = s
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x["fork_id"].as_str().unwrap().to_string())
+                        .collect();
                     assert_eq!(listed, active_forks);
                 }
             }
@@ -324,11 +428,16 @@ fn j103_high_depth_stateful_100_transition_journey_fuzzer() {
                     .iter()
                     .map(|x| x["fork_id"].as_str().unwrap().to_string())
                     .collect();
-                assert_eq!(actual, active_forks, "step {step} WorldModel fork parity mismatch");
+                assert_eq!(
+                    actual, active_forks,
+                    "step {step} WorldModel fork parity mismatch"
+                );
             }
             _ => {
                 // Verify hardware profile & `sql-lint` invariants hold under repeated invocations
-                let lint = env.run(true, &["sql-lint", "migrations"]).parse_json("j103 sql-lint check");
+                let lint = env
+                    .run(true, &["sql-lint", "migrations"])
+                    .parse_json("j103 sql-lint check");
                 assert_eq!(lint["passed"].as_bool(), Some(sql_safe));
             }
         }
@@ -338,7 +447,16 @@ fn j103_high_depth_stateful_100_transition_journey_fuzzer() {
         assert!(env.run(true, &["fork", "destroy", &fid]).success);
     }
     env.assert_clean_temp_hygiene();
-    record("J103", "DeepStatefulMBT", "Python-FizzBuzz+SQLite+Fork", "105Step-WorldModel-CLI", "InterleavedSQL+Fork+Status+NegControls", total_steps, start, "105-step stateful CLI WorldModel fuzzer with 0 drift");
+    record(
+        "J103",
+        "DeepStatefulMBT",
+        "Python-FizzBuzz+SQLite+Fork",
+        "105Step-WorldModel-CLI",
+        "InterleavedSQL+Fork+Status+NegControls",
+        total_steps,
+        start,
+        "105-step stateful CLI WorldModel fuzzer with 0 drift",
+    );
 }
 
 /// J104: Adversarial CLI Argument, Broken TOML & Edge-Case Input Fuzzer (100+ live binary runs, 0 panics).
@@ -360,8 +478,15 @@ fn j104_adversarial_cli_and_config_100_edge_cases_fuzzer() {
         let d = env.tmp_dir.join(format!("bad-toml-{i}"));
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("makefast.toml"), toml_body).unwrap();
-        let res = env.run_raw(&d, &["--root", d.to_str().unwrap(), "--no-prompt", "status"]);
-        assert!(!res.stderr.contains("panicked at"), "CLI panicked on bad TOML {i}: {}", res.stderr);
+        let res = env.run_raw(
+            &d,
+            &["--root", d.to_str().unwrap(), "--no-prompt", "status"],
+        );
+        assert!(
+            !res.stderr.contains("panicked at"),
+            "CLI panicked on bad TOML {i}: {}",
+            res.stderr
+        );
         sub_tests += 1;
     }
 
@@ -381,12 +506,28 @@ fn j104_adversarial_cli_and_config_100_edge_cases_fuzzer() {
     for rep in 0..5 {
         for args in &bad_arg_sets {
             let res = env.run_raw(&env.home_dir, args);
-            assert!(!res.success, "invalid args {args:?} (rep {rep}) must exit non-zero");
-            assert!(!res.stderr.contains("panicked at"), "CLI panicked on {args:?}: {}", res.stderr);
+            assert!(
+                !res.success,
+                "invalid args {args:?} (rep {rep}) must exit non-zero"
+            );
+            assert!(
+                !res.stderr.contains("panicked at"),
+                "CLI panicked on {args:?}: {}",
+                res.stderr
+            );
             sub_tests += 1;
         }
     }
 
     env.assert_clean_temp_hygiene();
-    record("J104", "ChaosCLIFuzzer", "CleanInstall-CLI", "Config+ArgParser-Fuzz", "50CorruptTOML+50BadArgs", sub_tests, start, "100 adversarial TOML & CLI parser runs with 0 panics");
+    record(
+        "J104",
+        "ChaosCLIFuzzer",
+        "CleanInstall-CLI",
+        "Config+ArgParser-Fuzz",
+        "50CorruptTOML+50BadArgs",
+        sub_tests,
+        start,
+        "100 adversarial TOML & CLI parser runs with 0 panics",
+    );
 }

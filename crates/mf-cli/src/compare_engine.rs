@@ -135,7 +135,11 @@ pub async fn prove_live_db_migrations(
                 report.db_lock_proof.blocked_queries_observed
             ));
         }
-        Ok(("postgres".to_string(), report.db_lock_proof, failure_reasons))
+        Ok((
+            "postgres".to_string(),
+            report.db_lock_proof,
+            failure_reasons,
+        ))
     } else {
         let db_path = Path::new(live_db);
         let res = prove_sqlite_migrations_under_replay(
@@ -149,7 +153,8 @@ pub async fn prove_live_db_migrations(
         .map_err(|e| ProtocolError::Operation(format!("sqlite migration proof failed: {e}")))?;
 
         if !res.integrity_ok {
-            failure_reasons.push("SQLite PRAGMA integrity_check failed after migration".to_string());
+            failure_reasons
+                .push("SQLite PRAGMA integrity_check failed after migration".to_string());
         }
         if res.foreign_key_violations > 0 {
             failure_reasons.push(format!(
@@ -241,7 +246,10 @@ impl MakefastEngine {
     }
 
     /// Blocking wrapper around [`Self::sql_prove_async`] for sync MCP handlers.
-    pub fn sql_prove_blocking(&self, req: &SqlProveRequest) -> Result<SqlProveResponse, ProtocolError> {
+    pub fn sql_prove_blocking(
+        &self,
+        req: &SqlProveRequest,
+    ) -> Result<SqlProveResponse, ProtocolError> {
         run_async_from_sync(self.sql_prove_async(req))
     }
 
@@ -563,7 +571,11 @@ impl MakefastEngine {
             genai_external_signal = Some(ExternalCheckSignal {
                 source: "ai-check".to_string(),
                 passed: genai_ok,
-                raised_risk: if genai_ok { None } else { Some(RiskLevel::High) },
+                raised_risk: if genai_ok {
+                    None
+                } else {
+                    Some(RiskLevel::High)
+                },
                 summary: if genai_ok {
                     detail
                 } else {
@@ -573,7 +585,7 @@ impl MakefastEngine {
         }
         if !plane1_failures.is_empty() {
             let mut merged = plane1_failures;
-            merged.extend(profile.delta.failure_reasons.drain(..));
+            merged.append(&mut profile.delta.failure_reasons);
             profile.delta.failure_reasons = merged;
             profile.delta.verdict = "blocked_regression".to_string();
         }
@@ -641,8 +653,9 @@ impl MakefastEngine {
             },
         };
 
-        let receipt = sign_receipt(self.signer(), &bundle, decision.clone())
-            .map_err(|e| ProtocolError::Operation(format!("failed to sign compare receipt: {e}")))?;
+        let receipt = sign_receipt(self.signer(), &bundle, decision.clone()).map_err(|e| {
+            ProtocolError::Operation(format!("failed to sign compare receipt: {e}"))
+        })?;
         let pubkey_hex = self.public_key_hex();
         let receipt_verified = verify_receipt(&receipt, &pubkey_hex).is_ok();
         let receipt_id = receipt.receipt_id.clone();
@@ -654,7 +667,10 @@ impl MakefastEngine {
         let _ = self.telemetry_store().save_feature_profile(&profile);
         let _ = self.store().save_receipt(&receipt);
         let _ = self.store().record_proof_run(&ProofRunSummary {
-            run_id: format!("cmp-{}", &profile.profile_id[..profile.profile_id.len().min(12)]),
+            run_id: format!(
+                "cmp-{}",
+                &profile.profile_id[..profile.profile_id.len().min(12)]
+            ),
             created_at_utc: now_utc_rfc3339(),
             repo: bundle.repo,
             pr_number: None,

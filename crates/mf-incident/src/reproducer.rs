@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use mf_fork::ForkManager;
+use mf_fork::{ForkCreateOptions, ForkManager};
 use mf_gate::{evaluate_gate, sign_receipt, ReceiptSigner};
 use mf_protocol::{
     sha256_hex, ExternalCheckSignal, ForkSpec, GoldenSnapshotEntry, HttpMessage, IncidentAlert,
@@ -119,7 +119,13 @@ pub async fn reproduce_and_prove_incident(
                 egress_stub_endpoint: None,
             };
 
-            let handle = fork_mgr.create_fork(&spec)?;
+            let handle = fork_mgr.create_fork_with_options(
+                &spec,
+                ForkCreateOptions {
+                    allow_unsealed: false,
+                    allow_copy_fallback: true,
+                },
+            )?;
             Some(handle.fork_id)
         } else {
             None

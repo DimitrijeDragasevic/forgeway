@@ -117,8 +117,10 @@ fn remove_fork_storage_rejects_malicious_host_zfs_metadata_and_manager_ignores_z
 #[test]
 fn fork_create_options_default_fail_closed() {
     assert!(!ForkCreateOptions::default().allow_unsealed);
+    assert!(!ForkCreateOptions::default().allow_copy_fallback);
     let parsed: ForkCreateOptions = serde_json::from_str("{}").expect("deserialize default");
     assert!(!parsed.allow_unsealed);
+    assert!(!parsed.allow_copy_fallback);
 }
 
 #[test]

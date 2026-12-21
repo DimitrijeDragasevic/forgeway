@@ -114,9 +114,8 @@ async fn start_real_control_plane(
     let db_dir = state_root.join(format!("control-plane-{tag}"));
     fs::create_dir_all(&db_dir).expect("create control plane state dir");
 
-    let queue = Arc::new(JobQueue::open(&db_dir.join("jobs.db")).expect("open JobQueue"));
-    let state_store =
-        Arc::new(StateStore::open(&db_dir.join("state.db")).expect("open StateStore"));
+    let queue = Arc::new(JobQueue::open(db_dir.join("jobs.db")).expect("open JobQueue"));
+    let state_store = Arc::new(StateStore::open(db_dir.join("state.db")).expect("open StateStore"));
 
     if is_v2 {
         state_store

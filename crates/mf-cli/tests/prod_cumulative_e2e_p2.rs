@@ -34,9 +34,7 @@ use mf_drift::{
     WASM_MAGIC_BYTES, WASM_VERSION_1_BYTES,
 };
 use mf_forge_mcp::{GitHubAppCredentials, PrApprovalRecord, PROOF_COMMENT_MARKER};
-use mf_protocol::{
-    sha256_hex, GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport,
-};
+use mf_protocol::{sha256_hex, GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport};
 use mf_rollout::{
     start_flagd_ofrep_server, FlagEvaluationResult, FlagEvaluator, OfrepBulkEvaluationResponse,
 };

@@ -1122,12 +1122,11 @@ async fn mcp_http_server_refuses_to_start_open_or_without_oauth_validator_and_en
         .expect_err("unauthenticated MCP HTTP server must refuse to start");
     assert!(matches!(unauth_err, ForgeMcpError::InvalidInput(_)));
 
-    let empty_tok_err = Arc::new(
-        McpServer::new(Arc::new(TestMakefastOps::new())).with_bearer_token("   \t\n  "),
-    )
-    .start_http_server(bind)
-    .await
-    .expect_err("whitespace MCP bearer token must refuse to start");
+    let empty_tok_err =
+        Arc::new(McpServer::new(Arc::new(TestMakefastOps::new())).with_bearer_token("   \t\n  "))
+            .start_http_server(bind)
+            .await
+            .expect_err("whitespace MCP bearer token must refuse to start");
     assert!(matches!(empty_tok_err, ForgeMcpError::InvalidInput(_)));
 
     let oauth_no_validator_err = Arc::new(
@@ -1139,7 +1138,10 @@ async fn mcp_http_server_refuses_to_start_open_or_without_oauth_validator_and_en
     .start_http_server(bind)
     .await
     .expect_err("MCP HTTP server with OAuth metadata but no validator must refuse to start");
-    assert!(matches!(oauth_no_validator_err, ForgeMcpError::InvalidInput(_)));
+    assert!(matches!(
+        oauth_no_validator_err,
+        ForgeMcpError::InvalidInput(_)
+    ));
 
     let oauth_static_only_err = Arc::new(
         McpServer::new(Arc::new(TestMakefastOps::new()))
@@ -1152,7 +1154,10 @@ async fn mcp_http_server_refuses_to_start_open_or_without_oauth_validator_and_en
     .start_http_server(bind)
     .await
     .expect_err("OAuth metadata without validator must refuse to start");
-    assert!(matches!(oauth_static_only_err, ForgeMcpError::InvalidInput(_)));
+    assert!(matches!(
+        oauth_static_only_err,
+        ForgeMcpError::InvalidInput(_)
+    ));
 
     let server = Arc::new(
         McpServer::new(Arc::new(TestMakefastOps::new()))
@@ -1176,7 +1181,9 @@ async fn mcp_http_server_refuses_to_start_open_or_without_oauth_validator_and_en
         .request(
             Request::builder()
                 .method(Method::GET)
-                .uri(format!("http://{addr}/.well-known/oauth-protected-resource"))
+                .uri(format!(
+                    "http://{addr}/.well-known/oauth-protected-resource"
+                ))
                 .body(Full::new(Bytes::new()))
                 .unwrap(),
         )

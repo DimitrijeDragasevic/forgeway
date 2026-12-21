@@ -52,7 +52,10 @@ pub fn render_aws_aurora_iam_files_for_engine(
         control_plane_url: "https://control.makefast.io".to_string(),
     };
     vec![
-        ("infra/aws/backend.tf".to_string(), render_backend_tf(&up_opts)),
+        (
+            "infra/aws/backend.tf".to_string(),
+            render_backend_tf(&up_opts),
+        ),
         (
             "infra/aws/versions.tf".to_string(),
             render_versions_tf(engine),

@@ -27,7 +27,9 @@ use journey_framework::{
     write_python_fizzbuzz_files, EphemeralPostgres, FizzBuzzFault, InstalledUserEnv,
     MatrixCellRecord, SqlMigrationState,
 };
-use mf_browser::{decode_png_to_rgba, discover_chromium_binary, BrowserSupervisor, CdpClient, PNG_SIGNATURE};
+use mf_browser::{
+    decode_png_to_rgba, discover_chromium_binary, BrowserSupervisor, CdpClient, PNG_SIGNATURE,
+};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -100,7 +102,11 @@ fn j01_clean_install_solo_dev_fizzbuzz_full_lifecycle() {
     // 1. Clean binary UX check (--version and top-level --help hygiene)
     let ver = env.run_raw(&env.home_dir, &["--version"]);
     assert!(ver.success, "--version failed: {}", ver.stderr);
-    assert!(ver.stdout.contains("makefast"), "unexpected --version: {}", ver.stdout);
+    assert!(
+        ver.stdout.contains("makefast"),
+        "unexpected --version: {}",
+        ver.stdout
+    );
 
     let help = env.run_raw(&env.home_dir, &["--help"]);
     assert!(help.success);
@@ -114,7 +120,13 @@ fn j01_clean_install_solo_dev_fizzbuzz_full_lifecycle() {
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
     let init_res = env.run(
         false,
-        &["init", "--name", "fizzbuzz-solo", "--default-branch", "main"],
+        &[
+            "init",
+            "--name",
+            "fizzbuzz-solo",
+            "--default-branch",
+            "main",
+        ],
     );
     assert!(
         init_res.success,
@@ -141,7 +153,11 @@ fn j01_clean_install_solo_dev_fizzbuzz_full_lifecycle() {
         SqlMigrationState::UnsafeLockingIndex,
     );
     env.git(&["add", "."]);
-    env.git(&["commit", "-m", "feat: break fizzbuzz(15) and add locking index"]);
+    env.git(&[
+        "commit",
+        "-m",
+        "feat: break fizzbuzz(15) and add locking index",
+    ]);
 
     let bad_md = env.tmp_dir.join("j01-failed-pr.md");
     let bad_cmp = env.run(
@@ -181,7 +197,9 @@ fn j01_clean_install_solo_dev_fizzbuzz_full_lifecycle() {
 
     let reasons = bad_json["failure_reasons"].as_array().unwrap();
     assert!(
-        reasons.iter().any(|r| r.as_str().unwrap_or("").contains("SQL lint")),
+        reasons
+            .iter()
+            .any(|r| r.as_str().unwrap_or("").contains("SQL lint")),
         "missing SQL lint failure reason: {reasons:?}"
     );
     assert!(
@@ -195,7 +213,8 @@ fn j01_clean_install_solo_dev_fizzbuzz_full_lifecycle() {
 
     // Verify signed Ed25519 receipt persisted in .makefast/state.db + negative tamper control
     let bad_receipt_id = bad_json["receipt_id"].as_str().expect("bad receipt_id");
-    let state_conn = Connection::open(env.repo_dir.join(".makefast/state.db")).expect("open state.db");
+    let state_conn =
+        Connection::open(env.repo_dir.join(".makefast/state.db")).expect("open state.db");
     let receipt_json_str: String = state_conn
         .query_row(
             "SELECT payload_json FROM audit_receipts WHERE receipt_id = ?1",
@@ -214,7 +233,11 @@ fn j01_clean_install_solo_dev_fizzbuzz_full_lifecycle() {
         SqlMigrationState::SafeInit,
     );
     env.git(&["add", "."]);
-    env.git(&["commit", "-m", "fix: restore fizzbuzz(15) and remove unsafe index"]);
+    env.git(&[
+        "commit",
+        "-m",
+        "fix: restore fizzbuzz(15) and remove unsafe index",
+    ]);
 
     let good_cmp = env.run(
         true,
@@ -306,7 +329,12 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
                 "0",
             ],
         );
-        assert_eq!(bad.status_code, Some(2), "node broken fizzbuzz must fail: {}", bad.stdout);
+        assert_eq!(
+            bad.status_code,
+            Some(2),
+            "node broken fizzbuzz must fail: {}",
+            bad.stdout
+        );
         let parsed = bad.parse_json("j02 node bad");
         assert_eq!(parsed["passed"], false);
 
@@ -327,7 +355,11 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
                 "0",
             ],
         );
-        assert!(good.success, "node fixed fizzbuzz must pass: {}", good.stdout);
+        assert!(
+            good.success,
+            "node fixed fizzbuzz must pass: {}",
+            good.stdout
+        );
         env.assert_clean_temp_hygiene();
     }
 
@@ -360,7 +392,12 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
                 "0",
             ],
         );
-        assert_eq!(bad.status_code, Some(2), "go broken fizzbuzz must fail: {}", bad.stdout);
+        assert_eq!(
+            bad.status_code,
+            Some(2),
+            "go broken fizzbuzz must fail: {}",
+            bad.stdout
+        );
 
         write_go_fizzbuzz_files(&env.repo_dir, FizzBuzzFault::Clean);
         env.git(&["add", "."]);
@@ -412,8 +449,9 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
     assert_eq!(fork_json["fork_id"], "fork-pr-202");
     assert_eq!(fork_json["network_sealed"], true);
     let fork_dir = fork_json["fork_dir"].as_str().expect("fork_dir");
-    let masked_customers = fs::read_to_string(std::path::Path::new(fork_dir).join("customers.json"))
-        .expect("read forked customers.json");
+    let masked_customers =
+        fs::read_to_string(std::path::Path::new(fork_dir).join("customers.json"))
+            .expect("read forked customers.json");
     assert!(
         !masked_customers.contains("alice.secret@acmecorp.io"),
         "PII email leaked into fork! content={masked_customers}"
@@ -432,7 +470,11 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
     assert!(listed.stdout.contains("fork-pr-202"));
 
     let destroyed = env.run(true, &["fork", "destroy", "fork-pr-202"]);
-    assert!(destroyed.success, "fork destroy failed: {}", destroyed.stderr);
+    assert!(
+        destroyed.success,
+        "fork destroy failed: {}",
+        destroyed.stderr
+    );
     assert!(
         !std::path::Path::new(fork_dir).exists(),
         "fork directory still exists after destroy: {fork_dir}"
@@ -513,15 +555,25 @@ async fn j03_ai_agent_mcp_oracle_stdio_and_http_auth_journey() {
     assert_eq!(replies.len(), 7);
 
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10, "default oracle must expose exactly 10 tools");
+    assert_eq!(
+        tools.len(),
+        10,
+        "default oracle must expose exactly 10 tools"
+    );
 
     let sql_text: Value =
         serde_json::from_str(replies[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(sql_text["passed"], false, "sql_prove must flag unsafe index");
+    assert_eq!(
+        sql_text["passed"], false,
+        "sql_prove must flag unsafe index"
+    );
 
     let cmp_text: Value =
         serde_json::from_str(replies[3]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(cmp_text["passed"], false, "compare_branch must catch FizzBuzz bug");
+    assert_eq!(
+        cmp_text["passed"], false,
+        "compare_branch must catch FizzBuzz bug"
+    );
     assert_eq!(cmp_text["receipt_verified"], true);
 
     assert_eq!(replies[4]["result"]["isError"], false);
@@ -621,7 +673,10 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j04-chrome-ui");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "fizzbuzz-console"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "fizzbuzz-console"])
+            .success
+    );
 
     // Populate real state through real user commands (fork + compare) — zero hand-crafted SQLite rows!
     write_python_fizzbuzz_files(
@@ -630,7 +685,11 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
         SqlMigrationState::SafeInit,
     );
     env.git(&["add", "."]);
-    env.git(&["commit", "-m", "pr-404: fizzbuzz regression for console inspection"]);
+    env.git(&[
+        "commit",
+        "-m",
+        "pr-404: fizzbuzz regression for console inspection",
+    ]);
 
     let cmp = env.run(
         true,
@@ -666,7 +725,10 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
 
     // 1. Fail-closed check: `makefast ui` without --insecure-no-auth or --token must fail!
     let ui_fail = env.run(false, &["ui", "--bind", "127.0.0.1:0"]);
-    assert!(!ui_fail.success, "makefast ui without auth must fail closed!");
+    assert!(
+        !ui_fail.success,
+        "makefast ui without auth must fail closed!"
+    );
 
     // 2. Token-protected `makefast ui` security & CSRF verification
     let ui_token = "console-secret-token-99";
@@ -676,7 +738,10 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
     );
     let snap_url = format!("http://{auth_addr}/api/snapshot");
     let (st_unauth, _) = http_req(&snap_url, Method::GET, &[], b"").await;
-    assert_eq!(st_unauth, 401, "UI /api/snapshot without token must return 401");
+    assert_eq!(
+        st_unauth, 401,
+        "UI /api/snapshot without token must return 401"
+    );
 
     let bearer = format!("Bearer {ui_token}");
     let (st_auth, snap_body) =
@@ -713,7 +778,10 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
         br#"{"fork_id":"fork-pr-404"}"#,
     )
     .await;
-    assert_eq!(st_csrf, 403, "cross-origin POST must be blocked with 403 CSRF");
+    assert_eq!(
+        st_csrf, 403,
+        "cross-origin POST must be blocked with 403 CSRF"
+    );
     auth_ui_guard.stop();
 
     // 3. Real Headless Google Chrome CDP full user interaction on live `makefast ui`
@@ -804,9 +872,17 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
 
         // Observability gate: ZERO uncaught JS errors and ZERO failed API fetches!
         let js_errs = eval_js(&cdp, "window.__mfErrors").await;
-        assert_eq!(js_errs.as_array().unwrap().len(), 0, "browser uncaught JS errors: {js_errs}");
+        assert_eq!(
+            js_errs.as_array().unwrap().len(),
+            0,
+            "browser uncaught JS errors: {js_errs}"
+        );
         let net_errs = eval_js(&cdp, "window.__mfFailedFetches").await;
-        assert_eq!(net_errs.as_array().unwrap().len(), 0, "browser failed fetches: {net_errs}");
+        assert_eq!(
+            net_errs.as_array().unwrap().len(),
+            0,
+            "browser failed fetches: {net_errs}"
+        );
 
         browser.shutdown().await;
         ui_guard.stop();
@@ -826,7 +902,8 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "Real Chrome 3-tab SPA, 0 JS/net errors, PNG screenshot, CLI==UI parity, CSRF 403".into(),
+        notes: "Real Chrome 3-tab SPA, 0 JS/net errors, PNG screenshot, CLI==UI parity, CSRF 403"
+            .into(),
     });
 }
 
@@ -837,7 +914,10 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j05-replay-visual");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "fizzbuzz-replay"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "fizzbuzz-replay"])
+            .success
+    );
 
     // Prepare 3 real HTTP servers: base_a (clean), base_b (clean), candidate_bad (FizzBuzz15 + VisualShift)
     let base_dir = env.tmp_dir.join("srv-clean");
@@ -845,7 +925,11 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
     fs::create_dir_all(&base_dir).unwrap();
     fs::create_dir_all(&bad_dir).unwrap();
     write_python_fizzbuzz_files(&base_dir, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    write_python_fizzbuzz_files(&bad_dir, FizzBuzzFault::MissingFizzBuzz15, SqlMigrationState::SafeInit);
+    write_python_fizzbuzz_files(
+        &bad_dir,
+        FizzBuzzFault::MissingFizzBuzz15,
+        SqlMigrationState::SafeInit,
+    );
 
     let (mut g_a, addr_a) = spawn_python_fizzbuzz_server(&base_dir);
     let (mut g_b, addr_b) = spawn_python_fizzbuzz_server(&base_dir);
@@ -976,7 +1060,11 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
     if discover_chromium_binary(None).is_some() {
         let vis_dir = env.tmp_dir.join("srv-visual-shift");
         fs::create_dir_all(&vis_dir).unwrap();
-        write_python_fizzbuzz_files(&vis_dir, FizzBuzzFault::VisualShift, SqlMigrationState::SafeInit);
+        write_python_fizzbuzz_files(
+            &vis_dir,
+            FizzBuzzFault::VisualShift,
+            SqlMigrationState::SafeInit,
+        );
         let (mut g_vis, addr_vis) = spawn_python_fizzbuzz_server(&vis_dir);
 
         let vis_clean = env.run(
@@ -998,7 +1086,10 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
             vis_clean.stdout, vis_clean.stderr
         );
         let vc_json = vis_clean.parse_json("j05 visual clean");
-        assert_eq!(vc_json["passed"], true, "expected clean visual pass: {vc_json}");
+        assert_eq!(
+            vc_json["passed"], true,
+            "expected clean visual pass: {vc_json}"
+        );
         assert_eq!(
             vc_json["route_proofs"][0]["diff_pixels"], 0,
             "expected 0 diff pixels: {vc_json}"
@@ -1018,9 +1109,15 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
             ],
         );
         let vs_json = vis_shift.parse_json("j05 visual shift");
-        assert_eq!(vs_json["passed"], false, "CSS visual shift must fail: {vs_json}");
+        assert_eq!(
+            vs_json["passed"], false,
+            "CSS visual shift must fail: {vs_json}"
+        );
         assert!(
-            vs_json["route_proofs"][0]["diff_pixels"].as_u64().unwrap_or(0) > 100,
+            vs_json["route_proofs"][0]["diff_pixels"]
+                .as_u64()
+                .unwrap_or(0)
+                > 100,
             "CSS visual shift MUST be detected with >100 diff pixels: {vs_json}"
         );
         g_vis.stop();
@@ -1210,7 +1307,10 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j07-obs-platform");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "fizzbuzz-obs", "--cloud", "aws"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "fizzbuzz-obs", "--cloud", "aws"])
+            .success
+    );
 
     // 1. Start OTLP Telemetry Gateway & ingest nested parent->child FizzBuzz HTTP + SQL spans
     //    (including 5xx error spans to trigger an SLO alarm!)
@@ -1279,10 +1379,34 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
     assert_eq!(st_ing, 200, "OTLP /v1/traces ingest failed: {ing_body}");
 
     // 2. Generate Perses dashboards & query telemetry + PromQL
-    let gen_obs = env.run(true, &["platform", "telemetry", "generate", "--slo", "0.99", "--p99-ms", "200"]);
-    assert!(gen_obs.success, "telemetry generate failed: {}", gen_obs.stderr);
+    let gen_obs = env.run(
+        true,
+        &[
+            "platform",
+            "telemetry",
+            "generate",
+            "--slo",
+            "0.99",
+            "--p99-ms",
+            "200",
+        ],
+    );
+    assert!(
+        gen_obs.success,
+        "telemetry generate failed: {}",
+        gen_obs.stderr
+    );
 
-    let q_obs = env.run(true, &["platform", "telemetry", "query", "--service", "fizzbuzz-obs"]);
+    let q_obs = env.run(
+        true,
+        &[
+            "platform",
+            "telemetry",
+            "query",
+            "--service",
+            "fizzbuzz-obs",
+        ],
+    );
     assert!(q_obs.success, "telemetry query failed: {}", q_obs.stderr);
     let q_json = q_obs.parse_json("j07 telemetry query");
     assert!(q_json.to_string().contains("fizzbuzz-obs"));
@@ -1291,7 +1415,12 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
     assert!(ddl.success && ddl.stdout.contains("MergeTree"));
 
     // 3. Evaluate SLO alarms -> MUST fire because error rate is 30% (>1% budget)
-    let eval_alm = env.run(true, &["platform", "alarm", "eval", "--slo", "0.99", "--p99-ms", "200"]);
+    let eval_alm = env.run(
+        true,
+        &[
+            "platform", "alarm", "eval", "--slo", "0.99", "--p99-ms", "200",
+        ],
+    );
     assert!(eval_alm.success, "alarm eval failed: {}", eval_alm.stderr);
 
     let list_alm = env.run(true, &["platform", "alarm", "list", "--all"]);
@@ -1304,10 +1433,17 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
     );
     let alarm_id = arr[0]["alarm_id"].as_str().unwrap().to_string();
 
-    let ack = env.run(true, &["platform", "alarm", "ack", "--by", "sre-alice", &alarm_id]);
+    let ack = env.run(
+        true,
+        &["platform", "alarm", "ack", "--by", "sre-alice", &alarm_id],
+    );
     assert!(ack.success, "alarm ack failed: {}", ack.stderr);
     let resolved = env.run(true, &["platform", "alarm", "resolve", &alarm_id]);
-    assert!(resolved.success, "alarm resolve failed: {}", resolved.stderr);
+    assert!(
+        resolved.success,
+        "alarm resolve failed: {}",
+        resolved.stderr
+    );
 
     gw_guard.stop();
 
@@ -1316,7 +1452,13 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
         &["platform", "aws-emulator", "--bind", "127.0.0.1:0"],
         "aws-emulator",
     );
-    let (st_bkt, _) = http_req(&format!("http://{aws_addr}/fizzbuzz-artifacts"), Method::PUT, &[], b"").await;
+    let (st_bkt, _) = http_req(
+        &format!("http://{aws_addr}/fizzbuzz-artifacts"),
+        Method::PUT,
+        &[],
+        b"",
+    )
+    .await;
     assert_eq!(st_bkt, 200);
     let (st_put, _) = http_req(
         &format!("http://{aws_addr}/fizzbuzz-artifacts/run-15.json"),
@@ -1339,14 +1481,27 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
 
     // 5. Cryptographic Audit & Changelog listing + Ed25519 signature verification
     let audit_list = env.run(true, &["platform", "audit", "list"]);
-    assert!(audit_list.success, "audit list failed: {}", audit_list.stderr);
+    assert!(
+        audit_list.success,
+        "audit list failed: {}",
+        audit_list.stderr
+    );
     let audit_entries = audit_list.parse_json("j07 audit list");
     if let Some(first_entry) = audit_entries.as_array().and_then(|a| a.first()) {
         let entry_path = env.tmp_dir.join("audit-entry.json");
-        fs::write(&entry_path, serde_json::to_string_pretty(first_entry).unwrap()).unwrap();
+        fs::write(
+            &entry_path,
+            serde_json::to_string_pretty(first_entry).unwrap(),
+        )
+        .unwrap();
         let audit_v = env.run(
             true,
-            &["platform", "audit", "verify", &entry_path.display().to_string()],
+            &[
+                "platform",
+                "audit",
+                "verify",
+                &entry_path.display().to_string(),
+            ],
         );
         assert!(audit_v.success, "audit verify failed: {}", audit_v.stderr);
     }
@@ -1358,7 +1513,12 @@ async fn j07_observability_otlp_promql_alarms_audit_and_aws_emulator() {
         fs::write(&cl_path, serde_json::to_string_pretty(first_cl).unwrap()).unwrap();
         let cl_v = env.run(
             true,
-            &["platform", "changelog", "verify", &cl_path.display().to_string()],
+            &[
+                "platform",
+                "changelog",
+                "verify",
+                &cl_path.display().to_string(),
+            ],
         );
         assert!(cl_v.success, "changelog verify failed: {}", cl_v.stderr);
     }
@@ -1402,7 +1562,11 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
     fs::create_dir_all(&fast_dir).unwrap();
     fs::create_dir_all(&slow_dir).unwrap();
     write_python_fizzbuzz_files(&fast_dir, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    write_python_fizzbuzz_files(&slow_dir, FizzBuzzFault::SlowLatency, SqlMigrationState::SafeInit);
+    write_python_fizzbuzz_files(
+        &slow_dir,
+        FizzBuzzFault::SlowLatency,
+        SqlMigrationState::SafeInit,
+    );
 
     let (mut g_fast, addr_fast) = spawn_python_fizzbuzz_server(&fast_dir);
     let (mut g_slow, addr_slow) = spawn_python_fizzbuzz_server(&slow_dir);
@@ -1438,14 +1602,20 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
         "A/B profiler MUST detect +45ms FizzBuzz slow regression: {prof_json}"
     );
     assert!(
-        !prof_json["recommendations"].as_array().unwrap_or(&vec![]).is_empty(),
+        !prof_json["recommendations"]
+            .as_array()
+            .unwrap_or(&vec![])
+            .is_empty(),
         "profile compare must emit machine-sizing recommendations"
     );
     g_fast.stop();
     g_slow.stop();
 
     // 3. CI Init + Empirical CI Optimize
-    let ci_init = env.run(true, &["platform", "ci", "init", "--provider", "github", "--write"]);
+    let ci_init = env.run(
+        true,
+        &["platform", "ci", "init", "--provider", "github", "--write"],
+    );
     assert!(ci_init.success, "ci init failed: {}", ci_init.stderr);
     let ci_opt = env.run(true, &["platform", "ci", "optimize"]);
     assert!(ci_opt.success, "ci optimize failed: {}", ci_opt.stderr);
@@ -1471,9 +1641,18 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
     .unwrap();
     let can_good = env.run(
         true,
-        &["platform", "rollout", "canary-eval", &good_win.display().to_string()],
+        &[
+            "platform",
+            "rollout",
+            "canary-eval",
+            &good_win.display().to_string(),
+        ],
     );
-    assert!(can_good.success, "canary good failed: stdout={} stderr={}", can_good.stdout, can_good.stderr);
+    assert!(
+        can_good.success,
+        "canary good failed: stdout={} stderr={}",
+        can_good.stdout, can_good.stderr
+    );
     assert!(can_good.stdout.to_lowercase().contains("promote"));
 
     let bad_win = env.tmp_dir.join("canary-bad.json");
@@ -1496,7 +1675,12 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
     .unwrap();
     let can_bad = env.run(
         true,
-        &["platform", "rollout", "canary-eval", &bad_win.display().to_string()],
+        &[
+            "platform",
+            "rollout",
+            "canary-eval",
+            &bad_win.display().to_string(),
+        ],
     );
     assert!(can_bad.stdout.to_lowercase().contains("rollback"));
 
@@ -1517,7 +1701,11 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
             "--passed",
         ],
     );
-    assert!(fl_pass.success, "flaky observe pass failed: {}", fl_pass.stderr);
+    assert!(
+        fl_pass.success,
+        "flaky observe pass failed: {}",
+        fl_pass.stderr
+    );
     let fl_fail = env.run(
         true,
         &[
@@ -1533,11 +1721,15 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
             "abc1234",
         ],
     );
-    assert!(fl_fail.success, "flaky observe fail failed: {}", fl_fail.stderr);
+    assert!(
+        fl_fail.success,
+        "flaky observe fail failed: {}",
+        fl_fail.stderr
+    );
     let fl_list = env.run(true, &["platform", "rollout", "flaky", "list"]);
     assert!(fl_list.stdout.contains("test_network_flake"));
-    assert!(env
-        .run(
+    assert!(
+        env.run(
             true,
             &[
                 "platform",
@@ -1547,30 +1739,67 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
                 "tests/test_fizzbuzz.py::test_network_flake",
             ],
         )
-        .success);
+        .success
+    );
 
     // 6. Speculative Merge Queue O(log N) bisection
-    assert!(env
-        .run(
+    assert!(
+        env.run(
             true,
-            &["platform", "rollout", "merge-queue", "enqueue", "--pr", "101", "--commit", "aaa111", "--author", "dev1"],
+            &[
+                "platform",
+                "rollout",
+                "merge-queue",
+                "enqueue",
+                "--pr",
+                "101",
+                "--commit",
+                "aaa111",
+                "--author",
+                "dev1"
+            ],
         )
-        .success);
-    assert!(env
-        .run(
+        .success
+    );
+    assert!(
+        env.run(
             true,
-            &["platform", "rollout", "merge-queue", "enqueue", "--pr", "102", "--commit", "bbb222", "--author", "dev2"],
+            &[
+                "platform",
+                "rollout",
+                "merge-queue",
+                "enqueue",
+                "--pr",
+                "102",
+                "--commit",
+                "bbb222",
+                "--author",
+                "dev2"
+            ],
         )
-        .success);
+        .success
+    );
     let mq_run = env.run(
         true,
-        &["platform", "rollout", "merge-queue", "run", "--failing-prs", "102"],
+        &[
+            "platform",
+            "rollout",
+            "merge-queue",
+            "run",
+            "--failing-prs",
+            "102",
+        ],
     );
     assert!(mq_run.success && mq_run.stdout.contains("102"));
 
     // 7. Headless TUI render across all tabs
     for tab in ["overview", "forks", "runs", "incidents", "receipts"] {
-        let tui = env.run(false, &["tui", "--once", "--tab", tab, "--width", "100", "--height", "28"]);
+        let tui = env.run(
+            false,
+            &[
+                "tui", "--once", "--tab", tab, "--width", "100", "--height", "28",
+            ],
+        );
         assert!(tui.success, "tui --once --tab {tab} failed: {}", tui.stderr);
         assert!(tui.stdout.len() > 100);
     }
@@ -1587,7 +1816,9 @@ async fn j08_optimization_perf_ci_rollout_and_tui_journey() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "Real hardware sizing, +45ms A/B detection, CI optimize, canary, flaky quarantine, TUI".into(),
+        notes:
+            "Real hardware sizing, +45ms A/B detection, CI optimize, canary, flaky quarantine, TUI"
+                .into(),
     });
 }
 
@@ -1602,7 +1833,10 @@ async fn j09_concurrent_multi_user_fleet_and_adversarial_security() {
     let start = Instant::now();
     let env = Arc::new(InstalledUserEnv::new("j09-multi-user"));
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "fizzbuzz-fleet"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "fizzbuzz-fleet"])
+            .success
+    );
 
     let (mut ui_guard, ui_addr) = env.spawn_daemon(
         &["ui", "--bind", "127.0.0.1:0", "--insecure-no-auth"],
@@ -1726,7 +1960,10 @@ async fn j09_concurrent_multi_user_fleet_and_adversarial_security() {
             ],
         );
         assert!(q.success, "agent quarantine failed: {}", q.stderr);
-        assert!(!q.stdout.contains("ceo@victim.example"), "PII escaped quarantine");
+        assert!(
+            !q.stdout.contains("ceo@victim.example"),
+            "PII escaped quarantine"
+        );
     });
 
     let (r1, r2, r3, r4) = tokio::join!(actor_cli, actor_mcp, actor_web, actor_adversarial);
@@ -1736,7 +1973,9 @@ async fn j09_concurrent_multi_user_fleet_and_adversarial_security() {
     r4.expect("actor_adversarial panicked");
 
     // Verify final fleet state is clean (zero lingering forks)
-    let final_forks = env.run(true, &["fork", "list"]).parse_json("j09 final forks");
+    let final_forks = env
+        .run(true, &["fork", "list"])
+        .parse_json("j09 final forks");
     assert_eq!(
         final_forks.as_array().map(|a| a.len()).unwrap_or(0),
         0,
@@ -1756,7 +1995,8 @@ async fn j09_concurrent_multi_user_fleet_and_adversarial_security() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "4 concurrent actors, 0 SQLite busy/corruption, all adversarial attacks blocked".into(),
+        notes: "4 concurrent actors, 0 SQLite busy/corruption, all adversarial attacks blocked"
+            .into(),
     });
 }
 
@@ -1768,10 +2008,17 @@ fn j10_degraded_environment_error_ux_and_persistence_resilience() {
 
     // 1. Empty non-git directory: `status` works cleanly without panicking; `sql-lint` missing path errors cleanly
     let empty_status = env.run(true, &["status"]);
-    assert!(empty_status.success, "status on empty dir failed: {}", empty_status.stderr);
+    assert!(
+        empty_status.success,
+        "status on empty dir failed: {}",
+        empty_status.stderr
+    );
 
     let missing_sql = env.run(true, &["sql-lint", "does-not-exist.sql"]);
-    assert!(!missing_sql.success, "sql-lint on missing path must fail cleanly");
+    assert!(
+        !missing_sql.success,
+        "sql-lint on missing path must fail cleanly"
+    );
     assert!(
         !missing_sql.stderr.contains("panicked at"),
         "CLI panicked on missing path: {}",
@@ -1779,7 +2026,11 @@ fn j10_degraded_environment_error_ux_and_persistence_resilience() {
     );
 
     // 2. Corrupted makefast.toml must fail with clear diagnostic, never panic
-    fs::write(env.repo_dir.join("makefast.toml"), "[project\nname = broken === toml").unwrap();
+    fs::write(
+        env.repo_dir.join("makefast.toml"),
+        "[project\nname = broken === toml",
+    )
+    .unwrap();
     let bad_toml = env.run(false, &["status"]);
     assert!(!bad_toml.success, "corrupted makefast.toml must fail");
     assert!(
@@ -1792,10 +2043,18 @@ fn j10_degraded_environment_error_ux_and_persistence_resilience() {
     fs::remove_file(env.repo_dir.join("makefast.toml")).unwrap();
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
     let init_r = env.run_with_restricted_path(&["init", "--name", "degraded-app"]);
-    assert!(init_r.success, "init failed on restricted PATH: {}", init_r.stderr);
+    assert!(
+        init_r.success,
+        "init failed on restricted PATH: {}",
+        init_r.stderr
+    );
 
     let sql_r = env.run_with_restricted_path(&["--json", "sql-lint", "migrations"]);
-    assert!(sql_r.success, "sql-lint failed on restricted PATH: {}", sql_r.stderr);
+    assert!(
+        sql_r.success,
+        "sql-lint failed on restricted PATH: {}",
+        sql_r.stderr
+    );
     assert_eq!(sql_r.parse_json("j10 restricted sql-lint")["passed"], true);
 
     // 4. Restart persistence: write state, exit, re-open from fresh process -> state intact
@@ -1810,7 +2069,9 @@ fn j10_degraded_environment_error_ux_and_persistence_resilience() {
         ],
     );
     assert!(f_create.success);
-    let status_after = env.run(true, &["status"]).parse_json("j10 status after restart");
+    let status_after = env
+        .run(true, &["status"])
+        .parse_json("j10 status after restart");
     assert!(
         status_after["active_forks"]
             .as_array()
@@ -1819,7 +2080,10 @@ fn j10_degraded_environment_error_ux_and_persistence_resilience() {
             .any(|f| f["fork_id"] == "persist-check-1"),
         "fork state lost across clean process restart!"
     );
-    assert!(env.run(true, &["fork", "destroy", "persist-check-1"]).success);
+    assert!(
+        env.run(true, &["fork", "destroy", "persist-check-1"])
+            .success
+    );
 
     env.assert_clean_temp_hygiene();
     record_matrix_cell(&MatrixCellRecord {
@@ -1833,6 +2097,7 @@ fn j10_degraded_environment_error_ux_and_persistence_resilience() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "Zero panics on malformed config/missing files; full persistence across restarts".into(),
+        notes: "Zero panics on malformed config/missing files; full persistence across restarts"
+            .into(),
     });
 }

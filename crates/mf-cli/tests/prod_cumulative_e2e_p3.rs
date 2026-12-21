@@ -33,9 +33,7 @@ use mf_control::{
 };
 use mf_drift::{execute_wasm_check, WasmExtensionManifest, DEFAULT_WASM_MAX_FUEL};
 use mf_forge_mcp::{GitHubAppCredentials, PrApprovalRecord, PROOF_COMMENT_MARKER};
-use mf_protocol::{
-    sha256_hex, GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport,
-};
+use mf_protocol::{sha256_hex, GateAction, ProofBundleInput, RiskLevel, SqlMigrationLintReport};
 use mf_telemetry::{
     encode_grpc_frame, generate_service_observability, AlarmEngine, AwsEmulatorServer,
     ClickHouseClient, ClickHouseConfig, TelemetryGatewayServer, GRPC_METRICS_EXPORT_PATH,

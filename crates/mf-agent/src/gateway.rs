@@ -1716,8 +1716,8 @@ impl ModelGateway {
             .send()
             .await
             .map_err(|e| {
-                let safe_err = strip_url_userinfo(&e.to_string())
-                    .replace(&self.api_key, "[REDACTED]");
+                let safe_err =
+                    strip_url_userinfo(&e.to_string()).replace(&self.api_key, "[REDACTED]");
                 AgentError::GatewayTransport(format!(
                     "request to `{}` failed: {safe_err}",
                     self.endpoint.sanitized_raw
@@ -1735,8 +1735,7 @@ impl ModelGateway {
 
         let mut collected = Vec::new();
         while let Some(chunk) = resp.chunk().await.map_err(|e| {
-            let safe_err = strip_url_userinfo(&e.to_string())
-                .replace(&self.api_key, "[REDACTED]");
+            let safe_err = strip_url_userinfo(&e.to_string()).replace(&self.api_key, "[REDACTED]");
             AgentError::GatewayTransport(format!("reading response body failed: {safe_err}"))
         })? {
             if collected.len() + chunk.len() > MAX_GATEWAY_RESPONSE_BYTES {
@@ -2058,7 +2057,8 @@ fn build_otel_genai_span(
         .sum();
 
     let clean_model = scrub_telemetry_string(model.trim());
-    let cost_usd = mf_telemetry::estimate_llm_cost_usd(&clean_model, input_tokens, output_tokens, 0);
+    let cost_usd =
+        mf_telemetry::estimate_llm_cost_usd(&clean_model, input_tokens, output_tokens, 0);
 
     OtelGenAiSpan {
         trace_id: hex::encode(trace_bytes),

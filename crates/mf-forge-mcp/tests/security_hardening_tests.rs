@@ -68,7 +68,10 @@ async fn sec_c9_mcp_oauth_fails_closed_without_validator_and_caps_batch_size() {
         .start_http_server("127.0.0.1:0".parse().unwrap())
         .await
         .expect_err("OAuth metadata without validator must refuse to start");
-    assert!(matches!(startup_err, mf_forge_mcp::ForgeMcpError::InvalidInput(_)));
+    assert!(matches!(
+        startup_err,
+        mf_forge_mcp::ForgeMcpError::InvalidInput(_)
+    ));
 
     let client: Client<_, Full<Bytes>> = Client::builder(TokioExecutor::new()).build_http();
 

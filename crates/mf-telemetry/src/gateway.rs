@@ -1337,9 +1337,7 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
 
                 // Pre-check budget before cloning resource_attrs to block quadratic RAM amplification.
                 let min_attrs = resource_attrs.len().max(scope_attrs.len());
-                if total_attrs.saturating_add(min_attrs)
-                    > MAX_OTLP_ATTRIBUTES_PER_REQUEST
-                {
+                if total_attrs.saturating_add(min_attrs) > MAX_OTLP_ATTRIBUTES_PER_REQUEST {
                     return Err(TelemetryError::PayloadTooLarge(format!(
                         "OTLP trace request exceeds maximum of {MAX_OTLP_ATTRIBUTES_PER_REQUEST} total attributes"
                     )));
@@ -1357,7 +1355,9 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty() && !s.chars().all(|c| c == '0'))
                 {
-                    attributes.entry("parent_span_id".to_string()).or_insert(parent_id);
+                    attributes
+                        .entry("parent_span_id".to_string())
+                        .or_insert(parent_id);
                 }
                 if let Some(kind_val) = span_obj.get("kind") {
                     let kind_str = if let Some(n) = kind_val.as_u64() {
@@ -1406,10 +1406,8 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                             .or_insert_with(|| events.len().to_string());
                         for ev in events {
                             if let Some(ev_obj) = ev.as_object() {
-                                let ev_name = ev_obj
-                                    .get("name")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
+                                let ev_name =
+                                    ev_obj.get("name").and_then(Value::as_str).unwrap_or("");
                                 let ev_attrs = parse_otel_attributes(ev_obj.get("attributes"));
                                 if let Some(exc_msg) = ev_attrs.get("exception.message") {
                                     attributes
@@ -1420,9 +1418,10 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                                     || ev_attrs.contains_key("gen_ai.evaluation.name")
                                 {
                                     if let Some(name) = ev_attrs.get("gen_ai.evaluation.name") {
-                                        if let Some(score) = ev_attrs
-                                            .get("gen_ai.evaluation.score.value")
-                                            .or_else(|| ev_attrs.get("gen_ai.evaluation.score.label"))
+                                        if let Some(score) =
+                                            ev_attrs.get("gen_ai.evaluation.score.value").or_else(
+                                                || ev_attrs.get("gen_ai.evaluation.score.label"),
+                                            )
                                         {
                                             attributes.insert(
                                                 format!("gen_ai.eval.{}", name.trim()),
@@ -1436,8 +1435,10 @@ pub fn parse_otlp_traces_json(raw: &[u8]) -> Result<Vec<SpanRecord>, TelemetryEr
                                         .get("guardrail.triggered")
                                         .is_some_and(|v| v == "true" || v == "1")
                                 {
-                                    attributes
-                                        .insert("guardrail.triggered".to_string(), "true".to_string());
+                                    attributes.insert(
+                                        "guardrail.triggered".to_string(),
+                                        "true".to_string(),
+                                    );
                                 }
                             }
                         }

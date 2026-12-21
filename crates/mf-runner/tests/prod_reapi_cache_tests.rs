@@ -454,7 +454,10 @@ async fn reapi_redacts_write_token_in_debug_and_blocks_header_spoofing_poisoning
     let secret_tok = "reapi-super-secret-write-token-777";
     let cfg = ReapiCacheConfig::new(tmp.path()).with_write_auth_token(format!("  {secret_tok}  "));
     let dbg = format!("{cfg:?}");
-    assert!(!dbg.contains(secret_tok), "Debug output leaked token: {dbg}");
+    assert!(
+        !dbg.contains(secret_tok),
+        "Debug output leaked token: {dbg}"
+    );
     assert!(dbg.contains("[REDACTED]"));
 
     let handle = ReapiCacheServer::new(cfg)
@@ -467,7 +470,10 @@ async fn reapi_redacts_write_token_in_debug_and_blocks_header_spoofing_poisoning
     let legit = b"trusted-artifact-v1";
     let legit_hash = sha256_hex(legit);
     let put_ok = client
-        .put(format!("{base}/v2/default/cas/{legit_hash}/{}", legit.len()))
+        .put(format!(
+            "{base}/v2/default/cas/{legit_hash}/{}",
+            legit.len()
+        ))
         .header("Authorization", format!("Bearer {secret_tok}"))
         .body(legit.to_vec())
         .send()
@@ -479,7 +485,10 @@ async fn reapi_redacts_write_token_in_debug_and_blocks_header_spoofing_poisoning
     let poison = b"spoofed-header-poison";
     let poison_hash = sha256_hex(poison);
     let spoofed_cas = client
-        .put(format!("{base}/v2/default/cas/{poison_hash}/{}", poison.len()))
+        .put(format!(
+            "{base}/v2/default/cas/{poison_hash}/{}",
+            poison.len()
+        ))
         .header(UNTRUSTED_TRIGGER_HEADER, "false")
         .body(poison.to_vec())
         .send()
@@ -515,7 +524,10 @@ async fn reapi_redacts_write_token_in_debug_and_blocks_header_spoofing_poisoning
 
     // Unauthenticated reads of the trusted artifact remain intact.
     let read_ok = client
-        .get(format!("{base}/v2/default/cas/{legit_hash}/{}", legit.len()))
+        .get(format!(
+            "{base}/v2/default/cas/{legit_hash}/{}",
+            legit.len()
+        ))
         .send()
         .await
         .unwrap();

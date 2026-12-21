@@ -25,9 +25,9 @@ use mf_telemetry::{
     compute_feature_comparison_and_recommendations, compute_host_power_index,
     compute_latency_percentiles, corpus_to_replay_session, detect_host_hardware_profile,
     enrich_profile_failure_reasons, ingest_workload_telemetry, measure_command_profile,
-    measure_http_workload, measure_http_workload_with_warmup_and_pid,
-    parse_emulated_target_preset, render_feature_profile_markdown, sample_process_rss_mb,
-    HttpBenchmarkTarget, SpanRecord, TelemetryStore,
+    measure_http_workload, measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset,
+    render_feature_profile_markdown, sample_process_rss_mb, HttpBenchmarkTarget, SpanRecord,
+    TelemetryStore,
 };
 use proptest::prelude::*;
 use tokio::net::TcpListener;
@@ -619,7 +619,7 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
             sql_queries_total: 240,
             endpoints: vec![],
             aws_edge_metrics: None,
-        cpu_profile: None,
+            cpu_profile: None,
         };
         let cand_wl = WorkloadProfile {
             label: "candidate".to_string(),
@@ -637,7 +637,7 @@ fn r7_percentiles_and_20_feature_portfolio_aggregate_satisfy_all_12_invariants()
             sql_queries_total: 240,
             endpoints: vec![],
             aws_edge_metrics: None,
-        cpu_profile: None,
+            cpu_profile: None,
         };
         let p = build_feature_comparison_profile(
             "Reassistant.ai",

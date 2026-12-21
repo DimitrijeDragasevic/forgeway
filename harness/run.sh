@@ -465,6 +465,9 @@ SYS_UTILS=(
 )
 if [ "$HARNESS_VM" -eq 1 ]; then
   SYS_UTILS+=(limactl ssh tar gzip curl python3 jq)
+  if [ "$(uname -s)" = "Linux" ]; then
+    SYS_UTILS+=(bwrap sudo ip nft node npm)
+  fi
 fi
 for util in "${SYS_UTILS[@]}"; do
   if util_path="$(PATH="$CALLER_PATH:/usr/bin:/bin:/usr/sbin:/sbin" type -P "$util" 2>/dev/null)"; then

@@ -1292,8 +1292,8 @@ pub async fn measure_http_workload_with_warmup_and_pid(
                     req_builder = req_builder.header(k.as_str(), v.as_str());
                 }
                 if !has_traceparent {
-                    req_builder = req_builder
-                        .header("traceparent", format!("00-{trace_id}-{span_id}-01"));
+                    req_builder =
+                        req_builder.header("traceparent", format!("00-{trace_id}-{span_id}-01"));
                 }
                 if let Some(body) = body_opt {
                     req_builder = req_builder.body(body);
@@ -2773,7 +2773,7 @@ pub fn enrich_profile_failure_reasons(profile: &mut FeatureComparisonProfile) {
                 .any(|name| r.starts_with(&format!("Check `{name}` failed")))
         });
         let mut combined = ai_reasons;
-        combined.extend(profile.delta.failure_reasons.drain(..));
+        combined.append(&mut profile.delta.failure_reasons);
         profile.delta.failure_reasons = combined;
 
         profile.delta.verdict = "blocked_regression".to_string();
@@ -2907,7 +2907,10 @@ pub fn render_feature_profile_markdown(profile: &FeatureComparisonProfile) -> St
                 .get(name)
                 .map(|d| format!("{:+.2}", d))
                 .unwrap_or_else(|| "—".to_string());
-            out.push_str(&format!("| `{name}` | {base_str} | {:.2} | {delta_str} |\n", cand_val));
+            out.push_str(&format!(
+                "| `{name}` | {base_str} | {:.2} | {delta_str} |\n",
+                cand_val
+            ));
         }
         out.push('\n');
     }

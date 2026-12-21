@@ -21,9 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::NoTls;
 
 use crate::compute::allocate_free_loopback_port;
-use crate::live_db::{
-    mask_postgres_database, start_detached_postgres, stop_detached_postgres,
-};
+use crate::live_db::{mask_postgres_database, start_detached_postgres, stop_detached_postgres};
 use crate::masker::ShadowMasker;
 use crate::ForkError;
 
@@ -364,11 +362,12 @@ fn transfer_schema_ddl(source_url: &str, target_url: &str) -> Result<(), ForkErr
 }
 
 async fn connect_pg(url: &str, label: &str) -> Result<tokio_postgres::Client, ForkError> {
-    let (client, connection) = tokio_postgres::connect(url, NoTls)
-        .await
-        .map_err(|e| ForkError::PostgresSubset {
-            reason: format!("failed connecting to {label} PostgreSQL: {e}"),
-        })?;
+    let (client, connection) =
+        tokio_postgres::connect(url, NoTls)
+            .await
+            .map_err(|e| ForkError::PostgresSubset {
+                reason: format!("failed connecting to {label} PostgreSQL: {e}"),
+            })?;
     tokio::spawn(async move {
         let _ = connection.await;
     });
@@ -378,7 +377,14 @@ async fn connect_pg(url: &str, label: &str) -> Result<tokio_postgres::Client, Fo
 async fn introspect_source(
     tx: &tokio_postgres::Transaction<'_>,
     cfg: &SubsetConfig,
-) -> Result<(BTreeMap<TableId, TableMeta>, Vec<ForeignKeyMeta>, Vec<SequenceMeta>), ForkError> {
+) -> Result<
+    (
+        BTreeMap<TableId, TableMeta>,
+        Vec<ForeignKeyMeta>,
+        Vec<SequenceMeta>,
+    ),
+    ForkError,
+> {
     // 1. Discover user base tables
     let table_rows = tx
         .query(
@@ -637,14 +643,19 @@ pub async fn subset_postgres_database(
         }
 
         let key_expr = key_select_expr(meta);
-        if meta.row_count <= cfg.min_rows_keep_all || (cfg.percent >= 100.0 && cfg.max_rows_per_table.is_none()) {
+        if meta.row_count <= cfg.min_rows_keep_all
+            || (cfg.percent >= 100.0 && cfg.max_rows_per_table.is_none())
+        {
             kept_full_lookup.insert(tid.clone());
             let sql = format!("SELECT {key_expr} FROM {}", tid.qualified_sql());
             let rows = source_tx
                 .query(&sql, &[])
                 .await
                 .map_err(|e| ForkError::PostgresSubset {
-                    reason: format!("failed selecting full lookup table {}: {e}", tid.qualified_sql()),
+                    reason: format!(
+                        "failed selecting full lookup table {}: {e}",
+                        tid.qualified_sql()
+                    ),
                 })?;
             for r in rows {
                 let k: String = r.get(0);
@@ -707,16 +718,17 @@ pub async fn subset_postgres_database(
                     "SELECT DISTINCT {fk_expr} FROM {} WHERE ({where_keys}) AND ({not_null})",
                     fk.child.qualified_sql()
                 );
-                let rows = source_tx
-                    .query(&sql, &[])
-                    .await
-                    .map_err(|e| ForkError::PostgresSubset {
-                        reason: format!(
-                            "failed reading FK `{}` references from {}: {e}",
-                            fk.name,
-                            fk.child.qualified_sql()
-                        ),
-                    })?;
+                let rows =
+                    source_tx
+                        .query(&sql, &[])
+                        .await
+                        .map_err(|e| ForkError::PostgresSubset {
+                            reason: format!(
+                                "failed reading FK `{}` references from {}: {e}",
+                                fk.name,
+                                fk.child.qualified_sql()
+                            ),
+                        })?;
                 for r in rows {
                     if let Some(val) = r.get::<_, Option<String>>(0) {
                         ref_tuples.insert(val);
@@ -737,16 +749,17 @@ pub async fn subset_postgres_database(
                     "SELECT {parent_key_expr} FROM {} WHERE {where_parent}",
                     fk.parent.qualified_sql()
                 );
-                let rows = source_tx
-                    .query(&sql, &[])
-                    .await
-                    .map_err(|e| ForkError::PostgresSubset {
-                        reason: format!(
-                            "failed resolving parent rows for FK `{}` on {}: {e}",
-                            fk.name,
-                            fk.parent.qualified_sql()
-                        ),
-                    })?;
+                let rows =
+                    source_tx
+                        .query(&sql, &[])
+                        .await
+                        .map_err(|e| ForkError::PostgresSubset {
+                            reason: format!(
+                                "failed resolving parent rows for FK `{}` on {}: {e}",
+                                fk.name,
+                                fk.parent.qualified_sql()
+                            ),
+                        })?;
                 let parent_set = selected.entry(fk.parent.clone()).or_default();
                 for r in rows {
                     let pk: String = r.get(0);
@@ -806,17 +819,15 @@ pub async fn subset_postgres_database(
             .join(", ");
 
         let keys_vec: Vec<String> = keys.iter().cloned().collect();
-        let copy_in_sql = format!(
-            "COPY {} ({col_list}) FROM STDIN",
-            tid.qualified_sql()
-        );
+        let copy_in_sql = format!("COPY {} ({col_list}) FROM STDIN", tid.qualified_sql());
 
-        let sink = target_tx
-            .copy_in(&copy_in_sql)
-            .await
-            .map_err(|e| ForkError::PostgresSubset {
-                reason: format!("COPY IN failed on {}: {e}", tid.qualified_sql()),
-            })?;
+        let sink =
+            target_tx
+                .copy_in(&copy_in_sql)
+                .await
+                .map_err(|e| ForkError::PostgresSubset {
+                    reason: format!("COPY IN failed on {}: {e}", tid.qualified_sql()),
+                })?;
         pin_mut!(sink);
 
         if keys_vec.len() == meta.row_count {
@@ -824,19 +835,21 @@ pub async fn subset_postgres_database(
                 "COPY (SELECT {col_list} FROM {}) TO STDOUT",
                 tid.qualified_sql()
             );
-            let stream = source_tx
-                .copy_out(&copy_out_sql)
-                .await
-                .map_err(|e| ForkError::PostgresSubset {
-                    reason: format!("COPY OUT failed on {}: {e}", tid.qualified_sql()),
-                })?;
+            let stream =
+                source_tx
+                    .copy_out(&copy_out_sql)
+                    .await
+                    .map_err(|e| ForkError::PostgresSubset {
+                        reason: format!("COPY OUT failed on {}: {e}", tid.qualified_sql()),
+                    })?;
             pin_mut!(stream);
-            while let Some(chunk) = stream
-                .try_next()
-                .await
-                .map_err(|e| ForkError::PostgresSubset {
-                    reason: format!("COPY OUT stream error on {}: {e}", tid.qualified_sql()),
-                })?
+            while let Some(chunk) =
+                stream
+                    .try_next()
+                    .await
+                    .map_err(|e| ForkError::PostgresSubset {
+                        reason: format!("COPY OUT stream error on {}: {e}", tid.qualified_sql()),
+                    })?
             {
                 sink.send(chunk)
                     .await
@@ -851,34 +864,35 @@ pub async fn subset_postgres_database(
                     "COPY (SELECT {col_list} FROM {} WHERE {where_clause}) TO STDOUT",
                     tid.qualified_sql()
                 );
-                let stream = source_tx
-                    .copy_out(&copy_out_sql)
-                    .await
-                    .map_err(|e| ForkError::PostgresSubset {
+                let stream = source_tx.copy_out(&copy_out_sql).await.map_err(|e| {
+                    ForkError::PostgresSubset {
                         reason: format!("COPY OUT batch failed on {}: {e}", tid.qualified_sql()),
-                    })?;
+                    }
+                })?;
                 pin_mut!(stream);
-                while let Some(chunk) = stream
-                    .try_next()
-                    .await
-                    .map_err(|e| ForkError::PostgresSubset {
-                        reason: format!("COPY OUT stream error on {}: {e}", tid.qualified_sql()),
-                    })?
-                {
-                    sink.send(Bytes::from(chunk.to_vec()))
+                while let Some(chunk) =
+                    stream
+                        .try_next()
                         .await
                         .map_err(|e| ForkError::PostgresSubset {
+                            reason: format!(
+                                "COPY OUT stream error on {}: {e}",
+                                tid.qualified_sql()
+                            ),
+                        })?
+                {
+                    sink.send(Bytes::from(chunk.to_vec())).await.map_err(|e| {
+                        ForkError::PostgresSubset {
                             reason: format!("COPY IN batch error on {}: {e}", tid.qualified_sql()),
-                        })?;
+                        }
+                    })?;
                 }
             }
         }
 
-        sink.finish()
-            .await
-            .map_err(|e| ForkError::PostgresSubset {
-                reason: format!("COPY IN finish failed on {}: {e}", tid.qualified_sql()),
-            })?;
+        sink.finish().await.map_err(|e| ForkError::PostgresSubset {
+            reason: format!("COPY IN finish failed on {}: {e}", tid.qualified_sql()),
+        })?;
     }
 
     target_tx

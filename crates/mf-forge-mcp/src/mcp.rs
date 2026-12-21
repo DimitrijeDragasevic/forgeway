@@ -1192,9 +1192,9 @@ fn build_www_authenticate_challenge(
     };
 
     match origin {
-        Some(orig) => format!(
-            "Bearer resource_metadata=\"{orig}/.well-known/oauth-protected-resource\""
-        ),
+        Some(orig) => {
+            format!("Bearer resource_metadata=\"{orig}/.well-known/oauth-protected-resource\"")
+        }
         None => "Bearer".to_string(),
     }
 }
@@ -1229,7 +1229,10 @@ async fn handle_http_request<O: MakefastOperations + 'static>(
             "Unauthorized: missing or invalid MCP Bearer token".to_string(),
         );
         let body = Bytes::from(serialize_single_line(&payload));
-        let host_hdr = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+        let host_hdr = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok());
         let www_auth =
             build_www_authenticate_challenge(server.oauth_resource_metadata.as_ref(), host_hdr);
         let www_auth_val = header::HeaderValue::from_str(&www_auth)
@@ -1857,10 +1860,6 @@ mod tests {
         assert!(!verify_mcp_bearer_auth(None, None, None));
         assert!(!verify_mcp_bearer_auth(None, None, Some(&hdr)));
         assert!(!verify_mcp_bearer_auth(Some("   "), None, Some(&hdr)));
-        assert!(verify_mcp_bearer_auth(
-            Some("some-token"),
-            None,
-            Some(&hdr)
-        ));
+        assert!(verify_mcp_bearer_auth(Some("some-token"), None, Some(&hdr)));
     }
 }

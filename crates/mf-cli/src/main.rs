@@ -32,11 +32,11 @@ use mf_cli::iac_setup::{plan_comment_marker, render_plan_comment, resolve_plan_e
 use mf_cli::init::{InitFlags, InquirePrompter, Prompter};
 use mf_cli::MakefastEngine;
 use mf_cloud::{
-    format_engine_timeout, generate_aws_aurora_iam_plan_for_engine,
-    generate_cloud_plan_for_engine, generate_cloud_plan_with_aurora_addon, locate_engine_binary,
-    parse_engine_timeout, read_plan_json, render_node_autoscaling_manifest, resolve_module_dir,
-    write_cloud_plan, AwsAuroraIamOptions, CloudUpOptions, IacEngineKind, IacWorkspaceDriver,
-    NodeAutoscalingSpec, DEFAULT_ENGINE_TIMEOUT,
+    format_engine_timeout, generate_aws_aurora_iam_plan_for_engine, generate_cloud_plan_for_engine,
+    generate_cloud_plan_with_aurora_addon, locate_engine_binary, parse_engine_timeout,
+    read_plan_json, render_node_autoscaling_manifest, resolve_module_dir, write_cloud_plan,
+    AwsAuroraIamOptions, CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
+    DEFAULT_ENGINE_TIMEOUT,
 };
 use mf_control::{
     AuditSurface, ControlPlaneConfig, ControlPlaneServer, OidcConfig, OidcJwksVerifier,
@@ -2073,7 +2073,11 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 input.external_signals.push(ExternalCheckSignal {
                     source: format!("live-{live_db_engine}-lock-proof"),
                     passed,
-                    raised_risk: if passed { None } else { Some(mf_protocol::RiskLevel::High) },
+                    raised_risk: if passed {
+                        None
+                    } else {
+                        Some(mf_protocol::RiskLevel::High)
+                    },
                     summary,
                 });
             }
@@ -2563,9 +2567,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             let has_wh_secret = webhook_secret
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
-            let has_ag_token = agent_token
-                .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
+            let has_ag_token = agent_token.as_deref().is_some_and(|s| !s.trim().is_empty());
             if !insecure_no_auth && (!has_wh_secret || !has_ag_token) {
                 anyhow::bail!(
                     "`makefast serve` requires both --webhook-secret and --agent-token unless --insecure-no-auth is set"
@@ -4073,24 +4075,24 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 McpServer::new(engine).with_verification_oracle(ext)
             };
             let mut server = server_base.with_tool_observer(move |ev| {
-                    let detail = serde_json::json!({
-                        "arguments_json": ev.arguments_json,
-                        "error_message": ev.error_message,
-                    });
-                    if let Err(err) = audit_engine.record_audit(
-                        AuditSurface::Mcp,
-                        "mcp-client",
-                        &format!("mcp.{}", ev.tool_name),
-                        &ev.tool_name,
-                        ev.succeeded,
-                        &detail,
-                    ) {
-                        eprintln!(
-                            "warning: failed to record MCP audit entry for `{}`: {err}",
-                            ev.tool_name
-                        );
-                    }
+                let detail = serde_json::json!({
+                    "arguments_json": ev.arguments_json,
+                    "error_message": ev.error_message,
                 });
+                if let Err(err) = audit_engine.record_audit(
+                    AuditSurface::Mcp,
+                    "mcp-client",
+                    &format!("mcp.{}", ev.tool_name),
+                    &ev.tool_name,
+                    ev.succeeded,
+                    &detail,
+                ) {
+                    eprintln!(
+                        "warning: failed to record MCP audit entry for `{}`: {err}",
+                        ev.tool_name
+                    );
+                }
+            });
             if let Some(ref tok) = token {
                 if tok.trim().is_empty() {
                     anyhow::bail!("mcp --token must not be empty or whitespace");

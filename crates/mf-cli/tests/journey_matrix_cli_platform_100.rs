@@ -61,7 +61,17 @@ async fn http_call(
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn record(id: &str, persona: &str, stack: &str, surface: &str, fault: &str, sub_tests: usize, start: Instant, notes: &str) {
+#[allow(clippy::too_many_arguments)]
+fn record(
+    id: &str,
+    persona: &str,
+    stack: &str,
+    surface: &str,
+    fault: &str,
+    sub_tests: usize,
+    start: Instant,
+    notes: &str,
+) {
     assert!(
         sub_tests >= 100,
         "journey {id} executed only {sub_tests} sub-tests (minimum 100 required)"
@@ -102,7 +112,11 @@ fn j011_init_combinatorial_configuration_matrix() {
                 for ci in ci_flags {
                     let sub_dir = env.tmp_dir.join(format!("init-{i}-{mode}-{engine}-{ci}"));
                     fs::create_dir_all(sub_dir.join("infra")).unwrap();
-                    fs::write(sub_dir.join("infra/main.tf"), "resource \"terraform_data\" \"x\" {}\n").unwrap();
+                    fs::write(
+                        sub_dir.join("infra/main.tf"),
+                        "resource \"terraform_data\" \"x\" {}\n",
+                    )
+                    .unwrap();
                     let name = format!("app-{i}-{mode}-{engine}");
                     let mut args = vec![
                         "--root",
@@ -146,7 +160,16 @@ fn j011_init_combinatorial_configuration_matrix() {
         }
     }
     assert!(sub_tests >= 108);
-    record("J011", "OnboardingDev", "MultiCloud-Init", "CLI-Init", "72Configs+36NoForceRefusals", sub_tests, start, "Full cloud x mode x engine x ci matrix");
+    record(
+        "J011",
+        "OnboardingDev",
+        "MultiCloud-Init",
+        "CLI-Init",
+        "72Configs+36NoForceRefusals",
+        sub_tests,
+        start,
+        "Full cloud x mode x engine x ci matrix",
+    );
 }
 
 /// J012: `sql-lint` & `migration-gov` Exhaustive SQL Safety Matrix (120 sub-tests).
@@ -167,7 +190,11 @@ fn j012_sql_lint_and_migration_governance_matrix() {
             _ => format!("ALTER TABLE t_{i} ADD COLUMN IF NOT EXISTS note TEXT;\n"),
         };
         let rep = lint_sql_migrations(&[(format!("{i:03}_safe.sql"), sql)]);
-        assert!(rep.passed, "safe SQL {i} unexpectedly failed: {:?}", rep.findings);
+        assert!(
+            rep.passed,
+            "safe SQL {i} unexpectedly failed: {:?}",
+            rep.findings
+        );
         sub_tests += 1;
     }
 
@@ -176,9 +203,9 @@ fn j012_sql_lint_and_migration_governance_matrix() {
         let sql = match i % 5 {
             0 => format!("CREATE INDEX idx_lock_{i} ON orders(amount);\n"),
             1 => format!("ALTER TABLE orders DROP COLUMN col_{i};\n"),
-            2 => format!("LOCK TABLE orders IN ACCESS EXCLUSIVE MODE;\n"),
-            3 => format!("DO $$ BEGIN LOCK TABLE orders IN ACCESS EXCLUSIVE MODE; END $$;\n"),
-            _ => format!("TRUNCATE TABLE orders;\n"),
+            2 => "LOCK TABLE orders IN ACCESS EXCLUSIVE MODE;\n".to_string(),
+            3 => "DO $$ BEGIN LOCK TABLE orders IN ACCESS EXCLUSIVE MODE; END $$;\n".to_string(),
+            _ => "TRUNCATE TABLE orders;\n".to_string(),
         };
         let rep = lint_sql_migrations(&[(format!("{i:03}_unsafe.sql"), sql)]);
         assert!(!rep.passed, "unsafe SQL {i} escaped linter!");
@@ -192,7 +219,13 @@ fn j012_sql_lint_and_migration_governance_matrix() {
         assert!(gov.statements_checked >= 1);
         let pgroll = generate_pgroll_migration_plan(&format!("mig_{i}"), &sql).unwrap();
         assert!(!pgroll.name.is_empty());
-        let ghost = generate_ghost_command_plan("127.0.0.1", "fizzbuzz", &format!("items_{i}"), "ADD COLUMN status VARCHAR(32)", 16);
+        let ghost = generate_ghost_command_plan(
+            "127.0.0.1",
+            "fizzbuzz",
+            &format!("items_{i}"),
+            "ADD COLUMN status VARCHAR(32)",
+            16,
+        );
         assert!(ghost.command_line().contains("gh-ost") || !ghost.args.is_empty());
         sub_tests += 1;
     }
@@ -216,7 +249,16 @@ fn j012_sql_lint_and_migration_governance_matrix() {
         sub_tests += 1;
     }
 
-    record("J012", "DBEngineer", "SQL-DDL+MigrationGov", "CLI+Linter+Pgroll+GhOst", "40Safe+50Unsafe+20Gov+10CLI", sub_tests, start, "120 SQL lint & expand-contract governance sub-tests");
+    record(
+        "J012",
+        "DBEngineer",
+        "SQL-DDL+MigrationGov",
+        "CLI+Linter+Pgroll+GhOst",
+        "40Safe+50Unsafe+20Gov+10CLI",
+        sub_tests,
+        start,
+        "120 SQL lint & expand-contract governance sub-tests",
+    );
 }
 
 /// J013: `fork` Lifecycle & `ShadowMasker` PII/Secret Scrubbing Matrix (120 sub-tests).
@@ -246,19 +288,36 @@ fn j013_fork_lifecycle_and_shadow_masker_pii_matrix() {
         assert!(!m1.contains(&email), "email leaked on case {i}: {m1}");
         assert!(!m1.contains(&secret), "secret leaked on case {i}: {m1}");
         assert_eq!(m1, m2, "same salt must be deterministic on case {i}");
-        assert_ne!(m1, m3, "different salt must produce different masked output on case {i}");
+        assert_ne!(
+            m1, m3,
+            "different salt must produce different masked output on case {i}"
+        );
         assert!(fields1 + secrets1 >= 2);
         sub_tests += 1;
     }
 
     // 2. 10 invalid/adversarial fork IDs blocked via real CLI
     for bad_id in [
-        "../escape", "../../etc", "bad/slash", "semi;colon", "pipe|cmd",
-        "space name", "$(whoami)", "`id`", "a..b/c", "",
+        "../escape",
+        "../../etc",
+        "bad/slash",
+        "semi;colon",
+        "pipe|cmd",
+        "space name",
+        "$(whoami)",
+        "`id`",
+        "a..b/c",
+        "",
     ] {
         let res = env.run(
             true,
-            &["fork", "create", bad_id, "--source", &env.repo_dir.join("data").display().to_string()],
+            &[
+                "fork",
+                "create",
+                bad_id,
+                "--source",
+                &env.repo_dir.join("data").display().to_string(),
+            ],
         );
         assert!(!res.success, "adversarial fork id `{bad_id}` must fail");
         sub_tests += 1;
@@ -288,7 +347,16 @@ fn j013_fork_lifecycle_and_shadow_masker_pii_matrix() {
         sub_tests += 1;
     }
 
-    record("J013", "SecurityDev", "CoW-Fork+ShadowMasker", "CLI-Fork+PII", "100PIISalts+10Traversal+10Lifecycle", sub_tests, start, "120 fork lifecycle & PII masking determinism sub-tests");
+    record(
+        "J013",
+        "SecurityDev",
+        "CoW-Fork+ShadowMasker",
+        "CLI-Fork+PII",
+        "100PIISalts+10Traversal+10Lifecycle",
+        sub_tests,
+        start,
+        "120 fork lifecycle & PII masking determinism sub-tests",
+    );
 }
 
 /// J014: `prove` Gate Policy & Ed25519 DSSE Receipt Cryptographic Matrix (120 sub-tests).
@@ -298,7 +366,12 @@ fn j014_gate_policy_and_ed25519_receipt_matrix() {
     let signer = ReceiptSigner::generate();
     let other_signer = ReceiptSigner::generate();
     let modes = [ApprovalMode::Auto, ApprovalMode::Ask, ApprovalMode::Propose];
-    let risks = [RiskLevel::Low, RiskLevel::Medium, RiskLevel::High, RiskLevel::Critical];
+    let risks = [
+        RiskLevel::Low,
+        RiskLevel::Medium,
+        RiskLevel::High,
+        RiskLevel::Critical,
+    ];
     let mut sub_tests = 0usize;
 
     // 3 modes * 4 risks * 2 pass/fail * 2 distinct-approver * 2 external-signal = 96 gate+sign+verify+tamper cases!
@@ -344,9 +417,9 @@ fn j014_gate_policy_and_ed25519_receipt_matrix() {
                             assert_eq!(decision.action, GateAction::BlockedFailedChecks);
                         }
                         let receipt = sign_receipt(&signer, &bundle, decision).expect("sign");
-                        assert_eq!(verify_receipt(&receipt, &signer.public_key_hex()).unwrap(), true);
+                        assert!(verify_receipt(&receipt, &signer.public_key_hex()).unwrap());
                         // Wrong key must NEVER verify!
-                        assert_eq!(verify_receipt(&receipt, &other_signer.public_key_hex()).unwrap(), false);
+                        assert!(!verify_receipt(&receipt, &other_signer.public_key_hex()).unwrap());
                         sub_tests += 1;
                     }
                 }
@@ -381,7 +454,16 @@ fn j014_gate_policy_and_ed25519_receipt_matrix() {
         sub_tests += 1;
     }
 
-    record("J014", "ReleaseGatekeeper", "Gate+Ed25519-DSSE", "Eval-Gate+Crypto", "96PolicyMatrix+24TamperNeg", sub_tests, start, "120 gate decision + Ed25519 sign/verify/tamper sub-tests");
+    record(
+        "J014",
+        "ReleaseGatekeeper",
+        "Gate+Ed25519-DSSE",
+        "Eval-Gate+Crypto",
+        "96PolicyMatrix+24TamperNeg",
+        sub_tests,
+        start,
+        "120 gate decision + Ed25519 sign/verify/tamper sub-tests",
+    );
 }
 
 /// J015: `platform rollout` Exhaustive Matrix (Canary SLO + TIA + Flaky + MergeQueue + Flagd = 160 sub-tests).
@@ -390,7 +472,10 @@ fn j015_rollout_canary_tia_flaky_mergequeue_flagd_matrix() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j015-rollout-matrix");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "rollout-matrix"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "rollout-matrix"])
+            .success
+    );
     let mut sub_tests = 0usize;
 
     // 1. 45 Canary SLO evaluation grid cells (Promote / Hold / Rollback)
@@ -441,14 +526,22 @@ fn j015_rollout_canary_tia_flaky_mergequeue_flagd_matrix() {
     }
 
     // 3. 30 Flaky test quarantine & release state transitions (real SQLite WAL)
-    let flaky_db = FlakyTestStore::open(&env.tmp_dir.join("flaky.db")).unwrap();
+    let flaky_db = FlakyTestStore::open(env.tmp_dir.join("flaky.db")).unwrap();
     for i in 0..30 {
         let tid = format!("tests/test_fb.py::test_case_{i}");
         let sha = format!("sha{i:04}");
-        let s1 = flaky_db.record_test_observation(&tid, "python", &sha, true).unwrap();
+        let s1 = flaky_db
+            .record_test_observation(&tid, "python", &sha, true)
+            .unwrap();
         assert_eq!(s1, mf_rollout::TestQuarantineStatus::Healthy);
-        let s2 = flaky_db.record_test_observation(&tid, "python", &sha, false).unwrap();
-        assert_eq!(s2, mf_rollout::TestQuarantineStatus::QuarantinedFlake, "same-SHA pass+fail must auto-quarantine {tid}");
+        let s2 = flaky_db
+            .record_test_observation(&tid, "python", &sha, false)
+            .unwrap();
+        assert_eq!(
+            s2,
+            mf_rollout::TestQuarantineStatus::QuarantinedFlake,
+            "same-SHA pass+fail must auto-quarantine {tid}"
+        );
         assert!(flaky_db.release_quarantine(&tid).unwrap());
         sub_tests += 1;
     }
@@ -459,7 +552,8 @@ fn j015_rollout_canary_tia_flaky_mergequeue_flagd_matrix() {
             let mq = SpeculativeMergeQueue::open_in_memory().unwrap();
             let mut prs = Vec::new();
             for p in 1..=(batch_sz as u64) {
-                mq.enqueue(p, &format!("commit-{p}"), &format!("dev-{p}")).unwrap();
+                mq.enqueue(p, &format!("commit-{p}"), &format!("dev-{p}"))
+                    .unwrap();
                 prs.push(p);
             }
             let failing_pr = prs[bad_idx % prs.len()];
@@ -516,7 +610,16 @@ fn j015_rollout_canary_tia_flaky_mergequeue_flagd_matrix() {
         sub_tests += 1;
     }
 
-    record("J015", "ReleaseEngineer", "Rollout-Suite", "Canary+TIA+Flaky+MQ+Flagd", "45Canary+30TIA+30Flaky+30MQ+25Flagd", sub_tests, start, "160 rollout sub-tests across all 5 engines");
+    record(
+        "J015",
+        "ReleaseEngineer",
+        "Rollout-Suite",
+        "Canary+TIA+Flaky+MQ+Flagd",
+        "45Canary+30TIA+30Flaky+30MQ+25Flagd",
+        sub_tests,
+        start,
+        "160 rollout sub-tests across all 5 engines",
+    );
 }
 
 /// J016: `platform drift`, `policy`, `stack --audit`, `platform up` & `autoscale` Matrix (120 sub-tests).
@@ -525,7 +628,10 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j016-cloud-policy");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "cloud-matrix", "--cloud", "aws"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "cloud-matrix", "--cloud", "aws"])
+            .success
+    );
     let mut sub_tests = 0usize;
 
     // 1. 40 CEL-subset Policy evaluation permutations (pass + fail + multi-rule)
@@ -546,7 +652,8 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
             },
         ];
         let p99 = if i % 4 == 0 { 300 } else { 45 };
-        let input = json!({ "iac": { "actions": { "delete": deletes } }, "perf": { "p99_ms": p99 } });
+        let input =
+            json!({ "iac": { "actions": { "delete": deletes } }, "perf": { "p99_ms": p99 } });
         let eval = evaluate_policies(&rules, &input).unwrap();
         assert_eq!(eval.passed, deletes == 0 && p99 <= 250);
         sub_tests += 1;
@@ -557,15 +664,21 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
         let (cloud, inv) = match i % 3 {
             0 => (
                 CloudProvider::Aws,
-                format!(r#"[{{"resource_type":"aws_s3_bucket","resource_id":"bkt-{i}","attributes":{{"bucket":"bkt-{i}"}}}}]"#),
+                format!(
+                    r#"[{{"resource_type":"aws_s3_bucket","resource_id":"bkt-{i}","attributes":{{"bucket":"bkt-{i}"}}}}]"#
+                ),
             ),
             1 => (
                 CloudProvider::Gcp,
-                format!(r#"[{{"resource_type":"google_storage_bucket","resource_id":"gcp-bkt-{i}","attributes":{{"name":"gcp-bkt-{i}"}}}}]"#),
+                format!(
+                    r#"[{{"resource_type":"google_storage_bucket","resource_id":"gcp-bkt-{i}","attributes":{{"name":"gcp-bkt-{i}"}}}}]"#
+                ),
             ),
             _ => (
                 CloudProvider::Azure,
-                format!(r#"{{"value":[{{"id":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st{i}","name":"st{i}","type":"Microsoft.Storage/storageAccounts","location":"eastus2"}}]}}"#),
+                format!(
+                    r#"{{"value":[{{"id":"/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st{i}","name":"st{i}","type":"Microsoft.Storage/storageAccounts","location":"eastus2"}}]}}"#
+                ),
             ),
         };
         let parsed = parse_cloud_inventory_json(&inv).unwrap();
@@ -581,8 +694,15 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
             for mode in ["base", "k8s", "flux"] {
                 let out_dir = env.tmp_dir.join(format!("up-{cloud}-{engine}-{mode}"));
                 let mut args = vec![
-                    "platform", "up", "--cloud", cloud, "--engine", engine,
-                    "--out", out_dir.to_str().unwrap(), "--overwrite",
+                    "platform",
+                    "up",
+                    "--cloud",
+                    cloud,
+                    "--engine",
+                    engine,
+                    "--out",
+                    out_dir.to_str().unwrap(),
+                    "--overwrite",
                 ];
                 if mode == "k8s" {
                     args.push("--k8s");
@@ -591,7 +711,11 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
                     args.push("--flux");
                 }
                 let res = env.run(true, &args);
-                assert!(res.success, "up failed ({cloud}/{engine}/{mode}): {}", res.stderr);
+                assert!(
+                    res.success,
+                    "up failed ({cloud}/{engine}/{mode}): {}",
+                    res.stderr
+                );
                 sub_tests += 1;
             }
         }
@@ -599,8 +723,21 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
 
     // 4. 12 `autoscale` CLI generations across clouds, spot/nvme, vCPU bounds
     for cloud in ["aws", "gcp", "azure"] {
-        for (min_v, max_v, no_spot) in [("2", "16", false), ("4", "64", true), ("8", "128", false), ("1", "8", true)] {
-            let mut args = vec!["autoscale", "--cloud", cloud, "--min-vcpus", min_v, "--max-vcpus", max_v];
+        for (min_v, max_v, no_spot) in [
+            ("2", "16", false),
+            ("4", "64", true),
+            ("8", "128", false),
+            ("1", "8", true),
+        ] {
+            let mut args = vec![
+                "autoscale",
+                "--cloud",
+                cloud,
+                "--min-vcpus",
+                min_v,
+                "--max-vcpus",
+                max_v,
+            ];
             if no_spot {
                 args.push("--no-spot");
             }
@@ -620,7 +757,16 @@ fn j016_multicloud_drift_policy_stack_up_autoscale_matrix() {
     assert!(st_cli.success);
     sub_tests += 1;
 
-    record("J016", "CloudArchitect", "AWS+GCP+Azure+CEL", "Drift+Policy+Up+Autoscale+Stack", "40CEL+30Drift+18Up+12Auto+20Stack", sub_tests, start, "120 multi-cloud IaC, drift, CEL policy & stack audit sub-tests");
+    record(
+        "J016",
+        "CloudArchitect",
+        "AWS+GCP+Azure+CEL",
+        "Drift+Policy+Up+Autoscale+Stack",
+        "40CEL+30Drift+18Up+12Auto+20Stack",
+        sub_tests,
+        start,
+        "120 multi-cloud IaC, drift, CEL policy & stack audit sub-tests",
+    );
 }
 
 /// J017: `platform telemetry` PromQL Evaluation & Observability Matrix (120 sub-tests).
@@ -634,10 +780,21 @@ fn j017_telemetry_promql_and_observability_matrix() {
     // Seed 60 real metric samples across services and routes
     let mut samples = Vec::new();
     for i in 0..60i64 {
-        let svc = if i % 2 == 0 { "fizzbuzz-api" } else { "billing-api" };
+        let svc = if i % 2 == 0 {
+            "fizzbuzz-api"
+        } else {
+            "billing-api"
+        };
         let mut labels = BTreeMap::new();
         labels.insert("service".into(), svc.into());
-        labels.insert("status".into(), if i % 10 == 0 { "500".into() } else { "200".into() });
+        labels.insert(
+            "status".into(),
+            if i % 10 == 0 {
+                "500".into()
+            } else {
+                "200".into()
+            },
+        );
         let ts = chrono::DateTime::from_timestamp_millis(base_ms + i * 1_000)
             .unwrap()
             .to_rfc3339();
@@ -675,7 +832,11 @@ fn j017_telemetry_promql_and_observability_matrix() {
         let eval_ms = base_ms + 30_000 + step * 4_000;
         for q in valid_queries {
             let res = evaluate_promql_instant(&store, q, Some(eval_ms));
-            assert!(res.is_ok(), "PromQL `{q}` failed at {eval_ms}: {:?}", res.err());
+            assert!(
+                res.is_ok(),
+                "PromQL `{q}` failed at {eval_ms}: {:?}",
+                res.err()
+            );
             sub_tests += 1;
         }
     }
@@ -693,7 +854,16 @@ fn j017_telemetry_promql_and_observability_matrix() {
         sub_tests += 1;
     }
 
-    record("J017", "ObsEngineer", "TelemetryStore+PromQL", "PromQL-Engine", "70ValidQueries+50MalformedNeg", sub_tests, start, "120 PromQL instant/range & parser robustness sub-tests");
+    record(
+        "J017",
+        "ObsEngineer",
+        "TelemetryStore+PromQL",
+        "PromQL-Engine",
+        "70ValidQueries+50MalformedNeg",
+        sub_tests,
+        start,
+        "120 PromQL instant/range & parser robustness sub-tests",
+    );
 }
 
 /// J018: Live Local 9-Service AWS Emulator Matrix (100+ live HTTP requests across S3, SQS, STS, DynamoDB, SSM, SecretsManager).
@@ -702,7 +872,10 @@ async fn j018_live_aws_emulator_100_operations_matrix() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j018-aws-emu");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "aws-matrix", "--cloud", "aws"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "aws-matrix", "--cloud", "aws"])
+            .success
+    );
 
     let (mut aws_guard, addr) = env.spawn_daemon(
         &["platform", "aws-emulator", "--bind", "127.0.0.1:0"],
@@ -712,13 +885,22 @@ async fn j018_live_aws_emulator_100_operations_matrix() {
 
     // 1. Create 5 S3 buckets + 35 PUT + 35 GET + 15 HEAD + 10 DELETE = 100 live S3 operations!
     for b in 0..5 {
-        let (st, _) = http_call(&format!("http://{addr}/fb-bucket-{b}"), Method::PUT, &[], b"").await;
+        let (st, _) = http_call(
+            &format!("http://{addr}/fb-bucket-{b}"),
+            Method::PUT,
+            &[],
+            b"",
+        )
+        .await;
         assert_eq!(st, 200);
         sub_tests += 1;
     }
     for i in 0..35 {
         let b = i % 5;
-        let payload = format!(r#"{{"n":{i},"fb":"{}"}}"#, journey_framework::canonical_fizzbuzz(i as i64));
+        let payload = format!(
+            r#"{{"n":{i},"fb":"{}"}}"#,
+            journey_framework::canonical_fizzbuzz(i as i64)
+        );
         let (st_p, _) = http_call(
             &format!("http://{addr}/fb-bucket-{b}/obj-{i}.json"),
             Method::PUT,
@@ -792,7 +974,16 @@ async fn j018_live_aws_emulator_100_operations_matrix() {
     }
 
     aws_guard.stop();
-    record("J018", "CloudDev", "LocalAWS-Emulator", "S3+SQS+STS-HTTP", "100S3+5STS+5SQS", sub_tests, start, "110 live local AWS emulator HTTP operations");
+    record(
+        "J018",
+        "CloudDev",
+        "LocalAWS-Emulator",
+        "S3+SQS+STS-HTTP",
+        "100S3+5STS+5SQS",
+        sub_tests,
+        start,
+        "110 live local AWS emulator HTTP operations",
+    );
 }
 
 /// J019: `platform agent` Quarantine, Sandbox-Plan, `browser-config`, `tui`, `profile sandbox-run` & Platform Alias Parity Matrix (120 sub-tests).
@@ -821,15 +1012,26 @@ fn j019_agent_quarantine_tui_browser_config_and_alias_parity_matrix() {
         for vec_str in vectors {
             let q = mf_agent::quarantine_untrusted_data(src, vec_str);
             assert!(!q.tagged_block.contains("cto@secretcorp.io"));
-            assert!(!q.tagged_block.contains("sk_live_makefast_quarantine_secret_987654321"));
+            assert!(!q
+                .tagged_block
+                .contains("sk_live_makefast_quarantine_secret_987654321"));
             sub_tests += 1;
         }
     }
 
     // 2. 25 `tui --once` renders across all 5 tabs x 5 terminal dimensions
     for tab in ["overview", "forks", "runs", "incidents", "receipts"] {
-        for (w, h) in [("60", "18"), ("80", "24"), ("100", "30"), ("120", "40"), ("160", "50")] {
-            let r = env.run(false, &["tui", "--once", "--tab", tab, "--width", w, "--height", h]);
+        for (w, h) in [
+            ("60", "18"),
+            ("80", "24"),
+            ("100", "30"),
+            ("120", "40"),
+            ("160", "50"),
+        ] {
+            let r = env.run(
+                false,
+                &["tui", "--once", "--tab", tab, "--width", w, "--height", h],
+            );
             assert!(r.success, "tui {tab} {w}x{h} failed: {}", r.stderr);
             sub_tests += 1;
         }
@@ -837,28 +1039,75 @@ fn j019_agent_quarantine_tui_browser_config_and_alias_parity_matrix() {
 
     // 3. 20 `profile sandbox-run --dry-run` target presets & custom `<vcpus>:<ram_mb>` envelopes
     let presets = [
-        "aws-fargate-nano", "serverless-fn-512", "aws-t4g-nano", "aws-t4g-micro", "aws-t4g-small",
-        "1:256", "1:512", "2:1024", "2:2048", "4:4096",
-        "4:8192", "8:16384", "0.5:256", "0.25:512", "1:1024",
+        "aws-fargate-nano",
+        "serverless-fn-512",
+        "aws-t4g-nano",
+        "aws-t4g-micro",
+        "aws-t4g-small",
+        "1:256",
+        "1:512",
+        "2:1024",
+        "2:2048",
+        "4:4096",
+        "4:8192",
+        "8:16384",
+        "0.5:256",
+        "0.25:512",
+        "1:1024",
     ];
     for p in presets {
-        let r = env.run(true, &["profile", "sandbox-run", "--target", p, "--dry-run", "--", "echo", "ok"]);
+        let r = env.run(
+            true,
+            &[
+                "profile",
+                "sandbox-run",
+                "--target",
+                p,
+                "--dry-run",
+                "--",
+                "echo",
+                "ok",
+            ],
+        );
         assert!(r.success, "sandbox-run preset `{p}` failed: {}", r.stderr);
         sub_tests += 1;
     }
     for bad_p in ["bad-preset", "0:0", "-1:512", "abc:def", "1:"] {
-        let r = env.run(true, &["profile", "sandbox-run", "--target", bad_p, "--dry-run", "--", "echo", "ok"]);
+        let r = env.run(
+            true,
+            &[
+                "profile",
+                "sandbox-run",
+                "--target",
+                bad_p,
+                "--dry-run",
+                "--",
+                "echo",
+                "ok",
+            ],
+        );
         assert!(!r.success, "invalid preset `{bad_p}` must fail");
         sub_tests += 1;
     }
 
     // 4. 15 `browser-config` flag & preload-js permutations
     for (w, h, preload) in [
-        ("1280", "720", false), ("1280", "720", true), ("1920", "1080", false),
-        ("1440", "900", true), ("390", "844", false),
+        ("1280", "720", false),
+        ("1280", "720", true),
+        ("1920", "1080", false),
+        ("1440", "900", true),
+        ("390", "844", false),
     ] {
         for epoch in ["1700000000000", "1764250000000", "1800000000000"] {
-            let mut args = vec!["browser-config", "--width", w, "--height", h, "--epoch-ms", epoch];
+            let mut args = vec![
+                "browser-config",
+                "--width",
+                w,
+                "--height",
+                h,
+                "--epoch-ms",
+                epoch,
+            ];
             if preload {
                 args.push("--preload-js");
             }
@@ -870,9 +1119,23 @@ fn j019_agent_quarantine_tui_browser_config_and_alias_parity_matrix() {
 
     // 5. 20 `makefast platform <subcmd> --help` vs legacy top-level alias `--help` parity checks
     for cmd in [
-        "up", "worker", "run-workflow", "drift", "incident", "agent", "wasm-check",
-        "rollout", "telemetry", "alarm", "changelog", "audit", "ci", "aws-emulator",
-        "serve", "receipt-verify", "browser-prove",
+        "up",
+        "worker",
+        "run-workflow",
+        "drift",
+        "incident",
+        "agent",
+        "wasm-check",
+        "rollout",
+        "telemetry",
+        "alarm",
+        "changelog",
+        "audit",
+        "ci",
+        "aws-emulator",
+        "serve",
+        "receipt-verify",
+        "browser-prove",
     ] {
         let p_help = env.run_raw(&env.home_dir, &["platform", cmd, "--help"]);
         let l_help = env.run_raw(&env.home_dir, &[cmd, "--help"]);
@@ -881,11 +1144,26 @@ fn j019_agent_quarantine_tui_browser_config_and_alias_parity_matrix() {
     }
     // Plus 3 top-level core alias & error-UX checks
     assert!(env.run_raw(&env.home_dir, &["check", "--help"]).success);
-    assert!(env.run_raw(&env.home_dir, &["profile", "auto-measure", "--help"]).success);
-    assert!(!env.run_raw(&env.home_dir, &["nonexistent-subcommand"]).success);
+    assert!(
+        env.run_raw(&env.home_dir, &["profile", "auto-measure", "--help"])
+            .success
+    );
+    assert!(
+        !env.run_raw(&env.home_dir, &["nonexistent-subcommand"])
+            .success
+    );
     sub_tests += 3;
 
-    record("J019", "PowerUser+Security", "Agent+TUI+Sandbox+CLI", "CLI-Parity+Quarantine+TUI", "40Quarantine+25TUI+20Sandbox+15BrowserCfg+20Alias", sub_tests, start, "120 security quarantine, TUI, sandbox preset & CLI parity sub-tests");
+    record(
+        "J019",
+        "PowerUser+Security",
+        "Agent+TUI+Sandbox+CLI",
+        "CLI-Parity+Quarantine+TUI",
+        "40Quarantine+25TUI+20Sandbox+15BrowserCfg+20Alias",
+        sub_tests,
+        start,
+        "120 security quarantine, TUI, sandbox preset & CLI parity sub-tests",
+    );
 }
 
 /// J020: `platform ci` Init + Optimize + `compare` Split-Plane Option Matrix (100+ sub-tests).
@@ -894,20 +1172,47 @@ fn j020_ci_workflow_and_compare_options_matrix() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j020-ci-compare");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "ci-compare-matrix"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "ci-compare-matrix"])
+            .success
+    );
     let mut sub_tests = 0usize;
 
     // 1. 40 `platform ci init` permutations across github/gitlab x preview/write/overwrite/refuse
     for i in 0..20 {
         let provider = if i % 2 == 0 { "github" } else { "gitlab" };
         let wf = format!(".github/workflows/mf-test-{i}.yml");
-        let prev = env.run(true, &["platform", "ci", "init", "--provider", provider, "--workflow", &wf]);
+        let prev = env.run(
+            true,
+            &[
+                "platform",
+                "ci",
+                "init",
+                "--provider",
+                provider,
+                "--workflow",
+                &wf,
+            ],
+        );
         assert!(prev.success);
         let pj = prev.parse_json("ci init preview");
         assert_eq!(pj["written"], false);
         sub_tests += 1;
 
-        let wr = env.run(true, &["platform", "ci", "init", "--provider", provider, "--workflow", &wf, "--write", "--overwrite"]);
+        let wr = env.run(
+            true,
+            &[
+                "platform",
+                "ci",
+                "init",
+                "--provider",
+                provider,
+                "--workflow",
+                &wf,
+                "--write",
+                "--overwrite",
+            ],
+        );
         assert!(wr.success);
         assert!(env.repo_dir.join(&wf).exists());
         sub_tests += 1;
@@ -927,13 +1232,20 @@ fn j020_ci_workflow_and_compare_options_matrix() {
             "name: CI\non: [push]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: python3 -m unittest discover -s tests\n",
         )
         .unwrap();
-        let opt = env.run(true, &["platform", "ci", "optimize", "--workflow", &serial_wf]);
+        let opt = env.run(
+            true,
+            &["platform", "ci", "optimize", "--workflow", &serial_wf],
+        );
         assert!(opt.success);
         sub_tests += 1;
     }
 
     // 3. 30 `compare` / `check` alias + target preset + SQL + fault matrix runs
-    write_python_fizzbuzz_files(&env.repo_dir, FizzBuzzFault::MissingFizzBuzz15, SqlMigrationState::SafeInit);
+    write_python_fizzbuzz_files(
+        &env.repo_dir,
+        FizzBuzzFault::MissingFizzBuzz15,
+        SqlMigrationState::SafeInit,
+    );
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "break fizzbuzz for compare matrix"]);
 
@@ -944,14 +1256,23 @@ fn j020_ci_workflow_and_compare_options_matrix() {
             json_mode,
             &[
                 cmd_name,
-                "--base", "HEAD~1",
-                "--head", "HEAD",
-                "--rounds", "1",
-                "--warmup-rounds", "0",
-                "--migrations", "migrations",
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+                "--rounds",
+                "1",
+                "--warmup-rounds",
+                "0",
+                "--migrations",
+                "migrations",
             ],
         );
-        assert_eq!(res.status_code, Some(2), "broken compare case {i} must exit 2");
+        assert_eq!(
+            res.status_code,
+            Some(2),
+            "broken compare case {i} must exit 2"
+        );
         if json_mode {
             let j = res.parse_json("j020 compare bad");
             assert_eq!(j["passed"], false);
@@ -961,17 +1282,49 @@ fn j020_ci_workflow_and_compare_options_matrix() {
     }
 
     // Fix and verify 15 green runs with `profile list` & `profile aggregate` precision checks
-    write_python_fizzbuzz_files(&env.repo_dir, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
+    write_python_fizzbuzz_files(
+        &env.repo_dir,
+        FizzBuzzFault::Clean,
+        SqlMigrationState::SafeInit,
+    );
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "fix fizzbuzz"]);
-    let ok_cmp = env.run(true, &["compare", "--base", "HEAD~2", "--head", "HEAD", "--rounds", "1", "--warmup-rounds", "0"]);
+    let ok_cmp = env.run(
+        true,
+        &[
+            "compare",
+            "--base",
+            "HEAD~2",
+            "--head",
+            "HEAD",
+            "--rounds",
+            "1",
+            "--warmup-rounds",
+            "0",
+        ],
+    );
     assert!(ok_cmp.success);
     sub_tests += 1;
     for limit in ["1", "2", "5", "10", "25", "50", "100"] {
-        assert!(env.run(true, &["profile", "list", "--limit", limit]).success);
-        assert!(env.run(true, &["profile", "aggregate", "--limit", limit]).success);
+        assert!(
+            env.run(true, &["profile", "list", "--limit", limit])
+                .success
+        );
+        assert!(
+            env.run(true, &["profile", "aggregate", "--limit", limit])
+                .success
+        );
         sub_tests += 2;
     }
 
-    record("J020", "CIPlatformDev", "Python-FizzBuzz+GHA+GitLab", "CI-Init+Opt+Compare+Profile", "40CIInit+30CIOpt+30CompareProfile", sub_tests, start, "100 CI pipeline & split-plane compare sub-tests");
+    record(
+        "J020",
+        "CIPlatformDev",
+        "Python-FizzBuzz+GHA+GitLab",
+        "CI-Init+Opt+Compare+Profile",
+        "40CIInit+30CIOpt+30CompareProfile",
+        sub_tests,
+        start,
+        "100 CI pipeline & split-plane compare sub-tests",
+    );
 }

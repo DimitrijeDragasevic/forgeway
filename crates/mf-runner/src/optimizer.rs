@@ -1291,6 +1291,7 @@ pub fn optimize_ci_pipeline(
             },
             ForkCreateOptions {
                 allow_unsealed: true,
+                allow_copy_fallback: true,
             },
         )?;
         let cand_fork = fork_mgr.create_fork_with_options(
@@ -1307,6 +1308,7 @@ pub fn optimize_ci_pipeline(
             },
             ForkCreateOptions {
                 allow_unsealed: true,
+                allow_copy_fallback: true,
             },
         )?;
 

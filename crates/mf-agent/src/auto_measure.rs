@@ -189,7 +189,11 @@ impl SpawnedServerGuard {
             }
         }
         // Allow enough time for runtime probes (V8 `.cpuprofile` + final OTLP batch) to flush cleanly.
-        let wait_ms = if self.cpuprof_dir.is_some() { 2200 } else { 800 };
+        let wait_ms = if self.cpuprof_dir.is_some() {
+            2200
+        } else {
+            800
+        };
         let deadline = Instant::now() + Duration::from_millis(wait_ms);
         let mut exited = false;
         while Instant::now() < deadline {
@@ -317,6 +321,7 @@ pub async fn run_auto_measure_pipeline(
         },
         ForkCreateOptions {
             allow_unsealed: true,
+            allow_copy_fallback: true,
         },
     )?;
     let cand_handle = fork_mgr.create_fork_with_options(
@@ -333,6 +338,7 @@ pub async fn run_auto_measure_pipeline(
         },
         ForkCreateOptions {
             allow_unsealed: true,
+            allow_copy_fallback: true,
         },
     )?;
     let fork_latency_ms = Some((fork_started.elapsed().as_millis() as u64).max(1));
@@ -3001,7 +3007,8 @@ RULES:\n\
         if referenced_authored.contains(rel_path) {
             continue;
         }
-        if let Some(mut inferred) = build_test_target_for_file(cand_dir, rel_path, "agent_generated")
+        if let Some(mut inferred) =
+            build_test_target_for_file(cand_dir, rel_path, "agent_generated")
         {
             inferred.source_code = String::from_utf8(bytes.clone()).ok();
             if !plan.rationale.trim().is_empty() {
@@ -3221,9 +3228,8 @@ async fn dispatch_benchmark_agent_tool(
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Err(e) =
-                validate_auto_command_argv(&cmd, AutoCommandKind::Test, Some(cand_dir))
-                    .or_else(|_| guard.validate_verification_command(&cmd))
+            if let Err(e) = validate_auto_command_argv(&cmd, AutoCommandKind::Test, Some(cand_dir))
+                .or_else(|_| guard.validate_verification_command(&cmd))
             {
                 return (
                     ChatTurnMessage::ToolResult {
@@ -3924,14 +3930,14 @@ fn measure_test_targets_ab(
             target.delta_ms = Some((c_ms as i64) - (b_ms as i64));
         }
 
-        let mut detail_parts = vec![match (
-            target.baseline_duration_ms,
-            target.candidate_duration_ms,
-        ) {
-            (Some(b), Some(c)) => format!("{b}ms -> {c}ms"),
-            (None, Some(c)) => format!("{c}ms"),
-            _ => target.origin.clone(),
-        }];
+        let mut detail_parts =
+            vec![
+                match (target.baseline_duration_ms, target.candidate_duration_ms) {
+                    (Some(b), Some(c)) => format!("{b}ms -> {c}ms"),
+                    (None, Some(c)) => format!("{c}ms"),
+                    _ => target.origin.clone(),
+                },
+            ];
         if target.origin == "agent_generated" {
             detail_parts.push("AI test".to_string());
         }

@@ -134,8 +134,9 @@ export function findMatchingForkForRun(
 }
 
 export function scrollToElementId(id: string): void {
-  if (typeof document === 'undefined') return;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
   window.setTimeout(() => {
+    if (typeof document === 'undefined') return;
     const el = document.getElementById(id);
     if (el && typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });

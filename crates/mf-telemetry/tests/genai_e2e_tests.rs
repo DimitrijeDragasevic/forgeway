@@ -201,9 +201,9 @@ async fn e2e_otlp_genai_spans_flow_into_waterfall_deltas_budgets_and_markdown() 
         "expected GENAI hops in waterfall, got {}",
         genai_hops.len()
     );
-    assert!(genai_hops
-        .iter()
-        .any(|h| h.genai_model.as_deref() == Some("gpt-4o") && h.genai_cost_usd.unwrap_or(0.0) > 0.0));
+    assert!(genai_hops.iter().any(
+        |h| h.genai_model.as_deref() == Some("gpt-4o") && h.genai_cost_usd.unwrap_or(0.0) > 0.0
+    ));
 
     // 2. Compute baseline vs candidate GenAI delta and verify budget gate triggers.
     let all = store.all_spans_with_epoch().expect("all spans");
@@ -228,7 +228,10 @@ async fn e2e_otlp_genai_spans_flow_into_waterfall_deltas_budgets_and_markdown() 
     assert_eq!(delta.candidate.handoff_success_rate, 0.0);
     assert_eq!(delta.candidate.guardrail_violations, 1);
     assert_eq!(delta.base.eval_scores.get("TaskCompletion"), Some(&1.0));
-    assert_eq!(delta.candidate.eval_scores.get("TaskCompletion"), Some(&0.5));
+    assert_eq!(
+        delta.candidate.eval_scores.get("TaskCompletion"),
+        Some(&0.5)
+    );
     assert_eq!(delta.eval_deltas.get("TaskCompletion"), Some(&-0.5));
 
     let failures = evaluate_genai_budgets(

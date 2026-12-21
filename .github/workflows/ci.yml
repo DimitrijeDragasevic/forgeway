@@ -27,6 +27,25 @@ jobs:
         name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - id: linux_deps
+        name: Provision Linux kernel isolation and CoW test dependencies
+        run: |
+          if [ "$(uname -s)" = "Linux" ]; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              bubblewrap nftables iproute2 xfsprogs btrfs-progs postgresql postgresql-contrib
+            sudo systemctl stop postgresql || true
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            sudo truncate -s 4G /tmp/mf-verify-xfs.img
+            sudo mkfs.xfs -q -m reflink=1,crc=1 /tmp/mf-verify-xfs.img
+            sudo mkdir -p /tmp/mf-verify-cow
+            sudo mount -o loop /tmp/mf-verify-xfs.img /tmp/mf-verify-cow
+            sudo chmod 1777 /tmp/mf-verify-cow
+            if [ -n "${GITHUB_ENV:-}" ]; then
+              echo "TMPDIR=/tmp/mf-verify-cow" >> "$GITHUB_ENV"
+            fi
+          fi
+
       - id: fmt
         name: Check Rust formatting
         run: cargo fmt --all -- --check
@@ -69,6 +88,26 @@ jobs:
       - id: toolchain
         name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - id: linux_harness_deps
+        name: Provision Linux CoW filesystems, PostgreSQL, sandbox, and K3s for harness
+        run: |
+          if [ "$(uname -s)" = "Linux" ]; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+              btrfs-progs xfsprogs zfsutils-linux bubblewrap nftables iproute2 \
+              postgresql postgresql-contrib jq curl
+            sudo systemctl stop postgresql || true
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            sudo modprobe zfs || true
+            curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 644" sh -
+            for _ in $(seq 1 60); do
+              if kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes 2>/dev/null | grep -q ' Ready '; then
+                break
+              fi
+              sleep 1
+            done
+          fi
 
       - id: run_proven
         name: Run the harness self-tests and stages 1..proven

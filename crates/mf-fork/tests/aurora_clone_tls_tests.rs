@@ -152,9 +152,7 @@ async fn aurora_clone_verifies_sigv4_creates_cow_clone_polls_and_deletes_safely(
                             sign_aws_rds_sigv4(&ep, "us-east-1", &creds, &body_bytes, dt)
                                 .expect("recompute sigv4");
 
-                        if auth_header != expected.authorization
-                            || sec_tok != creds.session_token
-                        {
+                        if auth_header != expected.authorization || sec_tok != creds.session_token {
                             return Ok::<_, hyper::Error>(
                                 Response::builder()
                                     .status(StatusCode::FORBIDDEN)
@@ -247,7 +245,10 @@ async fn aurora_clone_verifies_sigv4_creates_cow_clone_polls_and_deletes_safely(
         "guardrail must block before any HTTP request"
     );
     assert!(ensure_aurora_fork_prefix("prod-aurora").is_err());
-    assert_eq!(normalize_aurora_clone_id("PR_42").unwrap(), "makefast-fork-pr-42");
+    assert_eq!(
+        normalize_aurora_clone_id("PR_42").unwrap(),
+        "makefast-fork-pr-42"
+    );
 
     // 2. Create Aurora CoW fast clone with Serverless v2 ACUs + wait until available.
     let handle = client
@@ -293,7 +294,9 @@ async fn aurora_clone_verifies_sigv4_creates_cow_clone_polls_and_deletes_safely(
         Some("copy-on-write")
     );
     assert_eq!(
-        first_params.get("UseLatestRestorableTime").map(String::as_str),
+        first_params
+            .get("UseLatestRestorableTime")
+            .map(String::as_str),
         Some("true")
     );
     assert_eq!(

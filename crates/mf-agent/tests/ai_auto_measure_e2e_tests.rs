@@ -140,7 +140,11 @@ async fn gemini_provider_sends_x_goog_api_key_and_parses_tool_calls() {
         captured_key.lock().unwrap().as_str(),
         "AIza-test-gemini-secret-1234"
     );
-    assert!(captured_body.lock().unwrap().get("systemInstruction").is_some());
+    assert!(captured_body
+        .lock()
+        .unwrap()
+        .get("systemInstruction")
+        .is_some());
     let calls = resp.tool_calls().expect("expected Gemini tool calls");
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tool_name, "read_file");
@@ -203,7 +207,11 @@ async fn auto_measure_runs_saved_key_ai_tests_in_real_sandbox_and_reports_pr_fai
                     let turns = Arc::clone(&turns);
                     let auth_seen = Arc::clone(&auth_seen);
                     async move {
-                        if let Some(auth) = req.headers().get("authorization").and_then(|v| v.to_str().ok()) {
+                        if let Some(auth) = req
+                            .headers()
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                        {
                             *auth_seen.lock().unwrap() = auth.to_string();
                         }
                         let _ = req.into_body().collect().await;
@@ -306,7 +314,9 @@ async fn auto_measure_runs_saved_key_ai_tests_in_real_sandbox_and_reports_pr_fai
                             Response::builder()
                                 .status(StatusCode::OK)
                                 .header(CONTENT_TYPE, "application/json")
-                                .body(Full::new(Bytes::from(serde_json::to_vec(&payload).unwrap())))
+                                .body(Full::new(Bytes::from(
+                                    serde_json::to_vec(&payload).unwrap(),
+                                )))
                                 .unwrap(),
                         )
                     }
@@ -318,8 +328,8 @@ async fn auto_measure_runs_saved_key_ai_tests_in_real_sandbox_and_reports_pr_fai
 
     // 3. Execute `run_auto_measure_pipeline` with headless CI request-level LLM endpoint + key
     let state_dir = repo.join(".makefast");
-    let state_store = StateStore::open(&state_dir.join("state.db")).unwrap();
-    let telemetry_store = Arc::new(TelemetryStore::open(&state_dir.join("telemetry.db")).unwrap());
+    let state_store = StateStore::open(state_dir.join("state.db")).unwrap();
+    let telemetry_store = Arc::new(TelemetryStore::open(state_dir.join("telemetry.db")).unwrap());
     let signer = ReceiptSigner::from_seed_bytes([7u8; 32]);
     let cfg = MakefastConfig::named("discount-demo");
 
@@ -442,6 +452,14 @@ async fn auto_measure_runs_saved_key_ai_tests_in_real_sandbox_and_reports_pr_fai
         .iter()
         .find(|t| t.name == "test_negative_clamp")
         .unwrap();
-    assert!(persisted_fail.source_code.as_deref().unwrap_or("").contains("apply_discount"));
-    assert!(persisted_fail.failure_output.as_deref().unwrap_or("").contains("-50"));
+    assert!(persisted_fail
+        .source_code
+        .as_deref()
+        .unwrap_or("")
+        .contains("apply_discount"));
+    assert!(persisted_fail
+        .failure_output
+        .as_deref()
+        .unwrap_or("")
+        .contains("-50"));
 }

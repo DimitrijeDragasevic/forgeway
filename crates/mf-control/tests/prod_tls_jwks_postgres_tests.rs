@@ -865,7 +865,9 @@ impl EphemeralPostgres {
                 rcgen::KeyUsagePurpose::CrlSign,
             ];
             let ca_key = rcgen::KeyPair::generate().expect("generate PG CA keypair");
-            let ca_cert = ca_params.self_signed(&ca_key).expect("self-sign PG CA cert");
+            let ca_cert = ca_params
+                .self_signed(&ca_key)
+                .expect("self-sign PG CA cert");
 
             let mut leaf_params = rcgen::CertificateParams::new(vec![
                 "localhost".to_string(),

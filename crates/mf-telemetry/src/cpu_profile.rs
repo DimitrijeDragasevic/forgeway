@@ -232,8 +232,17 @@ pub fn parse_v8_cpuprofile_json(
     let mut total_active_samples = 0_u64;
     let mut gc_us = 0.0_f64;
 
-    let mut key_cache: HashMap<u32, (String, String, Option<String>, Option<String>, Option<u32>, &'static str, bool)> =
-        HashMap::with_capacity(prof.nodes.len());
+    struct CachedNodeMeta {
+        key: String,
+        symbol: String,
+        module: Option<String>,
+        file: Option<String>,
+        line: Option<u32>,
+        category: &'static str,
+        is_ignored: bool,
+    }
+
+    let mut key_cache: HashMap<u32, CachedNodeMeta> = HashMap::with_capacity(prof.nodes.len());
 
     for node in &prof.nodes {
         let raw_fn = node.call_frame.function_name.trim();
@@ -256,35 +265,46 @@ pub fn parse_v8_cpuprofile_json(
             file.as_deref().unwrap_or(""),
             line.map(|l| l.to_string()).unwrap_or_default()
         );
-        key_cache.insert(node.id, (key, symbol, module, file, line, category, is_ignored));
+        key_cache.insert(
+            node.id,
+            CachedNodeMeta {
+                key,
+                symbol,
+                module,
+                file,
+                line,
+                category,
+                is_ignored,
+            },
+        );
     }
 
     for (&leaf_id, &self_us) in &node_self_us {
-        let Some((leaf_key, symbol, module, file, line, category, is_ignored)) =
-            key_cache.get(&leaf_id)
-        else {
+        let Some(meta) = key_cache.get(&leaf_id) else {
             continue;
         };
-        if *is_ignored {
+        if meta.is_ignored {
             continue;
         }
         let samples = node_samples.get(&leaf_id).copied().unwrap_or(1);
         total_active_us += self_us;
         total_active_samples += samples;
-        if *category == "gc" {
+        if meta.category == "gc" {
             gc_us += self_us;
         }
 
-        let entry = agg.entry(leaf_key.clone()).or_insert_with(|| FunctionAccum {
-            symbol: symbol.clone(),
-            module: module.clone(),
-            file: file.clone(),
-            line: *line,
-            category,
-            self_us: 0.0,
-            total_us: 0.0,
-            samples: 0,
-        });
+        let entry = agg
+            .entry(meta.key.clone())
+            .or_insert_with(|| FunctionAccum {
+                symbol: meta.symbol.clone(),
+                module: meta.module.clone(),
+                file: meta.file.clone(),
+                line: meta.line,
+                category: meta.category,
+                self_us: 0.0,
+                total_us: 0.0,
+                samples: 0,
+            });
         entry.self_us += self_us;
         entry.samples += samples;
 
@@ -297,18 +317,20 @@ pub fn parse_v8_cpuprofile_json(
             if guard > 512 {
                 break;
             }
-            if let Some((k, sym, mod_name, f, ln, cat, ignored)) = key_cache.get(&cid) {
-                if !*ignored && visited_keys.insert(k.as_str()) {
-                    let anc = agg.entry(k.clone()).or_insert_with(|| FunctionAccum {
-                        symbol: sym.clone(),
-                        module: mod_name.clone(),
-                        file: f.clone(),
-                        line: *ln,
-                        category: cat,
-                        self_us: 0.0,
-                        total_us: 0.0,
-                        samples: 0,
-                    });
+            if let Some(anc_meta) = key_cache.get(&cid) {
+                if !anc_meta.is_ignored && visited_keys.insert(anc_meta.key.as_str()) {
+                    let anc = agg
+                        .entry(anc_meta.key.clone())
+                        .or_insert_with(|| FunctionAccum {
+                            symbol: anc_meta.symbol.clone(),
+                            module: anc_meta.module.clone(),
+                            file: anc_meta.file.clone(),
+                            line: anc_meta.line,
+                            category: anc_meta.category,
+                            self_us: 0.0,
+                            total_us: 0.0,
+                            samples: 0,
+                        });
                     anc.total_us += self_us;
                 }
             }
@@ -416,7 +438,9 @@ fn fn_match_key(f: &FunctionSample) -> String {
     format!(
         "{}@{}",
         f.symbol,
-        f.file.as_deref().unwrap_or(f.module.as_deref().unwrap_or(""))
+        f.file
+            .as_deref()
+            .unwrap_or(f.module.as_deref().unwrap_or(""))
     )
 }
 

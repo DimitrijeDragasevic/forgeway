@@ -3,7 +3,7 @@
 //! Interposes between a local/fork service and PostgreSQL on loopback, transparently
 //! forwarding PostgreSQL Frontend/Backend v3 frames while measuring exact per-query
 //! execution latency, extracting SQL statements (`Query 'Q'` and Extended `Parse 'P'`
-//! + `Execute 'E'`), correlating to active W3C `traceparent` contexts (either via an
+//! and `Execute 'E'`), correlating to active W3C `traceparent` contexts (either via an
 //! inline SQL comment `/*traceparent=00-<tid>-<sid>-01*/` or the shared active request
 //! trace context), and persisting real `SQL` [`SpanRecord`]s into [`TelemetryStore`].
 
@@ -222,7 +222,8 @@ fn extract_sql_operation(sql: &str) -> String {
         let up = w.to_ascii_uppercase();
         if matches!(up.as_str(), "FROM" | "INTO" | "UPDATE" | "JOIN") {
             if let Some(tbl) = words.get(i + 1) {
-                let clean_tbl = tbl.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.');
+                let clean_tbl =
+                    tbl.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.');
                 if !clean_tbl.is_empty() {
                     return format!("{verb} {clean_tbl}");
                 }
@@ -358,7 +359,8 @@ async fn proxy_pg_connection(
                 b'P' => {
                     // Extended Parse: stmt_name\0 query_sql\0 ...
                     let mut parts = payload.split(|&b| b == 0);
-                    let stmt_name = String::from_utf8_lossy(parts.next().unwrap_or(&[])).to_string();
+                    let stmt_name =
+                        String::from_utf8_lossy(parts.next().unwrap_or(&[])).to_string();
                     let sql = String::from_utf8_lossy(parts.next().unwrap_or(&[]))
                         .trim()
                         .to_string();
@@ -385,10 +387,9 @@ async fn proxy_pg_connection(
                 }
                 b'E' => {
                     // Extended Execute: portal_name\0 max_rows(4 bytes)
-                    let portal_name = String::from_utf8_lossy(
-                        payload.split(|&b| b == 0).next().unwrap_or(&[]),
-                    )
-                    .to_string();
+                    let portal_name =
+                        String::from_utf8_lossy(payload.split(|&b| b == 0).next().unwrap_or(&[]))
+                            .to_string();
                     let sql = portals_c2u
                         .lock()
                         .ok()
@@ -567,7 +568,9 @@ mod tests {
                 }
                 match tag {
                     b'Q' => {
-                        sock.write_all(&pg_frame(b'C', b"SELECT 42\0")).await.unwrap();
+                        sock.write_all(&pg_frame(b'C', b"SELECT 42\0"))
+                            .await
+                            .unwrap();
                         sock.write_all(&pg_frame(b'Z', b"I")).await.unwrap();
                     }
                     b'P' => {
@@ -577,7 +580,9 @@ mod tests {
                         sock.write_all(&pg_frame(b'2', &[])).await.unwrap();
                     }
                     b'E' => {
-                        sock.write_all(&pg_frame(b'C', b"SELECT 1\0")).await.unwrap();
+                        sock.write_all(&pg_frame(b'C', b"SELECT 1\0"))
+                            .await
+                            .unwrap();
                         sock.write_all(&pg_frame(b'Z', b"I")).await.unwrap();
                     }
                     b'X' => break,
@@ -708,7 +713,10 @@ mod tests {
         assert_eq!(hops[0].child_count, 2);
         assert_eq!(hops[1].protocol, "SQL");
         assert_eq!(hops[1].depth, 1);
-        assert_eq!(hops[1].parent_span_id.as_deref(), Some(root_span_id.as_str()));
+        assert_eq!(
+            hops[1].parent_span_id.as_deref(),
+            Some(root_span_id.as_str())
+        );
         assert!(hops[1]
             .sql_statement
             .as_deref()

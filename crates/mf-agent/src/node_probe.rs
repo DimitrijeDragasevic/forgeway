@@ -768,9 +768,14 @@ srv.listen({port_a}, '127.0.0.1');
         fs::create_dir_all(&dir_a).unwrap();
 
         let mut env_b = BTreeMap::new();
-        let prof_dir_b =
-            prepare_node_probe_for_fork(&dir_b, &otlp_url, "pricing-backend", "candidate", &mut env_b)
-                .unwrap();
+        let prof_dir_b = prepare_node_probe_for_fork(
+            &dir_b,
+            &otlp_url,
+            "pricing-backend",
+            "candidate",
+            &mut env_b,
+        )
+        .unwrap();
         let mut env_a = BTreeMap::new();
         let _prof_dir_a =
             prepare_node_probe_for_fork(&dir_a, &otlp_url, "web-frontend", "candidate", &mut env_a)
@@ -854,7 +859,9 @@ srv.listen({port_a}, '127.0.0.1');
             "expected both web-frontend and pricing-backend spans in trace, got {services:?}"
         );
         assert!(
-            dist.hops.iter().any(|h| h.protocol == "INTERNAL" && h.route == "loadDemoPricing"),
+            dist.hops
+                .iter()
+                .any(|h| h.protocol == "INTERNAL" && h.route == "loadDemoPricing"),
             "expected INTERNAL feature stage span `loadDemoPricing`"
         );
         assert!(

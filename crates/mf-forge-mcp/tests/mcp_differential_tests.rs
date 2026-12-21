@@ -456,12 +456,8 @@ async fn mcp_stdio_vs_streamable_http_differential_catalog_and_tools_call_parity
         .as_array()
         .expect("http tools array");
     assert_eq!(stdio_tools.len(), 23);
-    assert!(stdio_tools
-        .iter()
-        .any(|t| t["name"] == "compare_branch"));
-    assert!(stdio_tools
-        .iter()
-        .any(|t| t["name"] == "sql_prove"));
+    assert!(stdio_tools.iter().any(|t| t["name"] == "compare_branch"));
+    assert!(stdio_tools.iter().any(|t| t["name"] == "sql_prove"));
     assert!(stdio_tools
         .iter()
         .any(|t| t["name"] == "profile_auto_measure"));

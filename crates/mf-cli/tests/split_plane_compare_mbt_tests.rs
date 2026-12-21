@@ -116,7 +116,10 @@ fn init_mbt_repo() -> (TempDir, std::path::PathBuf) {
     .unwrap();
 
     git(repo, &["add", "."]);
-    git(repo, &["commit", "-m", "baseline: clean pricing and schema"]);
+    git(
+        repo,
+        &["commit", "-m", "baseline: clean pricing and schema"],
+    );
 
     let db_path = repo.join("live_probe.sqlite");
     {

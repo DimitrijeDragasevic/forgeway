@@ -19,32 +19,152 @@ struct ModelPrice {
 /// Ordered most-specific prefix first so e.g. `gpt-4o-mini` matches before `gpt-4o`.
 const MODEL_PRICES: &[ModelPrice] = &[
     // OpenAI
-    ModelPrice { prefix: "gpt-5-mini", input_per_m: 0.25, output_per_m: 2.00, cache_read_per_m: 0.025 },
-    ModelPrice { prefix: "gpt-5-nano", input_per_m: 0.05, output_per_m: 0.40, cache_read_per_m: 0.005 },
-    ModelPrice { prefix: "gpt-5", input_per_m: 1.25, output_per_m: 10.00, cache_read_per_m: 0.125 },
-    ModelPrice { prefix: "gpt-4.1-mini", input_per_m: 0.40, output_per_m: 1.60, cache_read_per_m: 0.10 },
-    ModelPrice { prefix: "gpt-4.1-nano", input_per_m: 0.10, output_per_m: 0.40, cache_read_per_m: 0.025 },
-    ModelPrice { prefix: "gpt-4.1", input_per_m: 2.00, output_per_m: 8.00, cache_read_per_m: 0.50 },
-    ModelPrice { prefix: "gpt-4o-mini", input_per_m: 0.15, output_per_m: 0.60, cache_read_per_m: 0.075 },
-    ModelPrice { prefix: "gpt-4o", input_per_m: 2.50, output_per_m: 10.00, cache_read_per_m: 1.25 },
-    ModelPrice { prefix: "o4-mini", input_per_m: 1.10, output_per_m: 4.40, cache_read_per_m: 0.275 },
-    ModelPrice { prefix: "o3-mini", input_per_m: 1.10, output_per_m: 4.40, cache_read_per_m: 0.55 },
-    ModelPrice { prefix: "o3", input_per_m: 2.00, output_per_m: 8.00, cache_read_per_m: 0.50 },
+    ModelPrice {
+        prefix: "gpt-5-mini",
+        input_per_m: 0.25,
+        output_per_m: 2.00,
+        cache_read_per_m: 0.025,
+    },
+    ModelPrice {
+        prefix: "gpt-5-nano",
+        input_per_m: 0.05,
+        output_per_m: 0.40,
+        cache_read_per_m: 0.005,
+    },
+    ModelPrice {
+        prefix: "gpt-5",
+        input_per_m: 1.25,
+        output_per_m: 10.00,
+        cache_read_per_m: 0.125,
+    },
+    ModelPrice {
+        prefix: "gpt-4.1-mini",
+        input_per_m: 0.40,
+        output_per_m: 1.60,
+        cache_read_per_m: 0.10,
+    },
+    ModelPrice {
+        prefix: "gpt-4.1-nano",
+        input_per_m: 0.10,
+        output_per_m: 0.40,
+        cache_read_per_m: 0.025,
+    },
+    ModelPrice {
+        prefix: "gpt-4.1",
+        input_per_m: 2.00,
+        output_per_m: 8.00,
+        cache_read_per_m: 0.50,
+    },
+    ModelPrice {
+        prefix: "gpt-4o-mini",
+        input_per_m: 0.15,
+        output_per_m: 0.60,
+        cache_read_per_m: 0.075,
+    },
+    ModelPrice {
+        prefix: "gpt-4o",
+        input_per_m: 2.50,
+        output_per_m: 10.00,
+        cache_read_per_m: 1.25,
+    },
+    ModelPrice {
+        prefix: "o4-mini",
+        input_per_m: 1.10,
+        output_per_m: 4.40,
+        cache_read_per_m: 0.275,
+    },
+    ModelPrice {
+        prefix: "o3-mini",
+        input_per_m: 1.10,
+        output_per_m: 4.40,
+        cache_read_per_m: 0.55,
+    },
+    ModelPrice {
+        prefix: "o3",
+        input_per_m: 2.00,
+        output_per_m: 8.00,
+        cache_read_per_m: 0.50,
+    },
     // Anthropic
-    ModelPrice { prefix: "claude-opus-4", input_per_m: 15.00, output_per_m: 75.00, cache_read_per_m: 1.50 },
-    ModelPrice { prefix: "claude-sonnet-4", input_per_m: 3.00, output_per_m: 15.00, cache_read_per_m: 0.30 },
-    ModelPrice { prefix: "claude-3-7-sonnet", input_per_m: 3.00, output_per_m: 15.00, cache_read_per_m: 0.30 },
-    ModelPrice { prefix: "claude-3.7-sonnet", input_per_m: 3.00, output_per_m: 15.00, cache_read_per_m: 0.30 },
-    ModelPrice { prefix: "claude-3-5-sonnet", input_per_m: 3.00, output_per_m: 15.00, cache_read_per_m: 0.30 },
-    ModelPrice { prefix: "claude-3.5-sonnet", input_per_m: 3.00, output_per_m: 15.00, cache_read_per_m: 0.30 },
-    ModelPrice { prefix: "claude-3-5-haiku", input_per_m: 0.80, output_per_m: 4.00, cache_read_per_m: 0.08 },
-    ModelPrice { prefix: "claude-3.5-haiku", input_per_m: 0.80, output_per_m: 4.00, cache_read_per_m: 0.08 },
-    ModelPrice { prefix: "claude-haiku-4", input_per_m: 1.00, output_per_m: 5.00, cache_read_per_m: 0.10 },
+    ModelPrice {
+        prefix: "claude-opus-4",
+        input_per_m: 15.00,
+        output_per_m: 75.00,
+        cache_read_per_m: 1.50,
+    },
+    ModelPrice {
+        prefix: "claude-sonnet-4",
+        input_per_m: 3.00,
+        output_per_m: 15.00,
+        cache_read_per_m: 0.30,
+    },
+    ModelPrice {
+        prefix: "claude-3-7-sonnet",
+        input_per_m: 3.00,
+        output_per_m: 15.00,
+        cache_read_per_m: 0.30,
+    },
+    ModelPrice {
+        prefix: "claude-3.7-sonnet",
+        input_per_m: 3.00,
+        output_per_m: 15.00,
+        cache_read_per_m: 0.30,
+    },
+    ModelPrice {
+        prefix: "claude-3-5-sonnet",
+        input_per_m: 3.00,
+        output_per_m: 15.00,
+        cache_read_per_m: 0.30,
+    },
+    ModelPrice {
+        prefix: "claude-3.5-sonnet",
+        input_per_m: 3.00,
+        output_per_m: 15.00,
+        cache_read_per_m: 0.30,
+    },
+    ModelPrice {
+        prefix: "claude-3-5-haiku",
+        input_per_m: 0.80,
+        output_per_m: 4.00,
+        cache_read_per_m: 0.08,
+    },
+    ModelPrice {
+        prefix: "claude-3.5-haiku",
+        input_per_m: 0.80,
+        output_per_m: 4.00,
+        cache_read_per_m: 0.08,
+    },
+    ModelPrice {
+        prefix: "claude-haiku-4",
+        input_per_m: 1.00,
+        output_per_m: 5.00,
+        cache_read_per_m: 0.10,
+    },
     // Google Gemini
-    ModelPrice { prefix: "gemini-2.5-pro", input_per_m: 1.25, output_per_m: 10.00, cache_read_per_m: 0.3125 },
-    ModelPrice { prefix: "gemini-2.5-flash-lite", input_per_m: 0.10, output_per_m: 0.40, cache_read_per_m: 0.025 },
-    ModelPrice { prefix: "gemini-2.5-flash", input_per_m: 0.30, output_per_m: 2.50, cache_read_per_m: 0.075 },
-    ModelPrice { prefix: "gemini-2.0-flash", input_per_m: 0.10, output_per_m: 0.40, cache_read_per_m: 0.025 },
+    ModelPrice {
+        prefix: "gemini-2.5-pro",
+        input_per_m: 1.25,
+        output_per_m: 10.00,
+        cache_read_per_m: 0.3125,
+    },
+    ModelPrice {
+        prefix: "gemini-2.5-flash-lite",
+        input_per_m: 0.10,
+        output_per_m: 0.40,
+        cache_read_per_m: 0.025,
+    },
+    ModelPrice {
+        prefix: "gemini-2.5-flash",
+        input_per_m: 0.30,
+        output_per_m: 2.50,
+        cache_read_per_m: 0.075,
+    },
+    ModelPrice {
+        prefix: "gemini-2.0-flash",
+        input_per_m: 0.10,
+        output_per_m: 0.40,
+        cache_read_per_m: 0.025,
+    },
 ];
 
 /// Normalizes provider-prefixed model names (Bedrock `us.anthropic.`, Vertex `models/`, etc.).
@@ -77,7 +197,10 @@ pub fn estimate_llm_cost_usd(
     cache_read_tokens: u64,
 ) -> f64 {
     let norm = normalize_model_name(model);
-    let Some(p) = MODEL_PRICES.iter().find(|entry| norm.starts_with(entry.prefix)) else {
+    let Some(p) = MODEL_PRICES
+        .iter()
+        .find(|entry| norm.starts_with(entry.prefix))
+    else {
         return 0.0;
     };
     let cached = cache_read_tokens.min(input_tokens);
@@ -127,9 +250,17 @@ pub fn extract_span_genai_info(span: &SpanRecord) -> Option<SpanGenAiInfo> {
     let agent = get_nonempty(attrs, &["gen_ai.agent.name", "gen_ai.agent.id"]);
     let tool = get_nonempty(attrs, &["gen_ai.tool.name"]);
 
-    let input_tokens = parse_u64(attrs, &["gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"]);
-    let output_tokens =
-        parse_u64(attrs, &["gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens"]);
+    let input_tokens = parse_u64(
+        attrs,
+        &["gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens"],
+    );
+    let output_tokens = parse_u64(
+        attrs,
+        &[
+            "gen_ai.usage.output_tokens",
+            "gen_ai.usage.completion_tokens",
+        ],
+    );
     let cache_read_tokens = parse_u64(
         attrs,
         &[
@@ -169,8 +300,12 @@ pub fn extract_span_genai_info(span: &SpanRecord) -> Option<SpanGenAiInfo> {
     let mut eval_scores = BTreeMap::new();
     if let Some(name) = get_nonempty(attrs, &["gen_ai.evaluation.name"]) {
         if let Some(val) = parse_eval_score(
-            attrs.get("gen_ai.evaluation.score.value").map(String::as_str),
-            attrs.get("gen_ai.evaluation.score.label").map(String::as_str),
+            attrs
+                .get("gen_ai.evaluation.score.value")
+                .map(String::as_str),
+            attrs
+                .get("gen_ai.evaluation.score.label")
+                .map(String::as_str),
         ) {
             eval_scores.insert(name, val);
         }
@@ -276,32 +411,32 @@ pub fn summarize_genai_spans(
 
         let explicit_handoff = info.operation.as_deref() == Some("handoff")
             || sp.attributes.contains_key("gen_ai.handoff.latency_ms");
-        let parent_agent_handoff = if let (Some(pid), Some(child_agent)) =
-            (parent_id, info.agent.as_deref())
-        {
-            let is_agent_op = info.operation.as_deref() == Some("invoke_agent")
-                || info.operation.is_none();
-            if is_agent_op {
-                if let Some((parent_agent, _)) = agent_by_span_id.get(pid) {
-                    *parent_agent != child_agent
+        let parent_agent_handoff =
+            if let (Some(pid), Some(child_agent)) = (parent_id, info.agent.as_deref()) {
+                let is_agent_op =
+                    info.operation.as_deref() == Some("invoke_agent") || info.operation.is_none();
+                if is_agent_op {
+                    if let Some((parent_agent, _)) = agent_by_span_id.get(pid) {
+                        *parent_agent != child_agent
+                    } else {
+                        op_by_span_id.get(pid).copied() == Some("invoke_workflow")
+                    }
                 } else {
-                    op_by_span_id.get(pid).copied() == Some("invoke_workflow")
+                    false
                 }
             } else {
                 false
-            }
-        } else {
-            false
-        };
+            };
 
         if explicit_handoff || parent_agent_handoff {
             handoffs += 1;
-            if !sp.is_error && (sp.status_code == 0 || (sp.status_code < 400 && sp.status_code != 599))
+            if !sp.is_error
+                && (sp.status_code == 0 || (sp.status_code < 400 && sp.status_code != 599))
             {
                 handoff_ok += 1;
             }
-            let lat_ms = parse_f64(&sp.attributes, &["gen_ai.handoff.latency_ms"])
-                .unwrap_or_else(|| {
+            let lat_ms =
+                parse_f64(&sp.attributes, &["gen_ai.handoff.latency_ms"]).unwrap_or_else(|| {
                     if let Some(pid) = parent_id {
                         if let Some((_, p_start)) = agent_by_span_id.get(pid) {
                             let gap = span_start_ms(sp, *epoch) - p_start;
@@ -324,7 +459,10 @@ pub fn summarize_genai_spans(
             }
         }
 
-        if is_llm_call || info.guardrail_triggered || sp.attributes.contains_key("guardrail.triggered") {
+        if is_llm_call
+            || info.guardrail_triggered
+            || sp.attributes.contains_key("guardrail.triggered")
+        {
             guardrail_checked += 1;
             if info.guardrail_triggered {
                 guardrail_violations += 1;
@@ -477,11 +615,23 @@ pub fn record_genai_span(
     let mut attributes = BTreeMap::new();
     attributes.insert("gen_ai.operation.name".to_string(), "chat".to_string());
     attributes.insert("gen_ai.system".to_string(), span.gen_ai_system.clone());
-    attributes.insert("gen_ai.request.model".to_string(), span.request_model.clone());
-    attributes.insert("gen_ai.usage.input_tokens".to_string(), span.input_tokens.to_string());
-    attributes.insert("gen_ai.usage.output_tokens".to_string(), span.output_tokens.to_string());
+    attributes.insert(
+        "gen_ai.request.model".to_string(),
+        span.request_model.clone(),
+    );
+    attributes.insert(
+        "gen_ai.usage.input_tokens".to_string(),
+        span.input_tokens.to_string(),
+    );
+    attributes.insert(
+        "gen_ai.usage.output_tokens".to_string(),
+        span.output_tokens.to_string(),
+    );
     if span.cost_usd > 0.0 {
-        attributes.insert("gen_ai.usage.cost".to_string(), format!("{:.6}", span.cost_usd));
+        attributes.insert(
+            "gen_ai.usage.cost".to_string(),
+            format!("{:.6}", span.cost_usd),
+        );
     }
     attributes.insert("otel.span_kind".to_string(), "CLIENT".to_string());
     attributes.insert(
@@ -607,15 +757,27 @@ fn pct_delta(base: f64, cand: f64) -> f64 {
 }
 
 fn round2(v: f64) -> f64 {
-    if !v.is_finite() { 0.0 } else { (v * 100.0).round() / 100.0 }
+    if !v.is_finite() {
+        0.0
+    } else {
+        (v * 100.0).round() / 100.0
+    }
 }
 
 fn round4(v: f64) -> f64 {
-    if !v.is_finite() { 0.0 } else { (v * 10_000.0).round() / 10_000.0 }
+    if !v.is_finite() {
+        0.0
+    } else {
+        (v * 10_000.0).round() / 10_000.0
+    }
 }
 
 fn round6(v: f64) -> f64 {
-    if !v.is_finite() { 0.0 } else { (v * 1_000_000.0).round() / 1_000_000.0 }
+    if !v.is_finite() {
+        0.0
+    } else {
+        (v * 1_000_000.0).round() / 1_000_000.0
+    }
 }
 
 #[cfg(test)]
@@ -655,11 +817,19 @@ mod tests {
         let c1 = estimate_llm_cost_usd("gpt-4o", 1_000_000, 100_000, 0);
         assert!((c1 - 3.5).abs() < 1e-6);
 
-        let c2 = estimate_llm_cost_usd("us.anthropic.claude-3-5-sonnet-20241022", 1_000_000, 0, 500_000);
+        let c2 = estimate_llm_cost_usd(
+            "us.anthropic.claude-3-5-sonnet-20241022",
+            1_000_000,
+            0,
+            500_000,
+        );
         // 500k uncached @ $3/M = $1.50 + 500k cached @ $0.30/M = $0.15 => $1.65
         assert!((c2 - 1.65).abs() < 1e-6);
 
-        assert_eq!(estimate_llm_cost_usd("unknown-local-model", 1000, 500, 0), 0.0);
+        assert_eq!(
+            estimate_llm_cost_usd("unknown-local-model", 1000, 500, 0),
+            0.0
+        );
     }
 
     #[test]

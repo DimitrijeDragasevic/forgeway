@@ -298,6 +298,7 @@ proptest! {
                             },
                             ForkCreateOptions {
                                 allow_unsealed: true,
+                                allow_copy_fallback: true,
                             },
                         )
                         .expect("create CoW fork");

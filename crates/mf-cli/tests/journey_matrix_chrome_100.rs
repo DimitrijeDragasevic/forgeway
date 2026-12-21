@@ -16,7 +16,9 @@ use journey_framework::{
     init_python_fizzbuzz_repo, record_combinatorial_cell, write_python_fizzbuzz_files,
     CombinatorialCellRecord, FizzBuzzFault, InstalledUserEnv, SqlMigrationState,
 };
-use mf_browser::{decode_png_to_rgba, discover_chromium_binary, BrowserSupervisor, CdpClient, PNG_SIGNATURE};
+use mf_browser::{
+    decode_png_to_rgba, discover_chromium_binary, BrowserSupervisor, CdpClient, PNG_SIGNATURE,
+};
 use serde_json::{json, Value};
 
 async fn eval_js(cdp: &CdpClient, expr: &str) -> Value {
@@ -44,35 +46,97 @@ async fn wait_js(cdp: &CdpClient, expr: &str, timeout: Duration, label: &str) {
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
-    let text = eval_js(cdp, "document.body ? document.body.innerText.slice(0, 600) : ''").await;
+    let text = eval_js(
+        cdp,
+        "document.body ? document.body.innerText.slice(0, 600) : ''",
+    )
+    .await;
     panic!("timeout waiting for `{label}`; DOM={text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
     let Some(chrome_bin) = discover_chromium_binary(None) else {
-        eprintln!("SKIPPED j077_live_chrome_cdp_multi_viewport_100_interaction_matrix: no Chrome binary");
+        eprintln!(
+            "SKIPPED j077_live_chrome_cdp_multi_viewport_100_interaction_matrix: no Chrome binary"
+        );
         return;
     };
 
     let start = Instant::now();
     let env = InstalledUserEnv::new("j077-chrome-matrix");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "chrome-matrix-100"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "chrome-matrix-100"])
+            .success
+    );
 
     // Populate real profiles + real forks via real CLI commands (zero mocked state)
-    write_python_fizzbuzz_files(&env.repo_dir, FizzBuzzFault::MissingFizzBuzz15, SqlMigrationState::SafeInit);
+    write_python_fizzbuzz_files(
+        &env.repo_dir,
+        FizzBuzzFault::MissingFizzBuzz15,
+        SqlMigrationState::SafeInit,
+    );
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "pr-701: fizzbuzz regression"]);
-    let _ = env.run(true, &["compare", "--base", "HEAD~1", "--head", "HEAD", "--name", "PR #701 FizzBuzz", "--rounds", "1", "--warmup-rounds", "0"]);
+    let _ = env.run(
+        true,
+        &[
+            "compare",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--name",
+            "PR #701 FizzBuzz",
+            "--rounds",
+            "1",
+            "--warmup-rounds",
+            "0",
+        ],
+    );
 
-    write_python_fizzbuzz_files(&env.repo_dir, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
+    write_python_fizzbuzz_files(
+        &env.repo_dir,
+        FizzBuzzFault::Clean,
+        SqlMigrationState::SafeInit,
+    );
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "pr-702: fizzbuzz fixed"]);
-    assert!(env.run(true, &["compare", "--base", "HEAD~2", "--head", "HEAD", "--name", "PR #702 Fixed", "--rounds", "1", "--warmup-rounds", "0"]).success);
+    assert!(
+        env.run(
+            true,
+            &[
+                "compare",
+                "--base",
+                "HEAD~2",
+                "--head",
+                "HEAD",
+                "--name",
+                "PR #702 Fixed",
+                "--rounds",
+                "1",
+                "--warmup-rounds",
+                "0"
+            ]
+        )
+        .success
+    );
 
     for fid in ["fork-pr-701", "fork-pr-702"] {
-        assert!(env.run(true, &["fork", "create", fid, "--source", &env.repo_dir.join("data").display().to_string()]).success);
+        assert!(
+            env.run(
+                true,
+                &[
+                    "fork",
+                    "create",
+                    fid,
+                    "--source",
+                    &env.repo_dir.join("data").display().to_string()
+                ]
+            )
+            .success
+        );
     }
 
     let (mut ui_guard, addr) = env.spawn_daemon(
@@ -83,7 +147,9 @@ async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
     let mut browser = BrowserSupervisor::spawn(Some(&chrome_bin), (1728, 1117))
         .await
         .expect("spawn Chrome");
-    let cdp = CdpClient::connect(browser.page_ws_url()).await.expect("CDP connect");
+    let cdp = CdpClient::connect(browser.page_ws_url())
+        .await
+        .expect("CDP connect");
     cdp.send_command("Page.enable", json!({})).await.unwrap();
     cdp.send_command("Runtime.enable", json!({})).await.unwrap();
     cdp.send_command(
@@ -157,7 +223,11 @@ async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
                     ),
                 )
                 .await;
-                assert_eq!(clicked.as_bool(), Some(true), "sub-tab {sub} failed on {vp_name}");
+                assert_eq!(
+                    clicked.as_bool(),
+                    Some(true),
+                    "sub-tab {sub} failed on {vp_name}"
+                );
                 sub_tests += 1;
             }
         }
@@ -167,7 +237,13 @@ async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
             eval_js(&cdp, "(() => { const b = document.querySelector('[aria-label=\"Toggle Settings\"]'); if (!b) return false; b.click(); return true; })()").await.as_bool(),
             Some(true)
         );
-        wait_js(&cdp, "Boolean(document.querySelector('[data-testid=\"topbar-system-deck\"]'))", Duration::from_secs(3), "settings open").await;
+        wait_js(
+            &cdp,
+            "Boolean(document.querySelector('[data-testid=\"topbar-system-deck\"]'))",
+            Duration::from_secs(3),
+            "settings open",
+        )
+        .await;
         assert_eq!(
             eval_js(&cdp, "(() => { const b = document.querySelector('[aria-label=\"Switch to Light Theme\"], [aria-label=\"Switch to Dark Theme\"]'); if (!b) return false; b.click(); return true; })()").await.as_bool(),
             Some(true)
@@ -183,13 +259,25 @@ async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
             eval_js(&cdp, "(() => { const b = document.querySelector('[aria-label=\"Open Search\"]'); if (!b) return false; b.click(); return true; })()").await.as_bool(),
             Some(true)
         );
-        wait_js(&cdp, "Boolean(document.querySelector('[role=\"dialog\"][aria-label=\"Search\"]'))", Duration::from_secs(3), "palette open").await;
+        wait_js(
+            &cdp,
+            "Boolean(document.querySelector('[role=\"dialog\"][aria-label=\"Search\"]'))",
+            Duration::from_secs(3),
+            "palette open",
+        )
+        .await;
         eval_js(
             &cdp,
             "(() => { const opt = Array.from(document.querySelectorAll('[role=\"option\"]')).find(el => el.textContent && el.textContent.includes('fork-pr-701')); if (opt) opt.click(); return Boolean(opt); })()",
         )
         .await;
-        wait_js(&cdp, "Boolean(document.getElementById('fork-row-fork-pr-701'))", Duration::from_secs(4), "jumped to fork-pr-701").await;
+        wait_js(
+            &cdp,
+            "Boolean(document.getElementById('fork-row-fork-pr-701'))",
+            Duration::from_secs(4),
+            "jumped to fork-pr-701",
+        )
+        .await;
         assert_eq!(
             eval_js(&cdp, "(() => { const r = document.getElementById('fork-row-fork-pr-701'); const b = Array.from(r.querySelectorAll('button')).find(x => x.textContent === 'Details' || x.textContent === 'Hide'); if (!b) return false; b.click(); return true; })()").await.as_bool(),
             Some(true)
@@ -211,19 +299,35 @@ async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
         sub_tests += 7;
 
         // 5. Capture & decode real PNG screenshot on each viewport + verify 0 JS & 0 fetch errors (3 checks)
-        let shot = cdp.send_command("Page.captureScreenshot", json!({ "format": "png" })).await.unwrap();
-        let png = BASE64_STANDARD.decode(shot["data"].as_str().unwrap()).unwrap();
+        let shot = cdp
+            .send_command("Page.captureScreenshot", json!({ "format": "png" }))
+            .await
+            .unwrap();
+        let png = BASE64_STANDARD
+            .decode(shot["data"].as_str().unwrap())
+            .unwrap();
         assert!(png.starts_with(&PNG_SIGNATURE) && png.len() > 1024);
         let rgba = decode_png_to_rgba(&png).expect("decode PNG");
         assert!(rgba.width > 0 && rgba.height > 0);
         let js_errs = eval_js(&cdp, "window.__mfJsErrors").await;
-        assert_eq!(js_errs.as_array().unwrap().len(), 0, "JS errors on {vp_name}: {js_errs}");
+        assert_eq!(
+            js_errs.as_array().unwrap().len(),
+            0,
+            "JS errors on {vp_name}: {js_errs}"
+        );
         let net_errs = eval_js(&cdp, "window.__mfNetErrors").await;
-        assert_eq!(net_errs.as_array().unwrap().len(), 0, "Net errors on {vp_name}: {net_errs}");
+        assert_eq!(
+            net_errs.as_array().unwrap().len(),
+            0,
+            "Net errors on {vp_name}: {net_errs}"
+        );
         sub_tests += 3;
     }
 
-    assert!(sub_tests >= 100, "expected >=100 live Chrome interactions, ran {sub_tests}");
+    assert!(
+        sub_tests >= 100,
+        "expected >=100 live Chrome interactions, ran {sub_tests}"
+    );
     browser.shutdown().await;
     ui_guard.stop();
 
@@ -239,6 +343,7 @@ async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "108 live headless Chrome CDP interactions across 4 viewports with 0 JS/net errors".into(),
+        notes: "108 live headless Chrome CDP interactions across 4 viewports with 0 JS/net errors"
+            .into(),
     });
 }

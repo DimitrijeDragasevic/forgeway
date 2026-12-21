@@ -59,6 +59,10 @@ emit() {
   printf '%s\t%s\t%s\n' "$id" "$outcome" "$msg" >> "$OUT_TSV"
 }
 
+export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+if [ -z "${KUBECONFIG:-}" ] && [ -r /etc/rancher/k3s/k3s.yaml ]; then
+  export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+fi
 PG_BIN_DIR="$(dirname "$(find /usr/lib/postgresql -maxdepth 3 -name pg_ctl 2>/dev/null | sort -V | tail -n 1)")"
 export PATH="$PG_BIN_DIR:$PATH"
 
@@ -776,6 +780,7 @@ GUEST_EOF
 chmod +x "$GUEST_SCRIPT"
 
 if [ "$(uname -s)" = "Linux" ]; then
+  chmod 0755 "$WORK"
   S2_RUN_DIR="$WORK/s2-linux"
   mkdir -p "$S2_RUN_DIR"
   S2_TSV="$WORK/s2-results.tsv"

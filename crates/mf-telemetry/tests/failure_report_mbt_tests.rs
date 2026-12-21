@@ -3,8 +3,8 @@
 //! (`mf_telemetry::enrich_profile_failure_reasons` & `render_feature_profile_markdown`).
 
 use mf_protocol::{
-    AutoMeasureAgentSummary, AutoMeasureDiscoveryReport, CiStepReport,
-    DiscoveredTestOrBenchTarget, WorkloadProfile,
+    AutoMeasureAgentSummary, AutoMeasureDiscoveryReport, CiStepReport, DiscoveredTestOrBenchTarget,
+    WorkloadProfile,
 };
 use mf_telemetry::{
     build_feature_comparison_profile, detect_host_hardware_profile, enrich_profile_failure_reasons,

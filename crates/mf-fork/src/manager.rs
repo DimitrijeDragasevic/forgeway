@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use mf_protocol::{
     now_utc_rfc3339, ForkComputeMode, ForkHandle, ForkRuntimeState, ForkRuntimeStatus, ForkSpec,
-    StorageBackendPreference,
+    StorageBackendKind, StorageBackendPreference,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,13 @@ pub struct ForkCreateOptions {
     /// running in an unprivileged environment without root netns / Seatbelt.
     #[serde(default)]
     pub allow_unsealed: bool,
+    /// When `false` (default), `StorageBackendPreference::Auto` fails closed if
+    /// the host filesystem lacks Copy-on-Write support (e.g. Linux `ext4`).
+    /// Ephemeral scratch worktrees (such as `profile auto`, `ci optimize --verify`,
+    /// or live test replay) may opt in to explicit `Copy` fallback when CoW is
+    /// unavailable on the temp filesystem.
+    #[serde(default)]
+    pub allow_copy_fallback: bool,
 }
 
 /// Sealed sandbox isolation policy persisted at `<fork_dir>/.makefast/isolation.json`.
@@ -113,6 +120,7 @@ impl ForkManager {
             spec,
             ForkCreateOptions {
                 allow_unsealed: self.allow_unsealed,
+                allow_copy_fallback: false,
             },
         )
     }
@@ -143,12 +151,26 @@ impl ForkManager {
         }
 
         let zfs_meta_path = self.fork_zfs_meta_path(&spec.fork_id);
-        let (backend_used, _, _) = clone_directory_cow_with_zfs_meta(
+        let (backend_used, _, _) = match clone_directory_cow_with_zfs_meta(
             source_path,
             &fork_dir,
             spec.backend,
             Some(&zfs_meta_path),
-        )?;
+        ) {
+            Ok(res) => res,
+            Err(ForkError::BackendFailed { .. })
+                if options.allow_copy_fallback
+                    && spec.backend == StorageBackendPreference::Auto =>
+            {
+                clone_directory_cow_with_zfs_meta(
+                    source_path,
+                    &fork_dir,
+                    StorageBackendPreference::Copy,
+                    Some(&zfs_meta_path),
+                )?
+            }
+            Err(err) => return Err(err),
+        };
 
         // Keep the live sealed network handle outside the fallible closure so any
         // error occurring before runtime status persistence tears down netns/Seatbelt.
@@ -273,7 +295,9 @@ impl ForkManager {
                 backend_used,
                 Some(&zfs_meta_path),
             )?;
-            let physical_delta_bytes = if spec.backend == StorageBackendPreference::Copy {
+            let physical_delta_bytes = if spec.backend == StorageBackendPreference::Copy
+                || backend_used == StorageBackendKind::HardlinkCopy
+            {
                 logical_bytes
             } else {
                 computed_delta

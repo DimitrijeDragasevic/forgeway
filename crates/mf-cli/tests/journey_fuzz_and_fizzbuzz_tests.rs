@@ -122,23 +122,26 @@ fn fuzz02_live_http_fizzbuzz_differential_and_mutation_kill_matrix() {
 
     // Fuzz batch endpoint with arbitrary slices of integers
     runner
-        .run(&proptest::collection::vec(-1000i64..1000i64, 0..32), |nums| {
-            let payload = json!({ "numbers": nums }).to_string();
-            let (st, body) = http_post_blocking(
-                &format!("http://{addr}/fizzbuzz/batch"),
-                payload.as_bytes(),
-            );
-            prop_assert_eq!(st, 200);
-            let v: Value = serde_json::from_str(&body).unwrap();
-            let results = v["results"].as_array().unwrap();
-            prop_assert_eq!(results.len(), nums.len());
-            for (item, &n) in results.iter().zip(nums.iter()) {
-                prop_assert_eq!(item["n"].as_i64(), Some(n));
-                let expected = canonical_fizzbuzz(n);
-                prop_assert_eq!(item["value"].as_str(), Some(expected.as_str()));
-            }
-            Ok(())
-        })
+        .run(
+            &proptest::collection::vec(-1000i64..1000i64, 0..32),
+            |nums| {
+                let payload = json!({ "numbers": nums }).to_string();
+                let (st, body) = http_post_blocking(
+                    &format!("http://{addr}/fizzbuzz/batch"),
+                    payload.as_bytes(),
+                );
+                prop_assert_eq!(st, 200);
+                let v: Value = serde_json::from_str(&body).unwrap();
+                let results = v["results"].as_array().unwrap();
+                prop_assert_eq!(results.len(), nums.len());
+                for (item, &n) in results.iter().zip(nums.iter()) {
+                    prop_assert_eq!(item["n"].as_i64(), Some(n));
+                    let expected = canonical_fizzbuzz(n);
+                    prop_assert_eq!(item["value"].as_str(), Some(expected.as_str()));
+                }
+                Ok(())
+            },
+        )
         .expect("live HTTP batch fizzbuzz differential fuzz passed");
 
     // Malformed / adversarial FizzBuzz HTTP requests must return 400/404, never 500!
@@ -231,7 +234,9 @@ fn fuzz02_live_http_fizzbuzz_differential_and_mutation_kill_matrix() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "40 single + 40 batch proptest HTTP differential cases + 100% FizzBuzz mutation kill".into(),
+        notes:
+            "40 single + 40 batch proptest HTTP differential cases + 100% FizzBuzz mutation kill"
+                .into(),
     });
 }
 
@@ -493,7 +498,10 @@ fn fuzz04_adversarial_sql_linter_mcp_jsonrpc_and_promql_input_fuzzer() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("fuzz04-adversarial");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "fuzz-adversarial"]).success);
+    assert!(
+        env.run(false, &["init", "--name", "fuzz-adversarial"])
+            .success
+    );
 
     // 1. Fuzz arbitrary SQL strings through `makefast sql-lint` — MUST NEVER panic!
     let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig::with_cases(32));
@@ -510,7 +518,11 @@ fn fuzz04_adversarial_sql_linter_mcp_jsonrpc_and_promql_input_fuzzer() {
             // Must always produce valid JSON when --json is passed (pass or fail)
             if !res.stdout.trim().is_empty() {
                 let parsed: Result<Value, _> = serde_json::from_str(&res.stdout);
-                prop_assert!(parsed.is_ok(), "non-JSON output from sql-lint: {}", res.stdout);
+                prop_assert!(
+                    parsed.is_ok(),
+                    "non-JSON output from sql-lint: {}",
+                    res.stdout
+                );
             }
             Ok(())
         })
@@ -595,6 +607,8 @@ fn fuzz04_adversarial_sql_linter_mcp_jsonrpc_and_promql_input_fuzzer() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "Zero panics across 32 SQL fuzz cases, malformed JSON-RPC frames, and PromQL fuzzing".into(),
+        notes:
+            "Zero panics across 32 SQL fuzz cases, malformed JSON-RPC frames, and PromQL fuzzing"
+                .into(),
     });
 }

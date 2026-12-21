@@ -9,9 +9,7 @@ use http::{Method, Request};
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::TokioIo;
 use mf_protocol::OutboundCall;
-use mf_replay::{
-    canonical_json_sha256, start_egress_stub_server_with_options, EgressStubOptions,
-};
+use mf_replay::{canonical_json_sha256, start_egress_stub_server_with_options, EgressStubOptions};
 use tokio::net::TcpStream;
 
 async fn post_stub(
@@ -113,7 +111,10 @@ async fn canonical_json_cassette_matches_volatile_fields_replays_sse_and_blocks_
         Some("no-cache")
     );
     assert!(body.contains("Order 42 shipped."));
-    assert!(body.ends_with("\n\n"), "SSE frame delimiter must be preserved");
+    assert!(
+        body.ends_with("\n\n"),
+        "SSE frame delimiter must be preserved"
+    );
     assert_eq!(server.matched_calls(), 1);
 
     // 2. Different prompt content MUST fail closed with HTTP 599!

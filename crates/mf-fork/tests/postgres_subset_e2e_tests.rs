@@ -74,14 +74,9 @@ impl EphemeralPg {
             String::from_utf8_lossy(&out.stderr)
         );
         let port = allocate_free_loopback_port().expect("free port");
-        let pg_info = start_detached_postgres(
-            &data_dir,
-            "ephemeral-pg",
-            port,
-            Some(pg_ctl.clone()),
-            None,
-        )
-        .expect("start pg");
+        let pg_info =
+            start_detached_postgres(&data_dir, "ephemeral-pg", port, Some(pg_ctl.clone()), None)
+                .expect("start pg");
         Self {
             _tmp: tmp,
             data_dir,
@@ -98,12 +93,19 @@ impl EphemeralPg {
 
 impl Drop for EphemeralPg {
     fn drop(&mut self) {
-        stop_detached_postgres(&self.data_dir, Some(self.pg_ctl.as_path()), Some(self.pid), None);
+        stop_detached_postgres(
+            &self.data_dir,
+            Some(self.pg_ctl.as_path()),
+            Some(self.pid),
+            None,
+        );
     }
 }
 
 async fn connect(url: &str) -> tokio_postgres::Client {
-    let (client, conn) = tokio_postgres::connect(url, NoTls).await.expect("connect pg");
+    let (client, conn) = tokio_postgres::connect(url, NoTls)
+        .await
+        .expect("connect pg");
     tokio::spawn(async move {
         let _ = conn.await;
     });
@@ -255,7 +257,10 @@ async fn one_percent_subset_preserves_fks_composite_keys_self_refs_sequences_and
         .await
         .unwrap()
         .get(0);
-    assert_eq!(leaked_users, 0, "real emails and Stripe keys must be scrubbed");
+    assert_eq!(
+        leaked_users, 0,
+        "real emails and Stripe keys must be scrubbed"
+    );
 
     let leaked_orders: i64 = dst_client
         .query_one(
@@ -331,10 +336,19 @@ async fn subset_to_local_dir_creates_ready_to_fork_cow_golden_parent() {
 
     let pg_ctl = find_pg_bin("pg_ctl").unwrap();
     let fork_port = allocate_free_loopback_port().unwrap();
-    let fork_pg = start_detached_postgres(&fork_dir, "fork-pr-99", fork_port, Some(pg_ctl.clone()), None)
-        .expect("boot Postgres on CoW fork of 1% golden dir");
+    let fork_pg = start_detached_postgres(
+        &fork_dir,
+        "fork-pr-99",
+        fork_port,
+        Some(pg_ctl.clone()),
+        None,
+    )
+    .expect("boot Postgres on CoW fork of 1% golden dir");
 
-    let fork_client = connect(&format!("postgresql://postgres@127.0.0.1:{fork_port}/postgres")).await;
+    let fork_client = connect(&format!(
+        "postgresql://postgres@127.0.0.1:{fork_port}/postgres"
+    ))
+    .await;
     let order_cnt: i64 = fork_client
         .query_one("SELECT COUNT(*) FROM orders", &[])
         .await

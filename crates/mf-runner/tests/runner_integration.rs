@@ -799,16 +799,8 @@ jobs:
       - uses: "actions/setup-node@${{ unclosed"
 "#;
     let bad_spec = parse_workflow_str(bad_yaml).unwrap();
-    let err = execute_workflow_job(
-        &bad_spec,
-        "bad",
-        &ws,
-        &snaps,
-        "sha-bad-expr",
-        None,
-        None,
-    )
-    .await
-    .expect_err("malformed uses expression must fail with ExpressionSyntax");
+    let err = execute_workflow_job(&bad_spec, "bad", &ws, &snaps, "sha-bad-expr", None, None)
+        .await
+        .expect_err("malformed uses expression must fail with ExpressionSyntax");
     assert!(matches!(err, RunnerError::ExpressionSyntax(_)));
 }

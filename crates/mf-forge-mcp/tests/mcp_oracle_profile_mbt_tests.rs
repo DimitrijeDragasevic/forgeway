@@ -239,7 +239,9 @@ impl MakefastPlatformExtensions for OracleMbtHarness {
     }
 
     fn alarm_ack(&self, alarm_id: &str, _actor: &str) -> Result<ActiveAlarm, ProtocolError> {
-        Err(ProtocolError::Operation(format!("unknown alarm {alarm_id}")))
+        Err(ProtocolError::Operation(format!(
+            "unknown alarm {alarm_id}"
+        )))
     }
 
     fn incident_list(&self, _limit: usize) -> Result<Vec<IncidentReport>, ProtocolError> {
@@ -579,15 +581,14 @@ fn build_server(
             McpServer::new(harness).with_platform_extensions(ext)
         }
     };
-    Arc::new(
-        base.with_bearer_token("oracle-mbt-tok")
-            .with_tool_observer(move |ev: &McpToolCallEvent| {
-                audit_log
-                    .lock()
-                    .unwrap()
-                    .push((ev.tool_name.clone(), ev.succeeded));
-            }),
-    )
+    Arc::new(base.with_bearer_token("oracle-mbt-tok").with_tool_observer(
+        move |ev: &McpToolCallEvent| {
+            audit_log
+                .lock()
+                .unwrap()
+                .push((ev.tool_name.clone(), ev.succeeded));
+        },
+    ))
 }
 
 proptest! {

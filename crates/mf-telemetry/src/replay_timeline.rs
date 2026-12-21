@@ -787,17 +787,13 @@ fn classify_span_protocol_method_route(span: &SpanRecord) -> (String, String, St
             Some("embeddings") => "EMBED",
             _ => "LLM",
         };
-        let route = info
-            .agent
-            .or(info.tool)
-            .or(info.model)
-            .unwrap_or_else(|| {
-                if op_trimmed.is_empty() {
-                    "genai".to_string()
-                } else {
-                    op_trimmed.to_string()
-                }
-            });
+        let route = info.agent.or(info.tool).or(info.model).unwrap_or_else(|| {
+            if op_trimmed.is_empty() {
+                "genai".to_string()
+            } else {
+                op_trimmed.to_string()
+            }
+        });
         return ("GENAI".to_string(), method.to_string(), route);
     }
 
@@ -1254,10 +1250,7 @@ fn build_session_from_span_group(
                                 node_id: nid.clone(),
                                 label: target_name,
                                 role: "egress".to_string(),
-                                detail: span
-                                    .attributes
-                                    .get("gen_ai.request.model")
-                                    .cloned(),
+                                detail: span.attributes.get("gen_ai.request.model").cloned(),
                             });
                         }
                         nid
@@ -1368,22 +1361,20 @@ fn build_session_from_span_group(
         } else {
             0
         };
-        let span_kind = span
-            .attributes
-            .get("otel.span_kind")
-            .cloned()
-            .or_else(|| {
-                if depth == 0 && protocol == "HTTP" {
-                    Some("SERVER".to_string())
-                } else if matches!(protocol.as_str(), "SQL" | "REDIS" | "EGRESS" | "GRPC" | "GENAI")
-                {
-                    Some("CLIENT".to_string())
-                } else if protocol == "INTERNAL" {
-                    Some("INTERNAL".to_string())
-                } else {
-                    None
-                }
-            });
+        let span_kind = span.attributes.get("otel.span_kind").cloned().or_else(|| {
+            if depth == 0 && protocol == "HTTP" {
+                Some("SERVER".to_string())
+            } else if matches!(
+                protocol.as_str(),
+                "SQL" | "REDIS" | "EGRESS" | "GRPC" | "GENAI"
+            ) {
+                Some("CLIENT".to_string())
+            } else if protocol == "INTERNAL" {
+                Some("INTERNAL".to_string())
+            } else {
+                None
+            }
+        });
 
         hops.push(ReplayFlowHop {
             hop_id: format!("{}-hop-{}", span.span_id, seq_idx + 1),

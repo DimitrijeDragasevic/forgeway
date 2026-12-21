@@ -308,9 +308,7 @@ pub(crate) async fn execute_workflow_job_with_context(
                     job_failed = true;
                     eval_ctx.job_status = "failure".to_string();
                     if let Some(id) = &step.id {
-                        eval_ctx
-                            .steps
-                            .insert(id.clone(), "unsupported".to_string());
+                        eval_ctx.steps.insert(id.clone(), "unsupported".to_string());
                     }
                     step_results.push(WorkflowStepResult {
                         step_index: step_idx,
@@ -929,19 +927,17 @@ async fn execute_uses_action(
                 Ok(Some(1))
             }
         }
-        "actions/cache" | "actions/cache/restore" | "actions/cache/save" => {
-            execute_actions_cache(
-                action_name.as_str(),
-                workspace_dir,
-                step_ctx,
-                &with_inputs,
-                trusted_cache_dir,
-                trusted_cache_url,
-                trusted_cache_token,
-            )
-            .await
-            .map(Some)
-        }
+        "actions/cache" | "actions/cache/restore" | "actions/cache/save" => execute_actions_cache(
+            action_name.as_str(),
+            workspace_dir,
+            step_ctx,
+            &with_inputs,
+            trusted_cache_dir,
+            trusted_cache_url,
+            trusted_cache_token,
+        )
+        .await
+        .map(Some),
         "actions/upload-artifact" => {
             execute_upload_artifact(workspace_dir, step_ctx, &with_inputs).map(Some)
         }

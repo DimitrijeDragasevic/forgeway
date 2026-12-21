@@ -1112,6 +1112,7 @@ fn try_execute_live_test_in_cow_fork(
             },
             ForkCreateOptions {
                 allow_unsealed: true,
+                allow_copy_fallback: true,
             },
         )
         .ok()?;

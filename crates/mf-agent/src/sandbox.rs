@@ -608,8 +608,7 @@ fn collect_safe_toolchain_read_dirs(
                 candidates.push(trimmed.to_string());
                 if let Some(parent) = Path::new(trimmed).parent().and_then(Path::to_str) {
                     let parent_clean = parent.trim_end_matches('/');
-                    if !parent_clean.is_empty()
-                        && !is_disallowed_toolchain_dir(parent_clean, homes)
+                    if !parent_clean.is_empty() && !is_disallowed_toolchain_dir(parent_clean, homes)
                     {
                         candidates.push(parent_clean.to_string());
                     }
@@ -898,7 +897,10 @@ mod tests {
         );
         // Attempt toolchain env-var smuggling for `/Users`, `$HOME`, `$HOME/.ssh`, `$HOME/.docker`.
         env.insert("GOROOT".to_string(), "/Users".to_string());
-        env.insert("RUSTUP_HOME".to_string(), fake_ssh.to_string_lossy().to_string());
+        env.insert(
+            "RUSTUP_HOME".to_string(),
+            fake_ssh.to_string_lossy().to_string(),
+        );
         env.insert(
             "VIRTUAL_ENV".to_string(),
             fake_docker.to_string_lossy().to_string(),

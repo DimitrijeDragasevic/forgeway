@@ -16,7 +16,8 @@ async fn cloud_worker_boot_units_execute_real_makefast_worker_against_live_contr
     let cp_root = temp.path().join("control-plane-state");
     fs::create_dir_all(&cp_root).expect("create cp_root");
 
-    let cp_engine = Arc::new(MakefastEngine::open_or_default(&cp_root).expect("open MakefastEngine"));
+    let cp_engine =
+        Arc::new(MakefastEngine::open_or_default(&cp_root).expect("open MakefastEngine"));
     let valid_token = "vpc-boot-unit-bearer-token-2026";
     let cp_server = Arc::new(ControlPlaneServer::new(
         Arc::clone(cp_engine.job_queue()),

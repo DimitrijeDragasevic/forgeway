@@ -157,8 +157,7 @@ async fn cli_fork_subset_one_percent_creates_scrubbed_local_golden_dir() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let parsed: serde_json::Value =
-        serde_json::from_slice(&out.stdout).expect("valid JSON output");
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON output");
     assert_eq!(parsed["subset"]["fk_violations"].as_u64(), Some(0));
     assert_eq!(parsed["subset"]["masked"].as_bool(), Some(true));
     assert_eq!(parsed["subset"]["total_source_rows"].as_u64(), Some(1500));

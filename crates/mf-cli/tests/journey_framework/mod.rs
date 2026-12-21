@@ -158,11 +158,7 @@ pub struct CombinatorialCellRecord {
 pub fn record_combinatorial_cell(record: &CombinatorialCellRecord) {
     if let Ok(path) = std::env::var("MAKEFAST_JOURNEY_METRICS_FILE") {
         if !path.trim().is_empty() {
-            if let Ok(mut file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
+            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
                 if let Ok(line) = serde_json::to_string(record) {
                     let _ = writeln!(file, "{line}");
                 }
@@ -175,11 +171,7 @@ pub fn record_combinatorial_cell(record: &CombinatorialCellRecord) {
 pub fn record_matrix_cell(record: &MatrixCellRecord) {
     if let Ok(path) = std::env::var("MAKEFAST_JOURNEY_METRICS_FILE") {
         if !path.trim().is_empty() {
-            if let Ok(mut file) = fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
+            if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
                 if let Ok(line) = serde_json::to_string(record) {
                     let _ = writeln!(file, "{line}");
                 }
@@ -220,7 +212,8 @@ impl InstalledUserEnv {
             "makefast"
         };
         let installed_bin = bin_dir.join(bin_name);
-        fs::copy(CARGO_BIN, &installed_bin).expect("install makefast binary into clean ~/.local/bin");
+        fs::copy(CARGO_BIN, &installed_bin)
+            .expect("install makefast binary into clean ~/.local/bin");
 
         #[cfg(unix)]
         {
@@ -362,7 +355,10 @@ impl InstalledUserEnv {
                 Ok(Err(e)) => {
                     errors.push(e);
                     if errors.len() >= 2 {
-                        panic!("daemon `{label}` exited before binding: {}", errors.join("; "));
+                        panic!(
+                            "daemon `{label}` exited before binding: {}",
+                            errors.join("; ")
+                        );
                     }
                 }
                 Err(_) => break,
@@ -384,7 +380,11 @@ impl InstalledUserEnv {
     pub fn verify_receipt_with_tamper_control(&self, receipt_path: &Path) {
         let valid = self.run(
             true,
-            &["platform", "receipt-verify", &receipt_path.display().to_string()],
+            &[
+                "platform",
+                "receipt-verify",
+                &receipt_path.display().to_string(),
+            ],
         );
         assert!(
             valid.success,
@@ -491,11 +491,7 @@ pub fn git_in(dir: &Path, args: &[&str]) {
 
 /// Writes the Python FizzBuzz service (`app.py`), unit test suite (`tests/test_fizzbuzz.py`),
 /// SQL migrations (`migrations/`), and synthetic PII fixture (`data/customers.json`).
-pub fn write_python_fizzbuzz_files(
-    repo: &Path,
-    fault: FizzBuzzFault,
-    sql: SqlMigrationState,
-) {
+pub fn write_python_fizzbuzz_files(repo: &Path, fault: FizzBuzzFault, sql: SqlMigrationState) {
     fs::create_dir_all(repo.join("tests")).unwrap();
     fs::create_dir_all(repo.join("migrations")).unwrap();
     fs::create_dir_all(repo.join("data")).unwrap();
@@ -806,11 +802,7 @@ pub fn write_node_fizzbuzz_files(repo: &Path, fault: FizzBuzzFault) {
         }
     };
 
-    fs::write(
-        repo.join("fizzbuzz.mjs"),
-        format!("{fn_body}\n"),
-    )
-    .unwrap();
+    fs::write(repo.join("fizzbuzz.mjs"), format!("{fn_body}\n")).unwrap();
 
     fs::write(
         repo.join("tests/fizzbuzz.test.mjs"),

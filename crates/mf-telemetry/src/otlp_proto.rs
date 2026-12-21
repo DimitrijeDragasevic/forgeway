@@ -379,7 +379,8 @@ pub fn convert_trace_export_request(
                                 .get("guardrail.triggered")
                                 .is_some_and(|v| v == "true" || v == "1")
                         {
-                            attributes.insert("guardrail.triggered".to_string(), "true".to_string());
+                            attributes
+                                .insert("guardrail.triggered".to_string(), "true".to_string());
                         }
                     }
                 }
