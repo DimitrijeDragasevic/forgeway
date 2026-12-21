@@ -539,21 +539,21 @@ async fn handle_reapi_request(
         (Method::PUT, ReapiRoute::CasBlob { hash, size }) => {
             let body = match read_bounded_reapi_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             handle_cas_put(&state, &hash, size, &body).await
         }
         (Method::POST, ReapiRoute::CasFindMissingBlobs) => {
             let body = match read_bounded_reapi_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             handle_find_missing_blobs(&state, &body).await
         }
         (Method::POST, ReapiRoute::CasBatchUpdateBlobs) => {
             let body = match read_bounded_reapi_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             handle_batch_update_blobs(&state, &body).await
         }
@@ -575,7 +575,7 @@ async fn handle_reapi_request(
         ) => {
             let body = match read_bounded_reapi_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             handle_ac_put(&state, &instance, &hash, size, &body).await
         }
@@ -1371,7 +1371,7 @@ async fn handle_recording_proxy_req(
         .collect();
     let req_body = match read_bounded_reapi_body(req.into_body()).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let mut req_builder = client.request(req_method, &target_url).body(req_body);
@@ -1727,20 +1727,20 @@ fn verify_non_symlink_storage_root(root: &Path) -> Result<(), RunnerError> {
     Ok(())
 }
 
-async fn read_bounded_reapi_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+async fn read_bounded_reapi_body(body: Incoming) -> Result<Bytes, Box<Response<Full<Bytes>>>> {
     match Limited::new(body, MAX_REAPI_BLOB_BYTES).collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(reapi_error(
+                Err(Box::new(reapi_error(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     format!("REAPI blob exceeds {MAX_REAPI_BLOB_BYTES} byte limit"),
-                ))
+                )))
             } else {
-                Err(reapi_error(
+                Err(Box::new(reapi_error(
                     StatusCode::BAD_REQUEST,
                     format!("failed reading request body: {err}"),
-                ))
+                )))
             }
         }
     }

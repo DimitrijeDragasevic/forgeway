@@ -454,7 +454,7 @@ async fn handle_standin_request(
             }
             let body_bytes = match read_limited_cache_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             match write_cache_blob_atomic(&state.cache_root, key, &body_bytes).await {
                 Ok(()) => json_response(
@@ -600,20 +600,20 @@ fn is_safe_cache_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-async fn read_limited_cache_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+async fn read_limited_cache_body(body: Incoming) -> Result<Bytes, Box<Response<Full<Bytes>>>> {
     match Limited::new(body, MAX_CACHE_BODY_BYTES).collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(error_response(
+                Err(Box::new(error_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     format!("cache blob exceeds {MAX_CACHE_BODY_BYTES} byte limit"),
-                ))
+                )))
             } else {
-                Err(error_response(
+                Err(Box::new(error_response(
                     StatusCode::BAD_REQUEST,
                     format!("failed to read request body: {err}"),
-                ))
+                )))
             }
         }
     }

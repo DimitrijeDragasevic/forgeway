@@ -982,7 +982,7 @@ async fn handle_aws_request(
                 .total_requests
                 .fetch_add(1, Ordering::Relaxed);
             server.metrics.total_errors.fetch_add(1, Ordering::Relaxed);
-            return resp;
+            return *resp;
         }
     };
 
@@ -4616,7 +4616,7 @@ fn handle_iam_action(
                 .filter(|s| !s.is_empty());
 
             let role_digest = sha256_hex(format!("{role_name}:{req_id}").as_bytes());
-            let role_id = format!("AROA{}", &role_digest[..17].to_ascii_uppercase());
+            let role_id = format!("AROA{}", role_digest[..17].to_ascii_uppercase());
             let arn = format!("arn:aws:iam::{AWS_LOCAL_ACCOUNT_ID}:role{path}{role_name}");
             let role = IamRoleRecord {
                 role_name: role_name.to_string(),
@@ -4954,22 +4954,22 @@ fn next_request_id() -> String {
     format!("mf-aws-req-{seq:08x}")
 }
 
-async fn read_limited_aws_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+async fn read_limited_aws_body(body: Incoming) -> Result<Bytes, Box<Response<Full<Bytes>>>> {
     match Limited::new(body, MAX_AWS_BODY_BYTES).collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(amz_error_json(
+                Err(Box::new(amz_error_json(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "EntityTooLarge",
                     &format!("request body exceeds {MAX_AWS_BODY_BYTES} byte limit"),
-                ))
+                )))
             } else {
-                Err(amz_error_json(
+                Err(Box::new(amz_error_json(
                     StatusCode::BAD_REQUEST,
                     "IncompleteBody",
                     &err.to_string(),
-                ))
+                )))
             }
         }
     }

@@ -1217,7 +1217,7 @@ async fn handle_post_github_webhook(
 
     let body_bytes = match read_limited_body(req.into_body()).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     if let Some(secret) = server.config.webhook_secret.as_deref() {
@@ -1462,7 +1462,7 @@ async fn handle_post_claim(
 
     let body_bytes = match read_limited_body(req.into_body()).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let claim_req: ClaimJobRequest = match serde_json::from_slice(&body_bytes) {
@@ -1571,7 +1571,7 @@ async fn handle_post_complete(
 
     let body_bytes = match read_limited_body(req.into_body()).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     let complete_req: CompleteJobRequest = match serde_json::from_slice(&body_bytes) {
@@ -2053,20 +2053,20 @@ fn verify_bearer_auth(
     bool::from(digest_eq & len_eq)
 }
 
-async fn read_limited_body(body: Incoming) -> Result<Bytes, Response<ControlBody>> {
+async fn read_limited_body(body: Incoming) -> Result<Bytes, Box<Response<ControlBody>>> {
     match Limited::new(body, MAX_POST_BODY_BYTES).collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(error_response(
+                Err(Box::new(error_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     format!("request body exceeds {MAX_POST_BODY_BYTES} byte limit"),
-                ))
+                )))
             } else {
-                Err(error_response(
+                Err(Box::new(error_response(
                     StatusCode::BAD_REQUEST,
                     format!("failed to read HTTP request body: {err}"),
-                ))
+                )))
             }
         }
     }
@@ -2681,7 +2681,7 @@ async fn handle_post_console_action(
 
     let body_bytes = match read_limited_body(req.into_body()).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
 
     match path {

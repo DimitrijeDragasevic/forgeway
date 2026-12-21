@@ -313,7 +313,7 @@ async fn handle_gateway_request(
         (Method::POST, "/v1/traces") => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let is_proto = is_protobuf_content_type(content_type.as_deref());
             let decoded = tokio::task::spawn_blocking(move || {
@@ -354,14 +354,14 @@ async fn handle_gateway_request(
                         )
                     }
                 }
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
         (Method::POST, "/v1/metrics") => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let is_proto = is_protobuf_content_type(content_type.as_deref());
             let decoded = tokio::task::spawn_blocking(move || {
@@ -401,14 +401,14 @@ async fn handle_gateway_request(
                         )
                     }
                 }
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
         (Method::POST, "/v1/logs") => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let is_proto = is_protobuf_content_type(content_type.as_deref());
             let decoded = tokio::task::spawn_blocking(move || {
@@ -448,7 +448,7 @@ async fn handle_gateway_request(
                         )
                     }
                 }
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
@@ -456,7 +456,7 @@ async fn handle_gateway_request(
         (Method::POST, GRPC_TRACE_EXPORT_PATH) => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<SpanRecord>, TelemetryError> {
                 let outer = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
@@ -502,14 +502,14 @@ async fn handle_gateway_request(
             };
             match ingest_spans_pipeline(&server, all_spans).await {
                 Ok(_) => grpc_ok_response(&encode_trace_export_response()),
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
         (Method::POST, GRPC_METRICS_EXPORT_PATH) => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<MetricPoint>, TelemetryError> {
                 let outer = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
@@ -555,14 +555,14 @@ async fn handle_gateway_request(
             };
             match ingest_metrics_pipeline(&server, all_metrics).await {
                 Ok(_) => grpc_ok_response(&encode_metrics_export_response()),
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
         (Method::POST, GRPC_LOGS_EXPORT_PATH) => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let decoded = tokio::task::spawn_blocking(move || -> Result<Vec<LogRecord>, TelemetryError> {
                 let outer = decompress_otlp_body(&raw_body, content_encoding.as_deref())?;
@@ -608,14 +608,14 @@ async fn handle_gateway_request(
             };
             match ingest_logs_pipeline(&server, all_logs).await {
                 Ok(_) => grpc_ok_response(&encode_logs_export_response()),
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
         (Method::POST, "/v1/prometheus/ingest") => {
             let raw_body = match read_limited_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let service = parse_query_param(query.as_deref(), "service")
                 .map(|s| s.trim().to_string())
@@ -655,14 +655,14 @@ async fn handle_gateway_request(
                         "ingested_metrics": ingested,
                     }),
                 ),
-                Err(resp) => resp,
+                Err(resp) => *resp,
             }
         }
 
         (Method::GET | Method::POST, "/api/v1/query") => {
             let params = match collect_prom_api_params(&method, query.as_deref(), req).await {
                 Ok(p) => p,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
 
             if let Some(promql_query) = params.get("query").cloned() {
@@ -767,7 +767,7 @@ async fn handle_gateway_request(
         (Method::GET | Method::POST, "/api/v1/query_range") => {
             let params = match collect_prom_api_params(&method, query.as_deref(), req).await {
                 Ok(p) => p,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
             let Some(promql_query) = params.get("query").cloned() else {
                 return prom_error_response(
@@ -885,7 +885,7 @@ async fn handle_gateway_request(
 async fn ingest_spans_pipeline(
     server: &TelemetryGatewayServer,
     spans: Vec<SpanRecord>,
-) -> Result<(usize, usize), Response<Full<Bytes>>> {
+) -> Result<(usize, usize), Box<Response<Full<Bytes>>>> {
     let ch_opt = server.clickhouse_client.clone();
     if server.skip_sqlite_when_clickhouse {
         if let Some(ch) = ch_opt {
@@ -893,9 +893,12 @@ async fn ingest_spans_pipeline(
             if let Err(err) = ch.insert_spans(&spans).await {
                 return match err {
                     TelemetryError::InvalidInput(msg) => {
-                        Err(error_response(StatusCode::BAD_REQUEST, msg))
+                        Err(Box::new(error_response(StatusCode::BAD_REQUEST, msg)))
                     }
-                    other => Err(error_response(StatusCode::BAD_GATEWAY, other.to_string())),
+                    other => Err(Box::new(error_response(
+                        StatusCode::BAD_GATEWAY,
+                        other.to_string(),
+                    ))),
                 };
             }
             return Ok((count, 0));
@@ -924,25 +927,28 @@ async fn ingest_spans_pipeline(
     let (ingested, active_alarms) = match outcome {
         Ok(Ok(pair)) => pair,
         Ok(Err(TelemetryError::InvalidInput(msg))) => {
-            return Err(error_response(StatusCode::BAD_REQUEST, msg))
+            return Err(Box::new(error_response(StatusCode::BAD_REQUEST, msg)))
         }
         Ok(Err(err)) => {
-            return Err(error_response(
+            return Err(Box::new(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 err.to_string(),
-            ))
+            )))
         }
         Err(join_err) => {
-            return Err(error_response(
+            return Err(Box::new(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("task join error: {join_err}"),
-            ))
+            )))
         }
     };
 
     if let (Some(ch), Some(ch_spans)) = (ch_opt, spans_for_ch) {
         if let Err(err) = ch.insert_spans(&ch_spans).await {
-            return Err(error_response(StatusCode::BAD_GATEWAY, err.to_string()));
+            return Err(Box::new(error_response(
+                StatusCode::BAD_GATEWAY,
+                err.to_string(),
+            )));
         }
     }
 
@@ -952,7 +958,7 @@ async fn ingest_spans_pipeline(
 async fn ingest_metrics_pipeline(
     server: &TelemetryGatewayServer,
     metrics: Vec<MetricPoint>,
-) -> Result<usize, Response<Full<Bytes>>> {
+) -> Result<usize, Box<Response<Full<Bytes>>>> {
     let ch_opt = server.clickhouse_client.clone();
     if server.skip_sqlite_when_clickhouse {
         if let Some(ch) = ch_opt {
@@ -960,9 +966,12 @@ async fn ingest_metrics_pipeline(
             if let Err(err) = ch.insert_metrics(&metrics).await {
                 return match err {
                     TelemetryError::InvalidInput(msg) => {
-                        Err(error_response(StatusCode::BAD_REQUEST, msg))
+                        Err(Box::new(error_response(StatusCode::BAD_REQUEST, msg)))
                     }
-                    other => Err(error_response(StatusCode::BAD_GATEWAY, other.to_string())),
+                    other => Err(Box::new(error_response(
+                        StatusCode::BAD_GATEWAY,
+                        other.to_string(),
+                    ))),
                 };
             }
             return Ok(finite_count);
@@ -980,25 +989,28 @@ async fn ingest_metrics_pipeline(
     let ingested = match outcome {
         Ok(Ok(count)) => count,
         Ok(Err(TelemetryError::InvalidInput(msg))) => {
-            return Err(error_response(StatusCode::BAD_REQUEST, msg))
+            return Err(Box::new(error_response(StatusCode::BAD_REQUEST, msg)))
         }
         Ok(Err(err)) => {
-            return Err(error_response(
+            return Err(Box::new(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 err.to_string(),
-            ))
+            )))
         }
         Err(join_err) => {
-            return Err(error_response(
+            return Err(Box::new(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("task join error: {join_err}"),
-            ))
+            )))
         }
     };
 
     if let (Some(ch), Some(ch_metrics)) = (ch_opt, metrics_for_ch) {
         if let Err(err) = ch.insert_metrics(&ch_metrics).await {
-            return Err(error_response(StatusCode::BAD_GATEWAY, err.to_string()));
+            return Err(Box::new(error_response(
+                StatusCode::BAD_GATEWAY,
+                err.to_string(),
+            )));
         }
     }
 
@@ -1008,7 +1020,7 @@ async fn ingest_metrics_pipeline(
 async fn ingest_logs_pipeline(
     server: &TelemetryGatewayServer,
     logs: Vec<LogRecord>,
-) -> Result<usize, Response<Full<Bytes>>> {
+) -> Result<usize, Box<Response<Full<Bytes>>>> {
     let ch_opt = server.clickhouse_client.clone();
     if server.skip_sqlite_when_clickhouse {
         if let Some(ch) = ch_opt {
@@ -1016,9 +1028,12 @@ async fn ingest_logs_pipeline(
             if let Err(err) = ch.insert_logs(&logs).await {
                 return match err {
                     TelemetryError::InvalidInput(msg) => {
-                        Err(error_response(StatusCode::BAD_REQUEST, msg))
+                        Err(Box::new(error_response(StatusCode::BAD_REQUEST, msg)))
                     }
-                    other => Err(error_response(StatusCode::BAD_GATEWAY, other.to_string())),
+                    other => Err(Box::new(error_response(
+                        StatusCode::BAD_GATEWAY,
+                        other.to_string(),
+                    ))),
                 };
             }
             return Ok(count);
@@ -1036,25 +1051,28 @@ async fn ingest_logs_pipeline(
     let ingested = match outcome {
         Ok(Ok(count)) => count,
         Ok(Err(TelemetryError::InvalidInput(msg))) => {
-            return Err(error_response(StatusCode::BAD_REQUEST, msg))
+            return Err(Box::new(error_response(StatusCode::BAD_REQUEST, msg)))
         }
         Ok(Err(err)) => {
-            return Err(error_response(
+            return Err(Box::new(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 err.to_string(),
-            ))
+            )))
         }
         Err(join_err) => {
-            return Err(error_response(
+            return Err(Box::new(error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("task join error: {join_err}"),
-            ))
+            )))
         }
     };
 
     if let (Some(ch), Some(ch_logs)) = (ch_opt, logs_for_ch) {
         if let Err(err) = ch.insert_logs(&ch_logs).await {
-            return Err(error_response(StatusCode::BAD_GATEWAY, err.to_string()));
+            return Err(Box::new(error_response(
+                StatusCode::BAD_GATEWAY,
+                err.to_string(),
+            )));
         }
     }
 
@@ -1065,7 +1083,7 @@ async fn collect_prom_api_params(
     method: &Method,
     query: Option<&str>,
     req: Request<Incoming>,
-) -> Result<BTreeMap<String, String>, Response<Full<Bytes>>> {
+) -> Result<BTreeMap<String, String>, Box<Response<Full<Bytes>>>> {
     let mut params = BTreeMap::new();
     if let Some(q) = query {
         parse_urlencoded_pairs(q, &mut params);
@@ -2264,20 +2282,20 @@ fn nanos_to_rfc3339(nanos: u64) -> Option<String> {
     Some(dt.to_rfc3339_opts(SecondsFormat::Millis, true))
 }
 
-async fn read_limited_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+async fn read_limited_body(body: Incoming) -> Result<Bytes, Box<Response<Full<Bytes>>>> {
     match Limited::new(body, MAX_GATEWAY_BODY_BYTES).collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(error_response(
+                Err(Box::new(error_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     format!("request body exceeds {MAX_GATEWAY_BODY_BYTES} byte limit"),
-                ))
+                )))
             } else {
-                Err(error_response(
+                Err(Box::new(error_response(
                     StatusCode::BAD_REQUEST,
                     format!("failed to read HTTP request body: {err}"),
-                ))
+                )))
             }
         }
     }

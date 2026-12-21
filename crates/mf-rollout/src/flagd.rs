@@ -1514,7 +1514,7 @@ async fn handle_ofrep_request(
         let context =
             match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await {
                 Ok(ctx) => ctx,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
         return match evaluator.eval_bulk(&context) {
             Ok(flags) => {
@@ -1544,7 +1544,7 @@ async fn handle_ofrep_request(
         let context =
             match parse_ofrep_context_with_timeout(req.into_body(), body_read_timeout).await {
                 Ok(ctx) => ctx,
-                Err(resp) => return resp,
+                Err(resp) => return *resp,
             };
         return match evaluator.eval_single(&flag_key, &context) {
             Ok(res) => ofrep_json_response(StatusCode::OK, &res),
@@ -1573,31 +1573,31 @@ async fn handle_ofrep_request(
 async fn parse_ofrep_context_with_timeout(
     body: Incoming,
     timeout_dur: Duration,
-) -> Result<Value, Response<Full<Bytes>>> {
+) -> Result<Value, Box<Response<Full<Bytes>>>> {
     match tokio::time::timeout(timeout_dur, parse_ofrep_context(body)).await {
         Ok(res) => res,
-        Err(_) => Err(ofrep_json_response(
+        Err(_) => Err(Box::new(ofrep_json_response(
             StatusCode::REQUEST_TIMEOUT,
             &json!({ "errorCode": "GENERAL", "errorDetails": "request body read timed out" }),
-        )),
+        ))),
     }
 }
 
-async fn parse_ofrep_context(mut body: Incoming) -> Result<Value, Response<Full<Bytes>>> {
+async fn parse_ofrep_context(mut body: Incoming) -> Result<Value, Box<Response<Full<Bytes>>>> {
     let mut bytes = Vec::new();
     while let Some(frame_res) = body.frame().await {
         let frame = frame_res.map_err(|e| {
-            ofrep_json_response(
+            Box::new(ofrep_json_response(
                 StatusCode::BAD_REQUEST,
                 &json!({ "errorCode": "PARSE_ERROR", "errorDetails": e.to_string() }),
-            )
+            ))
         })?;
         if let Ok(data) = frame.into_data() {
             if bytes.len().saturating_add(data.len()) > MAX_OFREP_BODY_BYTES {
-                return Err(ofrep_json_response(
+                return Err(Box::new(ofrep_json_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     &json!({ "errorCode": "GENERAL", "errorDetails": "request body exceeds 1 MiB" }),
-                ));
+                )));
             }
             bytes.extend_from_slice(&data);
         }
@@ -1608,16 +1608,16 @@ async fn parse_ofrep_context(mut body: Incoming) -> Result<Value, Response<Full<
     }
 
     let parsed: OfrepEvaluateRequest = serde_json::from_slice(&bytes).map_err(|e| {
-        ofrep_json_response(
+        Box::new(ofrep_json_response(
             StatusCode::BAD_REQUEST,
             &json!({ "errorCode": "PARSE_ERROR", "errorDetails": e.to_string() }),
-        )
+        ))
     })?;
     if !parsed.context.is_object() && !parsed.context.is_null() {
-        return Err(ofrep_json_response(
+        return Err(Box::new(ofrep_json_response(
             StatusCode::BAD_REQUEST,
             &json!({ "errorCode": "INVALID_CONTEXT", "errorDetails": "`context` must be a JSON object" }),
-        ));
+        )));
     }
     Ok(if parsed.context.is_null() {
         Value::Object(Map::new())

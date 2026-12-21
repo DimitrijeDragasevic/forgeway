@@ -2280,7 +2280,7 @@ async fn handle_interactive_ui_request(
 
             let body_bytes = match read_limited_ui_body(req.into_body()).await {
                 Ok(b) => b,
-                Err(resp) => return full_to_ui_body(resp),
+                Err(resp) => return full_to_ui_body(*resp),
             };
 
             let resp = match path.as_str() {
@@ -3074,20 +3074,20 @@ fn verify_bearer_header(
     bool::from(digest_eq & len_eq)
 }
 
-async fn read_limited_ui_body(body: Incoming) -> Result<Bytes, Response<Full<Bytes>>> {
+async fn read_limited_ui_body(body: Incoming) -> Result<Bytes, Box<Response<Full<Bytes>>>> {
     match Limited::new(body, MAX_UI_POST_BODY_BYTES).collect().await {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(err) => {
             if err.downcast_ref::<LengthLimitError>().is_some() {
-                Err(json_error_response(
+                Err(Box::new(json_error_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     format!("request body exceeds {MAX_UI_POST_BODY_BYTES} byte limit"),
-                ))
+                )))
             } else {
-                Err(json_error_response(
+                Err(Box::new(json_error_response(
                     StatusCode::BAD_REQUEST,
                     format!("failed to read HTTP request body: {err}"),
-                ))
+                )))
             }
         }
     }

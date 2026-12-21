@@ -592,6 +592,7 @@ pub fn build_linux_bwrap_args(
     let mut args = vec![
         "--new-session".to_string(),
         "--die-with-parent".to_string(),
+        "--unshare-user".to_string(),
         "--unshare-ipc".to_string(),
         "--unshare-pid".to_string(),
         "--unshare-uts".to_string(),
