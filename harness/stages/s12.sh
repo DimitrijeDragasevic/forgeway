@@ -62,8 +62,7 @@ fi
 # ---------------------------------------------------------------------------
 # S12-02: Feature A/B comparison against two real local HTTP servers + builds
 # ---------------------------------------------------------------------------
-BASE_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
-CAND_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
+read -r BASE_PORT CAND_PORT <<<"$(python3 -c 'import socket; s1=socket.socket(); s1.bind(("127.0.0.1",0)); s2=socket.socket(); s2.bind(("127.0.0.1",0)); print(s1.getsockname()[1], s2.getsockname()[1]); s1.close(); s2.close()')"
 
 python3 - "$BASE_PORT" "$CAND_PORT" >"$S12_DIR/servers.log" 2>&1 <<'PY' &
 import http.server, json, sys, threading

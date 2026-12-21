@@ -196,8 +196,8 @@ pub(crate) async fn execute_workflow_job_with_context(
     }
 
     // Populate step outcomes for prior steps restored from snapshot.
-    for prior_idx in 0..start_step {
-        if let Some(step_id) = &job.steps[prior_idx].id {
+    for step in job.steps.iter().take(start_step) {
+        if let Some(step_id) = &step.id {
             eval_ctx
                 .steps
                 .insert(step_id.clone(), "success".to_string());
@@ -779,34 +779,28 @@ async fn run_scrubbed_shell_step(
         .env_clear()
         .kill_on_drop(true);
 
+    let mut merged_env: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in scrubbed_host_env {
         if override_tmpdir.is_some() && k == "TMPDIR" {
             continue;
         }
-        if ensure_linux_sys_path && k == "PATH" {
-            let mut entries: Vec<&str> = v.split(':').filter(|s| !s.is_empty()).collect();
-            for sys_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
-                if !entries.contains(&sys_dir) {
-                    entries.push(sys_dir);
-                }
-            }
-            cmd.env("PATH", entries.join(":"));
-            continue;
-        }
-        cmd.env(k, v);
-    }
-    if ensure_linux_sys_path && !scrubbed_host_env.contains_key("PATH") {
-        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
+        merged_env.insert(k.clone(), v.clone());
     }
     if let Some(ref tmp_path) = override_tmpdir {
-        cmd.env("TMPDIR", tmp_path.as_os_str());
+        merged_env.insert(
+            "TMPDIR".to_string(),
+            tmp_path.to_string_lossy().into_owned(),
+        );
     }
-    cmd.env("CI", "true");
-    cmd.env("GITHUB_ACTIONS", "true");
-    cmd.env("GITHUB_SHA", commit_sha);
-    cmd.env("GITHUB_WORKFLOW", workflow_name);
-    cmd.env("GITHUB_JOB", job_id);
-    cmd.env("GITHUB_WORKSPACE", canonical_ws.as_os_str());
+    merged_env.insert("CI".to_string(), "true".to_string());
+    merged_env.insert("GITHUB_ACTIONS".to_string(), "true".to_string());
+    merged_env.insert("GITHUB_SHA".to_string(), commit_sha.to_string());
+    merged_env.insert("GITHUB_WORKFLOW".to_string(), workflow_name.to_string());
+    merged_env.insert("GITHUB_JOB".to_string(), job_id.to_string());
+    merged_env.insert(
+        "GITHUB_WORKSPACE".to_string(),
+        canonical_ws.to_string_lossy().into_owned(),
+    );
 
     for (k, v) in step_env {
         if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
@@ -814,8 +808,31 @@ async fn run_scrubbed_shell_step(
                 "invalid environment variable entry for key `{k}`"
             )));
         }
-        cmd.env(k, v);
+        if override_tmpdir.is_some() && k == "TMPDIR" {
+            continue;
+        }
+        merged_env.insert(k.clone(), v.clone());
     }
+
+    if ensure_linux_sys_path {
+        let mut entries: Vec<String> = merged_env
+            .get("PATH")
+            .map(|v| {
+                v.split(':')
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for sys_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+            if !entries.iter().any(|p| p == sys_dir) {
+                entries.push(sys_dir.to_string());
+            }
+        }
+        merged_env.insert("PATH".to_string(), entries.join(":"));
+    }
+
+    cmd.envs(&merged_env);
 
     let status = cmd.status().await?;
     Ok(status.code().unwrap_or(1))
