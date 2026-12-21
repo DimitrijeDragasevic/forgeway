@@ -39,9 +39,11 @@ pub fn diff_stable_region_rgba(
     }
 
     let stable_diffs = base_1_rgba
-        .chunks_exact(4)
-        .zip(base_2_rgba.chunks_exact(4))
-        .zip(cand_rgba.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(base_2_rgba.as_chunks::<4>().0.iter())
+        .zip(cand_rgba.as_chunks::<4>().0.iter())
         .filter(|((b1_px, b2_px), cand_px)| b1_px == b2_px && cand_px != b1_px)
         .count() as u64;
 

@@ -293,6 +293,25 @@ pub fn build_sandbox_command_with_policy(
             env.insert("TMP".to_string(), "/tmp".to_string());
             env.insert("TEMP".to_string(), "/tmp".to_string());
 
+            // Inside bubblewrap only `/usr`, `/bin`, `/lib`, `/lib64`, and `/workspace` are
+            // mounted, so ensure standard Linux system bin dirs are present on `PATH` even
+            // when the caller ran under a restricted `env -i` PATH.
+            let mut path_entries: Vec<String> = env
+                .get("PATH")
+                .map(|p| {
+                    p.split(':')
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for sys_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+                if !path_entries.iter().any(|p| p == sys_dir) {
+                    path_entries.push(sys_dir.to_string());
+                }
+            }
+            env.insert("PATH".to_string(), path_entries.join(":"));
+
             let git_host_path = format!("{canonical_wt}/.git");
             let git_ro_flag = if fs::symlink_metadata(&git_host_path).is_ok() {
                 "--ro-bind"
@@ -300,10 +319,21 @@ pub fn build_sandbox_command_with_policy(
                 "--ro-bind-try"
             };
 
-            let mut args = Vec::with_capacity(40 + env.len() * 3 + inner_cmd.len());
-            args.push("--unshare-all".to_string());
+            let mut args = Vec::with_capacity(48 + env.len() * 3 + inner_cmd.len());
             if network_denied {
+                args.push("--unshare-all".to_string());
                 args.push("--unshare-net".to_string());
+            } else {
+                // `--unshare-all` implies `--unshare-net` in bubblewrap, which would block
+                // `LoopbackOnly` local HTTP servers and loopback OTLP receivers. Unshare every
+                // other namespace explicitly while keeping loopback reachable.
+                args.extend([
+                    "--unshare-user".to_string(),
+                    "--unshare-ipc".to_string(),
+                    "--unshare-pid".to_string(),
+                    "--unshare-uts".to_string(),
+                    "--unshare-cgroup-try".to_string(),
+                ]);
             }
             args.extend([
                 "--new-session".to_string(),

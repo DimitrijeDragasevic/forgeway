@@ -98,6 +98,16 @@ pub fn create_and_verify_sealed_network_with_options(
 pub fn teardown_sealed_network(netns_name: Option<&str>, seatbelt_profile: Option<&Path>) {
     #[cfg(target_os = "linux")]
     if let Some(ns) = netns_name {
+        if let Ok(pids_out) = run_privileged("ip", &["netns", "pids", ns]) {
+            let pids: Vec<u32> = String::from_utf8_lossy(&pids_out)
+                .split_whitespace()
+                .filter_map(|tok| tok.parse::<u32>().ok())
+                .filter(|&p| p > 1)
+                .collect();
+            for &pid in &pids {
+                crate::compute::stop_pid_gracefully(pid);
+            }
+        }
         let _ = run_privileged("ip", &["netns", "del", ns]);
     }
     #[cfg(not(target_os = "linux"))]

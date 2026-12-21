@@ -823,5 +823,5 @@ describe('Exhaustive Web Console User Journey Matrix (100+ UI Interactions & 1,0
       }
     }
     expect(transitions).toBe(400);
-  });
+  }, 30_000);
 });

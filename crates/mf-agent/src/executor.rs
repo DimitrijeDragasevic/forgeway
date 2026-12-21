@@ -1097,8 +1097,14 @@ pub fn validate_bwrap_args_with_policy(
                 has_unshare_net = true;
                 i += 1;
             }
-            "--unshare-all" | "--unshare-user" | "--unshare-ipc" | "--unshare-pid"
-            | "--unshare-uts" | "--unshare-cgroup" | "--as-pid-1" => {
+            "--unshare-all"
+            | "--unshare-user"
+            | "--unshare-ipc"
+            | "--unshare-pid"
+            | "--unshare-uts"
+            | "--unshare-cgroup"
+            | "--unshare-cgroup-try"
+            | "--as-pid-1" => {
                 i += 1;
             }
             "--new-session" => {

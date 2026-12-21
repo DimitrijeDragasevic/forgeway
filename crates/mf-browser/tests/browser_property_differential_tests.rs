@@ -276,8 +276,10 @@ proptest! {
 
         // Manual pixel-by-pixel reference count
         let manual = a
-            .chunks_exact(4)
-            .zip(b.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0.iter())
             .filter(|(pa, pb)| pa != pb)
             .count() as u64;
         prop_assert_eq!(d_ab, manual);
@@ -472,9 +474,11 @@ proptest! {
 
         // Independent reference calculation of stable-region mismatches.
         let expected_stable_diff = base_1_rgba
-            .chunks_exact(4)
-            .zip(base_2_rgba.chunks_exact(4))
-            .zip(cand_rgba.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(base_2_rgba.as_chunks::<4>().0.iter())
+            .zip(cand_rgba.as_chunks::<4>().0.iter())
             .filter(|((b1, b2), c)| b1 == b2 && c != b1)
             .count() as u64;
         prop_assert_eq!(stable_diff, expected_stable_diff);

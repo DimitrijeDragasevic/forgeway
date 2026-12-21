@@ -386,9 +386,11 @@ impl DeFlakerOracle {
 
             let stable_diff_pixels = triple
                 .base_a_rgba
-                .chunks_exact(4)
-                .zip(triple.base_b_rgba.chunks_exact(4))
-                .zip(triple.cand_rgba.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(triple.base_b_rgba.as_chunks::<4>().0.iter())
+                .zip(triple.cand_rgba.as_chunks::<4>().0.iter())
                 .filter(|((a, b), c)| a == b && c != a)
                 .count() as u64;
 
@@ -592,9 +594,11 @@ proptest! {
                 .expect("diff_stable_region_rgba");
                 let expected_stable = triple
                     .base_a_rgba
-                    .chunks_exact(4)
-                    .zip(triple.base_b_rgba.chunks_exact(4))
-                    .zip(triple.cand_rgba.chunks_exact(4))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(triple.base_b_rgba.as_chunks::<4>().0.iter())
+                    .zip(triple.cand_rgba.as_chunks::<4>().0.iter())
                     .filter(|((a, b), c)| a == b && c != a)
                     .count() as u64;
                 prop_assert_eq!(actual_stable, expected_stable);

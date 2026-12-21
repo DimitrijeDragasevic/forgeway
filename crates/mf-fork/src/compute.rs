@@ -542,66 +542,126 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-/// Stops a process (and its children on Linux/macOS) with SIGTERM, escalating to SIGKILL.
+#[cfg(unix)]
+fn collect_descendant_pids(root_pid: u32) -> Vec<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut children_by_ppid: std::collections::HashMap<u32, Vec<u32>> =
+            std::collections::HashMap::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                let stat_path = format!("/proc/{pid}/stat");
+                let Ok(raw) = fs::read_to_string(&stat_path) else {
+                    continue;
+                };
+                let Some(after_comm) = raw.rfind(')') else {
+                    continue;
+                };
+                let mut fields = raw[after_comm + 1..].split_whitespace();
+                let _state = fields.next();
+                if let Some(ppid) = fields.next().and_then(|s| s.parse::<u32>().ok()) {
+                    children_by_ppid.entry(ppid).or_default().push(pid);
+                }
+            }
+        }
+        let mut descendants = Vec::new();
+        let mut queue = std::collections::VecDeque::from([root_pid]);
+        while let Some(cur) = queue.pop_front() {
+            if let Some(kids) = children_by_ppid.get(&cur) {
+                for &kid in kids {
+                    if kid != root_pid && !descendants.contains(&kid) {
+                        descendants.push(kid);
+                        queue.push_back(kid);
+                    }
+                }
+            }
+        }
+        // Reverse so deepest leaf children (e.g. `node` under `sudo -> ip -> sudo -> sh`)
+        // are signaled before their wrapper parents.
+        descendants.reverse();
+        descendants
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut descendants = Vec::new();
+        let mut queue = std::collections::VecDeque::from([root_pid]);
+        while let Some(cur) = queue.pop_front() {
+            let Ok(out) = Command::new("pgrep")
+                .args(["-P", &cur.to_string()])
+                .output()
+            else {
+                continue;
+            };
+            if !out.status.success() {
+                continue;
+            }
+            for tok in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+                if let Ok(kid) = tok.parse::<u32>() {
+                    if kid != root_pid && !descendants.contains(&kid) {
+                        descendants.push(kid);
+                        queue.push_back(kid);
+                    }
+                }
+            }
+        }
+        descendants.reverse();
+        descendants
+    }
+}
+
+#[cfg(unix)]
+fn signal_pid_best_effort(pid: u32, sig: &str) {
+    let pid_s = pid.to_string();
+    let _ = Command::new("kill")
+        .args([sig, &pid_s])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(target_os = "linux")]
+    {
+        let _ = crate::isolation::privileged_command("kill")
+            .args([sig, &pid_s])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// Stops a process and its entire descendant tree on Linux/macOS with SIGTERM, escalating to SIGKILL.
 pub fn stop_pid_gracefully(pid: u32) {
     if pid == 0 {
         return;
     }
     #[cfg(unix)]
     {
-        let pid_s = pid.to_string();
-        // Best-effort stop child processes first (e.g. `sh -c node ...` or `sudo ip netns exec`).
-        let _ = Command::new("pkill")
-            .args(["-TERM", "-P", &pid_s])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid_s])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        #[cfg(target_os = "linux")]
-        {
-            let _ = crate::isolation::privileged_command("pkill")
-                .args(["-TERM", "-P", &pid_s])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = crate::isolation::privileged_command("kill")
-                .args(["-TERM", &pid_s])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        // Snapshot the full multi-level descendant tree before signaling so grandchildren
+        // (e.g. `sudo -> ip netns exec -> sudo -u -> sh -> node`) cannot escape via reparenting.
+        let mut targets = collect_descendant_pids(pid);
+        targets.push(pid);
+
+        for &tpid in &targets {
+            signal_pid_best_effort(tpid, "-TERM");
         }
         for _ in 0..20 {
-            if !is_pid_alive(pid) {
+            if targets.iter().all(|&tpid| !is_pid_alive(tpid)) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = Command::new("pkill")
-            .args(["-KILL", "-P", &pid_s])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = Command::new("kill")
-            .args(["-KILL", &pid_s])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        #[cfg(target_os = "linux")]
-        {
-            let _ = crate::isolation::privileged_command("pkill")
-                .args(["-KILL", "-P", &pid_s])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            let _ = crate::isolation::privileged_command("kill")
-                .args(["-KILL", &pid_s])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+
+        // Re-collect any newly spawned descendants before escalating to SIGKILL.
+        for extra in collect_descendant_pids(pid) {
+            if !targets.contains(&extra) {
+                targets.insert(0, extra);
+            }
+        }
+        for &tpid in &targets {
+            if is_pid_alive(tpid) {
+                signal_pid_best_effort(tpid, "-KILL");
+            }
         }
     }
 }

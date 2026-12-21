@@ -360,7 +360,7 @@ async fn differential_direct_http_vs_https_connect_mitm_standin_parity() {
         "expected 2 JSONL log entries per test case (direct HTTP + HTTPS CONNECT MITM)"
     );
 
-    for pair in entries.chunks_exact(2) {
+    for pair in entries.as_chunks::<2>().0 {
         let direct_entry = &pair[0];
         let mitm_entry = &pair[1];
         assert_eq!(direct_entry.method, mitm_entry.method);

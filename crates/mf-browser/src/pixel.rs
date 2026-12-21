@@ -18,8 +18,10 @@ pub fn compare_rgba_buffers(base_rgba: &[u8], cand_rgba: &[u8]) -> Result<u64, B
     }
 
     let diff_count = base_rgba
-        .chunks_exact(4)
-        .zip(cand_rgba.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cand_rgba.as_chunks::<4>().0.iter())
         .filter(|(base_px, cand_px)| base_px != cand_px)
         .count() as u64;
 

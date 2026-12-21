@@ -667,6 +667,7 @@ async fn run_scrubbed_shell_step(
     // Keep the per-execution private temp directory alive until the step finishes.
     let mut _private_tempdir_guard: Option<tempfile::TempDir> = None;
     let mut override_tmpdir: Option<PathBuf> = None;
+    let mut ensure_linux_sys_path = false;
 
     let mut cmd = match runtime {
         Some(rt) => match rt.kind {
@@ -717,10 +718,11 @@ async fn run_scrubbed_shell_step(
                     let bwrap_args = build_linux_bwrap_args(
                         &canonical_ws,
                         canonical_cache.as_deref(),
-                        true,
+                        trusted_loopback_urls.is_empty(),
                         script,
                     )?;
                     override_tmpdir = Some(PathBuf::from("/tmp"));
+                    ensure_linux_sys_path = true;
                     let mut bw = Command::new(bwrap_bin);
                     bw.args(&bwrap_args);
                     bw
@@ -780,7 +782,20 @@ async fn run_scrubbed_shell_step(
         if override_tmpdir.is_some() && k == "TMPDIR" {
             continue;
         }
+        if ensure_linux_sys_path && k == "PATH" {
+            let mut entries: Vec<&str> = v.split(':').filter(|s| !s.is_empty()).collect();
+            for sys_dir in ["/usr/local/bin", "/usr/bin", "/bin"] {
+                if !entries.contains(&sys_dir) {
+                    entries.push(sys_dir);
+                }
+            }
+            cmd.env("PATH", entries.join(":"));
+            continue;
+        }
         cmd.env(k, v);
+    }
+    if ensure_linux_sys_path && !scrubbed_host_env.contains_key("PATH") {
+        cmd.env("PATH", "/usr/local/bin:/usr/bin:/bin");
     }
     if let Some(ref tmp_path) = override_tmpdir {
         cmd.env("TMPDIR", tmp_path.as_os_str());

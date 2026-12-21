@@ -147,10 +147,7 @@ pub fn decode_png_to_rgba(png_bytes: &[u8]) -> Result<DecodedPng, BrowserError> 
                         "invalid PLTE chunk length".to_string(),
                     ));
                 }
-                let entries = chunk_data
-                    .chunks_exact(3)
-                    .map(|c| [c[0], c[1], c[2]])
-                    .collect();
+                let entries = chunk_data.as_chunks::<3>().0.to_vec();
                 palette = Some(entries);
             }
             b"tRNS" => {
@@ -361,7 +358,12 @@ pub fn render_visual_diff_png(
     let mut diff_pixels = 0u64;
     let mut heatmap = Vec::with_capacity(expected_len);
 
-    for (b_px, c_px) in base_rgba.chunks_exact(4).zip(cand_rgba.chunks_exact(4)) {
+    for (b_px, c_px) in base_rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(cand_rgba.as_chunks::<4>().0.iter())
+    {
         if b_px == c_px {
             let luma =
                 ((77 * u32::from(b_px[0]) + 150 * u32::from(b_px[1]) + 29 * u32::from(b_px[2]))
@@ -591,7 +593,7 @@ fn expand_scanline_to_rgba(
                     None
                 }
             });
-            for px in scanline.chunks_exact(3) {
+            for px in scanline.as_chunks::<3>().0 {
                 let alpha = if key_rgb == Some([px[0], px[1], px[2]]) {
                     0
                 } else {
@@ -601,7 +603,7 @@ fn expand_scanline_to_rgba(
             }
         }
         4 => {
-            for px in scanline.chunks_exact(2) {
+            for px in scanline.as_chunks::<2>().0 {
                 rgba_out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
             }
         }
