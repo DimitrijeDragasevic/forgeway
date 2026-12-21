@@ -267,6 +267,9 @@ fn three_way_compare<T: Copy>(lhs: T, rhs: T) -> Ordering;
 #[cfg(need_drop_in_place)]
 #[lang = "drop_in_place"]
 unsafe fn drop_in_place<T: ?Sized>(_p: *mut T) {}
+#[cfg(need_drop_glue)]
+#[lang = "drop_glue"]
+unsafe fn drop_glue<T: ?Sized>(_p: &mut T) {}
 #[lang = "receiver"]
 pub trait Receiver {}
 impl<T: ?Sized> Receiver for &T {}
@@ -392,9 +395,13 @@ pub unsafe extern "C" fn _start() {
             .expect("invoke rustc --target wasm32-wasip1")
     };
     let mut output = run_rustc(&[]);
-    if !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("drop_in_place")
-    {
-        output = run_rustc(&["--cfg", "need_drop_in_place"]);
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("drop_glue") {
+            output = run_rustc(&["--cfg", "need_drop_glue"]);
+        } else if stderr.contains("drop_in_place") {
+            output = run_rustc(&["--cfg", "need_drop_in_place"]);
+        }
     }
 
     assert!(

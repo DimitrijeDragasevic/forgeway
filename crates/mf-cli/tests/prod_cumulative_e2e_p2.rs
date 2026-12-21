@@ -151,6 +151,7 @@ pub enum Ordering { Less = 255u8 as i8, Equal = 0, Greater = 1 }
 #[rustc_intrinsic] unsafe fn offset<P, O>(dst: P, offset: O) -> P;
 #[rustc_intrinsic] fn three_way_compare<T: Copy>(lhs: T, rhs: T) -> Ordering;
 #[cfg(need_drop_in_place)] #[lang = "drop_in_place"] unsafe fn drop_in_place<T: ?Sized>(_p: *mut T) {}
+#[cfg(need_drop_glue)] #[lang = "drop_glue"] unsafe fn drop_glue<T: ?Sized>(_p: &mut T) {}
 #[lang = "receiver"] pub trait Receiver {}
 impl<T: ?Sized> Receiver for &T {}
 
@@ -239,8 +240,13 @@ pub unsafe extern "C" fn _start() {
             .expect("rustc --target wasm32-wasip1 --emit=obj")
     };
     let mut out = run_rustc(&[]);
-    if !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("drop_in_place") {
-        out = run_rustc(&["--cfg", "need_drop_in_place"]);
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("drop_glue") {
+            out = run_rustc(&["--cfg", "need_drop_glue"]);
+        } else if stderr.contains("drop_in_place") {
+            out = run_rustc(&["--cfg", "need_drop_in_place"]);
+        }
     }
     assert!(
         out.status.success(),
