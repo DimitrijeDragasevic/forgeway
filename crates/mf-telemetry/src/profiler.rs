@@ -1500,17 +1500,24 @@ pub async fn measure_http_workload_with_warmup_and_pid(
             }
         }
 
-        if outcome.sample_body.is_some() || !samples.contains_key(&key) {
+        let should_store_sample = match samples.get(&key) {
+            None => true,
+            Some(existing) => existing.body_utf8.is_none() && outcome.sample_body.is_some(),
+        };
+        if should_store_sample {
             let body_sha = outcome
                 .sample_body
                 .as_deref()
                 .map(|b| sha256_hex(b.as_bytes()));
-            samples.entry(key).or_insert(EndpointResponseSample {
-                status: outcome.status,
-                body_utf8: outcome.sample_body,
-                body_sha256: body_sha,
-                body_bytes: outcome.bytes as usize,
-            });
+            samples.insert(
+                key,
+                EndpointResponseSample {
+                    status: outcome.status,
+                    body_utf8: outcome.sample_body,
+                    body_sha256: body_sha,
+                    body_bytes: outcome.bytes as usize,
+                },
+            );
         }
     }
 
