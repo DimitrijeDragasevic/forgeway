@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod boundary_fuzzer;
 pub mod cdp;
 pub mod deflaker;
 pub mod injection;
@@ -13,6 +14,7 @@ pub mod png_codec;
 pub mod session;
 pub mod supervisor;
 
+pub use boundary_fuzzer::*;
 pub use cdp::*;
 pub use deflaker::*;
 pub use injection::*;

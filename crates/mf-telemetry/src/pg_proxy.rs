@@ -7,15 +7,16 @@
 //! inline SQL comment `/*traceparent=00-<tid>-<sid>-01*/` or the shared active request
 //! trace context), and persisting real `SQL` [`SpanRecord`]s into [`TelemetryStore`].
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
 use tokio::task::JoinHandle;
 
 use crate::{SpanRecord, TelemetryError, TelemetryStore};
@@ -50,12 +51,129 @@ impl ActiveTraceContext {
     }
 }
 
+/// Recorded PostgreSQL v3 wire query event with connection identity for concurrency race
+/// and Adya transaction dependency graph reconstruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgWireSqlEvent {
+    pub connection_id: u64,
+    pub seq: u64,
+    pub sql: String,
+    pub operation: String,
+    pub is_write: bool,
+    pub is_error: bool,
+    pub start_epoch_ms: i64,
+    pub end_epoch_ms: i64,
+}
+
+#[derive(Debug, Default)]
+struct SelectBeforeWriteBarrierState {
+    party_size: usize,
+    timeout_ms: u64,
+    generation: u64,
+    arrived_connections: BTreeSet<u64>,
+}
+
+/// Optional PCT / barrier scheduler holding concurrent PostgreSQL connections right before
+/// their mutating `UPDATE`/`INSERT`/`DELETE` statement until `party_size` connections have
+/// completed their preceding `SELECT`s (bounded by `timeout_ms` so non-contending flows never hang).
+#[derive(Debug, Default)]
+pub struct PgSelectWriteBarrier {
+    state: Mutex<SelectBeforeWriteBarrierState>,
+    notify: Notify,
+}
+
+impl PgSelectWriteBarrier {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn enable(&self, party_size: usize, timeout_ms: u64) {
+        if let Ok(mut st) = self.state.lock() {
+            st.party_size = party_size;
+            st.timeout_ms = timeout_ms.clamp(10, 5_000);
+            st.generation = st.generation.wrapping_add(1);
+            st.arrived_connections.clear();
+        }
+        self.notify.notify_waiters();
+    }
+
+    pub fn disable(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.party_size = 0;
+            st.arrived_connections.clear();
+            st.generation = st.generation.wrapping_add(1);
+        }
+        self.notify.notify_waiters();
+    }
+
+    async fn wait_before_write(&self, conn_id: u64) {
+        let (target_gen, timeout_dur) = {
+            let Ok(mut st) = self.state.lock() else {
+                return;
+            };
+            if st.party_size < 2 {
+                return;
+            }
+            st.arrived_connections.insert(conn_id);
+            if st.arrived_connections.len() >= st.party_size {
+                st.arrived_connections.clear();
+                st.generation = st.generation.wrapping_add(1);
+                drop(st);
+                self.notify.notify_waiters();
+                return;
+            }
+            (st.generation, Duration::from_millis(st.timeout_ms))
+        };
+
+        let deadline = tokio::time::Instant::now() + timeout_dur;
+        loop {
+            let notified = self.notify.notified();
+            {
+                if let Ok(st) = self.state.lock() {
+                    if st.party_size < 2 || st.generation != target_gen {
+                        return;
+                    }
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                if let Ok(mut st) = self.state.lock() {
+                    if st.generation == target_gen {
+                        st.arrived_connections.clear();
+                        st.generation = st.generation.wrapping_add(1);
+                    }
+                }
+                self.notify.notify_waiters();
+                return;
+            }
+        }
+    }
+}
+
+fn is_mutating_sql(sql: &str) -> bool {
+    let trimmed = sql.trim();
+    let without_comment = if let Some(rest) = trimmed.strip_prefix("/*") {
+        rest.split_once("*/")
+            .map(|(_, after)| after.trim())
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    let verb = without_comment
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    matches!(verb.as_str(), "UPDATE" | "INSERT" | "DELETE")
+}
+
 /// Handle to a running loopback PostgreSQL v3 wire-capture proxy.
 pub struct PgWireProxyHandle {
     addr: SocketAddr,
     query_count: Arc<AtomicU64>,
     error_count: Arc<AtomicU64>,
     trace_ctx: Arc<ActiveTraceContext>,
+    race_barrier: Arc<PgSelectWriteBarrier>,
+    wire_events: Arc<Mutex<Vec<PgWireSqlEvent>>>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
@@ -75,6 +193,9 @@ impl PgWireProxyHandle {
         let query_count = Arc::new(AtomicU64::new(0));
         let error_count = Arc::new(AtomicU64::new(0));
         let trace_ctx = trace_ctx.unwrap_or_else(|| Arc::new(ActiveTraceContext::new()));
+        let race_barrier = Arc::new(PgSelectWriteBarrier::new());
+        let wire_events: Arc<Mutex<Vec<PgWireSqlEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let next_conn_id = Arc::new(AtomicU64::new(1));
         let service_name = Arc::new(service_name.into());
         let workload_label = Arc::new(workload_label);
 
@@ -82,6 +203,8 @@ impl PgWireProxyHandle {
         let q_count_bg = Arc::clone(&query_count);
         let e_count_bg = Arc::clone(&error_count);
         let ctx_bg = Arc::clone(&trace_ctx);
+        let bar_bg = Arc::clone(&race_barrier);
+        let ev_bg = Arc::clone(&wire_events);
 
         let task = tokio::spawn(async move {
             loop {
@@ -91,14 +214,18 @@ impl PgWireProxyHandle {
                         let Ok((client_stream, _)) = accept_res else {
                             continue;
                         };
+                        let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
                         let svc = Arc::clone(&service_name);
                         let wl = Arc::clone(&workload_label);
                         let st = Arc::clone(&store);
                         let qc = Arc::clone(&q_count_bg);
                         let ec = Arc::clone(&e_count_bg);
                         let ctx = Arc::clone(&ctx_bg);
+                        let bar = Arc::clone(&bar_bg);
+                        let evs = Arc::clone(&ev_bg);
                         tokio::spawn(async move {
                             let _ = proxy_pg_connection(
+                                conn_id,
                                 client_stream,
                                 upstream_addr,
                                 svc,
@@ -107,6 +234,8 @@ impl PgWireProxyHandle {
                                 qc,
                                 ec,
                                 ctx,
+                                bar,
+                                evs,
                             )
                             .await;
                         });
@@ -120,6 +249,8 @@ impl PgWireProxyHandle {
             query_count,
             error_count,
             trace_ctx,
+            race_barrier,
+            wire_events,
             shutdown_tx: Some(shutdown_tx),
             task: Some(task),
         })
@@ -145,6 +276,30 @@ impl PgWireProxyHandle {
         Arc::clone(&self.trace_ctx)
     }
 
+    /// Enables Plane 1 barrier synchronization holding concurrent PostgreSQL connections before
+    /// their mutating `UPDATE`/`INSERT`/`DELETE` statement until `party_size` connections arrive
+    /// (bounded by `timeout_ms` so non-contending queries never deadlock).
+    pub fn enable_select_before_write_barrier(&self, party_size: usize, timeout_ms: u64) {
+        self.race_barrier.enable(party_size, timeout_ms);
+    }
+
+    pub fn disable_select_before_write_barrier(&self) {
+        self.race_barrier.disable();
+    }
+
+    pub fn recorded_sql_events(&self) -> Vec<PgWireSqlEvent> {
+        self.wire_events
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_recorded_sql_events(&self) {
+        if let Ok(mut g) = self.wire_events.lock() {
+            g.clear();
+        }
+    }
+
     pub async fn shutdown(mut self) {
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
@@ -168,7 +323,9 @@ impl Drop for PgWireProxyHandle {
 
 #[derive(Debug)]
 struct PendingQuery {
+    seq: u64,
     sql: String,
+    is_write: bool,
     started_at: Instant,
     start_epoch_ms: i64,
     trace_id: String,
@@ -259,6 +416,7 @@ fn epoch_ms_to_rfc3339(epoch_ms: i64) -> String {
 
 #[allow(clippy::too_many_arguments)]
 async fn proxy_pg_connection(
+    conn_id: u64,
     mut client: TcpStream,
     upstream_addr: SocketAddr,
     service_name: Arc<String>,
@@ -267,6 +425,8 @@ async fn proxy_pg_connection(
     query_count: Arc<AtomicU64>,
     error_count: Arc<AtomicU64>,
     trace_ctx: Arc<ActiveTraceContext>,
+    race_barrier: Arc<PgSelectWriteBarrier>,
+    wire_events: Arc<Mutex<Vec<PgWireSqlEvent>>>,
 ) -> std::io::Result<()> {
     let mut upstream = TcpStream::connect(upstream_addr).await?;
     let _ = client.set_nodelay(true);
@@ -340,6 +500,10 @@ async fn proxy_pg_connection(
                     .trim()
                     .to_string();
                     if !sql.is_empty() {
+                        let is_write = is_mutating_sql(&sql);
+                        if is_write {
+                            race_barrier.wait_before_write(conn_id).await;
+                        }
                         let seq = qc_c2u.fetch_add(1, Ordering::Relaxed) + 1;
                         let (trace_id, parent_span_id) = parse_traceparent_comment(&sql)
                             .map(|(t, s)| (t, Some(s)))
@@ -347,7 +511,9 @@ async fn proxy_pg_connection(
                             .unwrap_or_else(|| (random_hex_id(16, seq), None));
                         if let Ok(mut q) = pending_c2u.lock() {
                             q.push_back(PendingQuery {
+                                seq,
                                 sql,
+                                is_write,
                                 started_at: Instant::now(),
                                 start_epoch_ms: now_epoch_ms(),
                                 trace_id,
@@ -396,6 +562,10 @@ async fn proxy_pg_connection(
                         .and_then(|pm| pm.get(&portal_name).cloned())
                         .or_else(|| prepared_c2u.lock().ok().and_then(|p| p.get("").cloned()))
                         .unwrap_or_else(|| "EXECUTE".to_string());
+                    let is_write = is_mutating_sql(&sql);
+                    if is_write {
+                        race_barrier.wait_before_write(conn_id).await;
+                    }
                     let seq = qc_c2u.fetch_add(1, Ordering::Relaxed) + 1;
                     let (trace_id, parent_span_id) = parse_traceparent_comment(&sql)
                         .map(|(t, s)| (t, Some(s)))
@@ -403,7 +573,9 @@ async fn proxy_pg_connection(
                         .unwrap_or_else(|| (random_hex_id(16, seq), None));
                     if let Ok(mut q) = pending_c2u.lock() {
                         q.push_back(PendingQuery {
+                            seq,
                             sql,
+                            is_write,
                             started_at: Instant::now(),
                             start_epoch_ms: now_epoch_ms(),
                             trace_id,
@@ -496,11 +668,27 @@ async fn proxy_pg_connection(
                         }
                     }
 
+                    let op_name = extract_sql_operation(&pq.sql);
+                    if let Ok(mut evs) = wire_events.lock() {
+                        if evs.len() < 4096 {
+                            evs.push(PgWireSqlEvent {
+                                connection_id: conn_id,
+                                seq: pq.seq,
+                                sql: pq.sql.clone(),
+                                operation: op_name.clone(),
+                                is_write: pq.is_write,
+                                is_error,
+                                start_epoch_ms: pq.start_epoch_ms,
+                                end_epoch_ms: now_epoch_ms(),
+                            });
+                        }
+                    }
+
                     let span = SpanRecord {
                         trace_id: pq.trace_id,
                         span_id: random_hex_id(8, seq_span),
                         service_name: (*service_name).clone(),
-                        operation_name: extract_sql_operation(&pq.sql),
+                        operation_name: op_name,
                         http_route: None,
                         status_code: if is_error { 500 } else { 200 },
                         duration_ms,
@@ -729,5 +917,120 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("listing_filter_index"));
+    }
+
+    #[tokio::test]
+    async fn pg_wire_select_before_write_barrier_aligns_concurrent_mutations_without_deadlock() {
+        let pg_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pg_addr = pg_listener.local_addr().unwrap();
+        let upstream_tags: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let tags_bg = Arc::clone(&upstream_tags);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = pg_listener.accept().await else {
+                    break;
+                };
+                let tags_conn = Arc::clone(&tags_bg);
+                tokio::spawn(async move {
+                    let mut len_buf = [0u8; 4];
+                    if sock.read_exact(&mut len_buf).await.is_err() {
+                        return;
+                    }
+                    let len = u32::from_be_bytes(len_buf) as usize;
+                    let mut startup = vec![0u8; len - 4];
+                    let _ = sock.read_exact(&mut startup).await;
+                    let _ = sock.write_all(&pg_frame(b'R', &0u32.to_be_bytes())).await;
+                    let _ = sock.write_all(&pg_frame(b'Z', b"I")).await;
+
+                    let mut hdr = [0u8; 5];
+                    while sock.read_exact(&mut hdr).await.is_ok() {
+                        let tag = hdr[0];
+                        let msg_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
+                        let mut body = vec![0u8; msg_len - 4];
+                        if !body.is_empty() && sock.read_exact(&mut body).await.is_err() {
+                            break;
+                        }
+                        if tag == b'Q' {
+                            let sql = String::from_utf8_lossy(
+                                body.split(|&b| b == 0).next().unwrap_or(&[]),
+                            )
+                            .to_string();
+                            tags_conn.lock().unwrap().push(sql);
+                            let _ = sock.write_all(&pg_frame(b'C', b"OK\0")).await;
+                            let _ = sock.write_all(&pg_frame(b'Z', b"I")).await;
+                        } else if tag == b'X' {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let store = Arc::new(TelemetryStore::open_in_memory().unwrap());
+        let proxy = PgWireProxyHandle::start(pg_addr, "race-svc", None, store, None)
+            .await
+            .unwrap();
+        proxy.enable_select_before_write_barrier(2, 120);
+        let p_addr = proxy.addr();
+
+        async fn run_pg_client(addr: SocketAddr, delay_select_ms: u64, label: &'static str) {
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            let mut startup = Vec::new();
+            startup.extend_from_slice(&12u32.to_be_bytes());
+            startup.extend_from_slice(&196608u32.to_be_bytes());
+            startup.extend_from_slice(&[0, 0, 0, 0]);
+            c.write_all(&startup).await.unwrap();
+            for _ in 0..2 {
+                let mut h = [0u8; 5];
+                c.read_exact(&mut h).await.unwrap();
+                let l = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+                let mut b = vec![0u8; l - 4];
+                c.read_exact(&mut b).await.unwrap();
+            }
+            if delay_select_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_select_ms)).await;
+            }
+            c.write_all(&pg_frame(b'Q', format!("SELECT {label}\0").as_bytes()))
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                let mut h = [0u8; 5];
+                c.read_exact(&mut h).await.unwrap();
+                let l = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+                let mut b = vec![0u8; l - 4];
+                c.read_exact(&mut b).await.unwrap();
+            }
+            c.write_all(&pg_frame(b'Q', format!("UPDATE {label}\0").as_bytes()))
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                let mut h = [0u8; 5];
+                c.read_exact(&mut h).await.unwrap();
+                let l = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+                let mut b = vec![0u8; l - 4];
+                c.read_exact(&mut b).await.unwrap();
+            }
+            let _ = c.write_all(&pg_frame(b'X', &[])).await;
+        }
+
+        // Connection A executes SELECT immediately and tries UPDATE; Connection B executes SELECT 35ms later.
+        // Without the wire barrier, A's UPDATE would arrive before B's SELECT.
+        // With the wire barrier, BOTH SELECTs arrive upstream BEFORE either UPDATE!
+        let (_, _) = tokio::join!(
+            run_pg_client(p_addr, 0, "A"),
+            run_pg_client(p_addr, 35, "B")
+        );
+
+        // Single non-contending connection C must NOT deadlock when no 2nd connection arrives (releases on 120ms timeout).
+        run_pg_client(p_addr, 0, "LONE").await;
+
+        let order = upstream_tags.lock().unwrap().clone();
+        assert_eq!(order[0], "SELECT A");
+        assert_eq!(order[1], "SELECT B");
+        assert!(order[2].starts_with("UPDATE "));
+        assert!(order[3].starts_with("UPDATE "));
+        assert_eq!(proxy.recorded_sql_events().len(), 6);
+        proxy.shutdown().await;
     }
 }

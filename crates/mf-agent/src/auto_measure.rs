@@ -165,23 +165,23 @@ struct AgentSynthesisOutcome {
 
 /// RAII process-group supervisor ensuring spawned ephemeral HTTP servers and their
 /// per-execution sandbox private temp directories are always terminated, reaped, and cleaned up.
-struct SpawnedServerGuard {
+pub struct SpawnedServerGuard {
     child: Child,
-    port: u16,
+    pub port: u16,
     private_tmp: Option<PathBuf>,
-    cpuprof_dir: Option<PathBuf>,
+    pub cpuprof_dir: Option<PathBuf>,
 }
 
 impl SpawnedServerGuard {
-    fn pid(&self) -> u32 {
+    pub fn pid(&self) -> u32 {
         self.child.id()
     }
 
-    fn base_url(&self) -> String {
+    pub fn base_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    fn stop(&mut self) {
+    pub fn stop(&mut self) {
         #[cfg(unix)]
         {
             let pid = self.child.id() as i32;
@@ -1250,7 +1250,7 @@ fn resolve_measurement_refs(
     })
 }
 
-fn decouple_hardlinks_in_worktree(dir: &Path) -> Result<(), AgentError> {
+pub fn decouple_hardlinks_in_worktree(dir: &Path) -> Result<(), AgentError> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
     };
@@ -1277,7 +1277,7 @@ fn decouple_hardlinks_in_worktree(dir: &Path) -> Result<(), AgentError> {
     Ok(())
 }
 
-fn materialize_git_ref_in_fork(fork_dir: &Path, git_ref: &str) -> Result<(), AgentError> {
+pub fn materialize_git_ref_in_fork(fork_dir: &Path, git_ref: &str) -> Result<(), AgentError> {
     if git_ref.eq_ignore_ascii_case("WORKTREE") {
         return Ok(());
     }
@@ -1733,11 +1733,24 @@ pub fn discover_workspace_http_routes(
         if trimmed.is_empty() {
             continue;
         }
-        let (method, path) = match trimmed.split_once(':') {
-            Some((m, p)) if !m.trim().is_empty() && !p.trim().is_empty() => {
-                (m.trim().to_ascii_uppercase(), concretize_route_path(p))
-            }
-            _ => ("GET".to_string(), concretize_route_path(trimmed)),
+        let is_http_method = |m: &str| {
+            matches!(
+                m.trim().to_ascii_uppercase().as_str(),
+                "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS"
+            )
+        };
+        let (method, path) = match trimmed.split_once(char::is_whitespace) {
+            Some((m, p)) if is_http_method(m) && !p.trim().is_empty() => (
+                m.trim().to_ascii_uppercase(),
+                concretize_route_path(p.trim()),
+            ),
+            _ => match trimmed.split_once(':') {
+                Some((m, p)) if is_http_method(m) && !p.trim().is_empty() => (
+                    m.trim().to_ascii_uppercase(),
+                    concretize_route_path(p.trim()),
+                ),
+                _ => ("GET".to_string(), concretize_route_path(trimmed)),
+            },
         };
         let (body, headers) = match default_json_body_for_method(&method) {
             Some((b, h)) => (Some(b), h),
@@ -4083,7 +4096,7 @@ fn allocate_ephemeral_port() -> Result<u16, AgentError> {
     Ok(port)
 }
 
-async fn maybe_start_fork_pg_proxy(
+pub async fn maybe_start_fork_pg_proxy(
     fork_dir: &Path,
     service_name: &str,
     workload_label: &str,
@@ -4193,7 +4206,7 @@ fn discover_matching_fork_sqlite_db(
     }
 }
 
-async fn spawn_ephemeral_fork_server(
+pub async fn spawn_ephemeral_fork_server(
     fork_dir: &Path,
     start_template: &str,
     health_path: &str,

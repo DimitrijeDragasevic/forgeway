@@ -8,21 +8,31 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use mf_agent::{run_auto_measure_pipeline, AutoMeasureContext};
-use mf_browser::prove_routes_with_live_browser;
+use mf_agent::{
+    decouple_hardlinks_in_worktree, materialize_git_ref_in_fork, maybe_start_fork_pg_proxy,
+    run_auto_measure_pipeline, spawn_ephemeral_fork_server, AutoMeasureContext,
+};
+use mf_browser::{
+    probe_browser_routes_with_boundary_mutations, prove_routes_with_live_browser, BrowserError,
+};
+use mf_fork::{ForkCreateOptions, ForkManager};
 use mf_gate::{
     evaluate_gate_with_primary_proof, lint_sql_migrations, sign_receipt, verify_receipt,
 };
 use mf_protocol::{
     now_utc_rfc3339, AutoMeasureRequest, BrowserPolicyConfig, BrowserProofReport,
     BrowserProveRequest, CiStepReport, CompareBranchRequest, CompareBranchResponse, DbLockProof,
-    ExternalCheckSignal, InspectTraceRequest, InspectTraceResponse, ProofBundleInput,
+    ExternalCheckSignal, ForkSpec, InspectTraceRequest, InspectTraceResponse, ProofBundleInput,
     ProofRunSummary, ProtocolError, ReplayTrafficRequest, RiskLevel, SqlProveRequest,
-    SqlProveResponse, TriForkProofReport,
+    SqlProveResponse, StorageBackendPreference, TriForkProofReport, VerifyPropertiesRequest,
+    VerifyPropertiesResponse,
 };
 use mf_replay::{
-    diff_database_post_state_async, load_corpus, prove_postgres_migrations_under_replay,
-    prove_sqlite_migrations_under_replay, run_trifork_proof_measured, PostgresMigrationConfig,
+    diff_database_post_state_async, explore_api_properties_async, load_corpus,
+    parse_openapi_routes, parse_route_strings, prove_endpoint_concurrency_races_async,
+    prove_postgres_migrations_under_replay, prove_sqlite_migrations_under_replay,
+    routes_from_discovered, run_trifork_proof_measured, ExploreRouteSpec, PostgresMigrationConfig,
+    PropertyExploreConfig, RaceProverConfig,
 };
 use mf_telemetry::{
     enrich_profile_failure_reasons, evaluate_genai_budgets, load_replay_sessions_for_console,
@@ -669,6 +679,507 @@ impl MakefastEngine {
             profile.invariants = Some(inv_report);
         }
 
+        // Plane 1F & 1G: Day-0 Choice-Sequence Stateful API Exploration & Concurrency Race Prover
+        let do_explore = req
+            .explore_properties
+            .unwrap_or(self.config().verify.explore_properties);
+        let do_races = req.prove_races.unwrap_or(self.config().verify.prove_races);
+        let mut pbt_signal = None;
+        let mut race_signal = None;
+
+        if do_explore || do_races {
+            let mut explore_routes: Vec<ExploreRouteSpec> = Vec::new();
+            let openapi_candidate = req
+                .openapi_path
+                .as_ref()
+                .map(|p| resolve_workspace_or_abs_path(self.root_dir(), p))
+                .or_else(|| {
+                    let default_oa = self.root_dir().join("openapi.json");
+                    if default_oa.is_file() {
+                        Some(default_oa)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(oa_path) = openapi_candidate {
+                if let Ok(raw_oa) = fs::read_to_string(&oa_path) {
+                    if let Ok(parsed_oa) = parse_openapi_routes(&raw_oa) {
+                        explore_routes.extend(parsed_oa);
+                    }
+                }
+            }
+            for dr in routes_from_discovered(&discovery.discovered_routes) {
+                if !explore_routes
+                    .iter()
+                    .any(|e| e.method == dr.method && e.path_template == dr.path_template)
+                {
+                    explore_routes.push(dr);
+                }
+            }
+            for er in parse_route_strings(&req.extra_endpoints) {
+                if !explore_routes
+                    .iter()
+                    .any(|e| e.method == er.method && e.path_template == er.path_template)
+                {
+                    explore_routes.push(er);
+                }
+            }
+
+            let sql_invs: Vec<(String, String, bool)> = self
+                .config()
+                .invariants
+                .iter()
+                .filter_map(|inv| {
+                    inv.sql
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|sql| (inv.name.clone(), sql.to_string(), inv.allow_vacuous))
+                })
+                .collect();
+
+            let replays_dir = self.state_dir().join("replays");
+            let explore_cases = req
+                .explore_cases
+                .unwrap_or(self.config().verify.explore_cases);
+            let race_concurrency = self.config().verify.race_concurrency.max(2);
+
+            if let Some(ref explicit_cand_url) = req.candidate_url {
+                let live_db_resolved =
+                    req.candidate_db
+                        .as_ref()
+                        .or(req.live_db.as_ref())
+                        .map(|raw| {
+                            if is_postgres_dsn(raw) {
+                                raw.trim().to_string()
+                            } else {
+                                resolve_workspace_or_abs_path(self.root_dir(), raw)
+                                    .display()
+                                    .to_string()
+                            }
+                        });
+                let clean_backup = live_db_resolved.as_ref().and_then(|db| {
+                    if !is_postgres_dsn(db) && Path::new(db).is_file() {
+                        let tmp = self.state_dir().join("plane1-clean-backup.sqlite");
+                        fs::copy(Path::new(db), &tmp).ok().map(|_| tmp)
+                    } else {
+                        None
+                    }
+                });
+
+                if do_explore {
+                    let started = Instant::now();
+                    let p_rep = explore_api_properties_async(
+                        explicit_cand_url,
+                        req.base_a_url.as_deref(),
+                        &explore_routes,
+                        &PropertyExploreConfig {
+                            seed: self.config().browser.seed,
+                            cases: explore_cases,
+                            max_steps_per_case: 4,
+                            max_shrink_probes: 36,
+                            candidate_db: live_db_resolved.clone(),
+                            clean_sqlite_backup: clean_backup.clone(),
+                            sql_invariants: sql_invs.clone(),
+                            replays_dir: Some(replays_dir.clone()),
+                        },
+                    )
+                    .await
+                    .map_err(|e| {
+                        ProtocolError::Operation(format!("property exploration failed: {e}"))
+                    })?;
+                    let ms = started.elapsed().as_millis() as u64;
+                    profile.ci_steps.push(CiStepReport {
+                        name: "property-exploration".to_string(),
+                        status: if p_rep.passed {
+                            "passed".to_string()
+                        } else {
+                            "failed".to_string()
+                        },
+                        duration_ms: ms,
+                        detail: Some(p_rep.summary.clone()),
+                    });
+                    if !p_rep.passed {
+                        for cex in &p_rep.counterexamples {
+                            plane1_failures.push(format!(
+                                "Property `{}` failed (shrunk {} -> {} step(s)): {}",
+                                cex.property, cex.original_steps, cex.shrunk_steps, cex.explanation
+                            ));
+                        }
+                    }
+                    pbt_signal = Some(ExternalCheckSignal {
+                        source: "property-exploration".to_string(),
+                        passed: p_rep.passed,
+                        raised_risk: if p_rep.passed {
+                            None
+                        } else {
+                            Some(RiskLevel::High)
+                        },
+                        summary: p_rep.summary.clone(),
+                    });
+                    profile.property_exploration = Some(p_rep);
+                }
+
+                if do_races {
+                    let started = Instant::now();
+                    let r_rep = prove_endpoint_concurrency_races_async(
+                        explicit_cand_url,
+                        &explore_routes,
+                        &RaceProverConfig {
+                            concurrency: race_concurrency,
+                            pg_wire_barrier_used: false,
+                            candidate_db: live_db_resolved,
+                            clean_sqlite_backup: clean_backup.clone(),
+                            sql_invariants: sql_invs,
+                            replays_dir: Some(replays_dir),
+                        },
+                    )
+                    .await
+                    .map_err(|e| ProtocolError::Operation(format!("race proof failed: {e}")))?;
+                    let ms = started.elapsed().as_millis() as u64;
+                    profile.ci_steps.push(CiStepReport {
+                        name: "concurrency-race-proof".to_string(),
+                        status: if r_rep.passed {
+                            "passed".to_string()
+                        } else {
+                            "failed".to_string()
+                        },
+                        duration_ms: ms,
+                        detail: Some(r_rep.summary.clone()),
+                    });
+                    if !r_rep.passed {
+                        for anom in &r_rep.anomalies {
+                            plane1_failures.push(anom.explanation.clone());
+                        }
+                    }
+                    race_signal = Some(ExternalCheckSignal {
+                        source: "concurrency-race-proof".to_string(),
+                        passed: r_rep.passed,
+                        raised_risk: if r_rep.passed {
+                            None
+                        } else {
+                            Some(RiskLevel::High)
+                        },
+                        summary: r_rep.summary.clone(),
+                    });
+                    profile.race_proof = Some(r_rep);
+                }
+
+                if let Some(tmp) = clean_backup {
+                    let _ = fs::remove_file(tmp);
+                }
+            } else if let Some(start_tpl) = req
+                .start_cmd
+                .clone()
+                .or_else(|| discovery.detected_start_cmd.clone())
+            {
+                // Auto-boot an isolated Plane 1 CoW fork server in system temp scratch so
+                // destructive property exploration and concurrent race waves never touch the
+                // user's working-tree database or active fork registry!
+                let fork_id = format!(
+                    "p1-verify-{}-{}",
+                    std::process::id(),
+                    &profile.profile_id[..profile.profile_id.len().min(10)]
+                );
+                let scratch_base = std::env::temp_dir().join(format!("makefast-{fork_id}"));
+                let scratch_root = scratch_base.join("forks");
+                let _ = fs::create_dir_all(&scratch_root);
+                let ephemeral_fm = ForkManager::new(scratch_base.join("fork-meta"))
+                    .map(|fm| fm.with_allow_unsealed(true))
+                    .map_err(|e| {
+                        ProtocolError::Operation(format!(
+                            "failed to initialize Plane 1 verification fork manager: {e}"
+                        ))
+                    })?;
+                let fork_res = ephemeral_fm.create_fork_with_options(
+                    &ForkSpec {
+                        fork_id: fork_id.clone(),
+                        source_dir: self.root_dir().to_string_lossy().into_owned(),
+                        target_root: scratch_root.to_string_lossy().into_owned(),
+                        backend: StorageBackendPreference::Auto,
+                        mask_pii: false,
+                        mask_salt: String::new(),
+                        virtual_time_offset_sec: 0,
+                        db_port: None,
+                        egress_stub_endpoint: None,
+                    },
+                    ForkCreateOptions {
+                        allow_unsealed: true,
+                        allow_copy_fallback: true,
+                    },
+                );
+                match fork_res {
+                    Ok(fork_handle) => {
+                        let fork_dir = PathBuf::from(&fork_handle.fork_dir);
+                        let _ = decouple_hardlinks_in_worktree(&fork_dir);
+                        if !profile.candidate_ref.eq_ignore_ascii_case("WORKTREE") {
+                            let _ = materialize_git_ref_in_fork(&fork_dir, &profile.candidate_ref);
+                        }
+                        let fork_db = req
+                            .candidate_db
+                            .as_ref()
+                            .map(|raw| {
+                                if is_postgres_dsn(raw) {
+                                    raw.trim().to_string()
+                                } else {
+                                    fork_dir.join(raw).display().to_string()
+                                }
+                            })
+                            .or_else(|| discover_single_workspace_sqlite_db(&fork_dir));
+                        let clean_backup = fork_db.as_ref().and_then(|db| {
+                            if !is_postgres_dsn(db) && Path::new(db).is_file() {
+                                let tmp = scratch_base.join(format!("{fork_id}-clean.sqlite"));
+                                fs::copy(Path::new(db), &tmp).ok().map(|_| tmp)
+                            } else {
+                                None
+                            }
+                        });
+
+                        let pg_proxy = maybe_start_fork_pg_proxy(
+                            &fork_dir,
+                            &profile.app_name,
+                            "plane1-verify",
+                            self.telemetry_store().clone(),
+                        )
+                        .await;
+                        let health_probe = req
+                            .health_path
+                            .clone()
+                            .or_else(|| {
+                                explore_routes
+                                    .iter()
+                                    .find(|r| r.method == "GET")
+                                    .map(|r| r.path_template.clone())
+                            })
+                            .unwrap_or_else(|| "/".to_string());
+
+                        match spawn_ephemeral_fork_server(
+                            &fork_dir,
+                            &start_tpl,
+                            &health_probe,
+                            None,
+                            pg_proxy.as_ref().map(|(_, u)| u.as_str()),
+                            &profile.app_name,
+                            "plane1-verify",
+                        )
+                        .await
+                        {
+                            Ok(mut srv) => {
+                                let srv_url = srv.base_url();
+                                if do_explore {
+                                    let started = Instant::now();
+                                    let p_rep = explore_api_properties_async(
+                                        &srv_url,
+                                        None,
+                                        &explore_routes,
+                                        &PropertyExploreConfig {
+                                            seed: self.config().browser.seed,
+                                            cases: explore_cases,
+                                            max_steps_per_case: 4,
+                                            max_shrink_probes: 36,
+                                            candidate_db: fork_db.clone(),
+                                            clean_sqlite_backup: clean_backup.clone(),
+                                            sql_invariants: sql_invs.clone(),
+                                            replays_dir: Some(replays_dir.clone()),
+                                        },
+                                    )
+                                    .await
+                                    .map_err(|e| {
+                                        srv.stop();
+                                        ProtocolError::Operation(format!(
+                                            "property exploration failed: {e}"
+                                        ))
+                                    })?;
+                                    let ms = started.elapsed().as_millis() as u64;
+                                    profile.ci_steps.push(CiStepReport {
+                                        name: "property-exploration".to_string(),
+                                        status: if p_rep.passed {
+                                            "passed".to_string()
+                                        } else {
+                                            "failed".to_string()
+                                        },
+                                        duration_ms: ms,
+                                        detail: Some(p_rep.summary.clone()),
+                                    });
+                                    if !p_rep.passed {
+                                        for cex in &p_rep.counterexamples {
+                                            plane1_failures.push(format!(
+                                                "Property `{}` failed (shrunk {} -> {} step(s)): {}",
+                                                cex.property,
+                                                cex.original_steps,
+                                                cex.shrunk_steps,
+                                                cex.explanation
+                                            ));
+                                        }
+                                    }
+                                    pbt_signal = Some(ExternalCheckSignal {
+                                        source: "property-exploration".to_string(),
+                                        passed: p_rep.passed,
+                                        raised_risk: if p_rep.passed {
+                                            None
+                                        } else {
+                                            Some(RiskLevel::High)
+                                        },
+                                        summary: p_rep.summary.clone(),
+                                    });
+                                    profile.property_exploration = Some(p_rep);
+                                }
+
+                                if do_races {
+                                    if let Some((ref proxy_handle, _)) = pg_proxy {
+                                        proxy_handle.enable_select_before_write_barrier(
+                                            race_concurrency,
+                                            120,
+                                        );
+                                    }
+                                    let started = Instant::now();
+                                    let r_rep = prove_endpoint_concurrency_races_async(
+                                        &srv_url,
+                                        &explore_routes,
+                                        &RaceProverConfig {
+                                            concurrency: race_concurrency,
+                                            pg_wire_barrier_used: pg_proxy.is_some(),
+                                            candidate_db: fork_db,
+                                            clean_sqlite_backup: clean_backup.clone(),
+                                            sql_invariants: sql_invs,
+                                            replays_dir: Some(replays_dir),
+                                        },
+                                    )
+                                    .await
+                                    .map_err(|e| {
+                                        srv.stop();
+                                        ProtocolError::Operation(format!(
+                                            "concurrency race proof failed: {e}"
+                                        ))
+                                    })?;
+                                    let ms = started.elapsed().as_millis() as u64;
+                                    profile.ci_steps.push(CiStepReport {
+                                        name: "concurrency-race-proof".to_string(),
+                                        status: if r_rep.passed {
+                                            "passed".to_string()
+                                        } else {
+                                            "failed".to_string()
+                                        },
+                                        duration_ms: ms,
+                                        detail: Some(r_rep.summary.clone()),
+                                    });
+                                    if !r_rep.passed {
+                                        for anom in &r_rep.anomalies {
+                                            plane1_failures.push(anom.explanation.clone());
+                                        }
+                                    }
+                                    race_signal = Some(ExternalCheckSignal {
+                                        source: "concurrency-race-proof".to_string(),
+                                        passed: r_rep.passed,
+                                        raised_risk: if r_rep.passed {
+                                            None
+                                        } else {
+                                            Some(RiskLevel::High)
+                                        },
+                                        summary: r_rep.summary.clone(),
+                                    });
+                                    profile.race_proof = Some(r_rep);
+                                    if let Some((ref proxy_handle, _)) = pg_proxy {
+                                        proxy_handle.disable_select_before_write_barrier();
+                                    }
+                                }
+                                srv.stop();
+                            }
+                            Err(e) => {
+                                plane1_failures.push(format!(
+                                    "Plane 1 verification server failed to boot: {e}"
+                                ));
+                            }
+                        }
+                        if let Some((proxy_handle, _)) = pg_proxy {
+                            proxy_handle.shutdown().await;
+                        }
+                        if let Some(tmp) = clean_backup {
+                            let _ = fs::remove_file(tmp);
+                        }
+                        let _ = ephemeral_fm.destroy_fork(&fork_handle.fork_id);
+                    }
+                    Err(e) => {
+                        let _ = fs::remove_dir_all(&scratch_base);
+                        return Err(ProtocolError::Operation(format!(
+                            "failed to create Plane 1 verification CoW fork: {e}"
+                        )));
+                    }
+                }
+                let _ = fs::remove_dir_all(&scratch_base);
+            }
+        }
+
+        // Plane 1H: Optional Headless Chrome CDP Boundary & Nullability Prober
+        let do_browser_fuzz = req
+            .browser_boundary_fuzz
+            .unwrap_or(self.config().verify.browser_boundary_fuzz);
+        let mut browser_fuzz_signal = None;
+        if do_browser_fuzz {
+            if let Some(target_b_url) = req
+                .browser_candidate_url
+                .as_ref()
+                .or(req.candidate_url.as_ref())
+            {
+                let mut policy = self.config().browser.clone();
+                if !req.browser_routes.is_empty() {
+                    policy.routes = req.browser_routes.clone();
+                }
+                let started = Instant::now();
+                match probe_browser_routes_with_boundary_mutations(
+                    &policy,
+                    target_b_url,
+                    &BTreeMap::new(),
+                    1_735_689_600_000,
+                )
+                .await
+                {
+                    Ok(bf_rep) => {
+                        let ms = started.elapsed().as_millis() as u64;
+                        profile.ci_steps.push(CiStepReport {
+                            name: "browser-boundary-probe".to_string(),
+                            status: if bf_rep.passed {
+                                "passed".to_string()
+                            } else {
+                                "failed".to_string()
+                            },
+                            duration_ms: ms,
+                            detail: Some(bf_rep.summary.clone()),
+                        });
+                        if !bf_rep.passed {
+                            for f in &bf_rep.findings {
+                                plane1_failures.push(f.explanation.clone());
+                            }
+                        }
+                        browser_fuzz_signal = Some(ExternalCheckSignal {
+                            source: "browser-boundary-probe".to_string(),
+                            passed: bf_rep.passed,
+                            raised_risk: if bf_rep.passed {
+                                None
+                            } else {
+                                Some(RiskLevel::High)
+                            },
+                            summary: bf_rep.summary.clone(),
+                        });
+                        profile.browser_boundary_probe = Some(bf_rep);
+                    }
+                    Err(BrowserError::BinaryNotFound(msg)) => {
+                        profile.ci_steps.push(CiStepReport {
+                            name: "browser-boundary-probe".to_string(),
+                            status: "skipped".to_string(),
+                            duration_ms: 0,
+                            detail: Some(msg),
+                        });
+                    }
+                    Err(e) => {
+                        return Err(ProtocolError::Operation(format!(
+                            "browser boundary probe failed: {e}"
+                        )));
+                    }
+                }
+            }
+        }
+
         // Merge Plane 1 + Plane 2 failure reasons and escalate verdict if any Plane 1 check failed
         enrich_profile_failure_reasons(&mut profile);
         let mut genai_external_signal = None;
@@ -744,6 +1255,15 @@ impl MakefastEngine {
             external_signals.push(sig);
         }
         if let Some(sig) = invariants_signal {
+            external_signals.push(sig);
+        }
+        if let Some(sig) = pbt_signal {
+            external_signals.push(sig);
+        }
+        if let Some(sig) = race_signal {
+            external_signals.push(sig);
+        }
+        if let Some(sig) = browser_fuzz_signal {
             external_signals.push(sig);
         }
         let bundle = ProofBundleInput {
@@ -852,6 +1372,243 @@ impl MakefastEngine {
         req: &CompareBranchRequest,
     ) -> Result<CompareBranchResponse, ProtocolError> {
         run_async_from_sync(self.compare_branch_async(req))
+    }
+
+    /// Standalone mathematical property, post-state DB diff, `[[invariants]]`, and concurrency
+    /// race oracle (`verify_properties` MCP tool).
+    pub async fn verify_properties_async(
+        &self,
+        req: &VerifyPropertiesRequest,
+    ) -> Result<VerifyPropertiesResponse, ProtocolError> {
+        let mut failure_reasons = Vec::new();
+
+        // 1. Optional post-state DB diff
+        let db_post_state_diff = if let (Some(raw_ba), Some(raw_cand)) =
+            (&req.base_a_db, &req.candidate_db)
+        {
+            let ba = if is_postgres_dsn(raw_ba) {
+                raw_ba.trim().to_string()
+            } else {
+                crate::confine_config_path_within_root(self.root_dir(), raw_ba, "base_a_db")
+                    .map_err(|e| ProtocolError::InvalidConfig(e.to_string()))?
+                    .display()
+                    .to_string()
+            };
+            let bb = match req.base_b_db.as_ref() {
+                Some(raw_bb) => Some(if is_postgres_dsn(raw_bb) {
+                    raw_bb.trim().to_string()
+                } else {
+                    crate::confine_config_path_within_root(self.root_dir(), raw_bb, "base_b_db")
+                        .map_err(|e| ProtocolError::InvalidConfig(e.to_string()))?
+                        .display()
+                        .to_string()
+                }),
+                None => None,
+            };
+            let cand = if is_postgres_dsn(raw_cand) {
+                raw_cand.trim().to_string()
+            } else {
+                crate::confine_config_path_within_root(self.root_dir(), raw_cand, "candidate_db")
+                    .map_err(|e| ProtocolError::InvalidConfig(e.to_string()))?
+                    .display()
+                    .to_string()
+            };
+            let diff = diff_database_post_state_async(&ba, bb.as_deref(), &cand)
+                .await
+                .map_err(|e| ProtocolError::Operation(format!("db post-state diff: {e}")))?;
+            if !diff.passed {
+                failure_reasons.push(diff.summary.clone());
+            }
+            Some(diff)
+        } else {
+            None
+        };
+
+        let resolved_cand_db = match req.candidate_db.as_ref() {
+            Some(raw_cand) => Some(if is_postgres_dsn(raw_cand) {
+                raw_cand.trim().to_string()
+            } else {
+                crate::confine_config_path_within_root(self.root_dir(), raw_cand, "candidate_db")
+                    .map_err(|e| ProtocolError::InvalidConfig(e.to_string()))?
+                    .display()
+                    .to_string()
+            }),
+            None => discover_single_workspace_sqlite_db(self.root_dir()),
+        };
+
+        // 2. Collect routes for stateful property exploration & race proving
+        let mut routes: Vec<ExploreRouteSpec> = Vec::new();
+        if let Some(ref oa_rel) = req.openapi_path {
+            let oa_path =
+                crate::confine_config_path_within_root(self.root_dir(), oa_rel, "openapi_path")
+                    .map_err(|e| ProtocolError::InvalidConfig(e.to_string()))?;
+            let raw_oa = fs::read_to_string(&oa_path).map_err(|e| {
+                ProtocolError::Operation(format!("failed reading `{}`: {e}", oa_path.display()))
+            })?;
+            routes.extend(
+                parse_openapi_routes(&raw_oa)
+                    .map_err(|e| ProtocolError::Operation(format!("invalid OpenAPI JSON: {e}")))?,
+            );
+        }
+        for r in parse_route_strings(&req.routes) {
+            if !routes
+                .iter()
+                .any(|e| e.method == r.method && e.path_template == r.path_template)
+            {
+                routes.push(r);
+            }
+        }
+
+        let sql_invs: Vec<(String, String, bool)> = self
+            .config()
+            .invariants
+            .iter()
+            .filter_map(|inv| {
+                inv.sql
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|sql| (inv.name.clone(), sql.to_string(), inv.allow_vacuous))
+            })
+            .collect();
+
+        let clean_backup = resolved_cand_db.as_ref().and_then(|db| {
+            if !is_postgres_dsn(db) && Path::new(db).is_file() {
+                let tmp = self.state_dir().join("verify-props-clean.sqlite");
+                fs::copy(Path::new(db), &tmp).ok().map(|_| tmp)
+            } else {
+                None
+            }
+        });
+        let replays_dir = self.state_dir().join("replays");
+
+        let mut property_exploration = None;
+        let mut race_proof = None;
+        if let Some(ref target_url) = req.target_url {
+            let p_rep = explore_api_properties_async(
+                target_url,
+                req.baseline_url.as_deref(),
+                &routes,
+                &PropertyExploreConfig {
+                    seed: req.seed.unwrap_or(self.config().browser.seed),
+                    cases: req
+                        .explore_cases
+                        .unwrap_or(self.config().verify.explore_cases),
+                    max_steps_per_case: 4,
+                    max_shrink_probes: 36,
+                    candidate_db: resolved_cand_db.clone(),
+                    clean_sqlite_backup: clean_backup.clone(),
+                    sql_invariants: sql_invs.clone(),
+                    replays_dir: Some(replays_dir.clone()),
+                },
+            )
+            .await
+            .map_err(|e| ProtocolError::Operation(format!("property exploration failed: {e}")))?;
+            if !p_rep.passed {
+                for cex in &p_rep.counterexamples {
+                    failure_reasons.push(format!(
+                        "Property `{}` failed (shrunk {} -> {} step(s)): {}",
+                        cex.property, cex.original_steps, cex.shrunk_steps, cex.explanation
+                    ));
+                }
+            }
+            property_exploration = Some(p_rep);
+
+            if req.prove_races.unwrap_or(self.config().verify.prove_races) {
+                let r_rep = prove_endpoint_concurrency_races_async(
+                    target_url,
+                    &routes,
+                    &RaceProverConfig {
+                        concurrency: req
+                            .race_concurrency
+                            .unwrap_or(self.config().verify.race_concurrency)
+                            .max(2),
+                        pg_wire_barrier_used: false,
+                        candidate_db: resolved_cand_db.clone(),
+                        clean_sqlite_backup: clean_backup.clone(),
+                        sql_invariants: sql_invs,
+                        replays_dir: Some(replays_dir),
+                    },
+                )
+                .await
+                .map_err(|e| ProtocolError::Operation(format!("race proof failed: {e}")))?;
+                if !r_rep.passed {
+                    for anom in &r_rep.anomalies {
+                        failure_reasons.push(anom.explanation.clone());
+                    }
+                }
+                race_proof = Some(r_rep);
+            }
+        }
+
+        if let Some(tmp) = clean_backup {
+            let _ = fs::remove_file(tmp);
+        }
+
+        // 3. Evaluate SQL invariants configured in `makefast.toml` when present
+        let invariants = if !self.config().invariants.is_empty() {
+            let sql_only_rules: Vec<_> = self
+                .config()
+                .invariants
+                .iter()
+                .filter(|r| r.sql.is_some())
+                .cloned()
+                .collect();
+            if !sql_only_rules.is_empty() {
+                let mut outcomes = Vec::new();
+                for r in &sql_only_rules {
+                    if let (Some(ref db), Some(ref sql)) = (&resolved_cand_db, &r.sql) {
+                        let out = mf_replay::evaluate_sql_invariant_async(
+                            db,
+                            &r.name,
+                            sql,
+                            r.allow_vacuous,
+                        )
+                        .await
+                        .map_err(|e| ProtocolError::Operation(e.to_string()))?;
+                        if !out.passed {
+                            failure_reasons.push(format!(
+                                "Data Invariant `{}` failed: {}",
+                                r.name, out.detail
+                            ));
+                        }
+                        outcomes.push(out);
+                    }
+                }
+                let total = outcomes.len();
+                let passed_cnt = outcomes.iter().filter(|o| o.passed).count();
+                let vac_cnt = outcomes.iter().filter(|o| o.vacuous).count();
+                Some(mf_protocol::InvariantVerificationReport {
+                    total_rules: total,
+                    passed_rules: passed_cnt,
+                    failed_rules: total.saturating_sub(passed_cnt),
+                    vacuous_rules: vac_cnt,
+                    outcomes,
+                    passed: passed_cnt == total,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let passed = failure_reasons.is_empty();
+        Ok(VerifyPropertiesResponse {
+            db_post_state_diff,
+            invariants,
+            property_exploration,
+            race_proof,
+            passed,
+            failure_reasons,
+        })
+    }
+
+    pub fn verify_properties_blocking(
+        &self,
+        req: &VerifyPropertiesRequest,
+    ) -> Result<VerifyPropertiesResponse, ProtocolError> {
+        run_async_from_sync(self.verify_properties_async(req))
     }
 }
 
