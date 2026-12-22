@@ -46,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      SCCACHE_GHA_ENABLED: "true"
     steps:
       - id: checkout
         name: Checkout repository
@@ -54,6 +55,10 @@ jobs:
       - id: toolchain
         name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - id: sccache
+        name: Setup sccache for workspace release artifact caching
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - id: rust_cache
         name: Cache Cargo registry and release dependencies
@@ -74,6 +79,9 @@ jobs:
         run: |
           if [ -n "${RUNNER_TEMP:-}" ] && [ -n "${GITHUB_ENV:-}" ]; then
             echo "MAKEFAST_ENGINE_CACHE=$RUNNER_TEMP/makefast-engines" >> "$GITHUB_ENV"
+          fi
+          if [ -n "${GITHUB_ENV:-}" ] && command -v sccache >/dev/null 2>&1; then
+            echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
           fi
           if [ "$(uname -s)" = "Linux" ]; then
             sudo apt-get update -qq

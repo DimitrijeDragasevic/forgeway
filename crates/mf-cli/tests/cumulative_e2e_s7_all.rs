@@ -464,7 +464,7 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
         .expect("read dogfood .github/workflows/ci.yml");
     let parsed_ci = parse_workflow_str(&dogfood_ci_raw).expect("parse Makefast CI workflow");
     let verify_job = parsed_ci.jobs.get("verify").expect("verify job in ci.yml");
-    assert_eq!(verify_job.steps.len(), 10);
+    assert_eq!(verify_job.steps.len(), 11);
 
     let stack_audit_out = Command::new(bin)
         .args([

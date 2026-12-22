@@ -48,6 +48,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      SCCACHE_GHA_ENABLED: "true"
     steps:
       - id: checkout
         name: Checkout repository
@@ -56,6 +57,10 @@ jobs:
       - id: toolchain
         name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - id: sccache
+        name: Setup sccache for workspace and integration test caching
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - id: rust_cache
         name: Cache Cargo registry and compiled dependencies
@@ -109,6 +114,9 @@ jobs:
             echo "MAKEFAST_TEST_TOFU=$MAKEFAST_TEST_TOFU" >> "$GITHUB_ENV"
             echo "MAKEFAST_TEST_TERRAFORM=$MAKEFAST_TEST_TERRAFORM" >> "$GITHUB_ENV"
             echo "MAKEFAST_REQUIRE_ENGINES=1" >> "$GITHUB_ENV"
+            if command -v sccache >/dev/null 2>&1; then
+              echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+            fi
           fi
 
       - id: fmt
@@ -123,7 +131,7 @@ jobs:
         name: Execute workspace unit, integration, and real-engine tests
         run: |
           if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --workspace --no-fail-fast --status-level fail
+            cargo nextest run --workspace --no-fail-fast --test-threads 6 --status-level fail
           else
             cargo test --workspace --no-fail-fast
           fi
