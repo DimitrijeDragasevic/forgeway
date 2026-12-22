@@ -262,6 +262,17 @@ pub fn build_sandbox_command_with_policy(
             let sensitive_homes = collect_sensitive_home_dirs(&canonical_wt, raw_env);
             let (extra_read_dirs, cargo_homes) =
                 collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
+            // Preserve the host's installed `RUSTUP_HOME` before `HOME` is redirected to
+            // `private_tmp`, so offline `cargo` / `rustc` inside Seatbelt never attempts to
+            // re-download toolchains from the network.
+            if !env.contains_key("RUSTUP_HOME") {
+                if let Some(rustup_dir) = extra_read_dirs
+                    .iter()
+                    .find(|d| d.ends_with("/.rustup") && Path::new(d).is_dir())
+                {
+                    env.insert("RUSTUP_HOME".to_string(), rustup_dir.clone());
+                }
+            }
             let private_tmp = allocate_seatbelt_private_tmp_path()?;
             normalize_seatbelt_temp_env(&mut env, &private_tmp);
             let profile = render_seatbelt_profile_with_policy(
@@ -933,6 +944,7 @@ pub(crate) fn render_seatbelt_profile_with_policy(
         "  (subpath \"/Library/Frameworks\")".to_string(),
         "  (subpath \"/Library/Developer\")".to_string(),
         "  (subpath \"/Applications/Xcode.app\")".to_string(),
+        "  (regex #\"^/Applications/Xcode[^/]*\\.app(/.*)?$\")".to_string(),
         "  (subpath \"/opt/homebrew\")".to_string(),
         "  (subpath \"/opt/local\")".to_string(),
         "  (subpath \"/nix\")".to_string(),
@@ -1081,6 +1093,7 @@ mod tests {
         assert!(!profile.contains("(allow file-read*)"));
         assert!(!profile.contains("(subpath \"/Library\")"));
         assert!(profile.contains("(subpath \"/Library/Developer\")"));
+        assert!(profile.contains("(regex #\"^/Applications/Xcode[^/]*\\.app(/.*)?$\")"));
         assert!(profile.contains(&format!("(literal \"{fake_home_str}/.cargo/credentials\")")));
         assert!(profile.contains(&format!(
             "(literal \"{fake_home_str}/.cargo/credentials.toml\")"

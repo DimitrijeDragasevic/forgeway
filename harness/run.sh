@@ -569,13 +569,17 @@ ENV_ARGS=(
   HARNESS_RESULTS_FILE="$RESULTS_FILE"
 )
 if [ "$HARNESS_VM" -eq 1 ]; then
+  DEFAULT_CHROME_BIN=""
+  if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+    DEFAULT_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  fi
   ENV_ARGS+=(
     HARNESS_LIMA_HOME="$CALLER_HOME"
     HARNESS_LIMA_VM="${HARNESS_LIMA_VM:-mf-slice-2-t1}"
     HARNESS_BINARY_COMMIT="$BINARY_COMMIT"
     HARNESS_BINARY_REPO_ROOT="$BINARY_REPO_ROOT"
     MAKEFAST_LINUX_BIN="${MAKEFAST_LINUX_BIN:-}"
-    HARNESS_CHROME_BIN="${HARNESS_CHROME_BIN:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
+    HARNESS_CHROME_BIN="${HARNESS_CHROME_BIN:-$DEFAULT_CHROME_BIN}"
   )
 fi
 

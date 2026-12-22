@@ -138,6 +138,8 @@ jobs:
 
   verify-macos:
     name: Verify macOS (Apple Silicon)
+    # Runs automatically on public repositories and on manual workflow_dispatch (avoids 10x private-repo billing).
+    if: github.event_name == 'workflow_dispatch' || github.event.repository.private == false
     runs-on: macos-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -147,6 +149,11 @@ jobs:
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Provision PostgreSQL for macOS live DB tests
+        run: |
+          brew install postgresql@16
+          echo "/opt/homebrew/opt/postgresql@16/bin" >> "$GITHUB_PATH"
 
       - name: Cache Cargo registry and compiled dependencies
         uses: Swatinem/rust-cache@v2
