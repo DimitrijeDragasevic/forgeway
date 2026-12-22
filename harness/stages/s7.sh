@@ -70,9 +70,16 @@ else
   fail_check "S7-03" "embedded Web Console design system enforcement failed (css_href=${CSS_HREF:-none} js_href=${JS_HREF:-none})"
 fi
 
-MCP_REQ='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"harness","version":"1.0"}}}
+printf 'DROP TABLE leaked_outside;\n' > "$S7_DIR/outside.sql"
+
+MCP_REQ="$(cat <<JSON
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-07-28","capabilities":{},"clientInfo":{"name":"harness","version":"1.0"}}}
 {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
-{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status_snapshot","arguments":{}}}'
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"status_snapshot","arguments":{}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"plan_score","arguments":{"plan_json":"{}"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"sql_prove","arguments":{"migrations_dir":"$S7_DIR/outside.sql"}}}
+JSON
+)"
 
 MCP_OUT="$(printf '%s\n' "$MCP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp 2>/dev/null || true)"
 MCP_PLAT_OUT="$(printf '%s\n' "$MCP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp --platform-tools 2>/dev/null || true)"
@@ -84,15 +91,18 @@ ORACLE_TOOL_COUNT="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r '.result.too
 HAS_COMPARE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "compare_branch")' 2>/dev/null || echo false)"
 HAS_SQL_PROVE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "sql_prove")' 2>/dev/null || echo false)"
 HAS_TRACE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.tools[]; .name == "inspect_trace")' 2>/dev/null || echo false)"
+PLAN_BLOCKED_IN_ORACLE="$(printf '%s\n' "$MCP_OUT" | sed -n '4p' | jq -r '(.error.code == -32602) and (.error.message | contains("Unknown tool in Verification Oracle mode"))' 2>/dev/null || echo false)"
+OUTSIDE_SQL_BLOCKED="$(printf '%s\n' "$MCP_OUT" | sed -n '5p' | jq -r '.result.isError == true' 2>/dev/null || echo false)"
 PLAT_TOOL_COUNT="$(printf '%s\n' "$MCP_PLAT_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
 if [ "$ORACLE_TOOL_COUNT" -eq 10 ] && [ "$HAS_COMPARE_TOOL" = "true" ] && [ "$HAS_SQL_PROVE_TOOL" = "true" ] && \
-   [ "$HAS_TRACE_TOOL" = "true" ] && [ "$PLAT_TOOL_COUNT" -eq 23 ] && \
+   [ "$HAS_TRACE_TOOL" = "true" ] && [ "$PLAN_BLOCKED_IN_ORACLE" = "true" ] && [ "$OUTSIDE_SQL_BLOCKED" = "true" ] && \
+   [ "$PLAT_TOOL_COUNT" -eq 23 ] && \
    printf '%s\n' "$MCP_OUT" | sed -n '3p' | grep -q 's7-control' && \
    [ "$S7_AUDIT_LIST_RC" -eq 0 ] && \
    jq -e 'length >= 1' <<<"$S7_AUDIT_LIST_OUT" >/dev/null 2>&1 && \
    [ "$S7_AUDIT_RC" -eq 0 ] && \
    jq -e '.verified == true' <<<"$S7_AUDIT_OUT" >/dev/null 2>&1; then
-  pass_check "S7-02" "makefast mcp served 10-tool Verification Oracle by default (compare_branch, sql_prove, inspect_trace) + 23-tool --platform-tools over stdio with verified Ed25519 audit log"
+  pass_check "S7-02" "makefast mcp served 10-tool Verification Oracle (blocking unlisted tools & outside-root paths) + 23-tool --platform-tools over stdio with verified Ed25519 audit log"
 else
-  fail_check "S7-02" "MCP stdio or audit verification failed (oracle=$ORACLE_TOOL_COUNT plat=$PLAT_TOOL_COUNT list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
+  fail_check "S7-02" "MCP stdio or audit verification failed (oracle=$ORACLE_TOOL_COUNT plat=$PLAT_TOOL_COUNT plan_blocked=$PLAN_BLOCKED_IN_ORACLE outside_blocked=$OUTSIDE_SQL_BLOCKED list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
 fi

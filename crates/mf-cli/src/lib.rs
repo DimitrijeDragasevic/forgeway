@@ -477,9 +477,21 @@ impl MakefastEngine {
         }
         let council = evaluate_ai_council(&rev_input);
         if !council.passed || council.max_severity > RiskLevel::Low {
-            bundle
-                .external_signals
-                .push(council.to_external_check_signal());
+            let mut sig = council.to_external_check_signal();
+            let non_sod_blocking = council
+                .findings
+                .iter()
+                .any(|f| f.blocking && f.rule_id != "MF-SEC-001");
+            if !sig.passed
+                && !non_sod_blocking
+                && bundle.approving_actor.is_some()
+                && self.config.approval.require_distinct_approver
+            {
+                // Preserve `GateAction::BlockedSelfApproval` in `evaluate_gate` when all
+                // technical checks passed and the sole blocking council finding is MF-SEC-001.
+                sig.passed = true;
+            }
+            bundle.external_signals.push(sig);
         }
 
         let decision = evaluate_gate(&self.config, &bundle);
@@ -603,9 +615,21 @@ impl MakefastEngine {
         }
         let council = evaluate_ai_council_live(&rev_input, llm_config).await?;
         if !council.passed || council.max_severity > RiskLevel::Low {
-            bundle
-                .external_signals
-                .push(council.to_external_check_signal());
+            let mut sig = council.to_external_check_signal();
+            let non_sod_blocking = council
+                .findings
+                .iter()
+                .any(|f| f.blocking && f.rule_id != "MF-SEC-001");
+            if !sig.passed
+                && !non_sod_blocking
+                && bundle.approving_actor.is_some()
+                && self.config.approval.require_distinct_approver
+            {
+                // Preserve `GateAction::BlockedSelfApproval` in `evaluate_gate` when all
+                // technical checks passed and the sole blocking council finding is MF-SEC-001.
+                sig.passed = true;
+            }
+            bundle.external_signals.push(sig);
         }
 
         let decision = evaluate_gate(&self.config, &bundle);
@@ -1330,8 +1354,21 @@ impl MakefastPlatformExtensions for MakefastEngine {
 
     fn compare_branch(
         &self,
-        req: mf_protocol::CompareBranchRequest,
+        mut req: mf_protocol::CompareBranchRequest,
     ) -> Result<mf_protocol::CompareBranchResponse, ProtocolError> {
+        if let Some(ref mig) = req.migrations_dir {
+            confine_mcp_workspace_path(self.root_dir(), mig, "compare_branch.migrations_dir")?;
+        }
+        if let Some(ref db) = req.live_db {
+            if !compare_engine::is_postgres_dsn(db) {
+                confine_mcp_workspace_path(self.root_dir(), db, "compare_branch.live_db")?;
+            }
+        }
+        if let Some(ref corpus) = req.corpus_path {
+            confine_mcp_workspace_path(self.root_dir(), corpus, "compare_branch.corpus_path")?;
+        }
+        // Keep normalized trimmed strings if unchanged
+        req.migrations_dir = req.migrations_dir.map(|s| s.trim().to_string());
         self.compare_branch_blocking(&req)
     }
 
@@ -1339,6 +1376,16 @@ impl MakefastPlatformExtensions for MakefastEngine {
         &self,
         req: mf_protocol::SqlProveRequest,
     ) -> Result<mf_protocol::SqlProveResponse, ProtocolError> {
+        confine_mcp_workspace_path(
+            self.root_dir(),
+            &req.migrations_dir,
+            "sql_prove.migrations_dir",
+        )?;
+        if let Some(ref db) = req.live_db {
+            if !compare_engine::is_postgres_dsn(db) {
+                confine_mcp_workspace_path(self.root_dir(), db, "sql_prove.live_db")?;
+            }
+        }
         self.sql_prove_blocking(&req)
     }
 
@@ -1346,6 +1393,11 @@ impl MakefastPlatformExtensions for MakefastEngine {
         &self,
         req: mf_protocol::ReplayTrafficRequest,
     ) -> Result<mf_protocol::TriForkProofReport, ProtocolError> {
+        confine_mcp_workspace_path(
+            self.root_dir(),
+            &req.corpus_path,
+            "replay_traffic.corpus_path",
+        )?;
         self.replay_traffic_blocking(&req)
     }
 
@@ -1362,6 +1414,15 @@ impl MakefastPlatformExtensions for MakefastEngine {
     ) -> Result<mf_protocol::InspectTraceResponse, ProtocolError> {
         self.inspect_trace(&req)
     }
+}
+
+fn confine_mcp_workspace_path(
+    root_dir: &Path,
+    raw: &str,
+    field_name: &str,
+) -> Result<PathBuf, ProtocolError> {
+    confine_config_path_within_root(root_dir, raw.trim(), field_name)
+        .map_err(|e| ProtocolError::InvalidConfig(e.to_string()))
 }
 
 fn forge_err_to_protocol(err: ForgeMcpError) -> ProtocolError {

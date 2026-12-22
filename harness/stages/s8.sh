@@ -173,7 +173,7 @@ run_cmd S8_REPRO "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json incident reproduce
   --repo "acme/orders"
 
 if [ "$S8_SNAP_RC" -eq 0 ] && [ "$S8_REPRO_RC" -eq 0 ] && \
-   jq -e '.incident.status == "fix_proven" and .incident.before_5xx_count >= 1 and .incident.after_5xx_count == 0 and .receipt != null' <<<"$S8_REPRO_OUT" >/dev/null 2>&1; then
+   jq -e '.incident.status == "fix_proven" and .incident.before_5xx_count >= 1 and .incident.after_5xx_count == 0 and .receipt != null and .receipt.decision.checks_passed == true and .receipt.decision.action == "await_human_approval" and .receipt.decision.distinct_approver_satisfied == false' <<<"$S8_REPRO_OUT" >/dev/null 2>&1; then
   pass_check "S8-02" "incident reproduce forked pre-incident snapshot, reproduced 5xx on broken target, proved 0 errors on fix target, and signed receipt"
 else
   fail_check "S8-02" "incident reproduce failed (snap_rc=$S8_SNAP_RC repro_rc=$S8_REPRO_RC out=${S8_REPRO_OUT:0:220})"

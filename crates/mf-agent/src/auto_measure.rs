@@ -33,14 +33,17 @@ use std::time::{Duration, Instant};
 
 use mf_forge_mcp::StateStore;
 use mf_fork::{ForkCreateOptions, ForkManager, ShadowMasker};
-use mf_gate::{lint_migrations_dir, sign_receipt, verify_receipt, ReceiptSigner};
+use mf_gate::{
+    evaluate_gate_with_primary_proof, lint_migrations_dir, sign_receipt, verify_receipt,
+    ReceiptSigner,
+};
 use mf_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AutoMeasureAgentSummary, AutoMeasureDiscoveryReport,
     AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport, CiStepReport,
     DiscoveredChangedFile, DiscoveredHttpRoute, DiscoveredTestOrBenchTarget, EndpointLatencyStats,
     ExportProfileTestsRequest, ExportProfileTestsResponse, ExternalCheckSignal, ForkSpec,
-    GateAction, GateDecision, HttpMessage, MakefastConfig, ProofBundleInput, RecordedExchange,
-    ReplayCorpus, RiskLevel, StorageBackendKind, StorageBackendPreference, WorkloadProfile,
+    HttpMessage, MakefastConfig, ProofBundleInput, RecordedExchange, ReplayCorpus, RiskLevel,
+    StorageBackendKind, StorageBackendPreference, WorkloadProfile,
 };
 use mf_replay::{load_corpus, save_corpus};
 use mf_rollout::select_impacted_tests;
@@ -878,10 +881,10 @@ pub async fn run_auto_measure_pipeline(
     }
     enrich_profile_failure_reasons(&mut profile);
 
-    let (risk, checks_passed, action) = match profile.delta.verdict.as_str() {
-        "blocked_regression" => (RiskLevel::High, false, GateAction::BlockedFailedChecks),
-        "review_perf" => (RiskLevel::Medium, true, GateAction::AwaitHumanApproval),
-        _ => (RiskLevel::Low, true, GateAction::AutoMergeAllowed),
+    let (risk, checks_passed) = match profile.delta.verdict.as_str() {
+        "blocked_regression" => (RiskLevel::High, false),
+        "review_perf" => (RiskLevel::Medium, true),
+        _ => (RiskLevel::Low, true),
     };
 
     let decision_reasons = if profile.delta.failure_reasons.is_empty() {
@@ -910,14 +913,13 @@ pub async fn run_auto_measure_pipeline(
             summary: decision_reasons.join("; "),
         }],
     };
-    let decision = GateDecision {
-        effective_mode: ctx.config.approval.mode,
-        computed_risk: risk,
+    let decision = evaluate_gate_with_primary_proof(
+        ctx.config,
+        &proof_bundle,
         checks_passed,
-        distinct_approver_satisfied: true,
-        action,
-        reasons: decision_reasons,
-    };
+        risk,
+        decision_reasons,
+    );
 
     let receipt = sign_receipt(ctx.signer, &proof_bundle, decision)
         .map_err(|e| AgentError::Protocol(e.into()))?;

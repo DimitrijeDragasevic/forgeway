@@ -883,10 +883,7 @@ async fn e2e_2_record_replay_prove_council_changelog_github_merge() {
     assert_eq!(self_out.status.code(), Some(2));
     let self_json = parse_json(&self_out, "prove self-approval json");
     assert_eq!(self_json["decision"]["distinct_approver_satisfied"], false);
-    assert!(matches!(
-        self_json["decision"]["action"].as_str(),
-        Some("blocked_self_approval" | "blocked_failed_checks")
-    ));
+    assert_eq!(self_json["decision"]["action"], "blocked_self_approval");
     let findings = self_json["ai_council"]["findings"].as_array().unwrap();
     assert!(
         findings.iter().any(|f| f["rule_id"] == "MF-SEC-001"),

@@ -293,3 +293,141 @@ fn mcp_verification_oracle_default_and_platform_namespace_work_end_to_end() {
     let entries: Value = serde_json::from_slice(&plat_audit.stdout).unwrap();
     assert!(entries.as_array().unwrap().len() >= 2);
 }
+
+#[tokio::test]
+async fn compare_branch_honors_approval_modes_and_mcp_confines_paths_and_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(repo.join("migrations")).unwrap();
+    fs::write(
+        repo.join("migrations/001_safe.sql"),
+        "SET LOCAL lock_timeout = '2s';\nCREATE INDEX CONCURRENTLY idx_ok ON items(id);\n",
+    )
+    .unwrap();
+    fs::write(repo.join("app.py"), "def val(): return 1\n").unwrap();
+
+    // Outside file that an MCP client MUST NOT be allowed to read via absolute or `..` path.
+    let outside_sql = tmp.path().join("outside_secret.sql");
+    fs::write(&outside_sql, "DROP TABLE secret_customers;\n").unwrap();
+
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@makefast.dev"]);
+    git(&repo, &["config", "user.name", "Makefast"]);
+    fs::write(
+        repo.join("makefast.toml"),
+        "[project]\nname = \"mode-test\"\ndefault_branch = \"main\"\n\n[approval]\nmode = \"ask\"\nrequire_distinct_approver = true\n",
+    )
+    .unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+    git(&repo, &["checkout", "-b", "feat/noop"]);
+    fs::write(repo.join("app.py"), "def val(): return 1 + 0\n").unwrap();
+    git(&repo, &["add", "app.py"]);
+    git(&repo, &["commit", "-m", "cand"]);
+
+    // 1. Verify `compare_branch_async` signs receipts matching each `ApprovalMode` and never
+    // fabricates `distinct_approver_satisfied = true` or `AutoMergeAllowed` in `ask`/`propose`/`shadow`.
+    for (mode_str, expected_mode, expected_action) in [
+        (
+            "ask",
+            mf_protocol::ApprovalMode::Ask,
+            mf_protocol::GateAction::AwaitHumanApproval,
+        ),
+        (
+            "propose",
+            mf_protocol::ApprovalMode::Propose,
+            mf_protocol::GateAction::ProposeOnly,
+        ),
+        (
+            "shadow",
+            mf_protocol::ApprovalMode::Shadow,
+            mf_protocol::GateAction::ShadowReportOnly,
+        ),
+        (
+            "auto",
+            mf_protocol::ApprovalMode::Auto,
+            mf_protocol::GateAction::AutoMergeAllowed,
+        ),
+    ] {
+        fs::write(
+            repo.join("makefast.toml"),
+            format!(
+                "[project]\nname = \"mode-test\"\ndefault_branch = \"main\"\n\n[approval]\nmode = \"{mode_str}\"\nrequire_distinct_approver = true\n"
+            ),
+        )
+        .unwrap();
+        let engine = mf_cli::MakefastEngine::open_or_default(&repo).unwrap();
+        let resp = engine
+            .compare_branch_async(&mf_protocol::CompareBranchRequest {
+                baseline_ref: Some("main".to_string()),
+                candidate_ref: Some("HEAD".to_string()),
+                rounds: Some(1),
+                warmup_rounds: Some(0),
+                concurrency: Some(1),
+                migrations_dir: Some("migrations".to_string()),
+                ..Default::default()
+            })
+            .await
+            .expect("compare_branch_async");
+        assert!(resp.passed, "expected passing compare in {mode_str} mode");
+        assert!(resp.receipt_verified);
+
+        let stored = engine
+            .store()
+            .get_receipt(&resp.receipt_id)
+            .unwrap()
+            .expect("receipt persisted");
+        assert_eq!(stored.decision.effective_mode, expected_mode);
+        assert!(stored.decision.checks_passed);
+        assert!(
+            !stored.decision.distinct_approver_satisfied,
+            "compare_branch without human approver must never claim distinct_approver_satisfied=true"
+        );
+        assert_eq!(
+            stored.decision.action, expected_action,
+            "wrong GateAction for mode={mode_str}: {:?}",
+            stored.decision
+        );
+    }
+
+    // 2. Verify live `makefast mcp` rejects `plan_score` & `prove_evaluate` with valid args AND
+    // rejects path traversal / absolute paths outside `--root` on `sql_prove` & `replay_traffic`.
+    let mut child = Command::new(BIN)
+        .args(["--root", &repo.display().to_string(), "mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        for req in [
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"plan_score","arguments":{"plan_json":"{}"}}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"prove_evaluate","arguments":{"repo":"acme/x","base_commit":"111","candidate_commit":"222","triggering_actor":"dev"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sql_prove","arguments":{"migrations_dir":outside_sql.display().to_string()}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sql_prove","arguments":{"migrations_dir":"../outside_secret.sql"}}}),
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"replay_traffic","arguments":{"corpus_path":"../outside_secret.sql","base_a":"http://127.0.0.1:1","base_b":"http://127.0.0.1:2","candidate":"http://127.0.0.1:3"}}}),
+        ] {
+            writeln!(stdin, "{req}").unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let replies: Vec<Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 5);
+    assert!(replies[0]["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Unknown tool in Verification Oracle mode"));
+    assert!(replies[1]["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Unknown tool in Verification Oracle mode"));
+    assert_eq!(replies[2]["result"]["isError"], true);
+    assert_eq!(replies[3]["result"]["isError"], true);
+    assert_eq!(replies[4]["result"]["isError"], true);
+}

@@ -1,8 +1,9 @@
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use mf_gate::{
-    evaluate_gate, evaluate_migration_governance, lint_sql_migrations, sign_changelog_entry,
-    sign_receipt, verify_changelog_entry, verify_receipt, ChangeLogRecordInput, ReceiptSigner,
+    evaluate_gate, evaluate_gate_with_primary_proof, evaluate_migration_governance,
+    lint_sql_migrations, sign_changelog_entry, sign_receipt, verify_changelog_entry,
+    verify_receipt, ChangeLogRecordInput, ReceiptSigner,
 };
 use mf_protocol::{
     ApprovalMode, ExternalCheckSignal, GateAction, GateDecision, IacBlastRadiusReport,
@@ -625,4 +626,112 @@ fn differential_evaluate_gate_matches_reference_oracle_full_cartesian_product() 
     }
 
     assert_eq!(checked, 320);
+}
+
+/// Exhaustively verifies `evaluate_gate_with_primary_proof` across the full 320-state
+/// Cartesian product and validates the exact 192-tuple action distribution across the 6
+/// `GateAction` variants (`48 ShadowReportOnly`, `72 BlockedFailedChecks`, `24 ProposeOnly`,
+/// `8 BlockedSelfApproval`, `14 AwaitHumanApproval`, `26 AutoMergeAllowed`).
+#[test]
+fn exhaustive_evaluate_gate_with_primary_proof_and_192_tuple_action_distribution() {
+    let modes = [
+        ApprovalMode::Shadow,
+        ApprovalMode::Ask,
+        ApprovalMode::Auto,
+        ApprovalMode::Propose,
+    ];
+    let risks = [
+        RiskLevel::Low,
+        RiskLevel::Medium,
+        RiskLevel::High,
+        RiskLevel::Critical,
+    ];
+    let checks_states = [false, true];
+    let distinct_flags = [false, true];
+    let canonical_approvers: [(&str, Option<&str>); 3] = [
+        ("alice", None),
+        ("alice", Some("@ALICE")),
+        ("alice", Some("bob")),
+    ];
+
+    let mut counts = std::collections::BTreeMap::<&'static str, usize>::new();
+    let mut checked = 0usize;
+
+    for &mode in &modes {
+        for &risk in &risks {
+            for &checks_passed in &checks_states {
+                for &require_distinct in &distinct_flags {
+                    for &(triggering, approving) in &canonical_approvers {
+                        let cfg = config_with_approval(mode, require_distinct);
+                        let empty_primary_bundle = ProofBundleInput {
+                            repo: "acme/payments".to_string(),
+                            pr_number: Some(42),
+                            base_commit: "1111111111111111111111111111111111111111".to_string(),
+                            candidate_commit: "2222222222222222222222222222222222222222"
+                                .to_string(),
+                            change_category: None,
+                            environment: None,
+                            triggering_actor: triggering.to_string(),
+                            approving_actor: approving.map(ToString::to_string),
+                            tri_fork: None,
+                            browser: None,
+                            iac: None,
+                            sql_lint: None,
+                            external_signals: Vec::new(),
+                        };
+
+                        // Unprivileged `evaluate_gate` MUST still fail closed on empty primary bundle.
+                        let closed = evaluate_gate(&cfg, &empty_primary_bundle);
+                        assert!(!closed.checks_passed);
+                        if mode == ApprovalMode::Shadow {
+                            assert_eq!(closed.action, GateAction::ShadowReportOnly);
+                        } else {
+                            assert_eq!(closed.action, GateAction::BlockedFailedChecks);
+                        }
+
+                        // Trusted internal primary proof matches the exact 192-tuple decision oracle.
+                        let actual = evaluate_gate_with_primary_proof(
+                            &cfg,
+                            &empty_primary_bundle,
+                            checks_passed,
+                            risk,
+                            vec!["primary-proof".to_string()],
+                        );
+                        let (expected_distinct, expected_action) = reference_gate_oracle(
+                            mode,
+                            risk,
+                            checks_passed,
+                            require_distinct,
+                            triggering,
+                            approving,
+                        );
+                        assert_eq!(actual.effective_mode, mode);
+                        assert_eq!(actual.computed_risk, risk);
+                        assert_eq!(actual.checks_passed, checks_passed);
+                        assert_eq!(actual.distinct_approver_satisfied, expected_distinct);
+                        assert_eq!(actual.action, expected_action);
+
+                        let key = match actual.action {
+                            GateAction::ShadowReportOnly => "shadow_report_only",
+                            GateAction::BlockedFailedChecks => "blocked_failed_checks",
+                            GateAction::ProposeOnly => "propose_only",
+                            GateAction::BlockedSelfApproval => "blocked_self_approval",
+                            GateAction::AwaitHumanApproval => "await_human_approval",
+                            GateAction::AutoMergeAllowed => "auto_merge_allowed",
+                        };
+                        *counts.entry(key).or_default() += 1;
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    assert_eq!(checked, 192);
+    assert_eq!(counts.get("shadow_report_only").copied(), Some(48));
+    assert_eq!(counts.get("blocked_failed_checks").copied(), Some(72));
+    assert_eq!(counts.get("propose_only").copied(), Some(24));
+    assert_eq!(counts.get("blocked_self_approval").copied(), Some(8));
+    assert_eq!(counts.get("await_human_approval").copied(), Some(14));
+    assert_eq!(counts.get("auto_merge_allowed").copied(), Some(26));
 }

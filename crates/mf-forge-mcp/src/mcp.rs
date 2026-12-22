@@ -1,7 +1,7 @@
 //! Stateless `2026-07-28` Model Context Protocol (MCP) server over JSON-RPC 2.0
 //! (line-delimited stdio and Streamable HTTP without stateful session IDs),
 //! supporting constant-time Bearer token authentication, tool invocation audit hooks,
-//! and all 17 typed Makefast platform tools.
+//! and all 23 typed Makefast platform tools (10 focused Verification Oracle tools by default).
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -84,10 +84,12 @@ pub struct OAuthProtectedResourceMetadata {
     pub bearer_methods_supported: Vec<String>,
 }
 
-/// Extended platform operations expanding [`McpServer`] from 6 core proof tools to all
-/// 17 typed Makefast platform tools (`status_snapshot`, `alarm_list`, `alarm_ack`,
-/// `incident_list`, `changelog_list`, `pr_approve`, `stack_audit`, `policy_eval`,
-/// `drift_detect`, `canary_eval`, and `profile_auto_measure`).
+/// Extended platform operations expanding [`McpServer`] from 6 core proof tools to either
+/// the 10-tool Verification Oracle default or all 23 typed Makefast platform tools
+/// (`compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`,
+/// `status_snapshot`, `alarm_list`, `alarm_ack`, `incident_list`, `changelog_list`,
+/// `pr_approve`, `stack_audit`, `policy_eval`, `drift_detect`, `canary_eval`,
+/// `profile_auto_measure`, and `ci_optimize_pipeline`).
 pub trait MakefastPlatformExtensions: Send + Sync {
     /// Collects the live fleet [`DashboardSnapshot`] (`status_snapshot`).
     fn status_snapshot(&self) -> Result<DashboardSnapshot, ProtocolError>;
@@ -619,6 +621,12 @@ impl<O: MakefastOperations> McpServer<O> {
                     .map(|removed| json!({ "fork_id": fork_id, "removed": removed })))
             }
             "plan_score" => {
+                if self.tool_profile == McpToolProfile::VerificationOracle {
+                    return Err(
+                        "Unknown tool in Verification Oracle mode: plan_score (start with `makefast mcp --platform-tools` for enterprise platform tools)"
+                            .to_string(),
+                    );
+                }
                 let args: PlanScoreArgs = serde_json::from_value(raw_args)
                     .map_err(|e| format!("Invalid params for 'plan_score': {e}"))?;
                 Ok(self
@@ -627,6 +635,12 @@ impl<O: MakefastOperations> McpServer<O> {
                     .and_then(|report| to_value_or_protocol_err(&report)))
             }
             "prove_evaluate" => {
+                if self.tool_profile == McpToolProfile::VerificationOracle {
+                    return Err(
+                        "Unknown tool in Verification Oracle mode: prove_evaluate (start with `makefast mcp --platform-tools` for enterprise platform tools)"
+                            .to_string(),
+                    );
+                }
                 let bundle: ProofBundleInput = serde_json::from_value(raw_args)
                     .map_err(|e| format!("Invalid params for 'prove_evaluate': {e}"))?;
                 Ok(self

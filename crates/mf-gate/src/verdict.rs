@@ -9,6 +9,37 @@ use mf_protocol::{
 /// asymmetric risk model: external signals may strictly raise risk or fail checks,
 /// never downgrade risk computed from behavioral, database, browser, or IaC proofs.
 pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateDecision {
+    evaluate_gate_inner(config, input, None)
+}
+
+/// Evaluates a [`ProofBundleInput`] alongside a trusted, Makefast-executed primary proof
+/// outcome (such as dual-fork Split-Plane comparison, sandboxed auto-measurement, or live
+/// pre-incident fix replay) that does not map directly to one of the four legacy bundle
+/// fields (`tri_fork`, `browser`, `iac`, `sql_lint`).
+///
+/// Unlike [`evaluate_gate`], this entrypoint satisfies the primary-evidence requirement using
+/// the caller-supplied `(primary_passed, primary_risk, primary_reasons)` while still enforcing
+/// the exact asymmetric risk escalation, approval mode hierarchy, and SOC 2 CC8.1 separation-
+/// of-duties rules across any attached primary or external signals.
+pub fn evaluate_gate_with_primary_proof(
+    config: &MakefastConfig,
+    input: &ProofBundleInput,
+    primary_passed: bool,
+    primary_risk: RiskLevel,
+    primary_reasons: Vec<String>,
+) -> GateDecision {
+    evaluate_gate_inner(
+        config,
+        input,
+        Some((primary_passed, primary_risk, primary_reasons)),
+    )
+}
+
+fn evaluate_gate_inner(
+    config: &MakefastConfig,
+    input: &ProofBundleInput,
+    trusted_primary_proof: Option<(bool, RiskLevel, Vec<String>)>,
+) -> GateDecision {
     let effective_mode = config.resolve_approval_mode(
         input.change_category.as_deref(),
         input.environment.as_deref(),
@@ -18,19 +49,27 @@ pub fn evaluate_gate(config: &MakefastConfig, input: &ProofBundleInput) -> GateD
     let mut checks_passed = true;
     let mut reasons = Vec::new();
 
-    // Fail closed when zero primary verification signals are supplied so an empty or
-    // external-signals-only bundle can never report Low risk or auto-merge.
-    let has_primary_evidence = input.tri_fork.is_some()
-        || input.browser.is_some()
-        || input.iac.is_some()
-        || input.sql_lint.is_some();
-    if !has_primary_evidence {
-        computed_risk = computed_risk.max(RiskLevel::High);
-        checks_passed = false;
-        reasons.push(
-            "No primary verification evidence (iac, sql_lint, tri_fork, or browser) was provided; refusing fail-open Low risk"
-                .to_string(),
-        );
+    if let Some((primary_passed, primary_risk, primary_reasons)) = trusted_primary_proof {
+        computed_risk = computed_risk.max(primary_risk);
+        if !primary_passed {
+            checks_passed = false;
+        }
+        reasons.extend(primary_reasons);
+    } else {
+        // Fail closed when zero primary verification signals are supplied so an empty or
+        // external-signals-only bundle can never report Low risk or auto-merge.
+        let has_primary_evidence = input.tri_fork.is_some()
+            || input.browser.is_some()
+            || input.iac.is_some()
+            || input.sql_lint.is_some();
+        if !has_primary_evidence {
+            computed_risk = computed_risk.max(RiskLevel::High);
+            checks_passed = false;
+            reasons.push(
+                "No primary verification evidence (iac, sql_lint, tri_fork, or browser) was provided; refusing fail-open Low risk"
+                    .to_string(),
+            );
+        }
     }
 
     // 1. IaC blast-radius & policy proof

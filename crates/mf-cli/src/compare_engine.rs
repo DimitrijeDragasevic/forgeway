@@ -10,13 +10,15 @@ use std::time::Instant;
 
 use mf_agent::{run_auto_measure_pipeline, AutoMeasureContext};
 use mf_browser::prove_routes_with_live_browser;
-use mf_gate::{lint_sql_migrations, sign_receipt, verify_receipt};
+use mf_gate::{
+    evaluate_gate_with_primary_proof, lint_sql_migrations, sign_receipt, verify_receipt,
+};
 use mf_protocol::{
     now_utc_rfc3339, AutoMeasureRequest, BrowserPolicyConfig, BrowserProofReport,
     BrowserProveRequest, CiStepReport, CompareBranchRequest, CompareBranchResponse, DbLockProof,
-    ExternalCheckSignal, GateAction, GateDecision, InspectTraceRequest, InspectTraceResponse,
-    ProofBundleInput, ProofRunSummary, ProtocolError, ReplayTrafficRequest, RiskLevel,
-    SqlProveRequest, SqlProveResponse, TriForkProofReport,
+    ExternalCheckSignal, InspectTraceRequest, InspectTraceResponse, ProofBundleInput,
+    ProofRunSummary, ProtocolError, ReplayTrafficRequest, RiskLevel, SqlProveRequest,
+    SqlProveResponse, TriForkProofReport,
 };
 use mf_replay::{
     load_corpus, prove_postgres_migrations_under_replay, prove_sqlite_migrations_under_replay,
@@ -632,32 +634,30 @@ impl MakefastEngine {
             external_signals,
         };
 
-        let decision = GateDecision {
-            effective_mode: self.config().approval.mode,
-            computed_risk: if passed {
-                RiskLevel::Low
-            } else {
-                RiskLevel::High
-            },
-            checks_passed: passed,
-            distinct_approver_satisfied: true,
-            action: if passed {
-                GateAction::AutoMergeAllowed
-            } else {
-                GateAction::BlockedFailedChecks
-            },
-            reasons: if profile.delta.failure_reasons.is_empty() {
-                vec![profile.delta.summary.clone()]
-            } else {
-                profile.delta.failure_reasons.clone()
-            },
+        let (primary_risk, primary_passed) = match profile.delta.verdict.as_str() {
+            "blocked_regression" => (RiskLevel::High, false),
+            "review_perf" => (RiskLevel::Medium, true),
+            _ => (RiskLevel::Low, true),
         };
+        let primary_reasons = if profile.delta.failure_reasons.is_empty() {
+            vec![profile.delta.summary.clone()]
+        } else {
+            profile.delta.failure_reasons.clone()
+        };
+
+        let decision = evaluate_gate_with_primary_proof(
+            self.config(),
+            &bundle,
+            primary_passed,
+            primary_risk,
+            primary_reasons,
+        );
 
         let receipt = sign_receipt(self.signer(), &bundle, decision.clone()).map_err(|e| {
             ProtocolError::Operation(format!("failed to sign compare receipt: {e}"))
         })?;
         let pubkey_hex = self.public_key_hex();
-        let receipt_verified = verify_receipt(&receipt, &pubkey_hex).is_ok();
+        let receipt_verified = matches!(verify_receipt(&receipt, &pubkey_hex), Ok(true));
         let receipt_id = receipt.receipt_id.clone();
 
         profile.receipt_id = Some(receipt_id.clone());

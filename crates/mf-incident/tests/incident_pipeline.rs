@@ -20,8 +20,8 @@ use mf_incident::{
     verify_webhook_hmac, IncidentError, IncidentReproRequest, IncidentStore,
 };
 use mf_protocol::{
-    AlertSource, GoldenSnapshotEntry, HttpMessage, IncidentAlert, IncidentReproStatus,
-    MakefastConfig, ProtocolError, RecordedExchange, ReplayCorpus,
+    AlertSource, ApprovalMode, GateAction, GoldenSnapshotEntry, HttpMessage, IncidentAlert,
+    IncidentReproStatus, MakefastConfig, ProtocolError, RecordedExchange, ReplayCorpus, RiskLevel,
 };
 use sha2::Sha256;
 use tempfile::TempDir;
@@ -679,6 +679,46 @@ async fn reproduces_live_500_on_cow_fork_rejects_bad_fixes_and_proves_real_fix()
         verify_receipt(&receipt, &signer.public_key_hex()).expect("verify DSSE signature"),
         "Ed25519 DSSE receipt must verify cleanly"
     );
+    assert!(
+        receipt.decision.checks_passed,
+        "FixProven receipt must record checks_passed=true (not empty-evidence BlockedFailedChecks): {:?}",
+        receipt.decision
+    );
+    assert_eq!(receipt.decision.computed_risk, RiskLevel::Low);
+    assert_eq!(receipt.decision.effective_mode, ApprovalMode::Auto);
+    assert_eq!(receipt.decision.action, GateAction::AutoMergeAllowed);
+    assert!(!receipt.decision.distinct_approver_satisfied);
+
+    // Also verify FixProven in `ask` mode honors human approval (AwaitHumanApproval, not BlockedFailedChecks).
+    let mut ask_config = config.clone();
+    ask_config.approval.mode = ApprovalMode::Ask;
+    let mut ask_alert = alert.clone();
+    ask_alert.incident_id = "INC-4242-ASK".to_string();
+    let (ask_report, ask_rcpt_opt) = reproduce_and_prove_incident(
+        &fork_mgr,
+        &store,
+        &signer,
+        &ask_config,
+        IncidentReproRequest {
+            alert: ask_alert,
+            corpus: corpus.clone(),
+            broken_origin: broken_srv.origin.clone(),
+            candidate_fix_origin: Some(good_fix_srv.origin.clone()),
+            candidate_fix_commit: Some("fix999ask".to_string()),
+            repo: "acme/checkout-platform".to_string(),
+            fork_target_root: fork_target_root.clone(),
+            mask_salt: "repro-salt-2026".to_string(),
+            safety_margin_secs: 60,
+        },
+    )
+    .await
+    .expect("prove clean fix in ask mode");
+    assert_eq!(ask_report.status, IncidentReproStatus::FixProven);
+    let ask_receipt = ask_rcpt_opt.expect("FixProven in ask mode must emit receipt");
+    assert!(ask_receipt.decision.checks_passed);
+    assert_eq!(ask_receipt.decision.effective_mode, ApprovalMode::Ask);
+    assert_eq!(ask_receipt.decision.action, GateAction::AwaitHumanApproval);
+    assert!(!ask_receipt.decision.distinct_approver_satisfied);
 
     assert_eq!(proven_report.status, IncidentReproStatus::FixProven);
     assert_eq!(proven_report.before_5xx_count, 2);
@@ -715,5 +755,5 @@ async fn reproduces_live_500_on_cow_fork_rejects_bad_fixes_and_proves_real_fix()
     assert_eq!(loaded.pr_title, proven_report.pr_title);
 
     let all_incidents = store.list_incidents(10).expect("list incidents");
-    assert_eq!(all_incidents.len(), 2);
+    assert_eq!(all_incidents.len(), 3);
 }

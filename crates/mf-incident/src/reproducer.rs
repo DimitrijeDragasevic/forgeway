@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use mf_fork::{ForkCreateOptions, ForkManager};
-use mf_gate::{evaluate_gate, sign_receipt, ReceiptSigner};
+use mf_gate::{evaluate_gate_with_primary_proof, sign_receipt, ReceiptSigner};
 use mf_protocol::{
     sha256_hex, ExternalCheckSignal, ForkSpec, GoldenSnapshotEntry, HttpMessage, IncidentAlert,
     IncidentReport, IncidentReproStatus, MakefastConfig, ProofBundleInput, ReplayCorpus, RiskLevel,
@@ -249,6 +249,16 @@ pub async fn reproduce_and_prove_incident(
         ),
     };
 
+    let primary_risk = if cand_sql_total > base_sql_total {
+        RiskLevel::Medium
+    } else {
+        RiskLevel::Low
+    };
+    let primary_reason = format!(
+        "Incident {} fix proven: {} -> 0 HTTP 5xx across {} replayed exchange(s) (sql queries {} -> {}) with zero regressions",
+        req.alert.incident_id, before_5xx_count, total_exchanges, base_sql_total, cand_sql_total
+    );
+
     let bundle = ProofBundleInput {
         repo: req.repo.clone(),
         pr_number: None,
@@ -265,11 +275,8 @@ pub async fn reproduce_and_prove_incident(
         external_signals: vec![incident_replay_signal],
     };
 
-    let mut decision = evaluate_gate(config, &bundle);
-    decision.reasons.push(format!(
-        "Incident {} fix proven: {} -> 0 HTTP 5xx across {} replayed exchange(s) with zero regressions",
-        req.alert.incident_id, before_5xx_count, total_exchanges
-    ));
+    let decision =
+        evaluate_gate_with_primary_proof(config, &bundle, true, primary_risk, vec![primary_reason]);
 
     let receipt = sign_receipt(signer, &bundle, decision)?;
 

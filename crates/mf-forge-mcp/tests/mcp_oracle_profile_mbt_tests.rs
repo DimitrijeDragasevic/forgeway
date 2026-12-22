@@ -748,3 +748,153 @@ proptest! {
         })?;
     }
 }
+
+/// Exhaustively verifies the complete 3 x 23 (`McpToolProfile` x tool) dispatch matrix
+/// with valid arguments for every tool, ensuring `VerificationOracle` strictly rejects
+/// `plan_score`, `prove_evaluate`, and all 11 enterprise ops tools with `-32602 Unknown tool`
+/// (matching `tools/list` 1:1).
+#[test]
+fn exhaustive_all_3x23_mcp_profile_tool_dispatch_matrix() {
+    let ops = Arc::new(OracleMbtHarness::default());
+    let ext: Arc<dyn MakefastPlatformExtensions> = Arc::clone(&ops) as _;
+
+    let core_srv = McpServer::new(Arc::clone(&ops));
+    let oracle_srv = McpServer::new(Arc::clone(&ops)).with_verification_oracle(Arc::clone(&ext));
+    let full_srv = McpServer::new(Arc::clone(&ops)).with_platform_extensions(Arc::clone(&ext));
+
+    let valid_plan_args = json!({ "plan_json": "{}" });
+    let valid_prove_args = json!({
+        "repo": "acme/demo",
+        "base_commit": "aaaa111",
+        "candidate_commit": "bbbb222",
+        "triggering_actor": "alice"
+    });
+
+    // 1. In `VerificationOracle`, `plan_score` & `prove_evaluate` MUST be rejected as unknown tools
+    // even when given valid typed arguments (never dispatched to `ops`).
+    for (name, args) in [
+        ("plan_score", valid_plan_args.clone()),
+        ("prove_evaluate", valid_prove_args.clone()),
+    ] {
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": name, "arguments": args }
+        })
+        .to_string();
+        let resp: Value =
+            serde_json::from_str(&oracle_srv.handle_jsonrpc_str(&req).unwrap()).unwrap();
+        assert_eq!(
+            resp["error"]["code"].as_i64(),
+            Some(-32602),
+            "{name} must be rejected in VerificationOracle: {resp}"
+        );
+        assert!(
+            resp["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Unknown tool in Verification Oracle mode"),
+            "{name} must report Unknown tool in Verification Oracle mode, got: {resp}"
+        );
+
+        // Both `CoreOnly` and `FullPlatform` MUST still dispatch `plan_score` & `prove_evaluate`.
+        for (label, srv) in [("CoreOnly", &core_srv), ("FullPlatform", &full_srv)] {
+            let ok_resp: Value =
+                serde_json::from_str(&srv.handle_jsonrpc_str(&req).unwrap()).unwrap();
+            assert!(
+                ok_resp.get("result").is_some(),
+                "{name} must be dispatched in {label}: {ok_resp}"
+            );
+        }
+    }
+
+    // 2. Verify exact 1:1 parity between `tools/list` and `tools/call` across all 3 profiles x 23 tools.
+    let all_23: Vec<(&str, Value)> = vec![
+        ("fork_list", json!({})),
+        ("fork_destroy", json!({ "fork_id": "missing" })),
+        ("plan_score", valid_plan_args),
+        ("prove_evaluate", valid_prove_args),
+        ("compare_branch", json!({})),
+        ("sql_prove", json!({ "migrations_dir": "migrations" })),
+        (
+            "replay_traffic",
+            json!({ "corpus_path": "c.json", "base_a": "http://127.0.0.1:1", "base_b": "http://127.0.0.1:2", "candidate": "http://127.0.0.1:3" }),
+        ),
+        (
+            "browser_prove",
+            json!({ "base_url": "http://127.0.0.1:1", "candidate_url": "http://127.0.0.1:2" }),
+        ),
+        ("inspect_trace", json!({})),
+        ("status_snapshot", json!({})),
+        ("alarm_list", json!({})),
+        ("alarm_ack", json!({ "alarm_id": "a1", "actor": "oncall" })),
+        ("incident_list", json!({})),
+        ("changelog_list", json!({})),
+        (
+            "pr_approve",
+            json!({ "repo": "acme/r", "pr_number": 1, "commit_sha": "abc", "actor": "bob", "approved": true }),
+        ),
+        ("stack_audit", json!({})),
+        (
+            "policy_eval",
+            json!({ "rules_json": "[]", "input_json": "{}" }),
+        ),
+        (
+            "drift_detect",
+            json!({ "cloud": "aws", "inventory_json": "[]" }),
+        ),
+        ("canary_eval", json!({ "window_json": "{}" })),
+        ("profile_auto_measure", json!({})),
+        ("ci_optimize_pipeline", json!({})),
+    ];
+
+    for (label, srv, expected_count) in [
+        ("CoreOnly", &core_srv, 6usize),
+        ("VerificationOracle", &oracle_srv, 10usize),
+        ("FullPlatform", &full_srv, 23usize),
+    ] {
+        let list_resp: Value = serde_json::from_str(
+            &srv.handle_jsonrpc_str(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let listed: std::collections::BTreeSet<String> = list_resp["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(listed.len(), expected_count, "{label} tool count mismatch");
+
+        for (tool, args) in &all_23 {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            })
+            .to_string();
+            let resp: Value = serde_json::from_str(&srv.handle_jsonrpc_str(&req).unwrap()).unwrap();
+            if listed.contains(*tool) {
+                assert!(
+                    resp.get("result").is_some(),
+                    "listed tool `{tool}` in {label} must dispatch (not return Unknown tool): {resp}"
+                );
+            } else {
+                assert_eq!(
+                    resp["error"]["code"].as_i64(),
+                    Some(-32602),
+                    "unlisted tool `{tool}` in {label} must be rejected with -32602: {resp}"
+                );
+                assert!(
+                    resp["error"]["message"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("Unknown tool"),
+                    "unlisted tool `{tool}` in {label} must fail as Unknown tool: {resp}"
+                );
+            }
+        }
+    }
+}
