@@ -498,16 +498,19 @@ pub fn detect_filesystem_type(path: &Path) -> Option<String> {
 
     #[cfg(target_os = "macos")]
     {
-        if let Ok(out) = Command::new("stat").args(["-f", "%T"]).arg(&probe).output() {
-            let _ = out;
-        }
-        if let Ok(out) = Command::new("df").arg("-T").arg(&probe).output() {
-            if out.status.success() {
-                let text = String::from_utf8_lossy(&out.stdout);
-                if let Some(line) = text.lines().nth(1) {
-                    if let Some(fstype) = line.split_whitespace().nth(1) {
-                        return Some(fstype.to_ascii_lowercase());
-                    }
+        use std::ffi::{CStr, CString};
+        use std::os::unix::ffi::OsStrExt;
+        if let Ok(c_path) = CString::new(probe.as_os_str().as_bytes()) {
+            let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+            // SAFETY: `c_path` is a valid NUL-terminated path and `st` is valid writable memory.
+            if unsafe { libc::statfs(c_path.as_ptr(), &mut st) } == 0 {
+                // SAFETY: `statfs` populates `f_fstypename` as a NUL-terminated ASCII string.
+                let fs_name = unsafe { CStr::from_ptr(st.f_fstypename.as_ptr()) }
+                    .to_string_lossy()
+                    .trim()
+                    .to_ascii_lowercase();
+                if !fs_name.is_empty() {
+                    return Some(fs_name);
                 }
             }
         }

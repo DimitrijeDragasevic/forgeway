@@ -100,11 +100,11 @@ pub struct ProfileAutoArgs {
     pub feature: Option<String>,
 
     /// Baseline git ref / branch / commit (auto-detected as `main` or `HEAD~1` when omitted).
-    #[arg(long)]
+    #[arg(long, alias = "baseline")]
     pub baseline_ref: Option<String>,
 
     /// Candidate git ref / branch / commit, or `WORKTREE` (auto-detected when omitted).
-    #[arg(long)]
+    #[arg(long, alias = "candidate")]
     pub candidate_ref: Option<String>,
 
     /// Number of unmeasured warmup passes prior to timed rounds.

@@ -172,9 +172,9 @@ impl BrowserSupervisor {
                 if is_executable_file(p) {
                     p.to_path_buf()
                 } else if let Some(s) = p.to_str() {
-                    discover_chromium_binary(Some(s)).ok_or_else(|| {
+                    resolve_explicit_or_path(s).ok_or_else(|| {
                         BrowserError::BinaryNotFound(format!(
-                            "explicit browser binary '{}' does not exist",
+                            "explicit browser binary '{}' does not exist (hint: pass a valid executable path, install Google Chrome/Chromium, or set `MAKEFAST_CHROME_BIN`)",
                             p.display()
                         ))
                     })?
@@ -187,7 +187,7 @@ impl BrowserSupervisor {
             }
             None => discover_chromium_binary(None).ok_or_else(|| {
                 BrowserError::BinaryNotFound(
-                    "no Chromium, Google Chrome, or Playwright browser binary found".to_string(),
+                    "no Chromium, Google Chrome, or Playwright browser binary found (hint: install Google Chrome/Chromium, run `npx playwright install chromium`, or set `MAKEFAST_CHROME_BIN=/path/to/chrome`)".to_string(),
                 )
             })?,
         };

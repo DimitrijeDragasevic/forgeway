@@ -39,8 +39,12 @@ inputs:
     description: "Run empirical CI pipeline bottleneck and runner-sizing audit"
     required: false
     default: "false"
+  makefast-version:
+    description: "Makefast release tag to download when not pre-installed (e.g. v1.0.0 or latest)"
+    required: false
+    default: "latest"
   makefast-bin:
-    description: "Path to pre-installed makefast binary (builds or resolves from PATH when omitted)"
+    description: "Path to pre-installed makefast binary (resolves from PATH, downloads release, or builds from source when omitted)"
     required: false
     default: "makefast"
 
@@ -61,6 +65,48 @@ outputs:
 runs:
   using: "composite"
   steps:
+    - name: Resolve or Install Makefast Binary
+      id: resolve_bin
+      shell: bash
+      env:
+        INPUT_BIN: ${{ inputs.makefast-bin }}
+        INPUT_VERSION: ${{ inputs.makefast-version }}
+        ACTION_PATH: ${{ github.action_path }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        RESOLVED=""
+
+        if [ -x "$INPUT_BIN" ]; then
+          RESOLVED="$INPUT_BIN"
+        elif command -v "$INPUT_BIN" >/dev/null 2>&1; then
+          RESOLVED="$(command -v "$INPUT_BIN")"
+        else
+          INSTALL_DIR="${RUNNER_TEMP:-/tmp}/makefast-bin"
+          mkdir -p "$INSTALL_DIR"
+          if [ -x "$ACTION_PATH/scripts/install.sh" ]; then
+            if MAKEFAST_VERSION="$INPUT_VERSION" MAKEFAST_INSTALL_DIR="$INSTALL_DIR" \
+                 sh "$ACTION_PATH/scripts/install.sh" >/dev/null 2>&1 && \
+               [ -x "$INSTALL_DIR/makefast" ]; then
+              RESOLVED="$INSTALL_DIR/makefast"
+            fi
+          fi
+          if [ -z "$RESOLVED" ] && [ -f "$ACTION_PATH/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+            echo "Building makefast from action source at $ACTION_PATH..." >&2
+            cargo build --release --manifest-path "$ACTION_PATH/Cargo.toml" -p mf-cli >&2
+            if [ -x "$ACTION_PATH/target/release/makefast" ]; then
+              RESOLVED="$ACTION_PATH/target/release/makefast"
+            fi
+          fi
+        fi
+
+        if [ -z "$RESOLVED" ] || [ ! -x "$RESOLVED" ]; then
+          echo "::error::Could not locate, download, or build makefast binary ('$INPUT_BIN'). Pass makefast-bin or publish a GitHub Release for version '$INPUT_VERSION'."
+          exit 1
+        fi
+
+        echo "bin=$RESOLVED" >> "$GITHUB_OUTPUT"
+
     - name: Run Makefast Dual-Fork Auto-Measure & Proof Gate
       id: auto_measure
       shell: bash
@@ -74,15 +120,15 @@ runs:
         INPUT_EMULATE: ${{ inputs.emulate-target }}
         INPUT_EXPORT_DIR: ${{ inputs.export-tests-dir }}
         INPUT_OPTIMIZE_CI: ${{ inputs.optimize-ci }}
-        INPUT_BIN: ${{ inputs.makefast-bin }}
+        INPUT_BIN: ${{ steps.resolve_bin.outputs.bin }}
       run: |
         set -euo pipefail
         ARGS=(--root "$INPUT_ROOT" --no-prompt --json profile auto --rounds "$INPUT_ROUNDS" --warmup-rounds "$INPUT_WARMUP" --concurrency "$INPUT_CONCURRENCY")
         if [ -n "$INPUT_BASELINE" ]; then
-          ARGS+=(--baseline "$INPUT_BASELINE")
+          ARGS+=(--baseline-ref "$INPUT_BASELINE")
         fi
         if [ -n "$INPUT_CANDIDATE" ]; then
-          ARGS+=(--candidate "$INPUT_CANDIDATE")
+          ARGS+=(--candidate-ref "$INPUT_CANDIDATE")
         fi
         if [ -n "$INPUT_EMULATE" ]; then
           ARGS+=(--emulate-target "$INPUT_EMULATE")
@@ -92,6 +138,7 @@ runs:
         fi
 
         OUT_JSON="$(mktemp)"
+        trap 'rm -f "$OUT_JSON"' EXIT
         "$INPUT_BIN" "${ARGS[@]}" > "$OUT_JSON"
 
         PROFILE_ID="$(jq -r '.profile.profile_id' "$OUT_JSON")"

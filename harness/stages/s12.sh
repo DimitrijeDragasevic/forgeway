@@ -10,6 +10,7 @@
 # CHECK: S12-06 new — POST /api/v1/tests/replay executes real unit test inside OS-sandboxed CoW fork (live_fork_test_execution, exit 0) and POST /api/v1/profiles/export-tests exports verified artifacts while rejecting path traversal
 # CHECK: S12-07 new — makefast ci init --write bootstraps .github/workflows/makefast.yml and makefast ci optimize --verify empirically measures Baseline vs Optimized CI DAG across Dual CoW Forks with hardware context, runner sizing, and zero dropped tests
 # CHECK: S12-08 new — makefast compare captures live OTLP gen_ai.* spans across forked baseline vs candidate servers, populates profile.genai, enforces [genai] budgets, and signs a verified Ed25519 receipt
+# CHECK: S12-09 new — makefast doctor reports real host readiness without mutating .makefast/, ci init emits canonical --baseline-ref, and action.yml executes dual-fork auto-measure with verified receipt outputs
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -600,4 +601,67 @@ if [ "$S12_GENAI_RC" -eq 2 ] && \
   pass_check "S12-08" "makefast compare captured live OTLP gen_ai.* spans, blocked cost/token regression, and signed verified DSSE receipt"
 else
   fail_check "S12-08" "makefast compare genai check failed (rc=$S12_GENAI_RC out=${S12_GENAI_OUT:0:260})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-09: Release readiness — makefast doctor + canonical CI flags + action.yml
+# ---------------------------------------------------------------------------
+DOCTOR_DIR="$S12_DIR/doctor-clean"
+mkdir -p "$DOCTOR_DIR"
+run_cmd S12_DOC "$MAKEFAST_BIN" --root "$DOCTOR_DIR" --json doctor
+
+doctor_clean=0
+if [ ! -d "$DOCTOR_DIR/.makefast" ]; then
+  doctor_clean=1
+fi
+
+ci_flags_ok=0
+if grep -q -- '--baseline-ref ' "$AUTO_REPO/.github/workflows/makefast.yml" && \
+   ! grep -q -- '--baseline ' "$AUTO_REPO/.github/workflows/makefast.yml"; then
+  ci_flags_ok=1
+fi
+
+ACTION_GH_OUT="$S12_DIR/action-gh-output"
+: > "$ACTION_GH_OUT"
+ACTION_SCRIPT="$(python3 -c '
+import sys, pathlib
+lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+in_step = False
+buf = []
+for line in lines:
+    if "id: auto_measure" in line:
+        in_step = True
+    elif in_step and line.strip() == "run: |":
+        buf = []
+        in_step = "run"
+    elif in_step == "run":
+        if line and not line.startswith("        "):
+            break
+        buf.append(line[8:] if line.startswith("        ") else "")
+print("\n".join(buf))
+' "$HARNESS_ROOT/../action.yml")"
+
+action_rc=0
+INPUT_ROOT="$AUTO_REPO" \
+INPUT_BASELINE="main" \
+INPUT_CANDIDATE="HEAD" \
+INPUT_ROUNDS="2" \
+INPUT_WARMUP="0" \
+INPUT_CONCURRENCY="1" \
+INPUT_EMULATE="" \
+INPUT_EXPORT_DIR="" \
+INPUT_OPTIMIZE_CI="false" \
+INPUT_BIN="$MAKEFAST_BIN" \
+GITHUB_OUTPUT="$ACTION_GH_OUT" \
+  bash -c "$ACTION_SCRIPT" >"$S12_DIR/action.log" 2>&1 || action_rc=$?
+
+if [ "$S12_DOC_RC" -eq 0 ] && [ "$doctor_clean" -eq 1 ] && [ "$ci_flags_ok" -eq 1 ] && \
+   [ "$action_rc" -eq 0 ] && \
+   jq -e '.ready == true and (.checks | length >= 7)' <<<"$S12_DOC_OUT" >/dev/null 2>&1 && \
+   grep -q '^profile_id=prof-' "$ACTION_GH_OUT" && \
+   grep -q '^receipt_verified=true$' "$ACTION_GH_OUT" && \
+   grep -Eq '^verdict=(ship_ready|review_perf)$' "$ACTION_GH_OUT"; then
+  pass_check "S12-09" "makefast doctor passed read-only, ci init emitted canonical --baseline-ref, and action.yml executed dual-fork proof gate with verified receipt"
+else
+  fail_check "S12-09" "release readiness check failed (doc_rc=$S12_DOC_RC clean=$doctor_clean ci_flags=$ci_flags_ok action_rc=$action_rc gh_out=$(tr '\n' ';' <"$ACTION_GH_OUT"))"
 fi

@@ -384,9 +384,22 @@ pub fn measure_command_in_sandbox_blocking(
 
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|e| {
+        let hint = if plan.program == "bwrap" {
+            match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    " (hint: install bubblewrap, e.g. `sudo apt-get install -y bubblewrap`, or run `makefast doctor`)"
+                }
+                std::io::ErrorKind::PermissionDenied => {
+                    " (hint: on Ubuntu 24.04+, enable unprivileged user namespaces via `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or run `makefast doctor`)"
+                }
+                _ => " (hint: run `makefast doctor` to inspect Linux bubblewrap sandbox readiness)",
+            }
+        } else {
+            ""
+        };
         AgentError::Io(std::io::Error::new(
             e.kind(),
-            format!("failed spawning sandboxed command `{}`: {e}", plan.program),
+            format!("failed spawning sandboxed command `{}`: {e}{hint}", plan.program),
         ))
     })?;
 

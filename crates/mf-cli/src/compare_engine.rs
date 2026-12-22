@@ -590,7 +590,7 @@ impl MakefastEngine {
             profile.delta.verdict = "blocked_regression".to_string();
         }
 
-        // Non-blocking advisories (`needs_review`, e.g. mild laptop jitter) remain visible in
+        // Non-blocking advisories (`review_perf`, e.g. mild laptop jitter) remain visible in
         // `failure_reasons`, while only `blocked_regression` fails the gate.
         let passed = profile.delta.verdict != "blocked_regression";
         let browser_diff_pixels = browser_proof_out

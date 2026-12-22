@@ -1,5 +1,6 @@
 mod ci_cmd;
 mod compare_cmd;
+mod doctor_cmd;
 mod fork_cmd;
 mod profile_cmd;
 
@@ -661,6 +662,9 @@ enum Commands {
 
     /// Show active sandboxes and recent runs.
     Status,
+
+    /// Check local OS, CoW filesystem, sandbox, database, and optional tool readiness.
+    Doctor(doctor_cmd::DoctorArgs),
 
     /// Enterprise & platform operations (control plane, cloud IaC, drift, telemetry, alarms, CI, rollouts).
     Platform {
@@ -4579,6 +4583,8 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
         }
 
         Commands::Platform { .. } => unreachable!("unwrapped before dispatch"),
+
+        Commands::Doctor(args) => doctor_cmd::run_doctor_command(&cli.root, args, cli.json),
 
         Commands::Status => {
             let engine = MakefastEngine::open_or_default(&cli.root)?;
