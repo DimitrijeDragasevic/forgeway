@@ -138,7 +138,7 @@ jobs:
 
   verify-macos:
     name: Verify macOS (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:

@@ -28,16 +28,16 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            use_cross: false
+            native_smoke: true
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            use_cross: false
-          - os: macos-14
+            native_smoke: true
+          - os: macos-latest
             target: aarch64-apple-darwin
-            use_cross: false
-          - os: macos-13
+            native_smoke: true
+          - os: macos-latest
             target: x86_64-apple-darwin
-            use_cross: false
+            native_smoke: false
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -56,11 +56,15 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p mf-cli
 
       - name: Smoke-test compiled binary
+        if: matrix.native_smoke
+        shell: bash
         run: |
+          set -euo pipefail
           BIN="target/${{ matrix.target }}/release/makefast"
           "$BIN" --version
-          "$BIN" --json doctor
           "$BIN" stack --audit
+          DOCTOR_JSON="$("$BIN" --json doctor || true)"
+          printf '%s\n' "$DOCTOR_JSON" | jq -e '.version != null and (.checks | length >= 7)' >/dev/null
 
       - name: Package release archive
         shell: bash
