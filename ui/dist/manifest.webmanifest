@@ -1,7 +1,7 @@
 {
-  "name": "Makefast Fleet & Proof Console",
+  "name": "Makefast Console",
   "short_name": "Makefast",
-  "description": "Air-gapped CoW system fork, deterministic replay, PR proof gate, active alarms, and signed DSSE audit console.",
+  "description": "Offline Copy-on-Write Changes, Sandboxes, and Traces verification dashboard with Ed25519 proof receipts.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

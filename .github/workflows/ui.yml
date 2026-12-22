@@ -1,4 +1,4 @@
-# Makefast Web Console UI Workflow — runs only when frontend files change (0 billed minutes on Rust/docs pushes).
+# Makefast Web Console UI & Landing Page Workflow — runs when frontend files change.
 name: Makefast UI
 
 on:
@@ -7,12 +7,14 @@ on:
       - main
     paths:
       - ui/**
+      - landing/**
       - .github/workflows/ui.yml
   pull_request:
     branches:
       - main
     paths:
       - ui/**
+      - landing/**
       - .github/workflows/ui.yml
   workflow_dispatch:
 
@@ -47,4 +49,40 @@ jobs:
         run: npm test
 
       - name: Build air-gapped Vite bundle
+        run: npm run build
+
+      - name: Verify embedded ui/dist is up to date
+        working-directory: .
+        run: |
+          if ! git diff --exit-code -- ui/dist; then
+            echo "::error::ui/dist is out of sync with ui/src. Run 'cd ui && npm run build' and commit ui/dist."
+            exit 1
+          fi
+
+  landing:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: landing
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: landing/package-lock.json
+
+      - name: Install landing dependencies
+        run: npm ci
+
+      - name: Typecheck landing page
+        run: npm run typecheck
+
+      - name: Run landing page Vitest suite
+        run: npm test
+
+      - name: Build landing page bundle
         run: npm run build

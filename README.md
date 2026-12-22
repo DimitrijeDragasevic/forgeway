@@ -40,20 +40,26 @@ Measured on an Apple M4 Max running Linux inside a VM (no fake or mocked numbers
 
 ## Quick Start
 
-Requires Rust `1.88+`. For the full 5-minute walkthrough (`makefast.toml` examples, dashboard views, and AI tool setup), see [docs/getting-started.md](docs/getting-started.md).
+Install a prebuilt binary on macOS or Linux (SHA-256 verified), or build from source with Rust `1.88+`. For the full 5-minute walkthrough (`makefast.toml` examples, Linux prerequisites, dashboard views, and AI tool setup), see [docs/getting-started.md](docs/getting-started.md).
 
 ```bash
-# 1. Build Makefast
-./scripts/cargo-safe.sh build --release -p mf-cli
+# 1. Install Makefast (macOS / Linux)
+curl -fsSL https://raw.githubusercontent.com/DimitrijeDragasevic/makefast/main/scripts/install.sh | sh
 
-# 2. Scan your project and create makefast.toml
+# Or build from source (Rust 1.88+):
+# ./scripts/cargo-safe.sh build --release -p mf-cli
+
+# 2. Check local OS, CoW filesystem, and sandbox readiness
+makefast doctor
+
+# 3. Scan your project and create makefast.toml
 makefast --root ./my-service init
 
-# 3. Compare your current branch against main on isolated copies
+# 4. Compare your current branch against main on isolated copies
 #    (tests, SQL/Postgres lock checks, speed, traces, PR report & signed receipt)
 makefast --root ./my-service compare
 
-# 4. Open the 3-tab local dashboard (Changes, Sandboxes, Traces)
+# 5. Open the 3-tab local dashboard (Changes, Sandboxes, Traces)
 makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 ```
 
@@ -76,7 +82,7 @@ Use [`action.yml`](action.yml) to automatically block broken or slow pull reques
 
 ```yaml
 - name: Makefast PR Check
-  uses: ./
+  uses: DimitrijeDragasevic/makefast@v1
   with:
     rounds: "5"
     concurrency: "4"

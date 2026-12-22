@@ -12,7 +12,7 @@ Makefast gives you two ways to test against an AWS Aurora PostgreSQL database wi
 Makefast generates a minimal, least-privilege OpenTofu/Terraform module for you (use `--engine terraform` if you prefer Terraform):
 
 ```bash
-makefast up --cloud aws --aurora-only --aurora-cluster my-prod-aurora
+makefast platform up --cloud aws --aurora-only --aurora-cluster my-prod-aurora
 ```
 
 This creates `infra/aws/aurora_iam.tf` with:

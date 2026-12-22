@@ -22,6 +22,7 @@ Put these global flags **before** any subcommand:
 | `makefast ui --insecure-no-auth` *(or `--token <tok>`)* | Opens the built-in 3-tab offline web dashboard (**Changes**, **Sandboxes**, **Traces**) at `http://127.0.0.1:8789`. |
 | `makefast mcp [--platform-tools]` | Starts the **10-tool Verification Oracle** MCP server for Claude Code, Cursor, or Codex (`fork_*`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`). Pass `--platform-tools` for all 23 tools. HTTP mode (`--http <addr>`) requires `--token` or `--oauth-issuer`. |
 | `makefast status` | Shows active sandboxes and recent runs. |
+| `makefast doctor [--strict]` | Checks local OS, CoW filesystem, sandbox, database, and optional tool readiness (read-only). |
 | `makefast platform <subcommand>` | Enterprise & platform operations (listed below). |
 
 ---

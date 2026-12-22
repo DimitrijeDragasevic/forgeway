@@ -25,7 +25,7 @@ No. Makefast refuses to start an open network server unless you explicitly confi
 No. Every copy Makefast creates is cut off from the outside world:
 
 - **No internet access:** Copies cannot call real payment APIs, email providers, or external websites. Recorded calls are answered from disk; anything unrecorded is blocked (`HTTP 599`).
-- **Local AWS simulator:** Built-in `makefast aws-emulator` handles 9 common AWS services locally (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`) so cloud apps run offline.
+- **Local AWS simulator:** Built-in `makefast platform aws-emulator` handles 9 common AWS services locally (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`) so cloud apps run offline.
 - **Real user data scrubbed:** Before tests touch a database copy, Makefast replaces personal info with realistic fake values while keeping table links intact (`mask_pii = true` by default).
 - **Secrets hidden in plans:** `makefast plan` strips sensitive values—and copies of those values—from terminal output, JSON, and PR comments (see [docs/plan.md](plan.md)).
 
@@ -44,7 +44,7 @@ Automated runs (`profile auto` and `agent`) are boxed in:
 
 ## 4. Can a Broken PR Fake a Passing Check?
 
-- **Real results required:** `makefast compare` and `makefast prove` will not approve a change unless real verification checks pass (tests, traffic replay, browser check, or live SQLite/PostgreSQL `pg_locks` migration check). Non-blocking latency warnings (`needs_review`) are surfaced without falsely faking a pass or crash, while any blocking regression (`blocked_regression`) exits `2` with concrete failure reasons.
+- **Real results required:** `makefast compare` and `makefast prove` will not approve a change unless real verification checks pass (tests, traffic replay, browser check, or live SQLite/PostgreSQL `pg_locks` migration check). Non-blocking latency warnings (`review_perf`) are surfaced without falsely faking a pass or crash, while any blocking regression (`blocked_regression`) exits `2` in `makefast compare` (or `1` in `action.yml`) with concrete failure reasons.
 - **No stamps on failure:** Local workflow runs (`makefast platform run-workflow`) stop on unknown third-party actions instead of silently skipping them, and never create a signed build proof when a step fails.
 - **Offline verification:** Every comparison or proof run signs a receipt (`Ed25519`) that anyone can verify offline with `makefast platform receipt-verify <file>`. Operator and MCP tool actions are also written to a signed log (`makefast platform audit`).
 

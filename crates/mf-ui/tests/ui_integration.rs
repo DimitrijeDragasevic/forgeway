@@ -297,16 +297,16 @@ async fn web_console_server_serves_pwa_assets_strict_csp_and_live_snapshot_json(
         Some(CONTENT_SECURITY_POLICY)
     );
     assert!(!html.contains("http://") && !html.contains("https://"));
-    for expected_tab in [
-        "Fleet Overview",
-        "CoW Forks",
-        "PR Proof Runs",
-        "Incidents",
-        "Signed Audit Log",
-    ] {
+    for expected_tab in ["Changes", "Sandboxes", "Traces"] {
         assert!(
             html.contains(expected_tab),
             "HTML missing tab label {expected_tab}"
+        );
+    }
+    for removed_tab in ["Fleet Overview", "Alarms &amp; Incidents"] {
+        assert!(
+            !html.contains(removed_tab),
+            "HTML still contains removed legacy tab label {removed_tab}"
         );
     }
 

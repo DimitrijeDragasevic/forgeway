@@ -6,20 +6,31 @@ Get Makefast running on your project in about 5 minutes.
 
 ## What You Need
 
-- **Rust `1.88+`** to build the `makefast` binary.
-- **Node.js `20+`** *(optional)* — only if you want to edit the web dashboard (`ui/`). A prebuilt copy is already inside the binary.
+- **macOS (Apple Silicon / Intel)** or **Linux (`x86_64` / `aarch64`)** (use WSL2 on Windows).
+- **Linux sandbox & CoW prerequisites:** `bubblewrap` for isolated sandboxes, plus `iproute2` and `nftables` for sealed network namespaces (`sudo apt-get install -y bubblewrap iproute2 nftables`). On Ubuntu 24.04+, allow unprivileged user namespaces with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
+- **Rust `1.88+`** *(only if building from source)* — prebuilt binaries are available via `scripts/install.sh` and GitHub Releases.
+- **PostgreSQL (`pg_ctl` / `psql`)** *(optional)* — only for live Postgres forks and `pg_locks` migration proofs.
+- **Node.js `22+`** *(optional)* — only if you want to edit the web dashboard (`ui/`). A prebuilt copy is already inside the binary.
 - **OpenTofu or Terraform** *(optional)* — only for `makefast plan` / `makefast platform up`.
 - **Chrome or Chromium** *(optional)* — only for screenshot diffs (`makefast compare --browser-base ...` or `makefast platform browser-prove`).
 
 ---
 
-## 1. Build Makefast
+## 1. Install (or Build) Makefast
 
 ```bash
+# Option A: Install a SHA-256 verified release binary (macOS / Linux)
+curl -fsSL https://raw.githubusercontent.com/DimitrijeDragasevic/makefast/main/scripts/install.sh | sh
+
+# Option B: Build from source (Rust 1.88+)
 ./scripts/cargo-safe.sh build --release -p mf-cli
 ```
 
-This creates `./target/release/makefast` while keeping CPU and memory usage reasonable on laptops.
+Verify your host environment (CoW filesystem, OS sandbox, and optional tools) with:
+
+```bash
+makefast doctor
+```
 
 ---
 
@@ -139,7 +150,7 @@ The dashboard works completely offline with **3 focused tabs** and zero API-key 
 - **Sandboxes** — Inspect the live topology of active app/database copies, copy `psql` commands, or tear down sandboxes.
 - **Traces** — Scrub through Chrome DevTools-style request timelines, nested SQL queries, and hot CPU functions to pinpoint regressions.
 
-Prefer staying in the terminal? Run `makefast --root ./my-service tui`.
+Prefer staying in the terminal? Run `makefast --root ./my-service tui` *(legacy terminal dashboard alias)*.
 
 ---
 
@@ -172,7 +183,7 @@ Drop [`action.yml`](../action.yml) into your workflow (or run `makefast platform
 
 ```yaml
 - name: Makefast PR Check
-  uses: ./
+  uses: DimitrijeDragasevic/makefast@v1
   with:
     rounds: "5"
     warmup-rounds: "1"
@@ -181,8 +192,8 @@ Drop [`action.yml`](../action.yml) into your workflow (or run `makefast platform
 
 Every run returns a `verdict`:
 - `ship_ready` — passed.
-- `needs_review` — non-blocking warning (e.g. minor latency shift); worth a quick look without blocking merge.
-- `blocked_regression` — failed test, SQL lock hazard, broken route, or major slowdown; exits `2` and blocks the merge.
+- `review_perf` — non-blocking warning (e.g. minor latency shift); worth a quick look without blocking merge.
+- `blocked_regression` — failed test, SQL lock hazard, broken route, or major slowdown; blocks the merge (exits `1` in `action.yml`, or `2` in `makefast compare`).
 
 ---
 

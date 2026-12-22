@@ -10,7 +10,12 @@ __pycache__/
 *.db-shm
 *.db-wal
 /node_modules
+**/node_modules
 /.vite
+**/.vite
 /ui/node_modules
 /ui/.vite
+/landing/node_modules
+/landing/dist
+/docs/marketing
 *.tsbuildinfo
