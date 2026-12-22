@@ -296,7 +296,7 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
 
     let fork_root = engine.state_dir().join("forks");
     fs::create_dir_all(&fork_root).unwrap();
-    for fid in ["base-a", "base-b", "cand-safe", "cand-bad-css"] {
+    for fid in ["s4-base-a", "s4-base-b", "cand-safe", "cand-bad-css"] {
         engine
             .fork_create(ForkSpec {
                 fork_id: fid.to_string(),
@@ -392,7 +392,7 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
         .unwrap();
 
     let (ba_addr, stop_ba) = spawn_fullstack_storefront(
-        fork_root.join("base-a/storefront.db"),
+        fork_root.join("s4-base-a/storefront.db"),
         aws_handle.local_addr(),
         gw_handle.local_addr(),
         "#22c55e",
@@ -400,7 +400,7 @@ async fn cumulative_s1_s2_s3_s4_fullstack_sqlite_aws_otel_live_chrome_session_an
     )
     .await;
     let (bb_addr, stop_bb) = spawn_fullstack_storefront(
-        fork_root.join("base-b/storefront.db"),
+        fork_root.join("s4-base-b/storefront.db"),
         aws_handle.local_addr(),
         gw_handle.local_addr(),
         "#22c55e",

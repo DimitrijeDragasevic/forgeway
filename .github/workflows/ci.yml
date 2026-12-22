@@ -131,7 +131,7 @@ jobs:
         name: Execute workspace unit, integration, and real-engine tests
         run: |
           if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --workspace --no-fail-fast --test-threads 6 --status-level fail
+            cargo nextest run --workspace --no-fail-fast --status-level fail
           else
             cargo test --workspace --no-fail-fast
           fi

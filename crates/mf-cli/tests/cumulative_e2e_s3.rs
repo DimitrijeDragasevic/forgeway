@@ -318,10 +318,10 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
     assert_eq!(obj_rep.buckets_cloned, 1);
     assert!(obj_rep.secrets_scrubbed >= 1);
 
-    // 3. Create 3 CoW Forks (`base-a`, `base-b`, `cand-77`): verify relational SQLite PII masking preserves FK joins!
+    // 3. Create 3 CoW Forks (`s3-base-a`, `s3-base-b`, `cand-77`): verify relational SQLite PII masking preserves FK joins!
     let fork_root = engine.state_dir().join("forks");
     fs::create_dir_all(&fork_root).unwrap();
-    for fid in ["base-a", "base-b", "cand-77"] {
+    for fid in ["s3-base-a", "s3-base-b", "cand-77"] {
         engine
             .fork_create(ForkSpec {
                 fork_id: fid.to_string(),
@@ -518,14 +518,14 @@ async fn cumulative_s1_s2_s3_live_db_fork_masking_migration_lock_proof_telemetry
         .unwrap();
 
     let (ba_addr, stop_ba) = spawn_sqlite_backed_checkout_server(
-        fork_root.join("base-a/ledger.db"),
+        fork_root.join("s3-base-a/ledger.db"),
         aws_handle.local_addr(),
         gw_handle.local_addr(),
         "base_a",
     )
     .await;
     let (bb_addr, stop_bb) = spawn_sqlite_backed_checkout_server(
-        fork_root.join("base-b/ledger.db"),
+        fork_root.join("s3-base-b/ledger.db"),
         aws_handle.local_addr(),
         gw_handle.local_addr(),
         "base_b",
