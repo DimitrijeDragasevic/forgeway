@@ -3,7 +3,11 @@ name = "mf-gate"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "SQL migration lock linter, proof gate verdict engine, and Ed25519 DSSE receipt signer for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 base64.workspace = true

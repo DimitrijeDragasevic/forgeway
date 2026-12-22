@@ -3,7 +3,11 @@ name = "mf-drift"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Cloud drift detection, Wasm policy checks, and digest-pinned open-source stack catalogue for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 base64.workspace = true

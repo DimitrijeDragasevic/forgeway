@@ -3,7 +3,11 @@ name = "mf-browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Deterministic headless Chrome CDP controller, PNG pixel differ, and flaky test deflaker for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 base64.workspace = true

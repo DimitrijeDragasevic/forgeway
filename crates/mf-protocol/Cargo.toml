@@ -3,7 +3,11 @@ name = "mf-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Shared protocol schemas, config types, and proof receipt models for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 chrono.workspace = true
 hex.workspace = true

@@ -3,7 +3,11 @@ name = "mf-incident"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Production incident snapshot registration, pre-incident replay, and fix verification for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 mf-fork.workspace = true

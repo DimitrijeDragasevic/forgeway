@@ -3,7 +3,11 @@ name = "mf-worker"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Outbound-TLS private network worker verifying Ed25519-signed Makefast job envelopes."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 mf-control.workspace = true

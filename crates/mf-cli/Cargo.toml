@@ -3,7 +3,14 @@ name = "mf-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Makefast CLI: Copy-on-Write app and database branching, deterministic replay, SQL lock proving, and PR proof gating."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 [lib]
 name = "mf_cli"
 path = "src/lib.rs"

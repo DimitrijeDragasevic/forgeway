@@ -3,7 +3,11 @@ name = "mf-replay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Binary-safe HTTP/HTTPS traffic recorder, deterministic stub server, and Tri-Fork differential replayer for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 mf-fork.workspace = true

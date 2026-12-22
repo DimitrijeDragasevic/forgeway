@@ -30,5 +30,5 @@ echo "$$" > "$LOCK_DIR/pid"
 trap cleanup EXIT INT TERM
 
 cd "$ROOT"
-export CARGO_BUILD_JOBS=2
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 cargo "$@"

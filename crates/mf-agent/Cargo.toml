@@ -3,7 +3,11 @@ name = "mf-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-
+rust-version.workspace = true
+description = "Sandboxed agent executor, auto-measure diff engine, and GitInject quarantine for Makefast."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
 [dependencies]
 mf-protocol.workspace = true
 mf-fork.workspace = true
@@ -20,7 +24,6 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-libc.workspace = true
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -31,6 +34,9 @@ sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
