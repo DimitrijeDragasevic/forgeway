@@ -6,8 +6,8 @@
 #   eliminate ~70% of redundant compilation and disk/link overhead.
 # - Pinned OpenTofu & Terraform engines are cached and run inside `verify` (`MAKEFAST_REQUIRE_ENGINES=1`),
 #   eliminating the duplicate 6-minute `engines` compilation job with zero loss of test coverage.
-# - `cargo-nextest` parallelizes all 191 test binaries across vCPUs, and `stack --audit` reuses the
-#   already-built debug binary instead of recompiling `mf-cli`.
+# - `cargo test --workspace --no-fail-fast` executes all 913 tests in-process per binary without
+#   per-test process-spawn overhead, and `stack --audit` reuses the already-built debug binary.
 name: Makefast CI
 
 on:
@@ -69,10 +69,6 @@ jobs:
           key: verify-lld-debug0
           cache-on-failure: true
 
-      - id: nextest
-        name: Install cargo-nextest for parallel test execution
-        uses: taiki-e/install-action@nextest
-
       - id: engine_cache
         name: Cache pinned OpenTofu and Terraform binaries
         uses: actions/cache@v4
@@ -129,12 +125,7 @@ jobs:
 
       - id: test
         name: Execute workspace unit, integration, and real-engine tests
-        run: |
-          if command -v cargo-nextest >/dev/null 2>&1; then
-            cargo nextest run --workspace --no-fail-fast --status-level fail
-          else
-            cargo test --workspace --no-fail-fast
-          fi
+        run: cargo test --workspace --no-fail-fast
 
       - id: stack_audit
         name: Audit digest-pinned open-source stack catalogue and SPDX licenses

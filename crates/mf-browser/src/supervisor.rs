@@ -101,10 +101,10 @@ pub fn discover_chromium_binary(explicit: Option<&str>) -> Option<PathBuf> {
 
     for candidate_name in [
         "chrome-headless-shell",
-        "chromium",
-        "chromium-browser",
         "google-chrome",
         "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
     ] {
         if let Some(found) = find_executable_on_path(candidate_name) {
             return Some(found);
