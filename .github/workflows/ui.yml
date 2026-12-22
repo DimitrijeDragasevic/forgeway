@@ -1,0 +1,50 @@
+# Makefast Web Console UI Workflow — runs only when frontend files change (0 billed minutes on Rust/docs pushes).
+name: Makefast UI
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ui/**
+      - .github/workflows/ui.yml
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ui/**
+      - .github/workflows/ui.yml
+  workflow_dispatch:
+
+concurrency:
+  group: makefast-ui-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Typecheck React + TypeScript console
+        run: npm run typecheck
+
+      - name: Run Vitest component tests
+        run: npm test
+
+      - name: Build air-gapped Vite bundle
+        run: npm run build

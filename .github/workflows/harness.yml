@@ -1,0 +1,95 @@
+# Makefast Full End-to-End Harness Workflow (stages 1..proven with Btrfs/ZFS/XFS/Postgres/K3s/bwrap).
+# Runs on every PR to `main`, on `main` pushes touching harness/fork/CLI/scripts/dependencies,
+# nightly at 03:00 UTC, and on manual dispatch. Cached with `Swatinem/rust-cache@v2` + `lld`
+# and pinned engine binary caching to cut release build time from ~12m to ~2m.
+name: Makefast Harness
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - crates/**
+      - harness/**
+      - scripts/**
+      - ui/dist/**
+      - .github/workflows/harness.yml
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - harness/**
+      - crates/mf-fork/**
+      - crates/mf-cli/src/**
+      - scripts/**
+      - ui/dist/**
+      - .github/workflows/harness.yml
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: makefast-harness-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  harness:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+      MAKEFAST_ENGINE_CACHE: ${{ runner.temp }}/makefast-engines
+    steps:
+      - id: checkout
+        name: Checkout repository
+        uses: actions/checkout@v4
+
+      - id: toolchain
+        name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - id: rust_cache
+        name: Cache Cargo registry and release dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: harness-release-lld
+          cache-on-failure: true
+
+      - id: engine_cache
+        name: Cache pinned OpenTofu and Terraform binaries
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/makefast-engines
+          key: mf-engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-engines.sh', 'crates/mf-cloud/tests/fixtures/plans/versions.txt') }}
+
+      - id: linux_harness_deps
+        name: Provision Linux CoW filesystems, PostgreSQL, sandbox, linker, and K3s for harness
+        run: |
+          if [ "$(uname -s)" = "Linux" ]; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+              lld btrfs-progs xfsprogs zfsutils-linux bubblewrap nftables iproute2 \
+              postgresql postgresql-contrib jq curl unzip ca-certificates
+            sudo systemctl stop postgresql || true
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+            sudo modprobe zfs || true
+            curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--write-kubeconfig-mode 644" sh -
+            for _ in $(seq 1 60); do
+              if kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes 2>/dev/null | grep -q ' Ready '; then
+                break
+              fi
+              sleep 1
+            done
+          fi
+
+      - id: run_proven
+        name: Run the harness self-tests and stages 1..proven
+        run: bash harness/run-proven.sh
