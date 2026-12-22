@@ -48,7 +48,6 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-      MAKEFAST_ENGINE_CACHE: ${{ runner.temp }}/makefast-engines
     steps:
       - id: checkout
         name: Checkout repository
@@ -95,6 +94,12 @@ jobs:
             sudo chmod 1777 /tmp/mf-verify-cow
             if [ -n "${GITHUB_ENV:-}" ]; then
               echo "TMPDIR=/tmp/mf-verify-cow" >> "$GITHUB_ENV"
+            fi
+          fi
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            export MAKEFAST_ENGINE_CACHE="$RUNNER_TEMP/makefast-engines"
+            if [ -n "${GITHUB_ENV:-}" ]; then
+              echo "MAKEFAST_ENGINE_CACHE=$MAKEFAST_ENGINE_CACHE" >> "$GITHUB_ENV"
             fi
           fi
           eval "$(bash scripts/fetch-engines.sh)"

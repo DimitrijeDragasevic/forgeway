@@ -46,7 +46,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-      MAKEFAST_ENGINE_CACHE: ${{ runner.temp }}/makefast-engines
     steps:
       - id: checkout
         name: Checkout repository
@@ -73,6 +72,9 @@ jobs:
       - id: linux_harness_deps
         name: Provision Linux CoW filesystems, PostgreSQL, sandbox, linker, and K3s for harness
         run: |
+          if [ -n "${RUNNER_TEMP:-}" ] && [ -n "${GITHUB_ENV:-}" ]; then
+            echo "MAKEFAST_ENGINE_CACHE=$RUNNER_TEMP/makefast-engines" >> "$GITHUB_ENV"
+          fi
           if [ "$(uname -s)" = "Linux" ]; then
             sudo apt-get update -qq
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
