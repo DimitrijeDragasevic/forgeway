@@ -92,6 +92,42 @@ pub struct CompareArgs {
     #[arg(long, value_delimiter = ',')]
     pub browser_routes: Vec<String>,
 
+    /// Optional SQLite paths or PostgreSQL URIs for post-state DB equivalence & SQL `[[invariants]]`.
+    #[arg(long)]
+    pub base_a_db: Option<String>,
+    #[arg(long)]
+    pub base_b_db: Option<String>,
+    #[arg(long)]
+    pub candidate_db: Option<String>,
+
+    /// Optional OpenAPI 3.0/3.1 JSON path for Day-0 stateful property exploration.
+    #[arg(long)]
+    pub openapi: Option<String>,
+
+    /// Run Day-0 choice-sequence stateful API exploration & counterexample shrinking.
+    #[arg(long)]
+    pub explore: bool,
+
+    /// Number of property-based sequence cases to explore when `--explore` is enabled.
+    #[arg(long)]
+    pub explore_cases: Option<usize>,
+
+    /// Run language-agnostic concurrency race & transaction-isolation anomaly proving.
+    #[arg(long)]
+    pub prove_races: bool,
+
+    /// Run diff-scoped parallel CoW mutation testing on modified lines.
+    #[arg(long)]
+    pub mutate: bool,
+
+    /// Maximum diff-scoped mutants to test when `--mutate` is enabled.
+    #[arg(long)]
+    pub max_mutants: Option<usize>,
+
+    /// Probe frontend routes with schema-edge (`null`, `[]`, `0`, UTF-8) payloads in Headless Chrome.
+    #[arg(long)]
+    pub browser_fuzz: bool,
+
     /// Write the rendered Markdown PR report (`Why This PR Failed` + metrics) to a file.
     #[arg(long)]
     pub markdown_out: Option<PathBuf>,
@@ -125,6 +161,16 @@ pub async fn run_compare_command(
         browser_base_url: args.browser_base,
         browser_candidate_url: args.browser_candidate,
         browser_routes: args.browser_routes,
+        base_a_db: args.base_a_db,
+        base_b_db: args.base_b_db,
+        candidate_db: args.candidate_db,
+        openapi_path: args.openapi,
+        explore_properties: if args.explore { Some(true) } else { None },
+        explore_cases: args.explore_cases,
+        prove_races: if args.prove_races { Some(true) } else { None },
+        mutate_diff: if args.mutate { Some(true) } else { None },
+        max_mutants: args.max_mutants,
+        browser_boundary_fuzz: if args.browser_fuzz { Some(true) } else { None },
     };
 
     let resp = engine.compare_branch_async(&req).await?;

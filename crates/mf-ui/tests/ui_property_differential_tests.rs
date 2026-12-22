@@ -474,6 +474,8 @@ fn arb_extended_snapshot() -> impl Strategy<Value = ConsoleExtendedSnapshot> {
                     browser: BrowserPolicyConfig::default(),
                     aws: Default::default(),
                     genai: Default::default(),
+                    verify: Default::default(),
+                    invariants: Vec::new(),
                 };
                 let dashboards: Vec<PersesDashboardSpec> = if dashboard_count == 0 {
                     Vec::new()
@@ -958,6 +960,8 @@ async fn differential_live_ui_server_snapshots_match_direct_handler_exactly() {
         browser: BrowserPolicyConfig::default(),
         aws: Default::default(),
         genai: Default::default(),
+        verify: Default::default(),
+        invariants: Vec::new(),
     };
     let obs = generate_service_observability(
         &cfg,

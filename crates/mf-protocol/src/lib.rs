@@ -85,6 +85,189 @@ pub struct MakefastConfig {
     /// Optional `[genai]` budget thresholds for pre-merge AI/agent checks.
     #[serde(default, skip_serializing_if = "GenAiBudgetConfig::is_empty")]
     pub genai: GenAiBudgetConfig,
+    /// Optional `[verify]` configuration for Plane 1 mathematical verification and Plane 2 SPRT stats.
+    #[serde(default, skip_serializing_if = "VerifyPolicyConfig::is_default")]
+    pub verify: VerifyPolicyConfig,
+    /// Optional `[[invariants]]` declarative SQL, CEL, and hermetic Wasm invariants checked during Plane 1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<InvariantRuleConfig>,
+}
+
+/// Declarative mathematical / domain invariant (`[[invariants]]` in `makefast.toml`)
+/// checked automatically during Plane 1 of `makefast compare` and `verify_properties`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvariantRuleConfig {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Read-only boolean SQL query evaluated against the post-state database (`SELECT ...`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sql: Option<String>,
+    /// Bounded CEL boolean expression evaluated over `{request, response, baseline_response, trace, workload, db_diff}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cel: Option<String>,
+    /// Optional route filter (`"POST /api/checkout"` or `"/api/checkout"`) scoping CEL/Wasm checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Optional workspace-relative hermetic WebAssembly check module (`.wasm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_module: Option<String>,
+    /// Expected SHA-256 hex digest of `wasm_module` (verified fail-closed before instantiation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wasm_sha256: Option<String>,
+    /// When `false` (default), an invariant that matched 0 rows / 0 evaluations fails closed (`vacuous`).
+    #[serde(default)]
+    pub allow_vacuous: bool,
+}
+
+impl InvariantRuleConfig {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(ProtocolError::InvalidConfig(
+                "[[invariants]] entry `name` must not be empty".to_string(),
+            ));
+        }
+        let has_sql = self.sql.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_cel = self.cel.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let has_wasm = self
+            .wasm_module
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_sql && !has_cel && !has_wasm {
+            return Err(ProtocolError::InvalidConfig(format!(
+                "[[invariants]] `{name}` must specify at least one of `sql`, `cel`, or `wasm_module`"
+            )));
+        }
+        if has_wasm
+            && self
+                .wasm_sha256
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+        {
+            return Err(ProtocolError::InvalidConfig(format!(
+                "[[invariants]] `{name}` specifies `wasm_module` and must also specify `wasm_sha256`"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn default_custom_suite_kind() -> String {
+    "custom".to_string()
+}
+
+/// Optional external formal / property-based test suite executed inside Makefast's network-denied
+/// OS sandbox and bound by SHA-256 digest into the Ed25519 DSSE receipt (`[[verify.suites]]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalProverSuiteConfig {
+    pub name: String,
+    #[serde(default = "default_custom_suite_kind")]
+    pub kind: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+}
+
+fn default_verify_post_state_db_diff() -> bool {
+    true
+}
+fn default_explore_cases() -> usize {
+    24
+}
+fn default_race_concurrency() -> usize {
+    2
+}
+fn default_max_mutants() -> usize {
+    12
+}
+fn default_sprt_confidence() -> f64 {
+    0.99
+}
+fn default_sprt_max_rounds() -> usize {
+    24
+}
+
+/// `[verify]` section of `makefast.toml` configuring Plane 1 mathematical verification
+/// and Plane 2 statistical SPRT benchmarking.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifyPolicyConfig {
+    #[serde(default = "default_verify_post_state_db_diff")]
+    pub post_state_db_diff: bool,
+    #[serde(default)]
+    pub explore_properties: bool,
+    #[serde(default = "default_explore_cases")]
+    pub explore_cases: usize,
+    #[serde(default)]
+    pub prove_races: bool,
+    #[serde(default = "default_race_concurrency")]
+    pub race_concurrency: usize,
+    #[serde(default)]
+    pub mutate_diff: bool,
+    #[serde(default = "default_max_mutants")]
+    pub max_mutants: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_mutation_score_pct: Option<f64>,
+    #[serde(default)]
+    pub browser_boundary_fuzz: bool,
+    #[serde(default = "default_sprt_confidence")]
+    pub sprt_confidence: f64,
+    #[serde(default = "default_sprt_max_rounds")]
+    pub sprt_max_rounds: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suites: Vec<ExternalProverSuiteConfig>,
+}
+
+impl Default for VerifyPolicyConfig {
+    fn default() -> Self {
+        Self {
+            post_state_db_diff: default_verify_post_state_db_diff(),
+            explore_properties: false,
+            explore_cases: default_explore_cases(),
+            prove_races: false,
+            race_concurrency: default_race_concurrency(),
+            mutate_diff: false,
+            max_mutants: default_max_mutants(),
+            min_mutation_score_pct: None,
+            browser_boundary_fuzz: false,
+            sprt_confidence: default_sprt_confidence(),
+            sprt_max_rounds: default_sprt_max_rounds(),
+            suites: Vec::new(),
+        }
+    }
+}
+
+impl VerifyPolicyConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        if !self.sprt_confidence.is_finite()
+            || self.sprt_confidence <= 0.50
+            || self.sprt_confidence > 0.9999
+        {
+            return Err(ProtocolError::InvalidConfig(
+                "[verify] `sprt_confidence` must be in (0.50, 0.9999]".to_string(),
+            ));
+        }
+        if let Some(min_score) = self.min_mutation_score_pct {
+            if !min_score.is_finite() || !(0.0..=100.0).contains(&min_score) {
+                return Err(ProtocolError::InvalidConfig(
+                    "[verify] `min_mutation_score_pct` must be between 0.0 and 100.0".to_string(),
+                ));
+            }
+        }
+        for s in &self.suites {
+            if s.name.trim().is_empty() || s.command.trim().is_empty() {
+                return Err(ProtocolError::InvalidConfig(
+                    "[[verify.suites]] entries must have non-empty `name` and `command`"
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Optional `[genai]` budget thresholds in `makefast.toml`.
@@ -600,6 +783,17 @@ impl MakefastConfig {
             ));
         }
         cfg.app.validate()?;
+        cfg.verify.validate()?;
+        let mut seen_invariants = std::collections::BTreeSet::new();
+        for inv in &cfg.invariants {
+            inv.validate()?;
+            let key = inv.name.trim().to_string();
+            if !seen_invariants.insert(key.clone()) {
+                return Err(ProtocolError::InvalidConfig(format!(
+                    "duplicate [[invariants]] name `{key}`"
+                )));
+            }
+        }
         Ok(cfg)
     }
 
@@ -618,6 +812,8 @@ impl MakefastConfig {
             browser: BrowserPolicyConfig::default(),
             aws: AwsDeploymentConfig::default(),
             genai: GenAiBudgetConfig::default(),
+            verify: VerifyPolicyConfig::default(),
+            invariants: Vec::new(),
         }
     }
 
@@ -1993,6 +2189,22 @@ pub struct FeatureComparisonProfile {
     pub cpu_profile_delta: Option<CpuProfileDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub genai: Option<GenAiDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistical_comparison: Option<StatisticalComparisonReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_post_state_diff: Option<DbPostStateDiffReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariants: Option<InvariantVerificationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_exploration: Option<PropertyExplorationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race_proof: Option<ConcurrencyRaceProofReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_boundary_probe: Option<BrowserBoundaryProbeReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_mutations: Option<DiffMutationReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prover_attestations: Vec<ExternalProverAttestation>,
 }
 
 /// Aggregated GenAI observability, cost, efficiency, guardrail, and eval metrics.
@@ -2661,6 +2873,28 @@ pub struct CompareBranchRequest {
     pub browser_candidate_url: Option<String>,
     #[serde(default)]
     pub browser_routes: Vec<String>,
+    /// Optional SQLite paths or PostgreSQL URIs for post-state DB equivalence & SQL `[[invariants]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_a_db: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_b_db: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_db: Option<String>,
+    /// Optional OpenAPI 3.0/3.1 JSON path for Day-0 stateful property exploration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explore_properties: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explore_cases: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prove_races: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutate_diff: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mutants: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_boundary_fuzz: Option<bool>,
 }
 
 /// Complete Split-Plane comparison result combining Plane 1 correctness + Plane 2 speed + signed DSSE receipt.
@@ -2676,6 +2910,22 @@ pub struct CompareBranchResponse {
     pub tri_fork: Option<TriForkProofReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_proof: Option<BrowserProofReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistical_comparison: Option<StatisticalComparisonReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_post_state_diff: Option<DbPostStateDiffReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariants: Option<InvariantVerificationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_exploration: Option<PropertyExplorationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race_proof: Option<ConcurrencyRaceProofReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_boundary_probe: Option<BrowserBoundaryProbeReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_mutations: Option<DiffMutationReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prover_attestations: Vec<ExternalProverAttestation>,
     pub receipt_id: String,
     pub receipt_verified: bool,
     pub verdict: String,
@@ -2683,6 +2933,332 @@ pub struct CompareBranchResponse {
     #[serde(default)]
     pub failure_reasons: Vec<String>,
     pub markdown_report: String,
+}
+
+// ---------------------------------------------------------------------------
+// 8d-ter. Mathematical Verification Contracts (DB Post-State Diff, Invariants,
+//         Statistical SPRT, Stateful PBT Shrinker, Concurrency Race Prover,
+//         CDP Boundary Fuzzer, Diff-Scoped CoW Mutation Gate)
+// ---------------------------------------------------------------------------
+
+/// Per-table multiset comparison across `Base-A`, optional `Base-B` (noise oracle), and `Candidate`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbTableStateDelta {
+    pub table: String,
+    pub base_row_count: usize,
+    pub candidate_row_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_masked_columns: Vec<String>,
+    pub missing_rows: usize,
+    pub extra_rows: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sample_differences: Vec<String>,
+    pub identical: bool,
+}
+
+/// Post-replay / post-workload relational database state equivalence & integrity proof.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbPostStateDiffReport {
+    pub engine: String,
+    pub tables_checked: usize,
+    pub tables_changed: usize,
+    pub auto_masked_columns_total: usize,
+    pub integrity_ok: bool,
+    pub foreign_key_violations: usize,
+    #[serde(default)]
+    pub table_deltas: Vec<DbTableStateDelta>,
+    pub passed: bool,
+    pub summary: String,
+}
+
+/// Outcome of a single declarative `[[invariants]]` rule (with non-vacuity witness count).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvariantOutcome {
+    pub name: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    pub evaluations: usize,
+    pub vacuous: bool,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// Aggregated evaluation report across all `[[invariants]]` configured in `makefast.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InvariantVerificationReport {
+    pub total_rules: usize,
+    pub passed_rules: usize,
+    pub failed_rules: usize,
+    pub vacuous_rules: usize,
+    #[serde(default)]
+    pub outcomes: Vec<InvariantOutcome>,
+    pub passed: bool,
+}
+
+/// Per-endpoint non-parametric latency shift, confidence bounds, and SQL scaling check.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EndpointStatisticalSummary {
+    pub method: String,
+    pub path: String,
+    pub sample_pairs: usize,
+    pub hodges_lehmann_shift_ms: f64,
+    pub ci_low_ms: f64,
+    pub ci_high_ms: f64,
+    pub mann_whitney_p_value: f64,
+    pub cliffs_delta: f64,
+    #[serde(default)]
+    pub sql_queries_per_req_base: f64,
+    #[serde(default)]
+    pub sql_queries_per_req_candidate: f64,
+    #[serde(default)]
+    pub n_plus_one_detected: bool,
+    pub statistically_regressed: bool,
+}
+
+/// Plane 2 statistical comparison report (paired `A-B-B-A` schedule, Hodges–Lehmann shift,
+/// Bootstrap CI, Mann–Whitney U, Cliff's delta, and Wald's SPRT stopping verdict).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StatisticalComparisonReport {
+    pub schedule: String,
+    pub confidence_level: f64,
+    pub abba_quartets_completed: usize,
+    pub baseline_samples: usize,
+    pub candidate_samples: usize,
+    pub hodges_lehmann_p50_shift_ms: f64,
+    pub p50_ci_low_ms: f64,
+    pub p50_ci_high_ms: f64,
+    pub p95_shift_ms: f64,
+    pub p95_ci_low_ms: f64,
+    pub p95_ci_high_ms: f64,
+    pub mann_whitney_u: f64,
+    pub mann_whitney_p_value: f64,
+    pub cliffs_delta: f64,
+    pub sprt_log_likelihood_ratio: f64,
+    pub sprt_decision: String,
+    pub early_stopped: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub n_plus_one_endpoints: Vec<String>,
+    #[serde(default)]
+    pub endpoints: Vec<EndpointStatisticalSummary>,
+    pub summary: String,
+}
+
+/// Single HTTP exchange step inside a shrunk minimal counterexample trace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CounterexampleStep {
+    pub method: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    pub observed_status: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub response_excerpt: String,
+}
+
+/// Minimal counterexample shrunk via typed choice-sequence reduction across CoW / DB resets.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShrunkCounterexample {
+    pub property: String,
+    pub original_steps: usize,
+    pub shrunk_steps: usize,
+    pub shrink_rounds: usize,
+    #[serde(default)]
+    pub steps: Vec<CounterexampleStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_corpus_path: Option<String>,
+    pub explanation: String,
+}
+
+/// Summary of an individual algebraic or stateful property checked during API exploration.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyCheckOutcome {
+    pub property: String,
+    pub cases_tested: usize,
+    pub passed: bool,
+    pub detail: String,
+}
+
+/// Report produced by the Day-0 choice-sequence stateful API explorer and shrinker.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PropertyExplorationReport {
+    pub seed: u64,
+    pub routes_explored: usize,
+    pub cases_executed: usize,
+    pub total_requests_sent: usize,
+    #[serde(default)]
+    pub properties_checked: Vec<PropertyCheckOutcome>,
+    #[serde(default)]
+    pub counterexamples: Vec<ShrunkCounterexample>,
+    pub passed: bool,
+    pub summary: String,
+}
+
+/// Concrete concurrency race or Adya transaction-isolation anomaly discovered on a mutating route.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsolationAnomalyFinding {
+    pub anomaly_kind: String,
+    pub route: String,
+    pub concurrency: usize,
+    pub schedule: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cycle_edges: Vec<String>,
+    pub responses_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_corpus_path: Option<String>,
+    pub explanation: String,
+}
+
+/// Report produced by the language-agnostic concurrency & isolation-anomaly prover.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConcurrencyRaceProofReport {
+    pub schedules_tested: usize,
+    pub concurrency: usize,
+    pub pg_wire_barrier_used: bool,
+    #[serde(default)]
+    pub routes_tested: Vec<String>,
+    #[serde(default)]
+    pub anomalies: Vec<IsolationAnomalyFinding>,
+    pub passed: bool,
+    pub summary: String,
+}
+
+/// Frontend nullability or schema-boundary failure caught via Headless Chrome CDP probing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserBoundaryFinding {
+    pub route: String,
+    pub mutation_kind: String,
+    pub console_errors: usize,
+    #[serde(default)]
+    pub dom_leak_tokens: Vec<String>,
+    pub explanation: String,
+}
+
+/// Report produced by the Headless Chrome CDP schema-edge & nullability boundary prober.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserBoundaryProbeReport {
+    pub routes_probed: usize,
+    pub mutations_tested: usize,
+    #[serde(default)]
+    pub findings: Vec<BrowserBoundaryFinding>,
+    pub passed: bool,
+    pub summary: String,
+}
+
+/// Result of testing a single diff-scoped semantic mutant in an isolated CoW fork.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MutantOutcome {
+    pub mutant_id: String,
+    pub file: String,
+    pub line: usize,
+    pub operator: String,
+    pub original_snippet: String,
+    pub mutated_snippet: String,
+    pub killed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed_by: Option<String>,
+    pub duration_ms: u64,
+}
+
+/// Report produced by the parallel CoW diff-scoped mutation adequacy engine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiffMutationReport {
+    pub files_scanned: usize,
+    pub total_mutants: usize,
+    pub killed_mutants: usize,
+    pub survived_mutants: usize,
+    pub mutation_score_pct: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_required_score_pct: Option<f64>,
+    pub parallel_workers: usize,
+    #[serde(default)]
+    pub mutants: Vec<MutantOutcome>,
+    pub passed: bool,
+    pub summary: String,
+}
+
+/// Sandboxed execution attestation for an external formal or PBT suite (`[[verify.suites]]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalProverAttestation {
+    pub name: String,
+    pub kind: String,
+    pub command: String,
+    pub sandbox_backend: String,
+    pub network_denied: bool,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub output_sha256: String,
+    pub passed: bool,
+    pub summary: String,
+}
+
+/// Request payload for MCP `verify_properties` (stateful API exploration + DB post-state diff + `[[invariants]]` + race proof).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyPropertiesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi_path: Option<String>,
+    #[serde(default)]
+    pub routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_a_db: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_b_db: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_db: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explore_cases: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prove_races: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race_concurrency: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+/// Response payload returned by MCP `verify_properties`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerifyPropertiesResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db_post_state_diff: Option<DbPostStateDiffReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariants: Option<InvariantVerificationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_exploration: Option<PropertyExplorationReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub race_proof: Option<ConcurrencyRaceProofReport>,
+    pub passed: bool,
+    #[serde(default)]
+    pub failure_reasons: Vec<String>,
+}
+
+/// Request payload for MCP `verify_diff_mutations` (parallel CoW diff-scoped mutation testing).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerifyDiffMutationsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_mutants: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_mutation_score_pct: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_cmd: Option<String>,
+}
+
+/// Response payload returned by MCP `verify_diff_mutations`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VerifyDiffMutationsResponse {
+    pub report: DiffMutationReport,
+    pub passed: bool,
+    #[serde(default)]
+    pub failure_reasons: Vec<String>,
 }
 
 /// Request payload for `sql_prove` (static SQL migration lock lint + optional live SQLite/Postgres `pg_locks` proof).
@@ -3092,5 +3668,72 @@ compose_file = "docker-compose.yml"
         let call_rt: OutboundCall =
             serde_json::from_str(&call_json).expect("deserialize binary OutboundCall");
         assert_eq!(call_rt.raw_body_bytes(), all_bytes);
+    }
+
+    #[test]
+    fn parses_verify_and_invariants_in_makefast_toml() {
+        let raw = r#"
+[project]
+name = "ledger-app"
+
+[verify]
+post_state_db_diff = true
+explore_properties = true
+explore_cases = 32
+prove_races = true
+race_concurrency = 4
+mutate_diff = true
+max_mutants = 8
+min_mutation_score_pct = 80.0
+sprt_confidence = 0.99
+
+[[verify.suites]]
+name = "ledger-proptest"
+kind = "proptest"
+command = "cargo test --test ledger_props"
+
+[[invariants]]
+name = "ledger-balanced"
+sql = "SELECT COALESCE(SUM(debit_cents) - SUM(credit_cents), 0) = 0 FROM entries"
+
+[[invariants]]
+name = "checkout-bounded-sql"
+route = "POST /api/checkout"
+cel = "trace.sql_queries <= 5 && response.status < 500"
+"#;
+        let cfg = MakefastConfig::from_toml_str(raw).expect("valid verify + invariants config");
+        assert!(cfg.verify.explore_properties);
+        assert_eq!(cfg.verify.explore_cases, 32);
+        assert!(cfg.verify.prove_races);
+        assert_eq!(cfg.verify.race_concurrency, 4);
+        assert!(cfg.verify.mutate_diff);
+        assert_eq!(cfg.verify.suites.len(), 1);
+        assert_eq!(cfg.invariants.len(), 2);
+        assert_eq!(cfg.invariants[0].name, "ledger-balanced");
+        assert_eq!(
+            cfg.invariants[1].route.as_deref(),
+            Some("POST /api/checkout")
+        );
+
+        // Duplicate invariant names or empty predicates fail closed.
+        let dup = r#"
+[project]
+name = "dup"
+[[invariants]]
+name = "same"
+sql = "SELECT 1 = 1"
+[[invariants]]
+name = "same"
+cel = "response.status == 200"
+"#;
+        assert!(MakefastConfig::from_toml_str(dup).is_err());
+
+        let empty_pred = r#"
+[project]
+name = "empty"
+[[invariants]]
+name = "no-predicate"
+"#;
+        assert!(MakefastConfig::from_toml_str(empty_pred).is_err());
     }
 }

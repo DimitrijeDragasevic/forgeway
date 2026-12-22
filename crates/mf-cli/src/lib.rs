@@ -20,6 +20,7 @@ pub mod compare_engine;
 pub mod detect;
 pub mod iac_setup;
 pub mod init;
+pub mod invariants;
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};

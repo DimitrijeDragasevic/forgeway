@@ -15,6 +15,7 @@ pub mod profiler;
 pub mod prometheus;
 pub mod promql;
 pub mod replay_timeline;
+pub mod stats;
 pub mod store;
 
 pub use alarms::*;
@@ -30,6 +31,7 @@ pub use profiler::*;
 pub use prometheus::*;
 pub use promql::*;
 pub use replay_timeline::*;
+pub use stats::*;
 pub use store::*;
 
 /// Errors returned by the `mf-telemetry` store, Prometheus parser/scraper,

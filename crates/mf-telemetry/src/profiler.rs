@@ -2922,6 +2922,72 @@ pub fn render_feature_profile_markdown(profile: &FeatureComparisonProfile) -> St
         out.push('\n');
     }
 
+    if let Some(stats) = &profile.statistical_comparison {
+        out.push_str("### Statistical Speed Confidence\n\n");
+        out.push_str(&format!("- {}\n\n", stats.summary));
+    }
+
+    if profile.db_post_state_diff.is_some()
+        || profile.invariants.is_some()
+        || profile.property_exploration.is_some()
+        || profile.race_proof.is_some()
+        || profile.browser_boundary_probe.is_some()
+        || profile.diff_mutations.is_some()
+        || !profile.prover_attestations.is_empty()
+    {
+        out.push_str("### Mathematical & Data Verification\n\n");
+        if let Some(db) = &profile.db_post_state_diff {
+            let badge = if db.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Database State (`{badge}`):** {}\n",
+                db.summary
+            ));
+        }
+        if let Some(inv) = &profile.invariants {
+            let badge = if inv.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Data Invariants (`{badge}`):** {}/{} passed ({} vacuous)\n",
+                inv.passed_rules, inv.total_rules, inv.vacuous_rules
+            ));
+        }
+        if let Some(prop) = &profile.property_exploration {
+            let badge = if prop.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Stateful Property Exploration (`{badge}`):** {}\n",
+                prop.summary
+            ));
+        }
+        if let Some(race) = &profile.race_proof {
+            let badge = if race.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Concurrency & Isolation Proof (`{badge}`):** {}\n",
+                race.summary
+            ));
+        }
+        if let Some(bf) = &profile.browser_boundary_probe {
+            let badge = if bf.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Frontend Boundary Probe (`{badge}`):** {}\n",
+                bf.summary
+            ));
+        }
+        if let Some(muts) = &profile.diff_mutations {
+            let badge = if muts.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Diff Mutation Coverage (`{badge}`):** {}\n",
+                muts.summary
+            ));
+        }
+        for att in &profile.prover_attestations {
+            let badge = if att.passed { "PASS" } else { "FAIL" };
+            out.push_str(&format!(
+                "- **Suite `{}` (`{badge}`, `{}`):** {}\n",
+                att.name, att.kind, att.summary
+            ));
+        }
+        out.push('\n');
+    }
+
     out
 }
 
@@ -2995,6 +3061,14 @@ pub fn build_feature_comparison_profile(
         discovery: None,
         cpu_profile_delta,
         genai: None,
+        statistical_comparison: None,
+        db_post_state_diff: None,
+        invariants: None,
+        property_exploration: None,
+        race_proof: None,
+        browser_boundary_probe: None,
+        diff_mutations: None,
+        prover_attestations: Vec::new(),
     }
 }
 

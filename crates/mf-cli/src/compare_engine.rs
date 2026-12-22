@@ -21,15 +21,18 @@ use mf_protocol::{
     SqlProveResponse, TriForkProofReport,
 };
 use mf_replay::{
-    load_corpus, prove_postgres_migrations_under_replay, prove_sqlite_migrations_under_replay,
-    run_trifork_proof_measured, PostgresMigrationConfig,
+    diff_database_post_state_async, load_corpus, prove_postgres_migrations_under_replay,
+    prove_sqlite_migrations_under_replay, run_trifork_proof_measured, PostgresMigrationConfig,
 };
 use mf_telemetry::{
     enrich_profile_failure_reasons, evaluate_genai_budgets, load_replay_sessions_for_console,
     render_feature_profile_markdown, AlarmEngine,
 };
 
-use crate::{persist_replay_corpus_in_state_dir, MakefastEngine};
+use crate::{
+    invariants::evaluate_configured_invariants_async, persist_replay_corpus_in_state_dir,
+    MakefastEngine,
+};
 
 /// Returns true when `live_db` is a PostgreSQL connection URI (`postgres://` or `postgresql://`).
 pub fn is_postgres_dsn(live_db: &str) -> bool {
@@ -547,6 +550,125 @@ impl MakefastEngine {
             browser_proof_out = Some(b_report);
         }
 
+        // Plane 1D: Explicit Post-State Database Multiset & Integrity Diff (`base_a_db` vs `candidate_db`)
+        let mut db_diff_signal = None;
+        if let (Some(raw_ba_db), Some(raw_cand_db)) =
+            (req.base_a_db.as_ref(), req.candidate_db.as_ref())
+        {
+            let started = Instant::now();
+            let resolved_ba = if is_postgres_dsn(raw_ba_db) {
+                raw_ba_db.trim().to_string()
+            } else {
+                resolve_workspace_or_abs_path(self.root_dir(), raw_ba_db)
+                    .display()
+                    .to_string()
+            };
+            let resolved_bb = req.base_b_db.as_ref().map(|bb| {
+                if is_postgres_dsn(bb) {
+                    bb.trim().to_string()
+                } else {
+                    resolve_workspace_or_abs_path(self.root_dir(), bb)
+                        .display()
+                        .to_string()
+                }
+            });
+            let resolved_cand = if is_postgres_dsn(raw_cand_db) {
+                raw_cand_db.trim().to_string()
+            } else {
+                resolve_workspace_or_abs_path(self.root_dir(), raw_cand_db)
+                    .display()
+                    .to_string()
+            };
+            let db_diff = diff_database_post_state_async(
+                &resolved_ba,
+                resolved_bb.as_deref(),
+                &resolved_cand,
+            )
+            .await
+            .map_err(|e| ProtocolError::Operation(format!("post-state DB diff failed: {e}")))?;
+            let ms = started.elapsed().as_millis() as u64;
+            profile.ci_steps.push(CiStepReport {
+                name: "db-post-state-diff".to_string(),
+                status: if db_diff.passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: ms,
+                detail: Some(db_diff.summary.clone()),
+            });
+            if !db_diff.passed {
+                plane1_failures.push(db_diff.summary.clone());
+            }
+            db_diff_signal = Some(ExternalCheckSignal {
+                source: "db-post-state-diff".to_string(),
+                passed: db_diff.passed,
+                raised_risk: if db_diff.passed {
+                    None
+                } else {
+                    Some(RiskLevel::High)
+                },
+                summary: db_diff.summary.clone(),
+            });
+            profile.db_post_state_diff = Some(db_diff);
+        }
+
+        // Plane 1E: Declarative `[[invariants]]` (SQL + CEL + Hermetic Wasm + Non-Vacuity Witnesses)
+        let mut invariants_signal = None;
+        if !self.config().invariants.is_empty() {
+            let started = Instant::now();
+            let effective_cand_db = req
+                .candidate_db
+                .as_ref()
+                .or(req.live_db.as_ref())
+                .map(|raw| {
+                    if is_postgres_dsn(raw) {
+                        raw.trim().to_string()
+                    } else {
+                        resolve_workspace_or_abs_path(self.root_dir(), raw)
+                            .display()
+                            .to_string()
+                    }
+                })
+                .or_else(|| discover_single_workspace_sqlite_db(self.root_dir()));
+            let (inv_report, inv_failures) = evaluate_configured_invariants_async(
+                self.root_dir(),
+                &self.config().invariants,
+                effective_cand_db.as_deref(),
+                &profile,
+                tri_fork_out.as_ref(),
+                profile.db_post_state_diff.as_ref(),
+            )
+            .await?;
+            let ms = started.elapsed().as_millis() as u64;
+            let inv_summary = format!(
+                "{}/{} invariant(s) passed ({} vacuous)",
+                inv_report.passed_rules, inv_report.total_rules, inv_report.vacuous_rules
+            );
+            profile.ci_steps.push(CiStepReport {
+                name: "data-invariants".to_string(),
+                status: if inv_report.passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: ms,
+                detail: Some(inv_summary.clone()),
+            });
+            plane1_failures.extend(inv_failures);
+            invariants_signal = Some(ExternalCheckSignal {
+                source: "data-invariants".to_string(),
+                passed: inv_report.passed,
+                raised_risk: if inv_report.passed {
+                    None
+                } else {
+                    Some(RiskLevel::High)
+                },
+                summary: inv_summary,
+            });
+            profile.invariants = Some(inv_report);
+        }
+
         // Merge Plane 1 + Plane 2 failure reasons and escalate verdict if any Plane 1 check failed
         enrich_profile_failure_reasons(&mut profile);
         let mut genai_external_signal = None;
@@ -618,6 +740,12 @@ impl MakefastEngine {
         if let Some(sig) = genai_external_signal {
             external_signals.push(sig);
         }
+        if let Some(sig) = db_diff_signal {
+            external_signals.push(sig);
+        }
+        if let Some(sig) = invariants_signal {
+            external_signals.push(sig);
+        }
         let bundle = ProofBundleInput {
             repo: format!("local/{}", profile.app_name),
             pr_number: None,
@@ -685,6 +813,15 @@ impl MakefastEngine {
         let verdict = profile.delta.verdict.clone();
         let failure_reasons = profile.delta.failure_reasons.clone();
 
+        let statistical_comparison = profile.statistical_comparison.clone();
+        let db_post_state_diff = profile.db_post_state_diff.clone();
+        let invariants = profile.invariants.clone();
+        let property_exploration = profile.property_exploration.clone();
+        let race_proof = profile.race_proof.clone();
+        let browser_boundary_probe = profile.browser_boundary_probe.clone();
+        let diff_mutations = profile.diff_mutations.clone();
+        let prover_attestations = profile.prover_attestations.clone();
+
         Ok(CompareBranchResponse {
             profile,
             discovery,
@@ -692,6 +829,14 @@ impl MakefastEngine {
             db_lock_proof: db_lock_proof_out,
             tri_fork: tri_fork_out,
             browser_proof: browser_proof_out,
+            statistical_comparison,
+            db_post_state_diff,
+            invariants,
+            property_exploration,
+            race_proof,
+            browser_boundary_probe,
+            diff_mutations,
+            prover_attestations,
             receipt_id,
             receipt_verified,
             verdict,
@@ -723,4 +868,28 @@ where
             .map_err(|e| ProtocolError::Operation(format!("tokio runtime init failed: {e}")))?;
         rt.block_on(fut)
     }
+}
+
+fn discover_single_workspace_sqlite_db(root_dir: &Path) -> Option<String> {
+    let entries = fs::read_dir(root_dir).ok()?;
+    let mut matches = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "sqlite" | "sqlite3" | "db") {
+            matches.push(path);
+        }
+    }
+    matches.sort();
+    matches.into_iter().next().map(|p| p.display().to_string())
 }

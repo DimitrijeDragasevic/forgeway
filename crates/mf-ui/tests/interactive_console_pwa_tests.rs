@@ -59,6 +59,8 @@ impl MockInteractiveConsole {
             browser: BrowserPolicyConfig::default(),
             aws: Default::default(),
             genai: Default::default(),
+            verify: Default::default(),
+            invariants: Vec::new(),
         };
         let obs_bundle =
             generate_service_observability(&cfg, &["payments-api".to_string()], 0.999, 200.0);

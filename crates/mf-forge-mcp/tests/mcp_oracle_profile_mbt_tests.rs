@@ -216,6 +216,14 @@ fn dummy_profile(feature: &str, passed: bool) -> FeatureComparisonProfile {
         discovery: None,
         cpu_profile_delta: None,
         genai: None,
+        statistical_comparison: None,
+        db_post_state_diff: None,
+        invariants: None,
+        property_exploration: None,
+        race_proof: None,
+        browser_boundary_probe: None,
+        diff_mutations: None,
+        prover_attestations: Vec::new(),
     }
 }
 
@@ -300,6 +308,14 @@ impl MakefastPlatformExtensions for OracleMbtHarness {
             db_lock_proof: None,
             tri_fork: None,
             browser_proof: None,
+            statistical_comparison: None,
+            db_post_state_diff: None,
+            invariants: None,
+            property_exploration: None,
+            race_proof: None,
+            browser_boundary_probe: None,
+            diff_mutations: None,
+            prover_attestations: Vec::new(),
             receipt_id: "rcpt-oracle".to_string(),
             receipt_verified: true,
             verdict: if passed {

@@ -1,6 +1,7 @@
 //! Subsystem 3: L7 recording reverse proxy, outbound egress stub server,
 //! and Tri-Fork (`Base-A`, `Base-B`, `Candidate`) differential proof engine.
 
+pub mod db_state_diff;
 mod http_client;
 pub mod migration_prover;
 pub mod recorder;
@@ -8,6 +9,7 @@ pub mod scrub;
 pub mod stub_server;
 pub mod trifork;
 
+pub use db_state_diff::*;
 pub use migration_prover::*;
 pub use recorder::*;
 pub use scrub::*;

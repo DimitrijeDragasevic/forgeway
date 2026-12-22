@@ -45,15 +45,16 @@ use mf_protocol::{
     HttpMessage, MakefastConfig, ProofBundleInput, RecordedExchange, ReplayCorpus, RiskLevel,
     StorageBackendKind, StorageBackendPreference, WorkloadProfile,
 };
-use mf_replay::{load_corpus, save_corpus};
+use mf_replay::{diff_database_post_state_async, load_corpus, save_corpus};
 use mf_rollout::select_impacted_tests;
 use mf_telemetry::{
     annotate_ab_endpoint_diffs, build_constrained_command, build_emulated_target_spec,
-    build_feature_comparison_profile, compute_latency_percentiles, detect_host_hardware_profile,
-    enrich_profile_failure_reasons, generate_service_observability, ingest_workload_telemetry,
-    measure_http_workload_with_warmup_and_pid, parse_emulated_target_preset,
-    parse_latest_v8_cpuprofile_in_dir, sample_process_rss_mb, AlarmEngine, EndpointResponseSample,
-    HttpBenchmarkTarget, TelemetryGatewayServer, TelemetryStore,
+    build_feature_comparison_profile, compute_latency_percentiles, compute_statistical_comparison,
+    detect_host_hardware_profile, enrich_profile_failure_reasons, generate_service_observability,
+    ingest_workload_telemetry, measure_paired_abba_http_workloads, parse_emulated_target_preset,
+    parse_latest_v8_cpuprofile_in_dir, refresh_statistical_sql_counts, sample_process_rss_mb,
+    AlarmEngine, EndpointResponseSample, HttpBenchmarkTarget, PgWireProxyHandle,
+    TelemetryGatewayServer, TelemetryStore,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -576,6 +577,7 @@ pub async fn run_auto_measure_pipeline(
     let mut baseline_live_trace_captured = false;
     let mut candidate_live_trace_captured = false;
     let mut captured_genai_delta: Option<mf_protocol::GenAiDelta> = None;
+    let mut captured_stats_report: Option<mf_protocol::StatisticalComparisonReport> = None;
 
     if let Some(ref start_template) = service_plan.start_cmd {
         if !http_targets.is_empty() {
@@ -599,11 +601,30 @@ pub async fn run_auto_measure_pipeline(
                     .ok();
             let otlp_endpoint = otlp_gateway.as_ref().map(|g| g.base_url());
 
+            // If `.env` in either fork configures a local loopback PostgreSQL `DATABASE_URL`,
+            // interpose transparent `PgWireProxyHandle` listeners so Plane 2/1 SQL query counts
+            // and W3C-correlated `db.statement` spans are captured with zero app changes.
+            let base_pg_proxy = maybe_start_fork_pg_proxy(
+                &base_dir,
+                &app_name,
+                "baseline",
+                Arc::clone(ctx.telemetry_store),
+            )
+            .await;
+            let cand_pg_proxy = maybe_start_fork_pg_proxy(
+                &cand_dir,
+                &app_name,
+                "candidate",
+                Arc::clone(ctx.telemetry_store),
+            )
+            .await;
+
             let base_srv = spawn_ephemeral_fork_server(
                 &base_dir,
                 start_template,
                 &health_probe,
                 otlp_endpoint.as_deref(),
+                base_pg_proxy.as_ref().map(|(_, u)| u.as_str()),
                 &app_name,
                 "baseline",
             )
@@ -613,6 +634,7 @@ pub async fn run_auto_measure_pipeline(
                 start_template,
                 &health_probe,
                 otlp_endpoint.as_deref(),
+                cand_pg_proxy.as_ref().map(|(_, u)| u.as_str()),
                 &app_name,
                 "candidate",
             )
@@ -620,24 +642,26 @@ pub async fn run_auto_measure_pipeline(
 
             match (base_srv, cand_srv) {
                 (Ok(mut b_guard), Ok(mut c_guard)) => {
-                    let b_res = measure_http_workload_with_warmup_and_pid(
-                        "baseline",
+                    let base_tctx = base_pg_proxy.as_ref().map(|(h, _)| h.trace_context());
+                    let cand_tctx = cand_pg_proxy.as_ref().map(|(h, _)| h.trace_context());
+                    let sprt_max = if req.rounds.is_some() {
+                        rounds
+                    } else {
+                        ctx.config.verify.sprt_max_rounds.max(rounds)
+                    };
+                    let paired_res = measure_paired_abba_http_workloads(
                         &b_guard.base_url(),
-                        &http_targets,
-                        warmup_rounds,
-                        rounds,
-                        concurrency,
-                        Some(b_guard.pid()),
-                    )
-                    .await;
-                    let c_res = measure_http_workload_with_warmup_and_pid(
-                        "candidate",
                         &c_guard.base_url(),
                         &http_targets,
                         warmup_rounds,
                         rounds,
+                        sprt_max,
                         concurrency,
+                        ctx.config.verify.sprt_confidence,
+                        Some(b_guard.pid()),
                         Some(c_guard.pid()),
+                        base_tctx.as_deref(),
+                        cand_tctx.as_deref(),
                     )
                     .await;
 
@@ -650,9 +674,26 @@ pub async fn run_auto_measure_pipeline(
                         tokio::time::sleep(Duration::from_millis(120)).await;
                     }
 
-                    if let (Ok(bm), Ok(cm)) = (b_res, c_res) {
+                    let base_proxy_queries = base_pg_proxy
+                        .as_ref()
+                        .map(|(h, _)| h.query_count())
+                        .unwrap_or(0);
+                    let cand_proxy_queries = cand_pg_proxy
+                        .as_ref()
+                        .map(|(h, _)| h.query_count())
+                        .unwrap_or(0);
+
+                    if let Ok((bm, cm, mut stats_rep)) = paired_res {
                         baseline_wl = bm.workload;
                         candidate_wl = cm.workload;
+                        if base_proxy_queries > 0 {
+                            baseline_wl.sql_queries_total = base_proxy_queries;
+                            baseline_live_trace_captured = true;
+                        }
+                        if cand_proxy_queries > 0 {
+                            candidate_wl.sql_queries_total = cand_proxy_queries;
+                            candidate_live_trace_captured = true;
+                        }
                         if baseline_wl.peak_rss_mb <= 0.0 {
                             if let Some(rss) = sample_process_rss_mb(b_guard.pid()) {
                                 baseline_wl.peak_rss_mb = rss;
@@ -712,10 +753,10 @@ pub async fn run_auto_measure_pipeline(
                                     cand_spans_for_genai.push((sp.clone(), *epoch));
                                 }
                             }
-                            if base_sql > 0 {
+                            if base_sql > baseline_wl.sql_queries_total {
                                 baseline_wl.sql_queries_total = base_sql;
                             }
-                            if cand_sql > 0 {
+                            if cand_sql > candidate_wl.sql_queries_total {
                                 candidate_wl.sql_queries_total = cand_sql;
                             }
                             let base_genai = mf_telemetry::summarize_genai_spans(
@@ -734,6 +775,14 @@ pub async fn run_auto_measure_pipeline(
                             }
                         }
 
+                        refresh_statistical_sql_counts(
+                            &mut stats_rep,
+                            baseline_wl.sql_queries_total,
+                            candidate_wl.sql_queries_total,
+                            ctx.config.replay.max_added_queries_per_req,
+                        );
+                        captured_stats_report = Some(stats_rep);
+
                         let base_samples = bm.samples;
                         cand_samples = cm.samples;
                         annotate_ab_endpoint_diffs(
@@ -744,15 +793,14 @@ pub async fn run_auto_measure_pipeline(
                         );
                         live_http_measured = true;
                         coverage_notes.push(format!(
-                            "Auto-booted baseline (:{}) and candidate (:{}) servers and measured {} HTTP endpoint(s) x {} round(s){}.",
+                            "Auto-booted baseline (:{}) and candidate (:{}) servers and measured {} HTTP endpoint(s) via paired A-B-B-A SPRT{}.",
                             b_guard.port,
                             c_guard.port,
                             http_targets.len(),
-                            rounds,
                             if candidate_wl.cpu_profile.is_some() {
                                 " with OTLP trace + V8 CPU sampling"
                             } else if candidate_live_trace_captured {
-                                " with live OTLP distributed tracing"
+                                " with live OTLP/SQL distributed tracing"
                             } else {
                                 ""
                             }
@@ -769,6 +817,12 @@ pub async fn run_auto_measure_pipeline(
                 }
             }
 
+            if let Some((proxy, _)) = base_pg_proxy {
+                proxy.shutdown().await;
+            }
+            if let Some((proxy, _)) = cand_pg_proxy {
+                proxy.shutdown().await;
+            }
             if let Some(gw) = otlp_gateway {
                 gw.shutdown().await;
             }
@@ -779,19 +833,49 @@ pub async fn run_auto_measure_pipeline(
     // applicable), project multi-round code/test benchmark measurements directly into the workload
     // profile so p50/p95/p99 latency, RSS deltas, verdicts, and machine-sizing tiers remain 100% real.
     if !live_http_measured && !test_targets.is_empty() {
-        synthesize_code_bench_workloads(
+        let code_stats = synthesize_code_bench_workloads(
             &base_dir,
             &cand_dir,
             &test_targets,
             req.emulate_target.as_deref(),
             rounds.min(5),
+            ctx.config.verify.sprt_confidence,
             &mut baseline_wl,
             &mut candidate_wl,
         );
+        if captured_stats_report.is_none() {
+            captured_stats_report = code_stats;
+        }
         coverage_notes.push(
             "Populated workload latency & RSS profiles from multi-round A/B code/test target benchmarks."
                 .to_string(),
         );
+    }
+
+    // 6b. Automatic Dual-Fork Post-State SQLite Database Equivalence Check (when SQLite DB exists in forks).
+    let mut captured_db_diff: Option<mf_protocol::DbPostStateDiffReport> = None;
+    if ctx.config.verify.post_state_db_diff {
+        if let Some((b_sqlite, c_sqlite)) = discover_matching_fork_sqlite_db(&base_dir, &cand_dir) {
+            if let Ok(diff_rep) = diff_database_post_state_async(
+                &b_sqlite.display().to_string(),
+                None,
+                &c_sqlite.display().to_string(),
+            )
+            .await
+            {
+                ci_steps.push(CiStepReport {
+                    name: "fork-db-post-state-diff".to_string(),
+                    status: if diff_rep.passed {
+                        "passed".to_string()
+                    } else {
+                        "failed".to_string()
+                    },
+                    duration_ms: 0,
+                    detail: Some(diff_rep.summary.clone()),
+                });
+                captured_db_diff = Some(diff_rep);
+            }
+        }
     }
 
     // 7. Assemble Profile, Persist Generated ReplayCorpus, Sign Ed25519 DSSE Receipt, & Ingest Telemetry.
@@ -871,6 +955,14 @@ pub async fn run_auto_measure_pipeline(
     };
 
     profile.discovery = Some(discovery.clone());
+    profile.statistical_comparison = captured_stats_report;
+    if let Some(db_diff) = captured_db_diff {
+        if !db_diff.passed {
+            profile.delta.failure_reasons.push(db_diff.summary.clone());
+            profile.delta.verdict = "blocked_regression".to_string();
+        }
+        profile.db_post_state_diff = Some(db_diff);
+    }
     if let Some(ref gd) = captured_genai_delta {
         let genai_failures = mf_telemetry::evaluate_genai_budgets(gd, &ctx.config.genai);
         if !genai_failures.is_empty() {
@@ -3991,11 +4083,122 @@ fn allocate_ephemeral_port() -> Result<u16, AgentError> {
     Ok(port)
 }
 
+async fn maybe_start_fork_pg_proxy(
+    fork_dir: &Path,
+    service_name: &str,
+    workload_label: &str,
+    telemetry_store: Arc<TelemetryStore>,
+) -> Option<(PgWireProxyHandle, String)> {
+    let dotenv_path = fork_dir.join(".env");
+    let raw = fs::read_to_string(&dotenv_path).ok()?;
+    let mut db_url: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            if k.trim() == "DATABASE_URL" {
+                let unquoted = v.trim().trim_matches('"').trim_matches('\'');
+                if unquoted.starts_with("postgres://") || unquoted.starts_with("postgresql://") {
+                    db_url = Some(unquoted.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    let dsn = db_url?;
+    let (scheme, rest) = dsn.split_once("://")?;
+    let (authority, path_part) = match rest.split_once('/') {
+        Some((a, p)) => (a, format!("/{p}")),
+        None => (rest, String::new()),
+    };
+    let (userinfo_prefix, host_port) = match authority.rsplit_once('@') {
+        Some((u, hp)) => (format!("{u}@"), hp),
+        None => (String::new(), authority),
+    };
+    let (host, port_str) = host_port.rsplit_once(':')?;
+    if !matches!(host, "127.0.0.1" | "localhost") {
+        return None;
+    }
+    let port: u16 = port_str.parse().ok()?;
+    let upstream = SocketAddr::from(([127, 0, 0, 1], port));
+    let proxy = PgWireProxyHandle::start(
+        upstream,
+        service_name.to_string(),
+        Some(workload_label.to_string()),
+        telemetry_store,
+        None,
+    )
+    .await
+    .ok()?;
+    let rewritten = format!(
+        "{scheme}://{userinfo_prefix}127.0.0.1:{}{path_part}",
+        proxy.port()
+    );
+    Some((proxy, rewritten))
+}
+
+fn discover_matching_fork_sqlite_db(
+    base_dir: &Path,
+    cand_dir: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    fn find_sqlite_rel(root: &Path, cur: &Path, depth: usize) -> Option<PathBuf> {
+        if depth > 2 {
+            return None;
+        }
+        let entries = fs::read_dir(cur).ok()?;
+        let mut sorted: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        sorted.sort();
+        for path in sorted {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(
+                name,
+                ".git" | ".makefast" | "target" | "node_modules" | ".venv" | "venv"
+            ) {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                let ext = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(ext.as_str(), "sqlite" | "sqlite3" | "db") {
+                    if let Ok(rel) = path.strip_prefix(root) {
+                        return Some(rel.to_path_buf());
+                    }
+                }
+            } else if meta.is_dir() {
+                if let Some(found) = find_sqlite_rel(root, &path, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    let rel = find_sqlite_rel(cand_dir, cand_dir, 0)?;
+    let b_full = base_dir.join(&rel);
+    let c_full = cand_dir.join(&rel);
+    if b_full.is_file() && c_full.is_file() {
+        Some((b_full, c_full))
+    } else {
+        None
+    }
+}
+
 async fn spawn_ephemeral_fork_server(
     fork_dir: &Path,
     start_template: &str,
     health_path: &str,
     otlp_endpoint: Option<&str>,
+    pg_proxy_database_url: Option<&str>,
     service_name: &str,
     workload_label: &str,
 ) -> Result<SpawnedServerGuard, AgentError> {
@@ -4014,6 +4217,9 @@ async fn spawn_ephemeral_fork_server(
     }
     env.insert("PORT".to_string(), port_str);
     env.insert("HOST".to_string(), "127.0.0.1".to_string());
+    if let Some(pg_url) = pg_proxy_database_url {
+        env.insert("DATABASE_URL".to_string(), pg_url.to_string());
+    }
 
     let mut cpuprof_dir = None;
     if let Some(ep) = otlp_endpoint {
@@ -4092,18 +4298,22 @@ async fn spawn_ephemeral_fork_server(
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn synthesize_code_bench_workloads(
     base_dir: &Path,
     cand_dir: &Path,
     targets: &[DiscoveredTestOrBenchTarget],
     emulate_target: Option<&str>,
     rounds: usize,
+    confidence_level: f64,
     baseline_wl: &mut WorkloadProfile,
     candidate_wl: &mut WorkloadProfile,
-) {
+) -> Option<mf_protocol::StatisticalComparisonReport> {
     let extra_rounds = rounds.saturating_sub(1).min(4);
     let mut base_all_samples: Vec<f64> = Vec::new();
     let mut cand_all_samples: Vec<f64> = Vec::new();
+    let mut per_ep_base: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+    let mut per_ep_cand: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
     let mut base_peak_rss = 0.0f64;
     let mut cand_peak_rss = 0.0f64;
     let mut base_eps = Vec::new();
@@ -4137,6 +4347,7 @@ fn synthesize_code_bench_workloads(
             let mut status_codes = BTreeMap::new();
             status_codes.insert(200, b_samples.len() as u64);
             base_all_samples.extend(&b_samples);
+            per_ep_base.insert(("BENCH".to_string(), route_path.clone()), b_samples.clone());
             base_eps.push(EndpointLatencyStats {
                 method: "BENCH".to_string(),
                 path: route_path.clone(),
@@ -4187,6 +4398,7 @@ fn synthesize_code_bench_workloads(
             let mut status_codes = BTreeMap::new();
             status_codes.insert(status_code, c_samples.len() as u64);
             cand_all_samples.extend(&c_samples);
+            per_ep_cand.insert(("BENCH".to_string(), route_path.clone()), c_samples.clone());
             cand_eps.push(EndpointLatencyStats {
                 method: "BENCH".to_string(),
                 path: route_path,
@@ -4256,6 +4468,24 @@ fn synthesize_code_bench_workloads(
         candidate_wl.peak_rss_mb = cand_peak_rss;
         candidate_wl.estimated_cpu_cores_used = 1.0;
         candidate_wl.endpoints = cand_eps;
+    }
+
+    if !base_all_samples.is_empty() && !cand_all_samples.is_empty() {
+        Some(compute_statistical_comparison(
+            "paired_code_bench",
+            confidence_level,
+            rounds.max(1),
+            false,
+            &base_all_samples,
+            &cand_all_samples,
+            &per_ep_base,
+            &per_ep_cand,
+            0,
+            0,
+            2,
+        ))
+    } else {
+        None
     }
 }
 

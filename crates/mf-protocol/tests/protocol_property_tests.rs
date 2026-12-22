@@ -419,6 +419,8 @@ fn arb_makefast_config() -> impl Strategy<Value = MakefastConfig> {
                     browser,
                     aws: Default::default(),
                     genai: Default::default(),
+                    verify: Default::default(),
+                    invariants: Vec::new(),
                 }
             },
         )
