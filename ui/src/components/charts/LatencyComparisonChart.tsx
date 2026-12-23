@@ -88,11 +88,11 @@ export function LatencyComparisonChart({
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => scaleMax * t);
 
   const svgWidth = 760;
-  const svgHeight = 172;
+  const svgHeight = 196;
   const padLeft = 56;
-  const padRight = 24;
-  const padTop = 18;
-  const padBottom = 38;
+  const padRight = 28;
+  const padTop = 28;
+  const padBottom = 40;
   const plotW = svgWidth - padLeft - padRight;
   const plotH = svgHeight - padTop - padBottom;
   const groupW = plotW / pairs.length;
@@ -229,6 +229,9 @@ export function LatencyComparisonChart({
 
             const vGap = Math.abs(yCand - yBase);
             const bottomLimit = padTop + plotH - 4;
+            const candHigherOnScreen = yCand <= yBase;
+            const upperY = Math.min(yBase, yCand);
+            const lowerY = Math.max(yBase, yCand);
             let baseLabelX = cx;
             let candLabelX = cx;
             let baseAnchor: 'middle' | 'end' | 'start' = 'middle';
@@ -236,23 +239,20 @@ export function LatencyComparisonChart({
             let baseLabelY: number;
             let candLabelY: number;
 
-            if (vGap >= 18) {
-              baseLabelY = Math.max(11, yBase - 8);
-              candLabelY = Math.max(11, yCand - 9);
+            if (vGap >= 20 && upperY >= 22) {
+              baseLabelY = Math.max(13, yBase - 8);
+              candLabelY = Math.max(13, yCand - 9);
+            } else if (upperY >= 22 && lowerY + 15 <= bottomLimit) {
+              baseLabelY = candHigherOnScreen ? lowerY + 15 : Math.max(13, yBase - 8);
+              candLabelY = candHigherOnScreen ? Math.max(13, yCand - 9) : lowerY + 15;
             } else {
-              const candHigherOnScreen = yCand <= yBase;
-              const lowerY = Math.max(yBase, yCand);
-              if (lowerY + 16 <= bottomLimit) {
-                baseLabelY = candHigherOnScreen ? lowerY + 16 : Math.max(11, yBase - 8);
-                candLabelY = candHigherOnScreen ? Math.max(11, yCand - 9) : lowerY + 16;
-              } else {
-                baseLabelX = cx - 7;
-                candLabelX = cx + 7;
-                baseAnchor = 'end';
-                candAnchor = 'start';
-                baseLabelY = Math.max(11, yBase - 8);
-                candLabelY = Math.max(11, yCand - 8);
-              }
+              baseLabelX = cx - 8;
+              candLabelX = cx + 8;
+              baseAnchor = 'end';
+              candAnchor = 'start';
+              const clampedY = Math.min(bottomLimit, Math.max(15, (yBase + yCand) / 2 - 8));
+              baseLabelY = clampedY;
+              candLabelY = clampedY;
             }
 
             return (

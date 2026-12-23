@@ -401,15 +401,15 @@ export function ForksView({
     const maxRows = Math.max(1, cols[0].length, cols[1].length, cols[2].length);
     const nodeW = 224;
     const nodeH = 68;
-    const rowGap = 20;
-    const padTop = 28;
-    const padBottom = 28;
+    const rowGap = 22;
+    const padTop = 38;
+    const padBottom = 26;
     const svgW = 860;
     const svgH = Math.max(
-      220,
+      236,
       padTop + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap + padBottom
     );
-    const colXs = [28, 318, 608];
+    const colXs = [28, 318, 608] as const;
 
     const posMap = new Map<string, { x: number; y: number; w: number; h: number }>();
     cols.forEach((colNodes, colIdx) => {
@@ -426,7 +426,7 @@ export function ForksView({
       });
     });
 
-    return { svgW, svgH, posMap };
+    return { svgW, svgH, colXs, posMap };
   }, [filteredGraph.nodes]);
 
   const totalLogical = forks.reduce((acc, f) => acc + Math.max(0, f.logical_bytes), 0);
@@ -554,12 +554,6 @@ export function ForksView({
       ) : (
         <div className="visualizer-split-grid">
           <div className="panel-card visualizer-canvas-card" data-testid="fork-object-visualizer">
-            <div className="visualizer-col-headers mono">
-              <span>SNAPSHOT</span>
-              <span>SANDBOX</span>
-              <span>SERVICES</span>
-            </div>
-
             <div className="kinetic-svg-stage">
               <svg
                 viewBox={`0 0 ${layout.svgW} ${layout.svgH}`}
@@ -587,7 +581,19 @@ export function ForksView({
                   fill="url(#fork-obj-grid)"
                 />
 
-                {filteredGraph.edges.map((edge) => {
+                <g aria-hidden="true" pointerEvents="none">
+                  <text x={layout.colXs[0]} y={20} className="svg-col-header mono">
+                    SNAPSHOT
+                  </text>
+                  <text x={layout.colXs[1]} y={20} className="svg-col-header mono">
+                    SANDBOX
+                  </text>
+                  <text x={layout.colXs[2]} y={20} className="svg-col-header mono">
+                    SERVICES
+                  </text>
+                </g>
+
+                {filteredGraph.edges.map((edge, edgeIdx) => {
                   const fromPos = layout.posMap.get(edge.from_id);
                   const toPos = layout.posMap.get(edge.to_id);
                   if (!fromPos || !toPos) return null;
@@ -605,6 +611,12 @@ export function ForksView({
                     activeObject &&
                     (edge.from_id === activeObject.object_id ||
                       edge.to_id === activeObject.object_id);
+                  const labelX = x2 - 34;
+                  const labelY =
+                    y1 * 0.14 +
+                    y2 * 0.86 +
+                    (edgeIdx % 2 === 0 ? -1 : 1) * (Math.abs(y2 - y1) < 12 ? 0 : 2);
+                  const pillW = Math.max(32, edge.relation.length * 6.4 + 10);
 
                   return (
                     <g key={`${edge.from_id}->${edge.to_id}`} pointerEvents="none">
@@ -613,14 +625,26 @@ export function ForksView({
                         className={isHighlighted ? 'kinetic-edge-accent' : 'kinetic-edge-base'}
                       />
                       {!sameCol && (
-                        <text
-                          x={midX}
-                          y={(y1 + y2) / 2 - 5}
-                          textAnchor="middle"
-                          className="svg-axis-label mono"
-                        >
-                          {edge.relation}
-                        </text>
+                        <g>
+                          <rect
+                            x={labelX - pillW / 2}
+                            y={labelY - 10}
+                            width={pillW}
+                            height={14}
+                            rx={4}
+                            fill="rgba(11, 16, 19, 0.92)"
+                            stroke="rgba(255, 255, 255, 0.08)"
+                            strokeWidth="0.8"
+                          />
+                          <text
+                            x={labelX}
+                            y={labelY}
+                            textAnchor="middle"
+                            className="svg-axis-label mono"
+                          >
+                            {edge.relation}
+                          </text>
+                        </g>
                       )}
                     </g>
                   );

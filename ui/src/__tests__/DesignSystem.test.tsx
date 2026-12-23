@@ -13,8 +13,54 @@ describe('Design System & Core Views', () => {
     expect(css).toContain('#050506');
     expect(css).toContain('#f5c518');
     expect(css).toContain('flat-primary-nav');
+    expect(css).toContain('container-type: inline-size');
+    expect(css).toContain('@container console');
     expect(css).not.toMatch(/#090d16|#0b1220|#5b8cff|#38bdf8|#2563eb/i);
     expect(css).not.toMatch(/three\.js/i);
+  });
+
+  it('defines CSS rules for every layout class used across all TSX components (zero orphaned TSX selectors)', async () => {
+    // @ts-expect-error node:fs is available in the Vitest runner
+    const fs = await import(/* @vite-ignore */ 'node:fs');
+    // @ts-expect-error node:path is available in the Vitest runner
+    const path = await import(/* @vite-ignore */ 'node:path');
+    const css = fs.readFileSync('src/styles.css', 'utf8') as string;
+    const definedClasses = new Set(
+      Array.from(css.matchAll(/\.([a-zA-Z][a-zA-Z0-9_-]*)/g), (m) => m[1])
+    );
+
+    const tsxFiles = [
+      'src/App.tsx',
+      'src/formatters.tsx',
+      'src/components/CommandPalette.tsx',
+      'src/components/FeatureProfileView.tsx',
+      'src/components/ForksView.tsx',
+      'src/components/JourneyContextBar.tsx',
+      'src/components/ProofRunsView.tsx',
+      'src/components/charts/CiWaterfallChart.tsx',
+      'src/components/charts/LatencyComparisonChart.tsx',
+    ];
+
+    const missing: string[] = [];
+    for (const rel of tsxFiles) {
+      const src = fs.readFileSync(path.resolve(rel), 'utf8') as string;
+      for (const m of src.matchAll(/className="([^"]+)"/g)) {
+        for (const cls of m[1].split(/\s+/).filter(Boolean)) {
+          if (!definedClasses.has(cls)) {
+            missing.push(`${rel}:${cls}`);
+          }
+        }
+      }
+      for (const m of src.matchAll(/className=\{`([^`]+)`\}/g)) {
+        const staticPart = m[1].replace(/\$\{[^}]*\}/g, ' ');
+        for (const cls of staticPart.split(/\s+/).filter(Boolean)) {
+          if (/^[a-z][a-z0-9-]*$/.test(cls) && !cls.endsWith('-') && !definedClasses.has(cls)) {
+            missing.push(`${rel}:${cls}`);
+          }
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it('keeps shell minimal with 3 tabs, Search palette, and Settings drawer', () => {
