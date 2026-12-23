@@ -591,6 +591,9 @@ enum Commands {
         /// Also expose enterprise platform tools (alarms, drift, policy, canary, CI optimizer).
         #[arg(long)]
         platform_tools: bool,
+        /// Also register app-only (`visibility: ["app"]`) interactive MCP App workbench tools.
+        #[arg(long)]
+        ui_apps: bool,
     },
 
     /// OTLP Telemetry Gateway, generated Perses dashboards/SLO rules, and ClickHouse DDL.
@@ -4068,6 +4071,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             oauth_audience,
             oauth_ca_cert,
             platform_tools,
+            ui_apps,
         } => {
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let ext: Arc<dyn MakefastPlatformExtensions> =
@@ -4077,7 +4081,8 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 McpServer::new(engine).with_platform_extensions(ext)
             } else {
                 McpServer::new(engine).with_verification_oracle(ext)
-            };
+            }
+            .with_ui_app_tools(ui_apps);
             let mut server = server_base.with_tool_observer(move |ev| {
                 let detail = serde_json::json!({
                     "arguments_json": ev.arguments_json,

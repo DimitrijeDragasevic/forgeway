@@ -207,6 +207,15 @@ td {
   }
 }
 
+@keyframes kineticMarch {
+  from {
+    stroke-dashoffset: 20;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
 /* ==========================================================================
    Container-Query Root Shell
    ========================================================================== */
@@ -799,7 +808,8 @@ input.explorer-search {
    ========================================================================== */
 
 .panel-card,
-.compact-view-bar {
+.compact-view-bar,
+.apple-stage-header {
   background: var(--surface-1);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
@@ -1772,6 +1782,8 @@ table tbody tr:hover {
   fill: none;
   stroke: #19e5a6;
   stroke-width: 2;
+  stroke-dasharray: 5 5;
+  animation: kineticMarch 1.2s linear infinite;
 }
 
 .kinetic-node-title {

@@ -22,11 +22,13 @@ use mf_gate::SignedChangeLogEntry;
 use mf_protocol::{
     AutoMeasureRequest, AutoMeasureResponse, BrowserProofReport, BrowserProveRequest,
     CanarySloEvaluation, CiOptimizationReport, CiOptimizationRequest, CloudProvider,
-    CompareBranchRequest, CompareBranchResponse, DashboardSnapshot, DriftAndImportReport, ForkSpec,
-    IncidentReport, InspectTraceRequest, InspectTraceResponse, MakefastOperations,
-    ProofBundleInput, ProtocolError, ReplayTrafficRequest, SignedAuditReceipt, SqlProveRequest,
-    SqlProveResponse, StackComponentEntry, TriForkProofReport, VerifyDiffMutationsRequest,
-    VerifyDiffMutationsResponse, VerifyPropertiesRequest, VerifyPropertiesResponse,
+    CompareBranchRequest, CompareBranchResponse, DashboardSnapshot, DriftAndImportReport,
+    ExportProfileTestsRequest, ExportProfileTestsResponse, ForkSpec, IncidentReport,
+    InspectTraceRequest, InspectTraceResponse, MakefastOperations, ProofBundleInput, ProtocolError,
+    ReplayTrafficRequest, SignedAuditReceipt, SqlProveRequest, SqlProveResponse,
+    StackComponentEntry, TestReplayRequest, TestReplayResult, TestSourceInspection,
+    TriForkProofReport, VerifyDiffMutationsRequest, VerifyDiffMutationsResponse,
+    VerifyPropertiesRequest, VerifyPropertiesResponse,
 };
 use mf_telemetry::ActiveAlarm;
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,15 @@ use crate::store::PrApprovalRecord;
 
 /// Supported stateless Model Context Protocol revision.
 pub const MCP_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// Canonical `ui://` resource URI for the interactive Makefast MCP App (`SEP-1865`).
+pub const MCP_APP_RESOURCE_URI: &str = "ui://makefast/console.html";
+
+/// Official MCP Apps HTML profile MIME type (`@modelcontextprotocol/ext-apps`).
+pub const MCP_APP_RESOURCE_MIME: &str = "text/html;profile=mcp-app";
+
+/// Single-file air-gapped React + Vite MCP App HTML bundle embedded at compile time.
+pub const MCP_APP_EMBEDDED_HTML: &str = include_str!("../../../ui/dist-mcp/mcp-app.html");
 
 /// Maximum JSON-RPC 2.0 batch request array length accepted in a single call.
 pub const MAX_JSONRPC_BATCH_LEN: usize = 32;
@@ -250,6 +261,49 @@ pub trait MakefastPlatformExtensions: Send + Sync {
             "verify_diff_mutations requires a live MakefastEngine workspace".to_string(),
         ))
     }
+
+    /// App-only (`visibility: ["app"]`) full console snapshot for the interactive MCP App UI.
+    fn ui_extended_snapshot(&self) -> Result<Value, ProtocolError> {
+        let snapshot = self.status_snapshot()?;
+        Ok(json!({
+            "snapshot": snapshot,
+            "active_alarms": [],
+            "dashboards": [],
+            "changelog": [],
+            "pr_approvals": [],
+            "push_subscriptions_count": 0,
+            "feature_profiles": [],
+            "replay_sessions": [],
+        }))
+    }
+
+    /// App-only (`visibility: ["app"]`) workspace test source inspector for the MCP App workbench.
+    fn ui_test_source(
+        &self,
+        _test_id: &str,
+        _test_name: &str,
+    ) -> Result<TestSourceInspection, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "ui_test_source requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// App-only (`visibility: ["app"]`) single-test sandbox replay runner for the MCP App workbench.
+    fn ui_replay_test(&self, _req: TestReplayRequest) -> Result<TestReplayResult, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "ui_replay_test requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// App-only (`visibility: ["app"]`) verified test exporter for the MCP App workbench.
+    fn ui_export_tests(
+        &self,
+        _req: ExportProfileTestsRequest,
+    ) -> Result<ExportProfileTestsResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "ui_export_tests requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
 }
 
 /// Tool surface profile exposed by [`McpServer`].
@@ -276,6 +330,7 @@ pub struct McpServer<O: MakefastOperations> {
     oauth_resource_metadata: Option<OAuthProtectedResourceMetadata>,
     platform_extensions: Option<Arc<dyn MakefastPlatformExtensions>>,
     tool_profile: McpToolProfile,
+    ui_app_tools_enabled: bool,
     tool_observer: Option<McpToolObserver>,
 }
 
@@ -312,6 +367,7 @@ impl<O: MakefastOperations> McpServer<O> {
             oauth_resource_metadata: None,
             platform_extensions: None,
             tool_profile: McpToolProfile::CoreOnly,
+            ui_app_tools_enabled: false,
             tool_observer: None,
         }
     }
@@ -377,6 +433,15 @@ impl<O: MakefastOperations> McpServer<O> {
     ) -> Self {
         self.platform_extensions = Some(extensions);
         self.tool_profile = McpToolProfile::FullPlatform;
+        self
+    }
+
+    /// Enables app-only (`_meta.ui.visibility = ["app"]`) interactive UI workbench tools
+    /// (`ui_extended_snapshot`, `ui_test_source`, `ui_replay_test`, `ui_auto_measure`,
+    /// `ui_export_tests`) for MCP Apps hosts (Antigravity, Claude App, Codex App) while keeping
+    /// them hidden from the LLM's model-facing tool catalog.
+    pub fn with_ui_app_tools(mut self, enabled: bool) -> Self {
+        self.ui_app_tools_enabled = enabled;
         self
     }
 
@@ -503,26 +568,47 @@ impl<O: MakefastOperations> McpServer<O> {
         let params = obj.get("params").cloned();
 
         match method {
-            "initialize" => Some(jsonrpc_ok_response(
+            "initialize" => {
+                let negotiated_version = negotiate_mcp_protocol_version(params.as_ref());
+                Some(jsonrpc_ok_response(
+                    id,
+                    json!({
+                        "protocolVersion": negotiated_version,
+                        "capabilities": {
+                            "tools": {
+                                "listChanged": false
+                            },
+                            "resources": {
+                                "listChanged": false
+                            },
+                            "extensions": {
+                                "io.modelcontextprotocol/ui": {
+                                    "mimeTypes": [MCP_APP_RESOURCE_MIME]
+                                }
+                            }
+                        },
+                        "serverInfo": {
+                            "name": "makefast",
+                            "version": "1.0.0"
+                        }
+                    }),
+                ))
+            }
+            "ping" => Some(jsonrpc_ok_response(id, json!({}))),
+            "resources/list" => Some(jsonrpc_ok_response(
                 id,
                 json!({
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": false
-                        }
-                    },
-                    "serverInfo": {
-                        "name": "makefast",
-                        "version": "1.0.0"
-                    }
+                    "resources": [mcp_app_resource_descriptor()]
                 }),
             )),
-            "ping" => Some(jsonrpc_ok_response(id, json!({}))),
+            "resources/read" => Some(handle_resources_read(id, params)),
             "tools/list" => Some(jsonrpc_ok_response(
                 id,
                 json!({
-                    "tools": tool_definitions_for_profile(self.tool_profile)
+                    "tools": tool_definitions_for_profile_with_options(
+                        self.tool_profile,
+                        self.ui_app_tools_enabled && self.platform_extensions.is_some(),
+                    )
                 }),
             )),
             "tools/call" => Some(self.handle_tools_call(id, params)),
@@ -690,7 +776,13 @@ impl<O: MakefastOperations> McpServer<O> {
                 let Some(ext) = &self.platform_extensions else {
                     return Err(format!("Unknown tool: {other}"));
                 };
-                Self::dispatch_platform_tool(ext.as_ref(), self.tool_profile, other, raw_args)
+                Self::dispatch_platform_tool(
+                    ext.as_ref(),
+                    self.tool_profile,
+                    self.ui_app_tools_enabled,
+                    other,
+                    raw_args,
+                )
             }
         }
     }
@@ -698,9 +790,24 @@ impl<O: MakefastOperations> McpServer<O> {
     fn dispatch_platform_tool(
         ext: &dyn MakefastPlatformExtensions,
         profile: McpToolProfile,
+        ui_app_tools_enabled: bool,
         tool_name: &str,
         raw_args: Value,
     ) -> Result<Result<Value, ProtocolError>, String> {
+        let is_ui_app_tool = matches!(
+            tool_name,
+            "ui_extended_snapshot"
+                | "ui_test_source"
+                | "ui_replay_test"
+                | "ui_auto_measure"
+                | "ui_export_tests"
+        );
+        if is_ui_app_tool && !ui_app_tools_enabled {
+            return Err(format!(
+                "Unknown tool: {tool_name} (start with `makefast mcp --ui-apps` to enable MCP App workbench tools)"
+            ));
+        }
+
         let is_oracle_tool = matches!(
             tool_name,
             "status_snapshot"
@@ -711,7 +818,7 @@ impl<O: MakefastOperations> McpServer<O> {
                 | "inspect_trace"
                 | "verify_properties"
                 | "verify_diff_mutations"
-        );
+        ) || (is_ui_app_tool && ui_app_tools_enabled);
         if profile == McpToolProfile::VerificationOracle && !is_oracle_tool {
             return Err(format!(
                 "Unknown tool in Verification Oracle mode: {tool_name} (start with `makefast mcp --platform-tools` for enterprise platform tools)"
@@ -910,6 +1017,47 @@ impl<O: MakefastOperations> McpServer<O> {
                 };
                 Ok(ext
                     .ci_optimize_pipeline(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "ui_extended_snapshot" => {
+                if !raw_args.is_object() && !raw_args.is_null() {
+                    return Err(
+                        "Invalid params for 'ui_extended_snapshot': expected object or empty arguments"
+                            .to_string(),
+                    );
+                }
+                Ok(ext.ui_extended_snapshot())
+            }
+            "ui_test_source" => {
+                let args: UiTestSourceArgs = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'ui_test_source': {e}"))?;
+                Ok(ext
+                    .ui_test_source(&args.test_id, &args.test_name)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "ui_replay_test" => {
+                let req: TestReplayRequest = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'ui_replay_test': {e}"))?;
+                Ok(ext
+                    .ui_replay_test(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "ui_auto_measure" => {
+                let req: AutoMeasureRequest = if raw_args.is_null() {
+                    AutoMeasureRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'ui_auto_measure': {e}"))?
+                };
+                Ok(ext
+                    .profile_auto_measure(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "ui_export_tests" => {
+                let req: ExportProfileTestsRequest = serde_json::from_value(raw_args)
+                    .map_err(|e| format!("Invalid params for 'ui_export_tests': {e}"))?;
+                Ok(ext
+                    .ui_export_tests(req)
                     .and_then(|res| to_value_or_protocol_err(&res)))
             }
             unknown => Err(format!("Unknown tool: {unknown}")),
@@ -1469,6 +1617,131 @@ struct CanaryEvalArgs {
     window_json: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct UiTestSourceArgs {
+    test_id: String,
+    test_name: String,
+}
+
+fn negotiate_mcp_protocol_version(params: Option<&Value>) -> &'static str {
+    const SUPPORTED: &[&str] = &[
+        "2024-11-05",
+        "2025-03-26",
+        "2025-06-18",
+        "2025-11-25",
+        MCP_PROTOCOL_VERSION,
+    ];
+    if let Some(requested) = params
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("protocolVersion"))
+        .and_then(Value::as_str)
+    {
+        for &ver in SUPPORTED {
+            if ver == requested {
+                return ver;
+            }
+        }
+    }
+    MCP_PROTOCOL_VERSION
+}
+
+fn mcp_app_resource_meta() -> Value {
+    json!({
+        "ui": {
+            "prefersBorder": false
+        },
+        "com.google.antigravity/ui": {
+            "scrollable": true
+        }
+    })
+}
+
+fn mcp_app_resource_descriptor() -> Value {
+    json!({
+        "uri": MCP_APP_RESOURCE_URI,
+        "name": "Makefast Verification Console",
+        "description": "Interactive 3-tab Makefast Changes, Sandboxes, and Traces verification UI for Antigravity, Claude App, and Codex.",
+        "mimeType": MCP_APP_RESOURCE_MIME,
+        "_meta": mcp_app_resource_meta()
+    })
+}
+
+fn load_mcp_app_html() -> String {
+    if let Ok(override_path) = std::env::var("MAKEFAST_APP_HTML") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            if let Ok(contents) = std::fs::read_to_string(trimmed) {
+                if !contents.trim().is_empty() {
+                    return contents;
+                }
+            }
+        }
+    }
+    MCP_APP_EMBEDDED_HTML.to_string()
+}
+
+fn handle_resources_read(id: Value, params: Option<Value>) -> Value {
+    let Some(Value::Object(params_obj)) = params else {
+        return jsonrpc_error(
+            id,
+            JSONRPC_INVALID_PARAMS,
+            "Invalid params: 'resources/read' requires a params object",
+        );
+    };
+    let Some(uri) = params_obj.get("uri").and_then(Value::as_str) else {
+        return jsonrpc_error(
+            id,
+            JSONRPC_INVALID_PARAMS,
+            "Invalid params: missing string 'uri'",
+        );
+    };
+    if uri != MCP_APP_RESOURCE_URI {
+        return jsonrpc_error(
+            id,
+            JSONRPC_INVALID_PARAMS,
+            format!("Resource not found: {uri}"),
+        );
+    }
+    let html = load_mcp_app_html();
+    jsonrpc_ok_response(
+        id,
+        json!({
+            "contents": [
+                {
+                    "uri": MCP_APP_RESOURCE_URI,
+                    "mimeType": MCP_APP_RESOURCE_MIME,
+                    "text": html,
+                    "_meta": mcp_app_resource_meta()
+                }
+            ]
+        }),
+    )
+}
+
+fn mcp_ui_inline_meta() -> Value {
+    json!({
+        "ui": {
+            "resourceUri": MCP_APP_RESOURCE_URI,
+            "visibility": ["model", "app"]
+        }
+    })
+}
+
+fn mcp_ui_pane_entrypoint_meta() -> Value {
+    json!({
+        "ui": {
+            "resourceUri": MCP_APP_RESOURCE_URI,
+            "visibility": ["model", "app"]
+        },
+        "com.google.antigravity/ui": {
+            "entrypoints": [
+                { "type": "aux_pane", "title": "Makefast" },
+                { "type": "global", "title": "Makefast" }
+            ]
+        }
+    })
+}
+
 fn to_value_or_protocol_err<T: serde::Serialize>(val: &T) -> Result<Value, ProtocolError> {
     serde_json::to_value(val).map_err(|e| ProtocolError::Serialization(e.to_string()))
 }
@@ -1531,7 +1804,8 @@ fn core_tool_definitions() -> Vec<Value> {
                     "virtual_time_offset_sec"
                 ],
                 "additionalProperties": false
-            }
+            },
+            "_meta": mcp_ui_inline_meta()
         }),
         json!({
             "name": "fork_list",
@@ -1540,7 +1814,8 @@ fn core_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {},
                 "additionalProperties": false
-            }
+            },
+            "_meta": mcp_ui_inline_meta()
         }),
         json!({
             "name": "fork_destroy",
@@ -1552,6 +1827,11 @@ fn core_tool_definitions() -> Vec<Value> {
                 },
                 "required": ["fork_id"],
                 "additionalProperties": false
+            },
+            "_meta": {
+                "ui": {
+                    "visibility": ["model", "app"]
+                }
             }
         }),
         json!({
@@ -1629,7 +1909,8 @@ fn platform_extension_tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {},
                 "additionalProperties": false
-            }
+            },
+            "_meta": mcp_ui_inline_meta()
         }),
         json!({
             "name": "alarm_list",
@@ -1767,7 +2048,8 @@ fn platform_extension_tool_definitions() -> Vec<Value> {
                     "max_agent_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 12 }
                 },
                 "additionalProperties": false
-            }
+            },
+            "_meta": mcp_ui_inline_meta()
         }),
         json!({
             "name": "ci_optimize_pipeline",
@@ -1829,7 +2111,8 @@ fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
                     "browser_boundary_fuzz": { "type": ["boolean", "null"], "description": "Probe frontend routes with null/empty/zero/Unicode boundary JSON payloads in Chrome" }
                 },
                 "additionalProperties": false
-            }
+            },
+            "_meta": mcp_ui_inline_meta()
         }),
         json!({
             "name": "sql_prove",
@@ -1886,7 +2169,8 @@ fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
                     "profile_id": { "type": ["string", "null"] }
                 },
                 "additionalProperties": false
-            }
+            },
+            "_meta": mcp_ui_pane_entrypoint_meta()
         }),
         json!({
             "name": "verify_properties",
@@ -1927,12 +2211,98 @@ fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
     ]
 }
 
-fn tool_definitions_for_profile(profile: McpToolProfile) -> Value {
-    match profile {
-        McpToolProfile::CoreOnly => Value::Array(core_tool_definitions()),
+fn ui_app_only_tool_definitions() -> Vec<Value> {
+    let app_only = json!({
+        "ui": {
+            "visibility": ["app"]
+        }
+    });
+    vec![
+        json!({
+            "name": "ui_extended_snapshot",
+            "description": "App-only snapshot hydration endpoint returning ConsoleExtendedSnapshot and workspace_root.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "ui_test_source",
+            "description": "App-only workspace test source code inspector.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "test_id": { "type": "string" },
+                    "test_name": { "type": "string" }
+                },
+                "required": ["test_id", "test_name"],
+                "additionalProperties": false
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "ui_replay_test",
+            "description": "App-only single-test CoW sandbox replay runner.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "test_id": { "type": "string" },
+                    "test_name": { "type": "string" },
+                    "fork_id": { "type": ["string", "null"] },
+                    "session_id": { "type": ["string", "null"] }
+                },
+                "required": ["test_id", "test_name"],
+                "additionalProperties": false
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "ui_auto_measure",
+            "description": "App-only dual-fork A/B auto-measure trigger.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "app_name": { "type": ["string", "null"] },
+                    "feature_name": { "type": ["string", "null"] },
+                    "baseline_ref": { "type": ["string", "null"] },
+                    "candidate_ref": { "type": ["string", "null"] },
+                    "rounds": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
+                    "warmup_rounds": { "type": ["integer", "null"], "minimum": 0, "maximum": 20 },
+                    "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
+                    "emulate_target": { "type": ["string", "null"] }
+                },
+                "additionalProperties": false
+            },
+            "_meta": app_only
+        }),
+        json!({
+            "name": "ui_export_tests",
+            "description": "App-only verified test exporter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "target_dir": { "type": ["string", "null"] }
+                },
+                "required": ["profile_id"],
+                "additionalProperties": false
+            },
+            "_meta": app_only
+        }),
+    ]
+}
+
+fn tool_definitions_for_profile_with_options(
+    profile: McpToolProfile,
+    include_ui_app_tools: bool,
+) -> Value {
+    let mut tools = match profile {
+        McpToolProfile::CoreOnly => core_tool_definitions(),
         McpToolProfile::VerificationOracle => {
             let core = core_tool_definitions();
-            let mut tools = Vec::with_capacity(10);
+            let mut tools = Vec::with_capacity(12);
             for name in ["fork_create", "fork_list", "fork_destroy"] {
                 if let Some(def) = core.iter().find(|t| t["name"] == name) {
                     tools.push(def.clone());
@@ -1946,15 +2316,19 @@ fn tool_definitions_for_profile(profile: McpToolProfile) -> Value {
             if let Some(def) = platform.iter().find(|t| t["name"] == "status_snapshot") {
                 tools.push(def.clone());
             }
-            Value::Array(tools)
+            tools
         }
         McpToolProfile::FullPlatform => {
             let mut tools = core_tool_definitions();
             tools.extend(platform_extension_tool_definitions());
             tools.extend(verification_oracle_extra_tool_definitions());
-            Value::Array(tools)
+            tools
         }
+    };
+    if include_ui_app_tools {
+        tools.extend(ui_app_only_tool_definitions());
     }
+    Value::Array(tools)
 }
 
 #[cfg(test)]

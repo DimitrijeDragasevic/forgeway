@@ -1460,6 +1460,38 @@ impl MakefastPlatformExtensions for MakefastEngine {
     ) -> Result<mf_protocol::InspectTraceResponse, ProtocolError> {
         self.inspect_trace(&req)
     }
+
+    fn ui_extended_snapshot(&self) -> Result<serde_json::Value, ProtocolError> {
+        let ext = InteractiveConsoleHandler::extended_snapshot(self)?;
+        let mut val =
+            serde_json::to_value(&ext).map_err(|e| ProtocolError::Serialization(e.to_string()))?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert(
+                "workspace_root".to_string(),
+                serde_json::Value::String(self.root_dir().display().to_string()),
+            );
+        }
+        Ok(val)
+    }
+
+    fn ui_test_source(
+        &self,
+        test_id: &str,
+        test_name: &str,
+    ) -> Result<TestSourceInspection, ProtocolError> {
+        InteractiveConsoleHandler::inspect_test_source(self, test_id, test_name)
+    }
+
+    fn ui_replay_test(&self, req: TestReplayRequest) -> Result<TestReplayResult, ProtocolError> {
+        InteractiveConsoleHandler::replay_test(self, req)
+    }
+
+    fn ui_export_tests(
+        &self,
+        req: ExportProfileTestsRequest,
+    ) -> Result<ExportProfileTestsResponse, ProtocolError> {
+        InteractiveConsoleHandler::export_profile_tests(self, req)
+    }
 }
 
 fn confine_mcp_workspace_path(
