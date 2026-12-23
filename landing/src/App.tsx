@@ -126,7 +126,7 @@ export function App() {
                   <span className="hero-trust-check">✓</span> PII scrubbed + zero internet egress
                 </span>
                 <span className="hero-trust-item">
-                  <span className="hero-trust-check">✓</span> 10-tool Verification Oracle MCP for Claude Code &amp; Cursor
+                  <span className="hero-trust-check">✓</span> 12-tool Verification Oracle &amp; Native MCP App UI for Antigravity, Claude &amp; Codex
                 </span>
               </div>
             </div>

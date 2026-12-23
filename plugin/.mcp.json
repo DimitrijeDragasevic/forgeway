@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "makefast": {
+      "command": "bash",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT:-.}/bin/makefast-mcp"
+      ]
+    }
+  }
+}

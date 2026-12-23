@@ -150,12 +150,41 @@ makefast --root ./my-service fork destroy pr-42
 
 ---
 
-## 4. Open the Web Dashboard
+## 4. Connect Antigravity, Claude App, Codex, or Cursor (Native MCP App UI)
 
-Makefast won't start an open web server by accident. For local use on your own machine, pass `--insecure-no-auth` (or pass `--token <secret>` if you want a password):
+Makefast ships a **portable multi-host plugin** ([`plugin/`](../plugin/README.md)) that gives **Antigravity**, **Claude App / Claude Code**, **OpenAI Codex**, and **Cursor** Makefast's **12-tool Verification Oracle** *plus* the interactive 3-tab **Changes · Sandboxes · Traces** MCP App UI (`ui://makefast/console.html`) right inside your AI host—with zero open TCP ports and zero Bearer tokens:
 
 ```bash
-# Local-only dashboard at http://127.0.0.1:8789
+# Google Antigravity (auto-discovered in chat, Side Pane "+" menu, and Left Sidebar)
+ln -sfn /absolute/path/to/makefast/plugin ~/.gemini/config/plugins/makefast
+
+# Claude App / Claude Code
+claude mcp add makefast -- /absolute/path/to/makefast/plugin/bin/makefast-mcp
+```
+
+Or add `makefast mcp --ui-apps` directly to any editor's MCP config (`.mcp.json`, `mcp_config.json`, or `~/.codex/config.toml`):
+
+```json
+{
+  "mcpServers": {
+    "makefast": {
+      "command": "/absolute/path/to/makefast",
+      "args": ["--root", "/absolute/path/to/your-repo", "mcp", "--ui-apps"]
+    }
+  }
+}
+```
+
+This starts Makefast's **Verification Oracle** with **12 focused model tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`), interactive MCP App callbacks (`--ui-apps`), **Fix with Agent** failure handoff, and zero API keys inside Makefast. Pass `--platform-tools` if you also want enterprise ops tools (all **25 tools**).
+
+---
+
+## 5. Optional: Standalone Web or Terminal Console (Team Server, SSH & Headless CLIs)
+
+When working in a terminal-only environment without MCP Apps UI rendering (such as SSH or headless CLI sessions), use `makefast tui` or open the embedded HTTP fallback console:
+
+```bash
+# Local-only HTTP fallback at http://127.0.0.1:8789
 makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 
 # Or run the full dev setup (live-reloading UI + API + local AWS simulator)
@@ -163,36 +192,13 @@ makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 ./scripts/dev-stop.sh
 ```
 
-The dashboard works completely offline with **3 focused tabs** and zero API-key setup:
+Both the native MCP App and the HTTP console share the exact same **3 focused tabs** and zero API-key setup:
 
-- **Changes** — Pick a branch or PR to see the verdict, **Why this PR failed** report (with plain-English check cards, Deep Verification drawers for surviving mutant `file:line` diffs, shrunk API counterexamples, and UI edge cases, plus SQL lock findings and inline **Inspect →** code + sandbox re-run), paired `A-B-B-A` Speed Confidence cards, latency/memory deltas, changed routes, sizing, and one-click Markdown report copy.
+- **Changes** — Pick a branch or PR to see the verdict, **Why this PR failed** report (with plain-English check cards, Deep Verification drawers for surviving mutant `file:line` diffs, shrunk API counterexamples, and UI edge cases, plus SQL lock findings, **Fix with Agent**, and inline **Inspect →** code + sandbox re-run), paired `A-B-B-A` Speed Confidence cards, latency/memory deltas, changed routes, sizing, and one-click Markdown report copy.
 - **Sandboxes** — Inspect the live topology of active app/database copies, copy `psql` commands, or tear down sandboxes.
 - **Traces** — Scrub through Chrome DevTools-style request timelines, nested SQL queries, and hot CPU functions to pinpoint regressions.
 
 Prefer staying in the terminal? Run `makefast --root ./my-service tui` *(legacy terminal dashboard alias)*.
-
----
-
-## 5. Connect an AI Coding Assistant
-
-Makefast works with **Claude Code**, **Cursor**, and **Codex** over MCP (so your AI assistant can test its own edits on a real copy before asking you to merge).
-
-Add this to your editor's MCP config file:
-
-```json
-{
-  "mcpServers": {
-    "makefast": {
-      "command": "/absolute/path/to/makefast",
-      "args": ["--root", "/absolute/path/to/your-repo", "mcp"]
-    }
-  }
-}
-```
-
-This starts Makefast's **Verification Oracle** with **12 focused tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`)—keeping your agent's context clean and deterministic with zero API keys inside Makefast.
-
-Need enterprise ops tools (alarms, cloud drift, canary evaluation, policy rules, CI optimizer) too? Pass `--platform-tools` to expose all **25 tools**.
 
 ---
 

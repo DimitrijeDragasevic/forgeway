@@ -31,7 +31,7 @@ So Makefast runs two separate checks on identical copies of your app:
 
 ## Two Ways to Run It
 
-- **On your laptop or in CI (default):** Run the single `makefast` binary (`makefast compare`, `makefast fork`, `makefast prove`). Everything saves locally in SQLite, with a 3-tab built-in web dashboard (**Changes**, **Sandboxes**, **Traces** via `makefast ui`), terminal view (`makefast tui`), and a **12-tool Verification Oracle** MCP server for AI coding editors (`makefast mcp`; pass `--platform-tools` for all 25 enterprise tools).
+- **On your laptop or in CI (default):** Run the single `makefast` binary (`makefast compare`, `makefast fork`, `makefast prove`). Everything saves locally in SQLite, with a **12-tool Verification Oracle & native single-file MCP App UI** (`ui://makefast/console.html` via `makefast mcp --ui-apps` and the portable [`plugin/`](../plugin/README.md) bundle for Antigravity, Claude App, and Codex; pass `--platform-tools` for all 25 enterprise tools), plus an offline HTTP fallback (`makefast ui`) and terminal view (`makefast tui`).
 - **For a larger team or private cloud:** Use `makefast platform serve` (central server using PostgreSQL) and `makefast platform worker` on your cloud machines. Workers connect *out* to the server, so you never have to open inbound firewall ports into your network.
 
 ---
@@ -51,7 +51,7 @@ The repo has 17 Rust packages under `crates/` plus the React dashboard in `ui/`,
 
 | Area | Folders | What they handle |
 | :--- | :--- | :--- |
-| **CLI & Dashboard** | `mf-cli`, `mf-protocol`, `mf-ui`, `ui/` | Command-line tool, `makefast.toml` config, offline web dashboard, and terminal UI. |
+| **CLI & Dashboard** | `mf-cli`, `mf-protocol`, `mf-ui`, `ui/`, `plugin/` | Command-line tool, `makefast.toml` config, single-file MCP App & HTTP React console, terminal UI, and portable Antigravity/Claude/Codex plugin. |
 | **Copies, Replay & Checks** | `mf-fork`, `mf-replay`, `mf-browser`, `mf-gate` | Instant disk/app copies, data scrubbing, traffic replay, screenshot diffs, migration checks, and signed PR results. |
 | **CI, Agents & Integrations** | `mf-runner`, `mf-agent`, `mf-incident`, `mf-forge-mcp` | Local GitHub Actions runs, CI speedup tool, sandboxed auto-profiling, bug reproduction, PR comments, Slack, and AI editor tools (MCP). |
 | **Cloud, Tracing & Team Server** | `mf-cloud`, `mf-drift`, `mf-rollout`, `mf-telemetry`, `mf-control`, `mf-worker` | Terraform/OpenTofu plans, cloud setup files, request waterfalls & CPU profiling, local AWS simulator, and optional team server/workers. |

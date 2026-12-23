@@ -19,7 +19,7 @@ Makefast gives you real copies without the wait:
 1. **Instant, Private Copies.** Instead of duplicating a 10 GB database file by file, Makefast shares unchanged disk blocks with the original and only stores what your test changes. Real customer info is replaced with fake data, and the copy has no internet access—so tests can never email a real user or charge a real card.
 2. **Honest Results.** Behavior checks freeze the clock and randomness so flaky tests disappear. Speed checks run separately at full native speed so tracing never skews your numbers.
 3. **Clear Proof on Every PR.** One command (`makefast compare`) runs behavior, post-state database integrity & `[[invariants]]`, optional stateful API exploration (`--explore`), parallel race checks (`--prove-races`), UI boundary fuzzing (`--browser-fuzz`), diff-scoped mutation coverage (`--mutate`), database lock proofs, paired `A-B-B-A` statistical speed checks, and OpenTelemetry `gen_ai.*` checks—explaining **why a PR failed**, signing a proof receipt, and opening in the 3-tab dashboard (**Changes**, **Sandboxes**, **Traces**).
-4. **Built as a Verification Oracle for AI Coding Agents.** Connect Claude Code, Cursor, or Codex over `makefast mcp` (12 focused verification tools including `compare_branch`, `verify_properties`, and `verify_diff_mutations`, with zero API keys in Makefast) so your agent verifies edits against real sandboxes, databases, concurrency races, and traces before asking you to merge.
+4. **Native Plugin & MCP App UI for Antigravity, Claude App, and Codex.** Install the portable [`plugin/`](plugin/README.md) bundle (or connect over `makefast mcp --ui-apps`) to get Makefast's 12 focused verification tools (`compare_branch`, `verify_properties`, `verify_diff_mutations`, `sql_prove`, `inspect_trace`) **plus** the interactive 3-tab **Changes · Sandboxes · Traces** UI rendered natively inside Antigravity (inline, Side Pane, & Global Sidebar), Claude Desktop/App, and the OpenAI Codex App—with zero local ports, zero Bearer tokens, and zero API keys.
 
 ---
 
@@ -59,16 +59,18 @@ makefast --root ./my-service init
 #    (tests, SQL/Postgres lock checks, speed, traces, PR report & signed receipt)
 makefast --root ./my-service compare
 
-# 5. Open the 3-tab local dashboard (Changes, Sandboxes, Traces)
-makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
+# 5. Install the native plugin + MCP App UI for Antigravity, Claude App, or Codex (zero ports or tokens!)
+ln -sfn "$(pwd)/plugin" ~/.gemini/config/plugins/makefast
 ```
 
-### Open the Built-In Web Dashboard
+### Native Plugin UI (Recommended) & Fallback Web Console
 
-Makefast bundles an offline web dashboard inside the binary. To prevent accidentally exposing an open server, pass `--insecure-no-auth` for local-only use on your machine (or `--token <secret>` to lock it):
+Makefast ships its interactive 3-tab console (**Changes**, **Sandboxes**, **Traces**) directly inside **Antigravity**, **Claude App / Desktop**, and **OpenAI Codex** as a single-file **MCP App** (`ui://makefast/console.html` via `makefast mcp --ui-apps`)—see [`plugin/README.md`](plugin/README.md) for one-line setup.
+
+For team control-plane servers (`makefast platform serve`), SSH sessions, or terminal-only workflows without an MCP Apps host, Makefast also embeds the same offline dashboard over local HTTP:
 
 ```bash
-# Local dashboard at http://127.0.0.1:8789
+# Optional standalone HTTP fallback at http://127.0.0.1:8789
 makefast ui --bind 127.0.0.1:8789 --insecure-no-auth
 
 # Or start the full dev setup (Dashboard + API + local AWS simulator)

@@ -2,8 +2,9 @@
 # Stage S7 — Control plane, unified embedded React console/PWA, and MCP tool server.
 #
 # CHECK: S7-01 new — makefast serve exposes embedded React/Vite console, PWA manifest, /openapi.json, /api/snapshot, and /api/v1/state on one port
-# CHECK: S7-02 new — makefast mcp defaults to the 10-tool Verification Oracle (compare_branch, sql_prove, replay_traffic, browser_prove, inspect_trace, etc.) and supports --platform-tools (23 tools) over stdio JSON-RPC 2.0 with verified Ed25519 audit log
+# CHECK: S7-02 new — makefast mcp defaults to the 12-tool Verification Oracle (compare_branch, sql_prove, replay_traffic, browser_prove, inspect_trace, verify_properties, verify_diff_mutations, etc.) and supports --platform-tools (25 tools) over stdio JSON-RPC 2.0 with verified Ed25519 audit log
 # CHECK: S7-03 new — embedded Web Console enforces minimal 3-tab Changes / Sandboxes / Traces navigation (flat-primary-nav, #050506, #f5c518, zero ops dropdown, zero legacy blue tokens)
+# CHECK: S7-04 new — makefast mcp --ui-apps serves air-gapped MCP Apps resource ui://makefast/console.html (text/html;profile=mcp-app), multi-host entrypoints, and app-only workbench tools
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -94,15 +95,45 @@ HAS_TRACE_TOOL="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r 'any(.result.to
 PLAN_BLOCKED_IN_ORACLE="$(printf '%s\n' "$MCP_OUT" | sed -n '4p' | jq -r '(.error.code == -32602) and (.error.message | contains("Unknown tool in Verification Oracle mode"))' 2>/dev/null || echo false)"
 OUTSIDE_SQL_BLOCKED="$(printf '%s\n' "$MCP_OUT" | sed -n '5p' | jq -r '.result.isError == true' 2>/dev/null || echo false)"
 PLAT_TOOL_COUNT="$(printf '%s\n' "$MCP_PLAT_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
-if [ "$ORACLE_TOOL_COUNT" -eq 10 ] && [ "$HAS_COMPARE_TOOL" = "true" ] && [ "$HAS_SQL_PROVE_TOOL" = "true" ] && \
+if [ "$ORACLE_TOOL_COUNT" -eq 12 ] && [ "$HAS_COMPARE_TOOL" = "true" ] && [ "$HAS_SQL_PROVE_TOOL" = "true" ] && \
    [ "$HAS_TRACE_TOOL" = "true" ] && [ "$PLAN_BLOCKED_IN_ORACLE" = "true" ] && [ "$OUTSIDE_SQL_BLOCKED" = "true" ] && \
-   [ "$PLAT_TOOL_COUNT" -eq 23 ] && \
+   [ "$PLAT_TOOL_COUNT" -eq 25 ] && \
    printf '%s\n' "$MCP_OUT" | sed -n '3p' | grep -q 's7-control' && \
    [ "$S7_AUDIT_LIST_RC" -eq 0 ] && \
    jq -e 'length >= 1' <<<"$S7_AUDIT_LIST_OUT" >/dev/null 2>&1 && \
    [ "$S7_AUDIT_RC" -eq 0 ] && \
    jq -e '.verified == true' <<<"$S7_AUDIT_OUT" >/dev/null 2>&1; then
-  pass_check "S7-02" "makefast mcp served 10-tool Verification Oracle (blocking unlisted tools & outside-root paths) + 23-tool --platform-tools over stdio with verified Ed25519 audit log"
+  pass_check "S7-02" "makefast mcp served 12-tool Verification Oracle (blocking unlisted tools & outside-root paths) + 25-tool --platform-tools over stdio with verified Ed25519 audit log"
 else
   fail_check "S7-02" "MCP stdio or audit verification failed (oracle=$ORACLE_TOOL_COUNT plat=$PLAT_TOOL_COUNT plan_blocked=$PLAN_BLOCKED_IN_ORACLE outside_blocked=$OUTSIDE_SQL_BLOCKED list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
+fi
+
+MCP_APP_REQ="$(cat <<'JSON'
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"antigravity-host","version":"1.0"}}}
+{"jsonrpc":"2.0","id":2,"method":"resources/list","params":{}}
+{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"ui://makefast/console.html"}}
+{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ui_extended_snapshot","arguments":{}}}
+JSON
+)"
+MCP_APP_OUT="$(printf '%s\n' "$MCP_APP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp --ui-apps 2>/dev/null || true)"
+APP_NEG_VER="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '1p' | jq -r '.result.protocolVersion' 2>/dev/null || echo "")"
+APP_RES_URI="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '2p' | jq -r '.result.resources[0].uri' 2>/dev/null || echo "")"
+APP_RES_MIME="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '3p' | jq -r '.result.contents[0].mimeType' 2>/dev/null || echo "")"
+APP_HTML_LEN="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '3p' | jq -r '.result.contents[0].text | length' 2>/dev/null || echo 0)"
+APP_HAS_ENTRYPOINT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '4p' | jq -r 'any(.result.tools[]; .name == "inspect_trace" and ._meta.ui.resourceUri == "ui://makefast/console.html")' 2>/dev/null || echo false)"
+APP_SNAP_PROJECT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '5p' | jq -r '.result.structuredContent.snapshot.project_name' 2>/dev/null || echo "")"
+
+if [ "$APP_NEG_VER" = "2025-11-25" ] && \
+   [ "$APP_RES_URI" = "ui://makefast/console.html" ] && \
+   [ "$APP_RES_MIME" = "text/html;profile=mcp-app" ] && \
+   [ "$APP_HTML_LEN" -gt 20000 ] && \
+   [ "$APP_HAS_ENTRYPOINT" = "true" ] && \
+   [ "$APP_SNAP_PROJECT" = "s7-control" ] && \
+   [ -f "$ROOT_DIR/plugin/plugin.json" ] && \
+   [ -f "$ROOT_DIR/plugin/.claude-plugin/plugin.json" ] && \
+   [ -f "$ROOT_DIR/plugin/.codex-plugin/plugin.json" ]; then
+  pass_check "S7-04" "makefast mcp --ui-apps served air-gapped MCP App resource ui://makefast/console.html, multi-host plugin manifests, and app-only snapshot callback"
+else
+  fail_check "S7-04" "MCP App resource/plugin check failed (ver=$APP_NEG_VER uri=$APP_RES_URI mime=$APP_RES_MIME len=$APP_HTML_LEN entry=$APP_HAS_ENTRYPOINT proj=$APP_SNAP_PROJECT)"
 fi

@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REAL_SCRIPT_DIR="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd || printf '%s' "$SCRIPT_DIR")"
+PLUGIN_DIR="$(cd "$REAL_SCRIPT_DIR/.." && pwd)"
+REPO_CANDIDATE="$(cd "$PLUGIN_DIR/.." 2>/dev/null && pwd || true)"
+
+supports_ui_apps() {
+  "$1" mcp --help 2>&1 | grep -q -- '--ui-apps'
+}
+
+resolve_makefast_bin() {
+  if [ -n "${MAKEFAST_BIN:-}" ] && [ -x "${MAKEFAST_BIN}" ]; then
+    printf '%s\n' "${MAKEFAST_BIN}"
+    return 0
+  fi
+
+  local candidates=(
+    "${PLUGIN_DIR}/bin/makefast"
+    "${REPO_CANDIDATE}/target/release/makefast"
+    "${REPO_CANDIDATE}/target/debug/makefast"
+  )
+  if command -v makefast >/dev/null 2>&1; then
+    candidates+=("$(command -v makefast)")
+  fi
+  candidates+=(
+    "$HOME/.local/bin/makefast"
+    "$HOME/.cargo/bin/makefast"
+  )
+
+  # First pass: prefer a binary with MCP Apps (`--ui-apps`) support
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ] && supports_ui_apps "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  # Fallback: any executable `makefast` binary
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+BIN="$(resolve_makefast_bin || true)"
+if [ -z "$BIN" ]; then
+  echo "makefast-mcp: could not find 'makefast' binary (install via scripts/install.sh or set MAKEFAST_BIN)." >&2
+  exit 1
+fi
+
+TARGET_ROOT="${MAKEFAST_ROOT:-}"
+if [ -z "$TARGET_ROOT" ]; then
+  if [ -f "$PWD/makefast.toml" ]; then
+    TARGET_ROOT="$PWD"
+  elif GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
+    TARGET_ROOT="$GIT_TOP"
+  elif [ -f "${REPO_CANDIDATE}/Cargo.toml" ] && [ -f "${REPO_CANDIDATE}/action.yml" ] && [ "$PWD" = "/" -o "$PWD" = "$HOME" ]; then
+    TARGET_ROOT="${REPO_CANDIDATE}"
+  else
+    TARGET_ROOT="$PWD"
+  fi
+fi
+
+if [ ! -d "$TARGET_ROOT" ] || [ ! -w "$TARGET_ROOT" ]; then
+  TARGET_ROOT="${PLUGIN_DATA:-$HOME/.makefast-workspace}"
+  mkdir -p "$TARGET_ROOT"
+fi
+
+if supports_ui_apps "$BIN"; then
+  exec "$BIN" --root "$TARGET_ROOT" mcp --ui-apps "$@"
+else
+  exec "$BIN" --root "$TARGET_ROOT" mcp "$@"
+fi

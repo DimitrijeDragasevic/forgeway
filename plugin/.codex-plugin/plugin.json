@@ -1,0 +1,7 @@
+{
+  "name": "makefast",
+  "version": "1.0.0",
+  "description": "Instant Copy-on-Write branch verification, SQL lock proving, trace waterfall profiling, and native MCP App UI.",
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json"
+}

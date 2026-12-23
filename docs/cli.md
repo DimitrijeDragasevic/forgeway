@@ -21,7 +21,7 @@ Put these global flags **before** any subcommand:
 | `makefast replay --corpus <file> --target <url>` | Replays saved requests against a sandbox or URL and reports differences. |
 | `makefast profile auto\|compare\|hardware\|sandbox-run` | Measures branch latency, memory, routes, CPU hot functions, and server sizing. |
 | `makefast ui --insecure-no-auth` *(or `--token <tok>`)* | Opens the built-in 3-tab offline web dashboard (**Changes**, **Sandboxes**, **Traces**) at `http://127.0.0.1:8789`. |
-| `makefast mcp [--platform-tools]` | Starts the **12-tool Verification Oracle** MCP server for Claude Code, Cursor, or Codex (`fork_*`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`). Pass `--platform-tools` for all 25 tools. HTTP mode (`--http <addr>`) requires `--token` or `--oauth-issuer`. |
+| `makefast mcp [--ui-apps] [--platform-tools]` | Starts the **12-tool Verification Oracle** MCP server and air-gapped **MCP App UI** (`ui://makefast/console.html`) for Antigravity, Claude App/Code, Codex, or Cursor (`fork_*`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`). Pass `--ui-apps` for interactive UI workbench callbacks and `--platform-tools` for all 25 tools. HTTP mode (`--http <addr>`) requires `--token` or `--oauth-issuer`. |
 | `makefast status` | Shows active sandboxes and recent runs. |
 | `makefast doctor [--strict]` | Checks local OS, CoW filesystem, sandbox, database, and optional tool readiness (read-only). |
 | `makefast platform <subcommand>` | Enterprise & platform operations (listed below). |
