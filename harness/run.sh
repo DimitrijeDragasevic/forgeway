@@ -602,6 +602,15 @@ fi
 
 wait "$RUNNER_PID" || STAGE_EXIT_RC=$?
 
+# If a stage booted a stopped Lima VM during this harness run, stop it cleanly before leftovers check.
+if [ -f "$WORK/.lima-started-by-harness" ]; then
+  _started_vm="$(tr -d '[:space:]' < "$WORK/.lima-started-by-harness" 2>/dev/null || true)"
+  if [ -n "$_started_vm" ]; then
+    HOME="$CALLER_HOME" PATH="$CALLER_PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+      limactl stop "$_started_vm" >/dev/null 2>&1 || true
+  fi
+fi
+
 # Run Rule 8 leftovers check before cleaning up $RUNNER_PID's session and process group.
 LEFTOVERS_RC=0
 LEFTOVERS_DIAG=""

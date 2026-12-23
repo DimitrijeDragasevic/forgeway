@@ -816,12 +816,17 @@ fi
 VM_STATUS="$(HOME="$LIMA_HOME" limactl list --format '{{.Name}}|{{.Status}}' 2>/dev/null | awk -F'|' -v n="$LIMA_VM" '$1==n { print $2 }')"
 if [ "$VM_STATUS" != "Running" ]; then
   LIMA_USER="$(id -un 2>/dev/null || basename "$LIMA_HOME")"
+  REAL_LIMACTL="$(command -v limactl)"
+  if command -v perl >/dev/null 2>&1; then
+    REAL_LIMACTL="$(perl -MCwd=abs_path -e 'print abs_path($ARGV[0])' "$REAL_LIMACTL" 2>/dev/null || printf '%s' "$REAL_LIMACTL")"
+  fi
   HOME="$LIMA_HOME" USER="$LIMA_USER" LOGNAME="$LIMA_USER" TMPDIR="/tmp" \
     PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-    limactl start "$LIMA_VM" >/dev/null 2>&1 || {
+    "$REAL_LIMACTL" start "$LIMA_VM" >/dev/null 2>&1 || {
     record_all_fail "failed to start Lima VM '${LIMA_VM}'"
     exit 0
   }
+  printf '%s\n' "$LIMA_VM" > "$WORK/.lima-started-by-harness"
 fi
 
 GUEST_BIN="${MAKEFAST_LINUX_BIN:-}"

@@ -10,6 +10,7 @@ set -euo pipefail
 # shellcheck source=../lib.sh
 . "$HARNESS_ROOT/lib.sh"
 
+ROOT_DIR="$(cd -P "$HARNESS_ROOT/.." && pwd -P)"
 S7_DIR="$WORK/s7"
 mkdir -p "$S7_DIR/repo"
 printf '[project]\nname = "s7-control"\n\n[approval]\nmode = "ask"\n' > "$S7_DIR/repo/makefast.toml"
