@@ -643,7 +643,9 @@ impl<O: MakefastOperations> McpServer<O> {
         let raw_args = params_obj
             .remove("arguments")
             .unwrap_or_else(|| Value::Object(Map::new()));
-        let arguments_json = serde_json::to_string(&raw_args).unwrap_or_else(|_| "{}".to_string());
+        let redacted_args = redact_sensitive_json_value(&raw_args);
+        let arguments_json =
+            serde_json::to_string(&redacted_args).unwrap_or_else(|_| "{}".to_string());
 
         let outcome = self.dispatch_tool(&tool_name, raw_args);
 
@@ -1769,6 +1771,58 @@ fn mcp_ui_pane_entrypoint_meta() -> Value {
     })
 }
 
+fn is_sensitive_arg_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("private_key")
+        || lower.contains("access_key")
+        || lower.contains("authorization")
+        || lower.contains("credential")
+        || lower.contains("signing_seed")
+        || lower.contains("bearer")
+        || lower == "cookie"
+        || lower == "set-cookie"
+    {
+        return true;
+    }
+    lower == "token" || lower.ends_with("_token")
+}
+
+/// Recursively redacts secret/credential fields (such as `llm_api_key`, tokens, passwords,
+/// and webhook secrets) from MCP tool arguments before emitting observer / audit events.
+pub fn redact_sensitive_json_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                if is_sensitive_arg_key(k) {
+                    let redacted = match v {
+                        Value::Null => Value::Null,
+                        Value::String(s) if s.is_empty() => Value::String(String::new()),
+                        Value::Number(_)
+                            if !k.to_ascii_lowercase().contains("secret")
+                                && !k.to_ascii_lowercase().contains("key") =>
+                        {
+                            v.clone()
+                        }
+                        _ => Value::String("[REDACTED]".to_string()),
+                    };
+                    out.insert(k.clone(), redacted);
+                } else {
+                    out.insert(k.clone(), redact_sensitive_json_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_sensitive_json_value).collect()),
+        other => other.clone(),
+    }
+}
+
 fn to_value_or_protocol_err<T: serde::Serialize>(val: &T) -> Result<Value, ProtocolError> {
     serde_json::to_value(val).map_err(|e| ProtocolError::Serialization(e.to_string()))
 }
@@ -2333,5 +2387,28 @@ mod tests {
         assert!(!verify_mcp_bearer_auth(None, None, Some(&hdr)));
         assert!(!verify_mcp_bearer_auth(Some("   "), None, Some(&hdr)));
         assert!(verify_mcp_bearer_auth(Some("some-token"), None, Some(&hdr)));
+    }
+
+    #[test]
+    fn redact_sensitive_json_value_scrubs_llm_api_key_and_tokens() {
+        let raw = json!({
+            "app_name": "checkout",
+            "llm_api_key": "sk-secret-key-12345",
+            "nested": {
+                "auth_token": "ghp_super_secret",
+                "prompt_tokens": 128,
+                "webhook_secret": "whsec_999",
+                "safe": "ok"
+            }
+        });
+        let redacted = redact_sensitive_json_value(&raw);
+        let serialized = serde_json::to_string(&redacted).unwrap();
+        assert!(!serialized.contains("sk-secret-key-12345"));
+        assert!(!serialized.contains("ghp_super_secret"));
+        assert!(!serialized.contains("whsec_999"));
+        assert_eq!(redacted["llm_api_key"], "[REDACTED]");
+        assert_eq!(redacted["nested"]["auth_token"], "[REDACTED]");
+        assert_eq!(redacted["nested"]["prompt_tokens"], 128);
+        assert_eq!(redacted["nested"]["safe"], "ok");
     }
 }

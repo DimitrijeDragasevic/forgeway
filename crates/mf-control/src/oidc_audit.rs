@@ -1407,6 +1407,70 @@ fn canonicalize_json(value: Value) -> Value {
 }
 
 /// Signs a single [`SignedActionAuditEntry`] with `signer` without persisting it.
+fn is_sensitive_audit_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    if lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.contains("passwd")
+        || lower.contains("private_key")
+        || lower.contains("access_key")
+        || lower.contains("authorization")
+        || lower.contains("credential")
+        || lower.contains("signing_seed")
+        || lower.contains("bearer")
+        || lower == "cookie"
+        || lower == "set-cookie"
+    {
+        return true;
+    }
+    lower == "token" || lower.ends_with("_token")
+}
+
+/// Defense-in-depth secret redactor applied to every signed audit entry `detail` payload
+/// (including nested JSON strings like `arguments_json`) so plaintext API keys, passwords,
+/// and tokens are never persisted into `.makefast/audit.db`.
+pub fn redact_sensitive_audit_value(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if is_sensitive_audit_key(k) {
+                    let redacted = match v {
+                        Value::Null => Value::Null,
+                        Value::String(s) if s.is_empty() => Value::String(String::new()),
+                        Value::Number(_)
+                            if !k.to_ascii_lowercase().contains("secret")
+                                && !k.to_ascii_lowercase().contains("key") =>
+                        {
+                            v.clone()
+                        }
+                        _ => Value::String("[REDACTED]".to_string()),
+                    };
+                    out.insert(k.clone(), redacted);
+                } else if k.eq_ignore_ascii_case("arguments_json") {
+                    if let Value::String(raw) = v {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+                            let scrubbed = redact_sensitive_audit_value(&parsed);
+                            let reserialized = serde_json::to_string(&scrubbed)
+                                .unwrap_or_else(|_| "{}".to_string());
+                            out.insert(k.clone(), Value::String(reserialized));
+                            continue;
+                        }
+                    }
+                    out.insert(k.clone(), redact_sensitive_audit_value(v));
+                } else {
+                    out.insert(k.clone(), redact_sensitive_audit_value(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_sensitive_audit_value).collect()),
+        other => other.clone(),
+    }
+}
+
 pub fn sign_action_audit_entry(
     signer: &ReceiptSigner,
     surface: AuditSurface,
@@ -1446,7 +1510,8 @@ pub fn sign_action_audit_entry_chained(
 
     let timestamp_utc = now_utc_rfc3339();
     let seq = AUDIT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let detail_json = serde_json::to_string(&canonicalize_json(detail.clone()))?;
+    let redacted_detail = redact_sensitive_audit_value(detail);
+    let detail_json = serde_json::to_string(&canonicalize_json(redacted_detail))?;
     let id_seed = format!(
         "{}:{}:{}:{}:{}:{}:{}:{}",
         timestamp_utc,
@@ -2025,4 +2090,34 @@ pub fn build_openapi_v3_1_spec() -> Value {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    #[test]
+    fn sign_action_audit_entry_redacts_llm_api_key_and_nested_arguments_json() {
+        let signer = ReceiptSigner::generate();
+        let detail = serde_json::json!({
+            "llm_api_key": "sk-direct-secret-111",
+            "arguments_json": "{\"app\":\"api\",\"llm_api_key\":\"sk-nested-secret-222\",\"rounds\":5}",
+            "safe_field": "visible"
+        });
+        let entry = sign_action_audit_entry(
+            &signer,
+            AuditSurface::Mcp,
+            "mcp-client",
+            "mcp.profile_auto_measure",
+            "profile_auto_measure",
+            true,
+            &detail,
+        )
+        .expect("sign audit entry");
+
+        assert!(!entry.detail_json.contains("sk-direct-secret-111"));
+        assert!(!entry.detail_json.contains("sk-nested-secret-222"));
+        assert!(entry.detail_json.contains("[REDACTED]"));
+        assert!(entry.detail_json.contains("visible"));
+    }
 }

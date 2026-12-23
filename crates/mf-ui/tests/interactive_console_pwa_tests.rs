@@ -539,4 +539,63 @@ async fn interactive_ui_with_options_refuses_missing_or_blank_token() {
         blank_tok.is_err(),
         "whitespace-only bearer token must always fail"
     );
+
+    let public_unauth = start_interactive_ui_server_with_options(
+        "0.0.0.0:0".parse().unwrap(),
+        Arc::clone(&handler) as Arc<dyn InteractiveConsoleHandler>,
+        None,
+        VapidKeyPair::generate(),
+        true,
+    )
+    .await;
+    assert!(
+        public_unauth.is_err(),
+        "allow_insecure_no_auth must be refused on non-loopback bind addresses"
+    );
+}
+
+#[tokio::test]
+async fn interactive_ui_loopback_unauth_blocks_dns_rebinding_host_header() {
+    use mf_ui::{start_interactive_ui_server_with_options, VapidKeyPair};
+
+    let handler = Arc::new(MockInteractiveConsole::new());
+    let handle = start_interactive_ui_server_with_options(
+        "127.0.0.1:0".parse().unwrap(),
+        Arc::clone(&handler) as Arc<dyn InteractiveConsoleHandler>,
+        None,
+        VapidKeyPair::generate(),
+        true,
+    )
+    .await
+    .expect("start loopback unauth UI server");
+
+    let addr = handle.local_addr();
+    let client = Client::builder(TokioExecutor::new()).build_http();
+
+    let evil_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("http://{addr}/api/snapshot"))
+        .header(header::HOST, format!("evil.attacker.test:{}", addr.port()))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let evil_resp = client.request(evil_req).await.expect("send evil host req");
+    assert_eq!(
+        evil_resp.status(),
+        StatusCode::FORBIDDEN,
+        "DNS-rebinding Host header must be rejected on unauthenticated loopback UI"
+    );
+
+    let ok_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("http://{addr}/api/snapshot"))
+        .header(header::HOST, format!("127.0.0.1:{}", addr.port()))
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let ok_resp = client
+        .request(ok_req)
+        .await
+        .expect("send loopback host req");
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+
+    handle.shutdown().await;
 }

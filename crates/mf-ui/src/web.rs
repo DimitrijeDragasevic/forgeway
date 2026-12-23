@@ -1708,6 +1708,11 @@ pub async fn start_interactive_ui_server_with_options(
                     "UI server requires a non-empty bearer token unless allow_insecure_no_auth is enabled".to_string(),
                 ));
             }
+            if !bind_addr.ip().is_loopback() {
+                return Err(UiError::Http(format!(
+                    "UI server refuses unauthenticated non-loopback bind `{bind_addr}`; provide a bearer token or bind to loopback (127.0.0.1 / [::1])"
+                )));
+            }
             None
         }
     };
@@ -1875,6 +1880,48 @@ async fn handle_interactive_ui_request(
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
     let query = req.uri().query().map(str::to_owned);
+
+    // Protect loopback API routes against DNS-rebinding and cross-origin attacks.
+    if path.starts_with("/api/") && bound_addr.ip().is_loopback() {
+        if expected_token.is_none() {
+            let host_ok = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|h| is_allowed_loopback_host(h, bound_addr));
+            if !host_ok {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::FORBIDDEN,
+                    "forbidden Host header for unauthenticated loopback UI server",
+                ));
+            }
+        }
+        if let Some(origin_val) = req.headers().get(header::ORIGIN) {
+            let origin_ok = origin_val
+                .to_str()
+                .is_ok_and(|o| is_allowed_loopback_origin(o, bound_addr));
+            if !origin_ok {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::FORBIDDEN,
+                    "forbidden cross-origin console request",
+                ));
+            }
+        }
+        if method != Method::GET && method != Method::HEAD {
+            if let Some(sfs) = req
+                .headers()
+                .get("sec-fetch-site")
+                .and_then(|v| v.to_str().ok())
+            {
+                if sfs.eq_ignore_ascii_case("cross-site") {
+                    return full_to_ui_body(json_error_response(
+                        StatusCode::FORBIDDEN,
+                        "forbidden cross-site console mutation",
+                    ));
+                }
+            }
+        }
+    }
 
     if method == Method::GET {
         if let Some(static_resp) = try_serve_static_asset(&path) {
@@ -2984,6 +3031,42 @@ fn try_serve_static_asset(path: &str) -> Option<Response<Full<Bytes>>> {
             Bytes::from_static(ICON_SVG.as_bytes()),
         )),
         _ => None,
+    }
+}
+
+fn is_allowed_loopback_host(host_header: &str, bound_addr: SocketAddr) -> bool {
+    let trimmed = host_header.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('@') || trimmed.contains(' ')
+    {
+        return false;
+    }
+
+    let (host, port_opt): (&str, Option<&str>) =
+        if let Some(after_bracket) = trimmed.strip_prefix("[::1]") {
+            if after_bracket.is_empty() {
+                ("[::1]", None)
+            } else if let Some(p) = after_bracket.strip_prefix(':') {
+                ("[::1]", Some(p))
+            } else {
+                return false;
+            }
+        } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+            (h, Some(p))
+        } else {
+            (trimmed.as_str(), None)
+        };
+
+    if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return false;
+    }
+
+    match port_opt {
+        None => bound_addr.port() == 80 || bound_addr.port() == 443,
+        Some(p) => {
+            !p.is_empty()
+                && p.chars().all(|c| c.is_ascii_digit())
+                && p.parse::<u16>().ok() == Some(bound_addr.port())
+        }
     }
 }
 

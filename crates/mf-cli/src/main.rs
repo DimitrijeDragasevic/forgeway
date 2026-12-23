@@ -2575,10 +2575,17 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 .as_deref()
                 .is_some_and(|s| !s.trim().is_empty());
             let has_ag_token = agent_token.as_deref().is_some_and(|s| !s.trim().is_empty());
-            if !insecure_no_auth && (!has_wh_secret || !has_ag_token) {
-                anyhow::bail!(
-                    "`makefast serve` requires both --webhook-secret and --agent-token unless --insecure-no-auth is set"
-                );
+            if !has_wh_secret || !has_ag_token {
+                if !insecure_no_auth {
+                    anyhow::bail!(
+                        "`makefast serve` requires both --webhook-secret and --agent-token unless --insecure-no-auth is set"
+                    );
+                }
+                if !bind.ip().is_loopback() {
+                    anyhow::bail!(
+                        "`makefast serve --insecure-no-auth` is only permitted on loopback bind addresses (127.0.0.1 or ::1); provide --webhook-secret and --agent-token to bind on `{bind}`"
+                    );
+                }
             }
             let engine = MakefastEngine::open_or_default(&cli.root)?;
             let cp_cfg = ControlPlaneConfig {
@@ -3800,10 +3807,17 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             insecure_no_auth,
         } => {
             let has_token = token.as_deref().is_some_and(|s| !s.trim().is_empty());
-            if !insecure_no_auth && !has_token {
-                anyhow::bail!(
-                    "`makefast ui` requires a non-empty --token unless --insecure-no-auth is set"
-                );
+            if !has_token {
+                if !insecure_no_auth {
+                    anyhow::bail!(
+                        "`makefast ui` requires a non-empty --token unless --insecure-no-auth is set"
+                    );
+                }
+                if !bind.ip().is_loopback() {
+                    anyhow::bail!(
+                        "`makefast ui --insecure-no-auth` is only permitted on loopback bind addresses (127.0.0.1 or ::1); pass `--token` to bind on `{bind}`"
+                    );
+                }
             }
             let engine = Arc::new(MakefastEngine::open_or_default(&cli.root)?);
             let vapid = engine.vapid_keys().clone();
