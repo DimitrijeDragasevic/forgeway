@@ -31,6 +31,30 @@ inputs:
     description: "Optional cloud capacity target preset (e.g. aws-fargate-nano, aws-t4g-small)"
     required: false
     default: ""
+  migrations:
+    description: "Optional SQL migrations directory to lint and lock-prove (auto-detects migrations/ when omitted)"
+    required: false
+    default: ""
+  live-db:
+    description: "Optional SQLite path or postgres:// URI for live migration lock proof (pg_locks)"
+    required: false
+    default: ""
+  explore:
+    description: "Run Day-0 stateful OpenAPI property exploration & counterexample shrinking"
+    required: false
+    default: "false"
+  prove-races:
+    description: "Run concurrency race & transaction-isolation anomaly proving"
+    required: false
+    default: "false"
+  mutate:
+    description: "Run diff-scoped parallel CoW mutation testing on modified lines"
+    required: false
+    default: "false"
+  browser-fuzz:
+    description: "Probe frontend routes with schema-edge payloads in Headless Chrome"
+    required: false
+    default: "false"
   export-tests-dir:
     description: "Optional workspace-relative directory to export synthesized tests and replay corpus"
     required: false
@@ -53,8 +77,11 @@ outputs:
     description: "Generated FeatureComparisonProfile ID"
     value: ${{ steps.auto_measure.outputs.profile_id }}
   verdict:
-    description: "Measured A/B comparison verdict (ship_ready, review_perf, blocked_regression)"
+    description: "Measured Split-Plane comparison verdict (ship_ready, review_perf, blocked_regression)"
     value: ${{ steps.auto_measure.outputs.verdict }}
+  passed:
+    description: "Whether all correctness, SQL lock, and performance gates passed"
+    value: ${{ steps.auto_measure.outputs.passed }}
   receipt-id:
     description: "Ed25519 DSSE proof receipt identifier"
     value: ${{ steps.auto_measure.outputs.receipt_id }}
@@ -107,7 +134,7 @@ runs:
 
         echo "bin=$RESOLVED" >> "$GITHUB_OUTPUT"
 
-    - name: Run Makefast Dual-Fork Auto-Measure & Proof Gate
+    - name: Run Makefast Split-Plane Compare & Proof Gate
       id: auto_measure
       shell: bash
       env:
@@ -118,46 +145,88 @@ runs:
         INPUT_WARMUP: ${{ inputs.warmup-rounds }}
         INPUT_CONCURRENCY: ${{ inputs.concurrency }}
         INPUT_EMULATE: ${{ inputs.emulate-target }}
+        INPUT_MIGRATIONS: ${{ inputs.migrations }}
+        INPUT_LIVE_DB: ${{ inputs.live-db }}
+        INPUT_EXPLORE: ${{ inputs.explore }}
+        INPUT_PROVE_RACES: ${{ inputs.prove-races }}
+        INPUT_MUTATE: ${{ inputs.mutate }}
+        INPUT_BROWSER_FUZZ: ${{ inputs.browser-fuzz }}
         INPUT_EXPORT_DIR: ${{ inputs.export-tests-dir }}
         INPUT_OPTIMIZE_CI: ${{ inputs.optimize-ci }}
         INPUT_BIN: ${{ steps.resolve_bin.outputs.bin }}
       run: |
         set -euo pipefail
-        ARGS=(--root "$INPUT_ROOT" --no-prompt --json profile auto --rounds "$INPUT_ROUNDS" --warmup-rounds "$INPUT_WARMUP" --concurrency "$INPUT_CONCURRENCY")
-        if [ -n "$INPUT_BASELINE" ]; then
+        ARGS=(--root "$INPUT_ROOT" --no-prompt --json compare --rounds "$INPUT_ROUNDS" --warmup-rounds "$INPUT_WARMUP" --concurrency "$INPUT_CONCURRENCY")
+        if [ -n "${INPUT_BASELINE:-}" ]; then
           ARGS+=(--baseline-ref "$INPUT_BASELINE")
         fi
-        if [ -n "$INPUT_CANDIDATE" ]; then
+        if [ -n "${INPUT_CANDIDATE:-}" ]; then
           ARGS+=(--candidate-ref "$INPUT_CANDIDATE")
         fi
-        if [ -n "$INPUT_EMULATE" ]; then
+        if [ -n "${INPUT_EMULATE:-}" ]; then
           ARGS+=(--emulate-target "$INPUT_EMULATE")
         fi
-        if [ -n "$INPUT_EXPORT_DIR" ]; then
-          ARGS+=(--export-tests "$INPUT_EXPORT_DIR")
+        if [ -n "${INPUT_MIGRATIONS:-}" ]; then
+          ARGS+=(--migrations "$INPUT_MIGRATIONS")
+        fi
+        if [ -n "${INPUT_LIVE_DB:-}" ]; then
+          ARGS+=(--live-db "$INPUT_LIVE_DB")
+        fi
+        if [ "${INPUT_EXPLORE:-false}" = "true" ]; then
+          ARGS+=(--explore)
+        fi
+        if [ "${INPUT_PROVE_RACES:-false}" = "true" ]; then
+          ARGS+=(--prove-races)
+        fi
+        if [ "${INPUT_MUTATE:-false}" = "true" ]; then
+          ARGS+=(--mutate)
+        fi
+        if [ "${INPUT_BROWSER_FUZZ:-false}" = "true" ]; then
+          ARGS+=(--browser-fuzz)
         fi
 
         OUT_JSON="$(mktemp)"
-        trap 'rm -f "$OUT_JSON"' EXIT
+        MD_OUT="$(mktemp)"
+        trap 'rm -f "$OUT_JSON" "$MD_OUT"' EXIT
+        ARGS+=(--markdown-out "$MD_OUT")
+
+        set +e
         "$INPUT_BIN" "${ARGS[@]}" > "$OUT_JSON"
+        COMPARE_RC=$?
+        set -e
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -s "$MD_OUT" ]; then
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if [ ! -s "$OUT_JSON" ]; then
+          echo "::error::makefast compare exited with code $COMPARE_RC and produced no JSON output"
+          exit 1
+        fi
 
         PROFILE_ID="$(jq -r '.profile.profile_id' "$OUT_JSON")"
-        VERDICT="$(jq -r '.profile.delta.verdict' "$OUT_JSON")"
-        RECEIPT_ID="$(jq -r '.profile.receipt_id // ""' "$OUT_JSON")"
-        VERIFIED="$(jq -r '.profile.receipt_verified' "$OUT_JSON")"
+        VERDICT="$(jq -r '.verdict // .profile.delta.verdict' "$OUT_JSON")"
+        PASSED="$(jq -r '.passed' "$OUT_JSON")"
+        RECEIPT_ID="$(jq -r '.receipt_id // .profile.receipt_id // ""' "$OUT_JSON")"
+        VERIFIED="$(jq -r '.receipt_verified // .profile.receipt_verified' "$OUT_JSON")"
 
         {
           echo "profile_id=$PROFILE_ID"
           echo "verdict=$VERDICT"
+          echo "passed=$PASSED"
           echo "receipt_id=$RECEIPT_ID"
           echo "receipt_verified=$VERIFIED"
         } >> "$GITHUB_OUTPUT"
 
-        if [ "$INPUT_OPTIMIZE_CI" = "true" ]; then
+        if [ -n "${INPUT_EXPORT_DIR:-}" ] && [ -n "$PROFILE_ID" ] && [ "$PROFILE_ID" != "null" ]; then
+          "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt profile export-tests --profile-id "$PROFILE_ID" --target-dir "$INPUT_EXPORT_DIR" || true
+        fi
+
+        if [ "${INPUT_OPTIMIZE_CI:-false}" = "true" ]; then
           "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt ci optimize || true
         fi
 
-        if [ "$VERDICT" = "blocked_regression" ] || [ "$VERIFIED" != "true" ]; then
-          echo "::error::Makefast proof gate blocked merge (profile=$PROFILE_ID verdict=$VERDICT receipt_verified=$VERIFIED)"
+        if [ "$COMPARE_RC" -ne 0 ] || [ "$PASSED" != "true" ] || [ "$VERDICT" = "blocked_regression" ] || [ "$VERIFIED" != "true" ]; then
+          echo "::error::Makefast proof gate blocked merge (profile=$PROFILE_ID verdict=$VERDICT passed=$PASSED receipt_verified=$VERIFIED)"
           exit 1
         fi

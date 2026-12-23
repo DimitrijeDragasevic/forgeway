@@ -1032,6 +1032,10 @@ async fn seed_postgres_orders(conn_str: &str) {
 #[tokio::test]
 async fn live_postgres_migration_prover_safe_blocking_lock_timeout_and_explain_regression() {
     let Some(pg) = TempPostgresInstance::start() else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but initdb/pg_ctl are not installed"
+        );
         eprintln!("skipping live postgres test: initdb/pg_ctl not installed on host");
         return;
     };

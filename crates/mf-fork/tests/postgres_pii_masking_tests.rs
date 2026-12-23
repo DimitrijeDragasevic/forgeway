@@ -408,6 +408,10 @@ fn init_and_start_temp_postgres(
 async fn real_postgres_cow_fork_pii_masking_preserves_pk_fk_joins_determinism_and_source_immutability(
 ) {
     let Some(tools) = discover_pg_tools() else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but initdb/pg_ctl/psql are not installed"
+        );
         eprintln!("skipping real PostgreSQL PII masking test: initdb/pg_ctl/psql not installed");
         return;
     };
@@ -805,6 +809,10 @@ async fn real_postgres_cow_fork_pii_masking_preserves_pk_fk_joins_determinism_an
 #[tokio::test]
 async fn real_postgres_post_mask_verification_fails_closed_when_pii_persists() {
     let Some(tools) = discover_pg_tools() else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but initdb/pg_ctl/psql are not installed"
+        );
         eprintln!("skipping real PostgreSQL fail-closed test: initdb/pg_ctl/psql not installed");
         return;
     };

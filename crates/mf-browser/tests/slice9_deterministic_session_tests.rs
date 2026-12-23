@@ -188,6 +188,10 @@ async fn prove_session_determinism_rejects_zero_runs_and_invalid_origin() {
 #[tokio::test]
 async fn slice9_prove_session_determinism_three_runs_identical_dom_and_png_on_dynamic_page() {
     let Some(chrome_bin) = discover_chromium_binary(None) else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_CHROME=1 is set, but no Chrome/Chromium binary was found"
+        );
         eprintln!(
             "skipping slice9_prove_session_determinism_three_runs_identical_dom_and_png_on_dynamic_page: no Chrome/Chromium binary installed"
         );

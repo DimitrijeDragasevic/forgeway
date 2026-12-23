@@ -293,8 +293,8 @@ pub fn init_ci_workflow(
                 )
             } else {
                 format!(
-                    "      - name: Run Makefast Dual-Fork Auto-Measure & Proof Gate\n\
-                     \x20       run: makefast --no-prompt --json profile auto --baseline-ref {default_branch} --rounds 5"
+                    "      - name: Run Makefast Split-Plane Compare & Proof Gate\n\
+                     \x20       run: makefast --no-prompt --json compare --baseline-ref {default_branch} --rounds 5"
                 )
             };
 
@@ -375,7 +375,7 @@ pub fn init_ci_workflow(
              \x20 stage: prove\n\
              \x20 needs: [\"lint_checks\"]\n\
              \x20 script:\n\
-             \x20   - makefast --no-prompt --json profile auto --baseline-ref {default_branch} --rounds 5\n",
+             \x20   - makefast --no-prompt --json compare --baseline-ref {default_branch} --rounds 5\n",
             lang = stack.language,
             lint = stack.lint_cmd,
             test = stack.test_cmd,
@@ -1024,10 +1024,9 @@ fn render_optimized_workflow_yaml(
         test_yaml = format_run_steps(&lane2_pairs),
     ));
 
-    // Parallel Lane 3: Makefast Dual-Fork Differential Proof & TIA Fast-Lane (`needs: []`)
-    let mf_cmd = format!(
-        "makefast --no-prompt --json profile auto --baseline-ref {default_branch} --rounds 3"
-    );
+    // Parallel Lane 3: Makefast Split-Plane Differential Proof & TIA Fast-Lane (`needs: []`)
+    let mf_cmd =
+        format!("makefast --no-prompt --json compare --baseline-ref {default_branch} --rounds 3");
     opt_jobs_map.insert(
         "makefast-differential-proof".to_string(),
         JobSpec {

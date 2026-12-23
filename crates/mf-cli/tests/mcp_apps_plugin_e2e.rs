@@ -687,6 +687,10 @@ async fn eval_cdp_json(cdp: &CdpClient, expression: &str) -> Value {
 async fn live_headless_chrome_mcp_app_bundle_proves_container_responsiveness_and_zero_pixel_overlap(
 ) {
     let Some(chrome_bin) = discover_chromium_binary(None) else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_CHROME=1 is set, but no Chrome/Chromium binary was found"
+        );
         eprintln!(
             "SKIPPED live_headless_chrome_mcp_app_bundle_proves_container_responsiveness_and_zero_pixel_overlap: no Chrome/Chromium binary found on host"
         );

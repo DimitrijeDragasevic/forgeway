@@ -8,6 +8,10 @@ use tempfile::tempdir;
 fn makefast_fork_cli_create_list_probe_and_destroy_end_to_end() {
     let bin = env!("CARGO_BIN_EXE_makefast");
     let Some(pg_ctl) = discover_pg_ctl() else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but pg_ctl is not installed"
+        );
         eprintln!("skipping CLI fork E2E test: pg_ctl not installed");
         return;
     };
@@ -15,6 +19,10 @@ fn makefast_fork_cli_create_list_probe_and_destroy_end_to_end() {
     let initdb = pg_bin_dir.join("initdb");
     let psql = pg_bin_dir.join("psql");
     if !initdb.exists() || !psql.exists() {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but initdb or psql is missing next to pg_ctl"
+        );
         return;
     }
 

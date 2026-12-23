@@ -12,15 +12,37 @@ on:
         default: "v1.0.0-rc.1"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  verify:
+    name: Verify formatting, clippy, and unit tests before release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-verify
+
+      - name: Format, Clippy, and Workspace Tests
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --lib --no-fail-fast
+
   build:
     name: Build ${{ matrix.target }}
+    needs: [verify]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -94,6 +116,8 @@ jobs:
     name: Assemble SHA256SUMS & Publish Release
     needs: [build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

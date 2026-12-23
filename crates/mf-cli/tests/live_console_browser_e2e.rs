@@ -339,6 +339,10 @@ async fn capture_and_verify_png(cdp: &CdpClient) -> Vec<u8> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_makefast_serve_console_in_headless_chrome_e2e() {
     let Some(chrome_bin) = discover_chromium_binary(None) else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_CHROME=1 is set, but no Chrome/Chromium binary was found"
+        );
         eprintln!(
             "SKIPPED live_makefast_serve_console_in_headless_chrome_e2e: no Chrome/Chromium binary found on host"
         );
@@ -585,6 +589,10 @@ async fn live_makefast_serve_console_in_headless_chrome_e2e() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e() {
     let Some(chrome_bin) = discover_chromium_binary(None) else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_CHROME=1 is set, but no Chrome/Chromium binary was found"
+        );
         eprintln!(
             "SKIPPED live_makefast_ui_firing_alarm_and_fork_in_headless_chrome_e2e: no Chrome/Chromium binary found on host"
         );

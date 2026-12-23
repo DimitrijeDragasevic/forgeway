@@ -1077,6 +1077,7 @@ impl Drop for EphemeralPostgres {
 pub fn which_binary(name: &str) -> Option<PathBuf> {
     let candidates = [
         format!("/opt/homebrew/bin/{name}"),
+        format!("/opt/homebrew/opt/postgresql@16/bin/{name}"),
         format!("/usr/local/bin/{name}"),
         format!("/usr/bin/{name}"),
         format!("/bin/{name}"),
@@ -1085,6 +1086,17 @@ pub fn which_binary(name: &str) -> Option<PathBuf> {
         let p = PathBuf::from(c);
         if p.exists() {
             return Some(p);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir("/usr/lib/postgresql") {
+        let mut pg_bins: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join("bin").join(name))
+            .filter(|p| p.exists())
+            .collect();
+        pg_bins.sort();
+        if let Some(latest) = pg_bins.pop() {
+            return Some(latest);
         }
     }
     if let Ok(path_var) = std::env::var("PATH") {

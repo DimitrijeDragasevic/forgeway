@@ -57,6 +57,10 @@ async fn wait_js(cdp: &CdpClient, expr: &str, timeout: Duration, label: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn j077_live_chrome_cdp_multi_viewport_100_interaction_matrix() {
     let Some(chrome_bin) = discover_chromium_binary(None) else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_CHROME=1 is set, but no Chrome/Chromium binary was found"
+        );
         eprintln!(
             "SKIPPED j077_live_chrome_cdp_multi_viewport_100_interaction_matrix: no Chrome binary"
         );

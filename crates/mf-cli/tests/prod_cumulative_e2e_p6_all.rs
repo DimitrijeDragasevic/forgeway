@@ -247,6 +247,11 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
     );
 
     // Render the live embedded React 19 + TypeScript + Vite Console in real stock Headless Chrome!
+    assert!(
+        discover_chromium_binary(None).is_some()
+            || std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+        "MAKEFAST_REQUIRE_CHROME=1 is set, refusing to skip Chrome assertions in prod_cumulative_e2e_p6_all"
+    );
     if discover_chromium_binary(None).is_some() {
         let browser_pol = BrowserPolicyConfig {
             routes: vec!["/".to_string()],

@@ -553,6 +553,11 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
     .unwrap();
     assert!(tri_ok.passed);
 
+    assert!(
+        discover_chromium_binary(None).is_some()
+            || std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+        "MAKEFAST_REQUIRE_CHROME=1 is set, refusing to skip Chrome assertions in cumulative_e2e_s5"
+    );
     let browser_ok = if discover_chromium_binary(None).is_some() {
         let bpol = BrowserPolicyConfig {
             viewport_width: 640,

@@ -785,6 +785,11 @@ async fn j04_live_chrome_console_and_cross_surface_parity() {
     auth_ui_guard.stop();
 
     // 3. Real Headless Google Chrome CDP full user interaction on live `makefast ui`
+    assert!(
+        discover_chromium_binary(None).is_some()
+            || std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+        "MAKEFAST_REQUIRE_CHROME=1 is set, refusing to skip Chrome assertions in j04"
+    );
     if let Some(chrome_bin) = discover_chromium_binary(None) {
         let (mut ui_guard, addr) = env.spawn_daemon(
             &["ui", "--bind", "127.0.0.1:0", "--insecure-no-auth"],
@@ -1057,6 +1062,11 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
 
     // 4. Real Headless Chrome Visual Diff (`platform browser-prove`):
     //    Clean vs Clean => 0 diff pixels; Clean vs VisualShift => >0 diff pixels!
+    assert!(
+        discover_chromium_binary(None).is_some()
+            || std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+        "MAKEFAST_REQUIRE_CHROME=1 is set, refusing to skip Chrome assertions in j05"
+    );
     if discover_chromium_binary(None).is_some() {
         let vis_dir = env.tmp_dir.join("srv-visual-shift");
         fs::create_dir_all(&vis_dir).unwrap();
@@ -1148,6 +1158,10 @@ async fn j05_record_replay_trifork_and_browser_visual_diff_journey() {
 fn j06_live_postgres_migration_locks_and_fk_subset_masking() {
     let start = Instant::now();
     let Some(pg) = EphemeralPostgres::start_if_available() else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but pg_ctl/initdb are unavailable"
+        );
         eprintln!("SKIPPED j06_live_postgres_migration_locks_and_fk_subset_masking: pg_ctl/initdb unavailable");
         return;
     };

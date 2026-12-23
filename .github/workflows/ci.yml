@@ -18,8 +18,11 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/**
+      - plugin/**
       - scripts/**
+      - action.yml
       - ui/dist/**
+      - ui/dist-mcp/**
       - .github/workflows/ci.yml
   pull_request:
     branches:
@@ -28,10 +31,16 @@ on:
       - Cargo.toml
       - Cargo.lock
       - crates/**
+      - plugin/**
       - scripts/**
+      - action.yml
       - ui/dist/**
+      - ui/dist-mcp/**
       - .github/workflows/ci.yml
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: makefast-verify-${{ github.ref }}
@@ -86,7 +95,15 @@ jobs:
             sudo apt-get update -qq
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
               lld bubblewrap nftables iproute2 xfsprogs btrfs-progs postgresql postgresql-contrib unzip ca-certificates curl
+            if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-browser || \
+                sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium || true
+            fi
             sudo systemctl stop postgresql || true
+            PG_BIN_DIR="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$PG_BIN_DIR" ] && [ -n "${GITHUB_PATH:-}" ]; then
+              echo "$PG_BIN_DIR" >> "$GITHUB_PATH"
+            fi
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
             sudo truncate -s 4G /tmp/mf-verify-xfs.img
             sudo mkfs.xfs -q -m reflink=1,crc=1 /tmp/mf-verify-xfs.img
@@ -95,6 +112,9 @@ jobs:
             sudo chmod 1777 /tmp/mf-verify-cow
             if [ -n "${GITHUB_ENV:-}" ]; then
               echo "TMPDIR=/tmp/mf-verify-cow" >> "$GITHUB_ENV"
+              echo "MAKEFAST_REQUIRE_POSTGRES=1" >> "$GITHUB_ENV"
+              echo "MAKEFAST_REQUIRE_CHROME=1" >> "$GITHUB_ENV"
+              echo "MAKEFAST_REQUIRE_COW=1" >> "$GITHUB_ENV"
             fi
           fi
           if [ -n "${RUNNER_TEMP:-}" ]; then
@@ -154,6 +174,7 @@ jobs:
         run: |
           brew install postgresql@16
           echo "/opt/homebrew/opt/postgresql@16/bin" >> "$GITHUB_PATH"
+          echo "MAKEFAST_REQUIRE_POSTGRES=1" >> "$GITHUB_ENV"
 
       - name: Cache Cargo registry and compiled dependencies
         uses: Swatinem/rust-cache@v2

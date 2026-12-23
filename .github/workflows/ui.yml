@@ -18,6 +18,9 @@ on:
       - .github/workflows/ui.yml
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: makefast-ui-${{ github.ref }}
   cancel-in-progress: true
@@ -51,11 +54,11 @@ jobs:
       - name: Build air-gapped Vite bundle
         run: npm run build
 
-      - name: Verify embedded ui/dist is up to date
+      - name: Verify embedded ui/dist and ui/dist-mcp are up to date
         working-directory: .
         run: |
-          if ! git diff --exit-code -- ui/dist; then
-            echo "::error::ui/dist is out of sync with ui/src. Run 'cd ui && npm run build' and commit ui/dist."
+          if ! git diff --exit-code -- ui/dist ui/dist-mcp; then
+            echo "::error::ui/dist or ui/dist-mcp is out of sync with ui/src. Run 'cd ui && npm run build' and commit ui/dist and ui/dist-mcp."
             exit 1
           fi
 

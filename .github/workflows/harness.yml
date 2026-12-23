@@ -13,8 +13,10 @@ on:
       - Cargo.lock
       - crates/**
       - harness/**
+      - plugin/**
       - scripts/**
       - ui/dist/**
+      - ui/dist-mcp/**
       - .github/workflows/harness.yml
   push:
     branches:
@@ -22,15 +24,19 @@ on:
     paths:
       - Cargo.toml
       - Cargo.lock
+      - crates/**
       - harness/**
-      - crates/mf-fork/**
-      - crates/mf-cli/src/**
+      - plugin/**
       - scripts/**
       - ui/dist/**
+      - ui/dist-mcp/**
       - .github/workflows/harness.yml
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: makefast-harness-${{ github.ref }}
