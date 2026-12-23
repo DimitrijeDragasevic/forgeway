@@ -14,7 +14,7 @@ No. Makefast refuses to start an open network server unless you explicitly confi
 
 - **Web Dashboard (`makefast ui`):** Needs `--token <secret>` unless you explicitly add `--insecure-no-auth` for local `127.0.0.1` use. Requires zero third-party LLM API keys.
 - **Team Server (`makefast platform serve`):** Needs both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set), checks tokens on every route, and blocks requests coming from other websites.
-- **Verification Oracle MCP Server (`makefast mcp`):** By default runs locally over stdio with no open network port and exposes only the **10 deterministic verification tools**—rejecting enterprise ops tools (`alarm_*`, `drift_detect`, `canary_eval`, `policy_eval`, etc.) unless `--platform-tools` is explicitly passed. HTTP mode (`--http`) refuses to start without `--token` or an HTTPS OAuth login provider.
+- **Verification Oracle MCP Server (`makefast mcp`):** By default runs locally over stdio with no open network port, confines target paths to the repository workspace, and exposes only the **12 deterministic verification tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`)—rejecting enterprise ops tools (`alarm_*`, `drift_detect`, `canary_eval`, `policy_eval`, etc.) unless `--platform-tools` is explicitly passed (25 tools total). HTTP mode (`--http`) refuses to start without `--token` or an HTTPS OAuth login provider.
 - **Shared Build Cache (`makefast reapi-cache`):** Supports `--write-token` and `--read-only-untrusted` so untrusted PRs can read from the cache without overwriting files used by `main`.
 - **Private Cloud Workers (`makefast platform worker`):** Connect *out* to the team server over TLS and verify signed job instructions before running—no inbound firewall ports needed.
 
@@ -33,10 +33,10 @@ No. Every copy Makefast creates is cut off from the outside world:
 
 ## 3. Can an AI Agent Break My Repo or Steal Keys?
 
-Automated runs (`profile auto` and `agent`) are boxed in:
+Automated and deep verification runs (`compare --mutate`, `[[verify.suites]]`, `profile auto`, and `platform agent`) are boxed in:
 
-- **OS sandbox with no network:** Commands run inside macOS Seatbelt or Linux `bubblewrap` with internet access turned off and host credential folders (SSH keys, `~/.cargo/credentials`, cloud profiles) blocked from reading.
-- **Safe Git:** Git hooks, custom filters, and credential helpers are disabled so a malicious repo can't run hidden scripts during a diff or checkout.
+- **OS sandbox with no network:** Commands run inside macOS Seatbelt or Linux `bubblewrap` with internet access turned off, symlink-free regular-file confinement inside Copy-on-Write forks, and host credential folders (SSH keys, `~/.cargo/credentials`, cloud profiles) blocked from reading.
+- **Safe Git:** Git hooks, custom filters, and credential helpers are disabled, and git refs are validated as commit objects with `--end-of-options` so malicious ref names or repos can't inject flags or run hidden scripts during a diff or checkout.
 - **Protected branches:** Agents can only write to temporary branches (`makefast/*`, `fix/*`, `feat/*`) and are blocked from pushing to `main`, `master`, `trunk`, `production`, or `prod`.
 - **Blocked dangerous commands:** Attempts to invoke destructive cloud or infrastructure commands through a shell are blocked before they start.
 

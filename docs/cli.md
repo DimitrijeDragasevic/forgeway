@@ -12,8 +12,9 @@ Put these global flags **before** any subcommand:
 | Command | What it does |
 | :--- | :--- |
 | `makefast init [--ci] [--force]` | Scans your repo and creates `makefast.toml`. Add `--ci` to also add a GitHub Actions workflow. ([Details](init.md)) |
-| `makefast compare` *(alias: `check`)* | **Hero Split-Plane check:** compares your branch vs. base on isolated copies—running sandboxed tests, SQL/Postgres (`pg_locks`) lock proofs, post-state DB diffing, declarative `[[invariants]]`, optional API property exploration (`--explore`), parallel race proving (`--prove-races`), diff-scoped mutation testing (`--mutate`), and paired `A-B-B-A` statistical speed/trace profiling into one verdict, one **Why This PR Failed** report, and one signed Ed25519 receipt. |
-| `makefast fork create <name>` | Creates a private, offline copy of your database and/or running app with user data scrubbed (`list` / `destroy` / `subset` / `aurora-clone`). ([Aurora Guide](aws-aurora.md)) |
+| `makefast compare` *(alias: `check`)* | **Hero Split-Plane check:** compares your branch vs. base on isolated copies—running sandboxed tests, SQL/Postgres (`pg_locks`) lock proofs, post-state DB diffing, declarative `[[invariants]]` & `[[verify.suites]]`, optional API property exploration (`--explore`), parallel race proving (`--prove-races`), UI boundary fuzzing (`--browser-fuzz`), diff-scoped mutation testing (`--mutate`), and paired `A-B-B-A` statistical speed/trace profiling into one verdict, one **Why This PR Failed** report, and one signed Ed25519 receipt. |
+| `makefast fork create <name>` | Creates a private, offline copy of your database and/or running app with user data scrubbed (`list` / `destroy` / `subset` / `aurora-clone` / `aurora-status` / `aurora-delete`). ([Aurora Guide](aws-aurora.md)) |
+| `makefast plan [--dir <path>] [--github-pr <n>]` | Runs your repository's OpenTofu or Terraform plan without locking state, hiding sensitive values and copies of them. ([Details](plan.md)) |
 | `makefast sql-lint <path>` | Flags SQL migrations that could lock tables and cause downtime. |
 | `makefast prove [--corpus <file>] [--migrations <dir>] [--live-db <sqlite\|postgres://...>]` | Runs Tri-Fork replay and/or live SQLite/PostgreSQL (`pg_locks`) migration lock proof and writes a signed Ed25519 proof receipt. |
 | `makefast record --upstream <url> --corpus-out <file>` | Records real HTTP traffic into a replay file (sensitive headers removed). |
@@ -40,7 +41,7 @@ Enterprise and operations commands live under `makefast platform <subcommand>` t
 | `makefast platform aws-emulator` | Starts the local 9-service AWS simulator (`S3`, `SQS`, `DynamoDB`, `STS`, `KMS`, `SecretsManager`, `SSM`, `IAM`, `EventBridge`) on port `4566`. |
 | `makefast platform telemetry` / `alarm` | Runs the OTLP telemetry gateway, PromQL queries, Perses dashboards, and SLO alarms. |
 | `makefast platform incident` | Replays production alerts on pre-incident copies to reproduce bugs and verify fixes. |
-| `makefast platform rollout` | Canary SLO checks, feature flags (`flagd`), flaky test quarantine, TIA, and merge queues. |
+| `makefast platform rollout` | Canary SLO checks, feature flags (`flagd`), flaky test quarantine, TIA, and $O(\log N)$ pairwise-bisecting merge queues. |
 | `makefast platform agent` | Builds network-denied OS sandboxes and runs quarantined remediation loops. |
 | `makefast platform wasm-check` | Runs or packages fuel-metered WebAssembly 1.0 policy checks. |
 | `makefast platform run-workflow` | Runs GitHub Actions workflows locally with CoW step snapshots and SLSA v1.0 provenance. |
@@ -60,8 +61,8 @@ makefast --root ./my-service compare \
   --workload-query "SELECT count(*) FROM orders" \
   --markdown-out pr-report.md
 
-# Explore edge-case API sequences, prove concurrent routes have no double-spend races, and mutation-test changed lines
-makefast --root ./my-service compare --explore --prove-races --mutate
+# Explore edge-case API sequences, prove concurrent routes have no double-spend races, fuzz UI edge states, and mutation-test changed lines
+makefast --root ./my-service compare --explore --prove-races --browser-fuzz --mutate
 
 # Pull a 1% FK-valid scrubbed Postgres subset or clone an AWS Aurora cluster
 makefast fork subset --source-url postgres://... --target-dir ./subset --percent 1.0

@@ -1,6 +1,6 @@
 # Record-replay: what recording costs and how often a replay is exact
 
-Plan: [docs/plans/fork-replay-measurements.md](../../docs/plans/fork-replay-measurements.md), slice 3.
+Measurement slice 3 (see [measurements/README.md](../README.md)).
 
 ## Question
 

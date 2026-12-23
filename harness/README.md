@@ -1,6 +1,6 @@
 # Harness
 
-The harness proves the rows of [docs/plans/product-plan.md §7](../docs/plans/product-plan.md#7-build-order) by running the built `makefast` binary against one shared sample repository and checking what a user sees. Design background and slice-end review rules live in [docs/plans/harness.md](../docs/plans/harness.md).
+The harness proves all 12 platform slices (`stages/s1.sh` through `stages/s12.sh`; see [docs/e2e-platform-status.md](../docs/e2e-platform-status.md)) by running the built `makefast` binary against one shared sample repository and checking what a user sees.
 
 Runs are cumulative: `run.sh K` executes stages `1..K` in order inside one scratch directory (`$WORK`), and each stage works on the repository state that earlier stages left behind in `$WORK/repo`.
 

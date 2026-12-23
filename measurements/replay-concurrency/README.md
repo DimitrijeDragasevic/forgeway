@@ -1,7 +1,6 @@
 # Replay-concurrency: the Go startup differences and replay with 16 requests in flight
 
-Plan: [docs/plans/fork-replay-measurements.md](../../docs/plans/fork-replay-measurements.md),
-slice 8. It builds on slice 3,
+Measurement slice 8 (see [measurements/README.md](../README.md)). It builds on slice 3,
 [record-replay](../record-replay/README.md), whose subject and controls it
 reuses.
 

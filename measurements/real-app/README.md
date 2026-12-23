@@ -1,6 +1,6 @@
 # Real application, stages A to D
 
-Stages A, B, C and D of slice 5 of [the measurement plan](../../docs/plans/fork-replay-measurements.md#slice-5-real-app).
+Stages A, B, C and D of measurement slice 5 (see [measurements/README.md](../README.md)).
 Stage A is described first; [stage B](#stage-b),
 [stage C](#stage-c-record-and-replay) and
 [stage D](#stage-d-the-pages-in-the-browser-modes) build on it and have sections of

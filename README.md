@@ -18,7 +18,7 @@ Makefast gives you real copies without the wait:
 
 1. **Instant, Private Copies.** Instead of duplicating a 10 GB database file by file, Makefast shares unchanged disk blocks with the original and only stores what your test changes. Real customer info is replaced with fake data, and the copy has no internet access—so tests can never email a real user or charge a real card.
 2. **Honest Results.** Behavior checks freeze the clock and randomness so flaky tests disappear. Speed checks run separately at full native speed so tracing never skews your numbers.
-3. **Clear Proof on Every PR.** One command (`makefast compare`) runs behavior, post-state database integrity & `[[invariants]]`, optional stateful API exploration (`--explore`), parallel race checks (`--prove-races`), diff-scoped mutation coverage (`--mutate`), database lock proofs, paired `A-B-B-A` statistical speed checks, and OpenTelemetry `gen_ai.*` checks—explaining **why a PR failed**, signing a proof receipt, and opening in the 3-tab dashboard (**Changes**, **Sandboxes**, **Traces**).
+3. **Clear Proof on Every PR.** One command (`makefast compare`) runs behavior, post-state database integrity & `[[invariants]]`, optional stateful API exploration (`--explore`), parallel race checks (`--prove-races`), UI boundary fuzzing (`--browser-fuzz`), diff-scoped mutation coverage (`--mutate`), database lock proofs, paired `A-B-B-A` statistical speed checks, and OpenTelemetry `gen_ai.*` checks—explaining **why a PR failed**, signing a proof receipt, and opening in the 3-tab dashboard (**Changes**, **Sandboxes**, **Traces**).
 4. **Built as a Verification Oracle for AI Coding Agents.** Connect Claude Code, Cursor, or Codex over `makefast mcp` (12 focused verification tools including `compare_branch`, `verify_properties`, and `verify_diff_mutations`, with zero API keys in Makefast) so your agent verifies edits against real sandboxes, databases, concurrency races, and traces before asking you to merge.
 
 ---
@@ -97,6 +97,7 @@ Use [`action.yml`](action.yml) to automatically block broken or slow pull reques
 | **[Getting Started](docs/getting-started.md)** | 5-minute setup, sample `makefast.toml`, dashboard tour, and AI editor setup. |
 | **[AWS Aurora & 1% Subsetting](docs/aws-aurora.md)** | One-command AWS IAM role setup, native Aurora fast clones, and 1% scrubbed DB subsets. |
 | **[How It Works](docs/architecture.md)** | Plain-English explanation of the design and codebase layout. |
+| **[Platform & Verification Status](docs/e2e-platform-status.md)** | Crate-by-crate architecture, default vs. opt-in CLI paths, and real-runtime test coverage. |
 | **[Security & Safety](docs/security.md)** | How Makefast keeps your data, secrets, and live servers safe. |
 | **[Benchmarks & Limits](docs/benchmarks.md)** | Real measurements, charts, and an honest list of what still has limits. |
 | **[Command Cheat Sheet](docs/cli.md)** | Quick list of `makefast` commands and copy-paste examples. |

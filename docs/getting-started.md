@@ -108,12 +108,17 @@ routes = ["/"]
 post_state_db_diff = true        # Compare actual DB rows & foreign keys after requests
 explore_properties = false       # Set true (or pass --explore) to auto-probe edge cases & shrink bugs
 prove_races = false              # Set true (or pass --prove-races) to test parallel double-spend races
+browser_fuzz = false             # Set true (or pass --browser-fuzz) to probe UI routes with null/[]/0/UTF-8
 mutate_diff = false              # Set true (or pass --mutate) to mutation-test changed lines in parallel
 sprt_confidence = 0.99           # Paired A-B-B-A confidence level for latency comparisons
 
 [[invariants]]                   # Optional business rules checked automatically on every run
 name = "balances-never-negative"
 sql = "SELECT COUNT(*) = 0 FROM accounts WHERE balance_cents < 0"
+
+# [[verify.suites]]              # Optional external formal/property suites attested in receipts
+# name = "domain-proptest"
+# command = "cargo test --locked -- prop_"
 ```
 
 ---
@@ -160,7 +165,7 @@ makefast --root ./my-service ui --bind 127.0.0.1:8789 --insecure-no-auth
 
 The dashboard works completely offline with **3 focused tabs** and zero API-key setup:
 
-- **Changes** — Pick a branch or PR to see the verdict, **Why this PR failed** report (with failing assertions, SQL lock findings, and inline **Inspect →** code + sandbox re-run), latency/memory deltas, changed routes, sizing, and one-click Markdown report copy.
+- **Changes** — Pick a branch or PR to see the verdict, **Why this PR failed** report (with plain-English check cards, Deep Verification drawers for surviving mutant `file:line` diffs, shrunk API counterexamples, and UI edge cases, plus SQL lock findings and inline **Inspect →** code + sandbox re-run), paired `A-B-B-A` Speed Confidence cards, latency/memory deltas, changed routes, sizing, and one-click Markdown report copy.
 - **Sandboxes** — Inspect the live topology of active app/database copies, copy `psql` commands, or tear down sandboxes.
 - **Traces** — Scrub through Chrome DevTools-style request timelines, nested SQL queries, and hot CPU functions to pinpoint regressions.
 

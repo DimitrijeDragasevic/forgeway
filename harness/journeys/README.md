@@ -1,6 +1,6 @@
 # Exhaustive Multi-User Journey Matrix, Fuzzing & FizzBuzz Ship Gate
 
-This suite verifies Makefast the way real users install and operate it across **every user-facing surface**—CLI, Platform subcommands, all 23 MCP tools, all `mf-ui` & `mf-control` HTTP/SSE/CSRF/auth routes, every Web Console UI interactive control, 4-viewport real Headless Chrome CDP, live PostgreSQL 17, OTLP telemetry/PromQL/alarms, local AWS emulator, polyglot FizzBuzz apps, and multi-layer fuzzing.
+This suite verifies Makefast the way real users install and operate it across **every user-facing surface**—CLI, Platform subcommands, all 25 MCP tools (12-tool Verification Oracle default + 13 enterprise `--platform-tools`), all `mf-ui` & `mf-control` HTTP/SSE/CSRF/auth routes, every Web Console UI interactive control, 4-viewport real Headless Chrome CDP, live PostgreSQL 17, OTLP telemetry/PromQL/alarms, local AWS emulator, polyglot FizzBuzz apps, and multi-layer fuzzing.
 
 ## Running
 
@@ -23,7 +23,7 @@ bash harness/run-journeys.sh --matrix --baseline /tmp/prev/matrix-report.json --
 ### 1. Core Clean-Room Real-Install Matrix (`user_journey_matrix_e2e.rs`, `J01`–`J10`)
 - `J01` Solo Dev clean install + Python FizzBuzz + SQLite + Ed25519 receipt tamper control
 - `J02` Polyglot Dev (Python + Node.js ESM `.test.mjs` + Go FizzBuzz) + CoW Fork `ShadowMasker` PII verification
-- `J03` AI Coding Agent MCP Oracle (stdio 10-tool + HTTP Bearer auth `401`/`200` + `--platform-tools`)
+- `J03` AI Coding Agent MCP Oracle (stdio 12-tool + HTTP Bearer auth `401`/`200` + `--platform-tools`)
 - `J04` Live Chrome Console CDP (Changes/Sandboxes/Traces, `0` JS/fetch errors, PNG screenshot, CLI == UI parity, `403` CSRF)
 - `J05` Real HTTP Record (JWT header scrub) + Replay + Tri-Fork `prove` + Chrome `browser-prove` (`0`px vs CSS shift)
 - `J06` Live Ephemeral PostgreSQL 17 (`pg_ctl`): `pg_locks` safe vs `DO $$` lock proof + 10% FK-preserving `fork subset`
@@ -44,9 +44,9 @@ bash harness/run-journeys.sh --matrix --baseline /tmp/prev/matrix-report.json --
 - `J019` Security, TUI & Parity: 40 prompt-injection quarantines + 25 TUI tab×size renders + 20 `sandbox-run` presets + 15 `browser-config` + 20 `platform` alias parity checks (`120` sub-tests)
 - `J020` CI & Split-Plane Compare: 40 `ci init` + 30 `ci optimize` + 30 `compare`/`check`/`profile` runs (`100` sub-tests)
 
-### 3. Exhaustive MCP (All 23 Tools) & HTTP/Control-Plane Matrix (`journey_matrix_mcp_api_100.rs`, `J041`–`J045`, 590+ live calls)
-- `J041` 10-Tool Oracle MCP HTTP: all 13 enterprise tools blocked, CSRF/auth/405 guards, batch sizes 1..10 & >32 cap, 80 live oracle calls (`115+` sub-tests)
-- `J042` 23-Tool Full Platform MCP (`--platform-tools`): 130 live parameterized calls across every enterprise & oracle tool (`131` sub-tests)
+### 3. Exhaustive MCP (All 25 Tools) & HTTP/Control-Plane Matrix (`journey_matrix_mcp_api_100.rs`, `J041`–`J045`, 590+ live calls)
+- `J041` 12-Tool Oracle MCP HTTP: all 13 enterprise tools blocked, CSRF/auth/405 guards, batch sizes 1..10 & >32 cap, 80+ live oracle calls (`115+` sub-tests)
+- `J042` 25-Tool Full Platform MCP (`--platform-tools`): 130+ live parameterized calls across every enterprise & oracle tool (`131+` sub-tests)
 - `J043` All 26 `mf-ui` HTTP/SSE/Action routes × no-auth `401` / bad-origin `403` / wrong-port `403` / `415` / `400` / `405` / `200` (`116` sub-tests)
 - `J044` `mf-control` Control Plane: 15 valid GitHub HMAC webhooks + 15 invalid HMAC `401` + 45 job claim/complete/409-conflict transitions + 24 APIs + real `worker --once` (`110` sub-tests)
 - `J045` MCP Stdio Pipe Stress: 40 valid + 20 notifications + 60 malformed/traversal error frames + liveness probe (`121` sub-tests)
