@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REAL_SCRIPT_DIR="$(cd "$(dirname "$(readlink "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")")" 2>/dev/null && pwd || printf '%s' "$SCRIPT_DIR")"
-PLUGIN_DIR="$(cd "$REAL_SCRIPT_DIR/.." && pwd)"
-REPO_CANDIDATE="$(cd "$PLUGIN_DIR/.." 2>/dev/null && pwd || true)"
+PHYSICAL_SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PLUGIN_DIR="$(cd -P "$PHYSICAL_SCRIPT_DIR/.." && pwd -P)"
+REPO_CANDIDATE="$(cd -P "$PLUGIN_DIR/.." 2>/dev/null && pwd -P || true)"
 
 supports_ui_apps() {
   "$1" mcp --help 2>&1 | grep -q -- '--ui-apps'
@@ -56,11 +55,11 @@ fi
 
 TARGET_ROOT="${MAKEFAST_ROOT:-}"
 if [ -z "$TARGET_ROOT" ]; then
-  if [ -f "$PWD/makefast.toml" ]; then
+  if [ -f "$PWD/makefast.toml" ] && [ "$PWD" != "$PLUGIN_DIR" ]; then
     TARGET_ROOT="$PWD"
-  elif GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
+  elif [ "$PWD" != "$PLUGIN_DIR" ] && GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
     TARGET_ROOT="$GIT_TOP"
-  elif [ -f "${REPO_CANDIDATE}/Cargo.toml" ] && [ -f "${REPO_CANDIDATE}/action.yml" ] && [ "$PWD" = "/" -o "$PWD" = "$HOME" ]; then
+  elif [ -f "${REPO_CANDIDATE}/Cargo.toml" ] && [ -f "${REPO_CANDIDATE}/action.yml" ]; then
     TARGET_ROOT="${REPO_CANDIDATE}"
   else
     TARGET_ROOT="$PWD"
