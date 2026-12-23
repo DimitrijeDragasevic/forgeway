@@ -1193,7 +1193,7 @@ async fn e2e_3_control_plane_worker_spa_mcp_and_audit() {
         .collect();
     assert_eq!(lines.len(), 3, "expected 3 JSON-RPC replies: {lines:?}");
     assert_eq!(lines[0]["result"]["protocolVersion"], "2026-07-28");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 12);
     assert_eq!(lines[2]["result"]["isError"], false);
     assert!(lines[2]["result"]["content"][0]["text"]
         .as_str()
@@ -1951,6 +1951,10 @@ jobs:
             PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
         mac_chrome.is_file().then_some(mac_chrome)
     });
+    assert!(
+        chrome_bin.is_some() || std::env::var("MAKEFAST_REQUIRE_CHROME").as_deref() != Ok("1"),
+        "MAKEFAST_REQUIRE_CHROME=1 is set, refusing to skip Chrome assertions in full_platform_e2e_suite"
+    );
     if let Some(chrome) = chrome_bin {
         let html = "<!doctype html><html><body style='margin:0;background:#101828;color:#f8fafc;font-family:monospace'><h1>Makefast Deterministic UI</h1></body></html>";
         let (html_addr, html_task) =

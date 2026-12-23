@@ -704,8 +704,8 @@ async fn cumulative_s1_to_s6_oidc_audit_interactive_console_16_tool_mcp_sandbox_
         .expect("tools array");
     assert_eq!(
         tools_arr.len(),
-        23,
-        "expected all 23 platform + oracle MCP tools"
+        25,
+        "expected all 25 platform + oracle MCP tools"
     );
 
     for (req_id, tool_name, args) in [

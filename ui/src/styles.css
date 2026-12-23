@@ -1739,7 +1739,7 @@ table tbody tr:hover {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
 }
 
 @container console (min-width: 900px) {
@@ -1749,8 +1749,21 @@ table tbody tr:hover {
 }
 
 .visualizer-canvas-card {
-  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  min-height: 436px;
+  height: 100%;
+  margin-bottom: 0;
   overflow: hidden;
+}
+
+.visualizer-canvas-card > .kinetic-svg-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .kinetic-svg-stage {
@@ -1802,13 +1815,29 @@ table tbody tr:hover {
 }
 
 .object-inspector-card {
-  padding: 14px 16px;
+  position: relative;
+  min-height: 356px;
+  height: 356px;
+  padding: 0;
+  margin-bottom: 0;
+  overflow: hidden;
+}
+
+@container console (min-width: 900px) {
+  .object-inspector-card {
+    min-height: 436px;
+    height: 100%;
+  }
 }
 
 .object-inspector-scroll {
+  position: absolute;
+  inset: 0;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+  overflow-y: auto;
 }
 
 .inspector-head {
