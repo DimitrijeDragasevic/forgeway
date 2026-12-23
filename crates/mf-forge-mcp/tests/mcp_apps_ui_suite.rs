@@ -160,7 +160,12 @@ fn mcp_server_serves_air_gapped_mcp_app_resource_and_negotiates_host_versions() 
     let server = McpServer::new(ops).with_verification_oracle(ext);
 
     // 1. Version negotiation across Claude Desktop / Antigravity / Codex MCP client versions
-    for requested in ["2025-03-26", "2025-06-18", "2025-11-25", MCP_PROTOCOL_VERSION] {
+    for requested in [
+        "2025-03-26",
+        "2025-06-18",
+        "2025-11-25",
+        MCP_PROTOCOL_VERSION,
+    ] {
         let init_resp = eval_rpc(
             &server,
             json!({

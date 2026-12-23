@@ -1718,6 +1718,33 @@ fn handle_resources_read(id: Value, params: Option<Value>) -> Value {
     )
 }
 
+fn auto_measure_input_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "app_name": { "type": ["string", "null"] },
+            "feature_name": { "type": ["string", "null"] },
+            "baseline_ref": { "type": ["string", "null"], "description": "Baseline git ref (auto-detected if omitted)" },
+            "candidate_ref": { "type": ["string", "null"], "description": "Candidate git ref or WORKTREE (auto-detected if omitted)" },
+            "rounds": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
+            "warmup_rounds": { "type": ["integer", "null"], "minimum": 0, "maximum": 20 },
+            "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
+            "emulate_target": { "type": ["string", "null"], "description": "Optional cloud target preset (e.g. aws-fargate-nano, aws-t4g-micro)" },
+            "export_tests_dir": { "type": ["string", "null"] },
+            "build_cmd": { "type": ["string", "null"] },
+            "start_cmd": { "type": ["string", "null"] },
+            "health_path": { "type": ["string", "null"] },
+            "extra_endpoints": { "type": "array", "items": { "type": "string" } },
+            "llm_endpoint": { "type": ["string", "null"] },
+            "llm_provider": { "type": ["string", "null"] },
+            "llm_model": { "type": ["string", "null"] },
+            "llm_api_key": { "type": ["string", "null"] },
+            "max_agent_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 12 }
+        },
+        "additionalProperties": false
+    })
+}
+
 fn mcp_ui_inline_meta() -> Value {
     json!({
         "ui": {
@@ -2025,30 +2052,7 @@ fn platform_extension_tool_definitions() -> Vec<Value> {
         json!({
             "name": "profile_auto_measure",
             "description": "Explore repository git diff, discover HTTP routes and impacted tests (plus optional sandboxed BYOK LLM benchmark synthesis), and run ephemeral dual-fork A/B performance & capacity profiling.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "app_name": { "type": ["string", "null"] },
-                    "feature_name": { "type": ["string", "null"] },
-                    "baseline_ref": { "type": ["string", "null"], "description": "Baseline git ref (auto-detected if omitted)" },
-                    "candidate_ref": { "type": ["string", "null"], "description": "Candidate git ref or WORKTREE (auto-detected if omitted)" },
-                    "rounds": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
-                    "warmup_rounds": { "type": ["integer", "null"], "minimum": 0, "maximum": 20 },
-                    "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
-                    "emulate_target": { "type": ["string", "null"], "description": "Optional cloud target preset (e.g. aws-fargate-nano, aws-t4g-micro)" },
-                    "export_tests_dir": { "type": ["string", "null"] },
-                    "build_cmd": { "type": ["string", "null"] },
-                    "start_cmd": { "type": ["string", "null"] },
-                    "health_path": { "type": ["string", "null"] },
-                    "extra_endpoints": { "type": "array", "items": { "type": "string" } },
-                    "llm_endpoint": { "type": ["string", "null"] },
-                    "llm_provider": { "type": ["string", "null"] },
-                    "llm_model": { "type": ["string", "null"] },
-                    "llm_api_key": { "type": ["string", "null"] },
-                    "max_agent_turns": { "type": ["integer", "null"], "minimum": 1, "maximum": 12 }
-                },
-                "additionalProperties": false
-            },
+            "inputSchema": auto_measure_input_schema(),
             "_meta": mcp_ui_inline_meta()
         }),
         json!({
@@ -2261,20 +2265,7 @@ fn ui_app_only_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ui_auto_measure",
             "description": "App-only dual-fork A/B auto-measure trigger.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "app_name": { "type": ["string", "null"] },
-                    "feature_name": { "type": ["string", "null"] },
-                    "baseline_ref": { "type": ["string", "null"] },
-                    "candidate_ref": { "type": ["string", "null"] },
-                    "rounds": { "type": ["integer", "null"], "minimum": 1, "maximum": 100 },
-                    "warmup_rounds": { "type": ["integer", "null"], "minimum": 0, "maximum": 20 },
-                    "concurrency": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
-                    "emulate_target": { "type": ["string", "null"] }
-                },
-                "additionalProperties": false
-            },
+            "inputSchema": auto_measure_input_schema(),
             "_meta": app_only
         }),
         json!({

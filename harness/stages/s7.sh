@@ -108,6 +108,9 @@ else
   fail_check "S7-02" "MCP stdio or audit verification failed (oracle=$ORACLE_TOOL_COUNT plat=$PLAT_TOOL_COUNT plan_blocked=$PLAN_BLOCKED_IN_ORACLE outside_blocked=$OUTSIDE_SQL_BLOCKED list_rc=$S7_AUDIT_LIST_RC audit_rc=$S7_AUDIT_RC)"
 fi
 
+mkdir -p "$S7_DIR/repo/sub" "$S7_DIR/plugin-links"
+ln -sf "$ROOT_DIR/plugin" "$S7_DIR/plugin-links/makefast"
+
 MCP_APP_REQ="$(cat <<'JSON'
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"antigravity-host","version":"1.0"}}}
 {"jsonrpc":"2.0","id":2,"method":"resources/list","params":{}}
@@ -116,24 +119,38 @@ MCP_APP_REQ="$(cat <<'JSON'
 {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"ui_extended_snapshot","arguments":{}}}
 JSON
 )"
-MCP_APP_OUT="$(printf '%s\n' "$MCP_APP_REQ" | "$MAKEFAST_BIN" --root "$S7_DIR/repo" mcp --ui-apps 2>/dev/null || true)"
+MCP_APP_OUT="$(cd "$S7_DIR/repo/sub" && MAKEFAST_BIN="$MAKEFAST_BIN" MAKEFAST_ROOT="$S7_DIR/repo" bash "$S7_DIR/plugin-links/makefast/bin/makefast-mcp" <<<"$MCP_APP_REQ" 2>/dev/null || true)"
 APP_NEG_VER="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '1p' | jq -r '.result.protocolVersion' 2>/dev/null || echo "")"
 APP_RES_URI="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '2p' | jq -r '.result.resources[0].uri' 2>/dev/null || echo "")"
 APP_RES_MIME="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '3p' | jq -r '.result.contents[0].mimeType' 2>/dev/null || echo "")"
-APP_HTML_LEN="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '3p' | jq -r '.result.contents[0].text | length' 2>/dev/null || echo 0)"
-APP_HAS_ENTRYPOINT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '4p' | jq -r 'any(.result.tools[]; .name == "inspect_trace" and ._meta.ui.resourceUri == "ui://makefast/console.html")' 2>/dev/null || echo false)"
+APP_HTML_TEXT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '3p' | jq -r '.result.contents[0].text' 2>/dev/null || echo "")"
+APP_HTML_LEN="${#APP_HTML_TEXT}"
+APP_TOOL_COUNT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '4p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
+APP_MODEL_TOOL_COUNT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '4p' | jq -r '[.result.tools[] | select((._meta.ui.visibility // ["model"]) | index("model"))] | length' 2>/dev/null || echo 0)"
+APP_HAS_ENTRYPOINT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '4p' | jq -r 'any(.result.tools[]; .name == "inspect_trace" and ._meta.ui.resourceUri == "ui://makefast/console.html" and (._meta["com.google.antigravity/ui"].entrypoints | length == 2))' 2>/dev/null || echo false)"
 APP_SNAP_PROJECT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '5p' | jq -r '.result.structuredContent.snapshot.project_name' 2>/dev/null || echo "")"
+APP_SNAP_WS_ROOT="$(printf '%s\n' "$MCP_APP_OUT" | sed -n '5p' | jq -r '.result.structuredContent.workspace_root' 2>/dev/null || echo "")"
 
 if [ "$APP_NEG_VER" = "2025-11-25" ] && \
    [ "$APP_RES_URI" = "ui://makefast/console.html" ] && \
    [ "$APP_RES_MIME" = "text/html;profile=mcp-app" ] && \
    [ "$APP_HTML_LEN" -gt 20000 ] && \
+   [[ "$APP_HTML_TEXT" == *'<meta name="makefast-surface" content="mcp-app" />'* ]] && \
+   [[ "$APP_HTML_TEXT" != *'https://'* ]] && \
+   [ "$APP_TOOL_COUNT" -eq 17 ] && \
+   [ "$APP_MODEL_TOOL_COUNT" -eq 12 ] && \
    [ "$APP_HAS_ENTRYPOINT" = "true" ] && \
    [ "$APP_SNAP_PROJECT" = "s7-control" ] && \
-   [ -f "$ROOT_DIR/plugin/plugin.json" ] && \
-   [ -f "$ROOT_DIR/plugin/.claude-plugin/plugin.json" ] && \
-   [ -f "$ROOT_DIR/plugin/.codex-plugin/plugin.json" ]; then
-  pass_check "S7-04" "makefast mcp --ui-apps served air-gapped MCP App resource ui://makefast/console.html, multi-host plugin manifests, and app-only snapshot callback"
+   [ -n "$APP_SNAP_WS_ROOT" ] && \
+   bash -n "$ROOT_DIR/plugin/bin/makefast-mcp" && \
+   jq -e '.name == "makefast"' "$ROOT_DIR/plugin/plugin.json" >/dev/null 2>&1 && \
+   jq -e '.name == "makefast"' "$ROOT_DIR/plugin/.claude-plugin/plugin.json" >/dev/null 2>&1 && \
+   jq -e '.name == "makefast"' "$ROOT_DIR/plugin/.codex-plugin/plugin.json" >/dev/null 2>&1 && \
+   jq -e '.mcpServers.makefast != null' "$ROOT_DIR/plugin/mcp_config.json" >/dev/null 2>&1 && \
+   jq -e '.mcpServers.makefast != null' "$ROOT_DIR/plugin/.mcp.json" >/dev/null 2>&1 && \
+   [ -f "$ROOT_DIR/plugin/assets/logo.svg" ] && \
+   [ -f "$ROOT_DIR/plugin/skills/makefast-verify/SKILL.md" ]; then
+  pass_check "S7-04" "symlinked plugin/bin/makefast-mcp served air-gapped MCP App resource ui://makefast/console.html, 12+5 tool partition, validated multi-host manifests, and app-only snapshot callback"
 else
-  fail_check "S7-04" "MCP App resource/plugin check failed (ver=$APP_NEG_VER uri=$APP_RES_URI mime=$APP_RES_MIME len=$APP_HTML_LEN entry=$APP_HAS_ENTRYPOINT proj=$APP_SNAP_PROJECT)"
+  fail_check "S7-04" "MCP App resource/plugin check failed (ver=$APP_NEG_VER uri=$APP_RES_URI mime=$APP_RES_MIME len=$APP_HTML_LEN tools=$APP_TOOL_COUNT/$APP_MODEL_TOOL_COUNT entry=$APP_HAS_ENTRYPOINT proj=$APP_SNAP_PROJECT)"
 fi
