@@ -280,7 +280,11 @@ jobs:
     .await
     .expect("execute unsealed HostCow");
 
-    assert!(report.passed);
+    assert!(
+        report.passed,
+        "unsealed HostCow workflow failed: {:?}",
+        report.steps
+    );
     assert_eq!(
         fs::read_to_string(ws.join("out.txt")).unwrap().trim(),
         "unsealed-ok"
@@ -768,7 +772,11 @@ jobs:
     )
     .await
     .expect("record run");
-    assert!(report.passed);
+    assert!(
+        report.passed,
+        "unsealed HostCow workflow failed: {:?}",
+        report.steps
+    );
 
     let dsse = report
         .slsa_provenance_dsse

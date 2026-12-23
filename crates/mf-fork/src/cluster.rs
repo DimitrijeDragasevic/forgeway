@@ -350,6 +350,7 @@ pub fn create_cluster_fork(
         aws_emulator_endpoint: None,
         aws_emulator_pid: None,
         helper_pids: Vec::new(),
+        pid_identities: std::collections::BTreeMap::new(),
         databases,
         services,
         cluster_namespace: Some(fork_ns),

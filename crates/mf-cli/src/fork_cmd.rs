@@ -18,7 +18,7 @@ use mf_fork::{
     mask_postgres_instance_in_fork_with_password, mask_sqlite_databases_in_fork,
     measure_cow_storage_bytes_with_zfs_meta, normalize_aurora_clone_id, probe_fork_isolation,
     probe_postgres_ready_with_retry, remove_fork_storage_with_zfs_meta, resolve_app_runtime,
-    start_detached_postgres, start_standin_server, stop_detached_postgres, stop_pid_gracefully,
+    start_detached_postgres, start_standin_server, stop_detached_postgres,
     subset_postgres_database, subset_postgres_to_local_dir, teardown_sealed_network,
     validate_fork_id, wait_for_http_health, AuroraCloneClient, AuroraCloneRequest,
     AwsAuroraCredentials, ClusterForkRequest, ComputeLaunchSpec, FirecrackerDriver,
@@ -1308,11 +1308,15 @@ async fn create_laptop_fork(
                 env: svc_env,
                 netns_name: runtime.netns_name.clone(),
                 seatbelt_profile: runtime.seatbelt_profile.as_deref().map(PathBuf::from),
+                allow_unsealed: !runtime.network_sealed,
                 source_pid: args.source_pid,
                 criu_images_dir: Some(run_dir.join("criu-images")),
                 log_path: run_dir.join("service.log"),
             })
             .await?;
+            if let Some(ident) = mf_fork::capture_pid_identity(launched.pid) {
+                runtime.pid_identities.insert(launched.pid, ident);
+            }
 
             // Bridge host loopback `127.0.0.1:<svc_port>` into the sealed Linux netns via AF_UNIX.
             if let Some(ns) = runtime.netns_name.as_deref() {
@@ -1398,17 +1402,29 @@ fn rollback_laptop_fork(
 ) {
     for svc in &runtime.services {
         if let Some(pid) = svc.pid {
-            stop_pid_gracefully(pid);
+            mf_fork::stop_pid_gracefully_checked(
+                pid,
+                runtime.pid_identities.get(&pid).map(String::as_str),
+            );
         }
     }
     for pid in &runtime.helper_pids {
-        stop_pid_gracefully(*pid);
+        mf_fork::stop_pid_gracefully_checked(
+            *pid,
+            runtime.pid_identities.get(pid).map(String::as_str),
+        );
     }
     if let Some(pid) = runtime.standin_pid {
-        stop_pid_gracefully(pid);
+        mf_fork::stop_pid_gracefully_checked(
+            pid,
+            runtime.pid_identities.get(&pid).map(String::as_str),
+        );
     }
     if let Some(pid) = runtime.aws_emulator_pid {
-        stop_pid_gracefully(pid);
+        mf_fork::stop_pid_gracefully_checked(
+            pid,
+            runtime.pid_identities.get(&pid).map(String::as_str),
+        );
     }
     for db in &runtime.databases {
         if let Some(pgd) = &db.pgdata {
@@ -1419,7 +1435,10 @@ fn rollback_laptop_fork(
                 db.run_as_user.as_deref(),
             );
         } else if let Some(pid) = db.pid {
-            stop_pid_gracefully(pid);
+            mf_fork::stop_pid_gracefully_checked(
+                pid,
+                runtime.pid_identities.get(&pid).map(String::as_str),
+            );
         }
     }
     teardown_sealed_network(

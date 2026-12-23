@@ -709,6 +709,29 @@ async fn run_scrubbed_shell_step(
                     .arg(script);
                 sb
             }
+            IsolationRuntimeKind::LinuxBubblewrap => {
+                if !cfg!(target_os = "linux") {
+                    return Err(RunnerError::InvalidRuntimeSpec(
+                        "isolation runtime `LinuxBubblewrap` is only supported on Linux; refusing unsandboxed fallback".to_string(),
+                    ));
+                }
+                let bwrap_bin = find_binary_in_path("bwrap").ok_or_else(|| {
+                    RunnerError::InvalidRuntimeSpec(
+                        "isolation runtime `LinuxBubblewrap` requires `bwrap` (bubblewrap) in PATH; refusing unsandboxed host shell fallback".to_string(),
+                    )
+                })?;
+                let bwrap_args = build_linux_bwrap_args(
+                    &canonical_ws,
+                    canonical_cache.as_deref(),
+                    rt.network_sealed && trusted_loopback_urls.is_empty(),
+                    script,
+                )?;
+                override_tmpdir = Some(PathBuf::from("/tmp"));
+                ensure_linux_sys_path = true;
+                let mut bw = Command::new(bwrap_bin);
+                bw.args(&bwrap_args);
+                bw
+            }
             IsolationRuntimeKind::HostCow if rt.network_sealed => {
                 if cfg!(target_os = "linux") {
                     let bwrap_bin = find_binary_in_path("bwrap").ok_or_else(|| {
@@ -763,19 +786,22 @@ async fn run_scrubbed_shell_step(
                 }
             }
             IsolationRuntimeKind::HostCow => {
-                let mut sh = Command::new("sh");
+                ensure_linux_sys_path = true;
+                let mut sh = Command::new("/bin/sh");
                 sh.arg("-e").arg("-c").arg(script);
                 sh
             }
         },
         None => {
-            let mut sh = Command::new("sh");
+            ensure_linux_sys_path = true;
+            let mut sh = Command::new("/bin/sh");
             sh.arg("-e").arg("-c").arg(script);
             sh
         }
     };
 
     cmd.current_dir(&canonical_ws)
+        .stdin(std::process::Stdio::null())
         .env_clear()
         .kill_on_drop(true);
 

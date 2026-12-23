@@ -276,6 +276,29 @@ async fn compute_process_clears_parent_secrets_rejects_bad_env_keys_and_reaps_ch
     // Set a parent env secret that MUST NOT leak into the spawned fork process.
     std::env::set_var("MF_HARDENING_PARENT_SECRET", "do-not-inherit-me");
 
+    // Unsealed launch without explicit opt-in must fail closed.
+    let unsealed_refused = launch_fork_service(&ComputeLaunchSpec {
+        fork_id: "env-test".to_string(),
+        service_name: "unsealed-refused".to_string(),
+        compute_mode: ForkComputeMode::Process,
+        command: "env".to_string(),
+        working_dir: ws.path().to_path_buf(),
+        port: 18099,
+        health_path: "/".to_string(),
+        env: BTreeMap::new(),
+        netns_name: None,
+        seatbelt_profile: None,
+        allow_unsealed: false,
+        source_pid: None,
+        criu_images_dir: None,
+        log_path: log_path.clone(),
+    })
+    .await;
+    assert!(
+        unsealed_refused.is_err(),
+        "launching without netns/seatbelt and allow_unsealed=false must fail closed"
+    );
+
     // Invalid env var name must be rejected.
     let bad_env_res = launch_fork_service(&ComputeLaunchSpec {
         fork_id: "env-test".to_string(),
@@ -288,6 +311,7 @@ async fn compute_process_clears_parent_secrets_rejects_bad_env_keys_and_reaps_ch
         env: BTreeMap::from([("-INJECT".to_string(), "1".to_string())]),
         netns_name: None,
         seatbelt_profile: None,
+        allow_unsealed: true,
         source_pid: None,
         criu_images_dir: None,
         log_path: log_path.clone(),
@@ -306,6 +330,7 @@ async fn compute_process_clears_parent_secrets_rejects_bad_env_keys_and_reaps_ch
         env: BTreeMap::from([("EXPLICIT_ALLOWED_VAR".to_string(), "present_ok".to_string())]),
         netns_name: None,
         seatbelt_profile: None,
+        allow_unsealed: true,
         source_pid: None,
         criu_images_dir: None,
         log_path: log_path.clone(),
@@ -847,4 +872,65 @@ proptest! {
         };
         prop_assert!(mgr.create_fork(&spec).is_err());
     }
+}
+
+#[test]
+fn pid_identity_mismatch_refuses_to_kill_live_process_and_corrupt_runtime_fails_closed() {
+    use mf_fork::{
+        capture_pid_identity, is_pid_alive, stop_pid_gracefully_checked, ForkCreateOptions,
+        ForkManager,
+    };
+    use mf_protocol::{ForkSpec, StorageBackendPreference};
+
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("spawn sleep");
+    let pid = child.id();
+    let real_id = capture_pid_identity(pid).expect("capture pid identity");
+
+    stop_pid_gracefully_checked(pid, Some("fake-recycled-start-time"));
+    assert!(
+        is_pid_alive(pid),
+        "mismatched PID identity must not kill a live process"
+    );
+
+    stop_pid_gracefully_checked(pid, Some(&real_id));
+    let _ = child.wait();
+    assert!(
+        !is_pid_alive(pid),
+        "matching PID identity must stop process"
+    );
+
+    let tmp = tempdir().expect("tempdir");
+    let src = tmp.path().join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("app.txt"), b"ok").unwrap();
+
+    let mgr = ForkManager::new(tmp.path().join("state")).expect("fork manager");
+    mgr.create_fork_with_options(
+        &ForkSpec {
+            fork_id: "corrupt-rt-test".to_string(),
+            source_dir: src.to_string_lossy().into_owned(),
+            target_root: tmp.path().join("out").to_string_lossy().into_owned(),
+            backend: StorageBackendPreference::Copy,
+            db_port: None,
+            virtual_time_offset_sec: 0,
+            egress_stub_endpoint: None,
+            mask_pii: false,
+            mask_salt: "s".to_string(),
+        },
+        ForkCreateOptions {
+            allow_unsealed: true,
+            allow_copy_fallback: true,
+        },
+    )
+    .expect("create fork");
+
+    let rt_path = tmp.path().join("state/forks/corrupt-rt-test.runtime.json");
+    fs::write(&rt_path, b"{ not valid json !!!").unwrap();
+    assert!(
+        mgr.destroy_fork("corrupt-rt-test").is_err(),
+        "destroy_fork must fail closed when runtime metadata JSON is corrupt"
+    );
 }

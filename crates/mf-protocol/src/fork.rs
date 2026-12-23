@@ -1,6 +1,8 @@
 //! Slice 2 Fork runtime contracts: compute modes, live endpoint status,
 //! outbound stand-in rules, kernel isolation probe reports, and cluster fork records.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ForkHandle;
@@ -119,6 +121,10 @@ pub struct ForkRuntimeStatus {
     pub aws_emulator_pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub helper_pids: Vec<u32>,
+    /// Recorded OS process start-time identities keyed by PID so fork teardown
+    /// refuses to signal recycled PIDs (preventing wrong-process kills).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pid_identities: BTreeMap<u32, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub databases: Vec<ForkDatabaseEndpoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

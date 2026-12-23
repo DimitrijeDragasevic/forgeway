@@ -152,6 +152,7 @@ impl<'de> Deserialize<'de> for PinnedImageDigest {
 #[serde(rename_all = "snake_case")]
 pub enum IsolationRuntimeKind {
     HostCow,
+    LinuxBubblewrap,
     MacosSeatbelt,
     AppleVzLima,
     CloudHypervisor,
@@ -241,6 +242,9 @@ pub fn is_runtime_host_supported(kind: IsolationRuntimeKind) -> bool {
         IsolationRuntimeKind::MacosSeatbelt => {
             cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").exists()
         }
+        IsolationRuntimeKind::LinuxBubblewrap => {
+            cfg!(target_os = "linux") && binary_exists_in_path("bwrap")
+        }
         IsolationRuntimeKind::HostCow => true,
         IsolationRuntimeKind::AppleVzLima => {
             cfg!(target_os = "macos") && detect_running_lima_vm().is_some()
@@ -261,6 +265,8 @@ pub fn detect_preferred_local_runtime() -> IsolationRuntimeKind {
         } else {
             IsolationRuntimeKind::HostCow
         }
+    } else if cfg!(target_os = "linux") && binary_exists_in_path("bwrap") {
+        IsolationRuntimeKind::LinuxBubblewrap
     } else {
         IsolationRuntimeKind::HostCow
     }

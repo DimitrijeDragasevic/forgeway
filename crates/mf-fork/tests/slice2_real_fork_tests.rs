@@ -285,6 +285,7 @@ async fn real_macos_or_linux_sealed_service_blocks_egress_and_answers_loopback()
             env: BTreeMap::new(),
             netns_name: None,
             seatbelt_profile: sealed.seatbelt_profile.clone(),
+            allow_unsealed: false,
             source_pid: None,
             criu_images_dir: None,
             log_path: dir.path().join("svc.log"),
@@ -307,6 +308,10 @@ async fn real_macos_or_linux_sealed_service_blocks_egress_and_answers_loopback()
 #[tokio::test]
 async fn real_postgres_cow_fork_under_write_load_proves_isolation_and_cleanup() {
     let Some(pg_ctl) = discover_pg_ctl() else {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but pg_ctl is not installed"
+        );
         eprintln!("skipping real PostgreSQL test: pg_ctl not installed");
         return;
     };
@@ -314,6 +319,10 @@ async fn real_postgres_cow_fork_under_write_load_proves_isolation_and_cleanup() 
     let initdb = pg_bin_dir.join("initdb");
     let psql = pg_bin_dir.join("psql");
     if !initdb.exists() || !psql.exists() {
+        assert!(
+            std::env::var("MAKEFAST_REQUIRE_POSTGRES").as_deref() != Ok("1"),
+            "MAKEFAST_REQUIRE_POSTGRES=1 is set, but initdb or psql is missing"
+        );
         eprintln!("skipping real PostgreSQL test: initdb or psql missing");
         return;
     }

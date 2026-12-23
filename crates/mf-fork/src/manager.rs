@@ -11,7 +11,7 @@ use mf_protocol::{
 use serde::{Deserialize, Serialize};
 
 use crate::cluster::{destroy_cluster_fork, probe_cluster_fork_state};
-use crate::compute::{is_pid_alive, stop_pid_gracefully};
+use crate::compute::{capture_pid_identity, is_pid_alive, stop_pid_gracefully_checked};
 use crate::isolation::{
     create_and_verify_sealed_network_with_options, teardown_sealed_network, SealedNetworkHandle,
     SealedNetworkOptions,
@@ -376,15 +376,44 @@ impl ForkManager {
         Ok(())
     }
 
-    /// Persists `<state_dir>/forks/<fork_id>.runtime.json`.
+    /// Persists `<state_dir>/forks/<fork_id>.runtime.json`, automatically recording
+    /// OS start-time identities for every tracked PID to prevent PID-reuse kills on destroy.
     pub fn save_runtime_status(
         &self,
         fork_id: &str,
         runtime: &ForkRuntimeStatus,
     ) -> Result<(), ForkError> {
         validate_fork_id(fork_id)?;
+        let mut enriched = runtime.clone();
+        let mut record_pid = |pid: u32| {
+            enriched
+                .pid_identities
+                .entry(pid)
+                .or_insert_with(|| capture_pid_identity(pid).unwrap_or_default());
+        };
+        for svc in &runtime.services {
+            if let Some(pid) = svc.pid {
+                record_pid(pid);
+            }
+        }
+        for &pid in &runtime.helper_pids {
+            record_pid(pid);
+        }
+        if let Some(pid) = runtime.standin_pid {
+            record_pid(pid);
+        }
+        if let Some(pid) = runtime.aws_emulator_pid {
+            record_pid(pid);
+        }
+        for db in &runtime.databases {
+            if let Some(pid) = db.pid {
+                record_pid(pid);
+            }
+        }
+        enriched.pid_identities.retain(|_, v| !v.is_empty());
+
         let rt_path = self.fork_runtime_path(fork_id);
-        let mut bytes = serde_json::to_vec_pretty(runtime)?;
+        let mut bytes = serde_json::to_vec_pretty(&enriched)?;
         bytes.push(b'\n');
         write_file_cow_safe(&rt_path, &bytes)?;
         Ok(())
@@ -529,7 +558,9 @@ impl ForkManager {
 
         let handle: ForkHandle = serde_json::from_slice(&bytes)?;
         let rt_path = self.fork_runtime_path(fork_id);
-        let runtime = self.load_runtime_status(fork_id).ok().flatten();
+        // Fail closed if `<fork_id>.runtime.json` is corrupt rather than silently
+        // abandoning orphaned live services/databases.
+        let runtime = self.load_runtime_status(fork_id)?;
 
         if let Some(rt) = runtime {
             if rt.cluster_namespace.is_some() {
@@ -547,17 +578,29 @@ impl ForkManager {
                         if svc.compute_mode == ForkComputeMode::Criu && pid == 0 {
                             continue;
                         }
-                        stop_pid_gracefully(pid);
+                        stop_pid_gracefully_checked(
+                            pid,
+                            rt.pid_identities.get(&pid).map(String::as_str),
+                        );
                     }
                 }
                 for pid in &rt.helper_pids {
-                    stop_pid_gracefully(*pid);
+                    stop_pid_gracefully_checked(
+                        *pid,
+                        rt.pid_identities.get(pid).map(String::as_str),
+                    );
                 }
                 if let Some(pid) = rt.standin_pid {
-                    stop_pid_gracefully(pid);
+                    stop_pid_gracefully_checked(
+                        pid,
+                        rt.pid_identities.get(&pid).map(String::as_str),
+                    );
                 }
                 if let Some(pid) = rt.aws_emulator_pid {
-                    stop_pid_gracefully(pid);
+                    stop_pid_gracefully_checked(
+                        pid,
+                        rt.pid_identities.get(&pid).map(String::as_str),
+                    );
                 }
                 for db in &rt.databases {
                     if let Some(pgdata) = &db.pgdata {
@@ -568,7 +611,10 @@ impl ForkManager {
                             db.run_as_user.as_deref(),
                         );
                     } else if let Some(pid) = db.pid {
-                        stop_pid_gracefully(pid);
+                        stop_pid_gracefully_checked(
+                            pid,
+                            rt.pid_identities.get(&pid).map(String::as_str),
+                        );
                     }
                 }
                 teardown_sealed_network(
