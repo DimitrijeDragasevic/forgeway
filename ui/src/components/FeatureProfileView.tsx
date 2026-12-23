@@ -1,11 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  exportProfileTests,
-  fetchTestSource,
-  replayTestOnFork,
-  runAutoMeasure,
-} from '../api';
-import {
   Badge,
   formatDeltaMs,
   formatDeltaPct,
@@ -22,6 +16,7 @@ import {
   type EndpointFilterKind,
   type SequencedJourneyIntent,
 } from '../navigation';
+import { createHttpTransport, type ConsoleTransport } from '../transport';
 import type {
   AutoMeasureRequest,
   AutoMeasureResponse,
@@ -150,6 +145,7 @@ export interface FeatureProfileViewProps {
   replaySessions?: ReplayTimelineSession[];
   bearerToken?: string;
   navigator?: ConsoleNavigator;
+  transport?: ConsoleTransport;
   intent?: Extract<SequencedJourneyIntent, { tab: 'profiles' }> | null;
 }
 
@@ -492,6 +488,7 @@ function TestCodeReplayWorkbench({
   sessions,
   bearerToken,
   navigator,
+  transport,
   onClose,
 }: {
   card: MeasureTestCard;
@@ -500,6 +497,7 @@ function TestCodeReplayWorkbench({
   sessions: ReplayTimelineSession[];
   bearerToken?: string;
   navigator?: ConsoleNavigator;
+  transport: ConsoleTransport;
   onClose: () => void;
 }) {
   const [source, setSource] = useState<TestSourceInspection>(() =>
@@ -519,7 +517,8 @@ function TestCodeReplayWorkbench({
     setReplayError(null);
     setSource(buildFallbackTestSource(card, profile));
 
-    void fetchTestSource({ testId: card.id, testName: card.name }, bearerToken)
+    void transport
+      .fetchTestSource({ testId: card.id, testName: card.name }, bearerToken)
       .then((res) => {
         if (!cancelled) setSource(res);
       })
@@ -533,14 +532,14 @@ function TestCodeReplayWorkbench({
     return () => {
       cancelled = true;
     };
-  }, [card.id, card.name, profile, bearerToken]);
+  }, [card.id, card.name, profile, bearerToken, transport]);
 
   const handleRunReplay = async () => {
     if (replaying) return;
     setReplaying(true);
     setReplayError(null);
     try {
-      const res = await replayTestOnFork(
+      const res = await transport.replayTestOnFork(
         {
           test_id: card.id,
           test_name: card.name,
@@ -566,7 +565,17 @@ function TestCodeReplayWorkbench({
             label={card.status === 'pass' ? 'Passed' : card.status === 'warn' ? 'Warn' : 'Failed'}
             tone={card.status === 'pass' ? 'ok' : card.status === 'warn' ? 'warn' : 'err'}
           />
-          <span className="muted-text mono">{`${source.file_path}:${source.start_line}`}</span>
+          {navigator?.openFile ? (
+            <button
+              type="button"
+              className="file-link-btn"
+              onClick={() => navigator.openFile!(source.file_path, source.start_line)}
+            >
+              {`${source.file_path}:${source.start_line}`}
+            </button>
+          ) : (
+            <span className="muted-text mono">{`${source.file_path}:${source.start_line}`}</span>
+          )}
         </div>
         <button type="button" className="btn-ghost-sm" onClick={onClose}>
           Close
@@ -687,10 +696,12 @@ function TestCodeReplayWorkbench({
 
 function RunCheckPanel({
   bearerToken,
+  transport,
   onCreated,
   onClose,
 }: {
   bearerToken?: string;
+  transport: ConsoleTransport;
   onCreated?: (resp: AutoMeasureResponse) => void;
   onClose?: () => void;
 }) {
@@ -715,7 +726,7 @@ function RunCheckPanel({
       emulate_target: emulateTarget.trim() || null,
     };
     try {
-      const resp = await runAutoMeasure(req, bearerToken);
+      const resp = await transport.runAutoMeasure(req, bearerToken);
       onCreated?.(resp);
       onClose?.();
     } catch (err) {
@@ -819,8 +830,13 @@ export function FeatureProfileView({
   replaySessions = [],
   bearerToken,
   navigator,
+  transport: injectedTransport,
   intent,
 }: FeatureProfileViewProps) {
+  const transport = useMemo(
+    () => injectedTransport ?? createHttpTransport(),
+    [injectedTransport]
+  );
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(
     profiles[0]?.profile_id ?? null
   );
@@ -963,6 +979,7 @@ export function FeatureProfileView({
         {measureOpen && (
           <RunCheckPanel
             bearerToken={bearerToken}
+            transport={transport}
             onCreated={onProfileCreated}
             onClose={() => setMeasureOpen(false)}
           />
@@ -997,7 +1014,7 @@ export function FeatureProfileView({
     if (exportingTests) return;
     setExportingTests(true);
     try {
-      const res = await exportProfileTests({ profile_id: profile.profile_id }, bearerToken);
+      const res = await transport.exportProfileTests({ profile_id: profile.profile_id }, bearerToken);
       setExportResult(res);
     } finally {
       setExportingTests(false);
@@ -1024,6 +1041,7 @@ export function FeatureProfileView({
       {measureOpen && (
         <RunCheckPanel
           bearerToken={bearerToken}
+          transport={transport}
           onCreated={onProfileCreated}
           onClose={() => setMeasureOpen(false)}
         />
@@ -1128,6 +1146,22 @@ export function FeatureProfileView({
                     Copy Report
                   </button>
                 )}
+                {navigator?.sendToAgent && (
+                  <button
+                    type="button"
+                    className="btn-ghost-sm"
+                    data-testid="send-report-to-agent-btn"
+                    onClick={() =>
+                      navigator.sendToAgent!({
+                        prompt: `Review Makefast check results for ${profile.feature_name} (${profile.baseline_ref} -> ${profile.candidate_ref}) and address any regressions.`,
+                        contextMarkdown: buildPrReportMarkdown(profile),
+                        contextLabel: `Makefast · ${profile.feature_name}`,
+                      })
+                    }
+                  >
+                    Send to Agent
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1214,6 +1248,22 @@ export function FeatureProfileView({
                       />
                     )}
                   </div>
+                  {navigator?.sendToAgent && (
+                    <button
+                      type="button"
+                      className="btn-accent"
+                      data-testid="send-failure-to-agent-btn"
+                      onClick={() =>
+                        navigator.sendToAgent!({
+                          prompt: `Fix the failing Makefast verification checks on ${profile.feature_name} (${profile.candidate_ref}) and re-verify with compare_branch.`,
+                          contextMarkdown: buildPrReportMarkdown(profile),
+                          contextLabel: `Makefast Failure · ${profile.feature_name}`,
+                        })
+                      }
+                    >
+                      Fix with Agent
+                    </button>
+                  )}
                 </div>
 
                 {reasons.length > 0 ? (
@@ -1377,6 +1427,7 @@ export function FeatureProfileView({
                   sessions={sessions}
                   bearerToken={bearerToken}
                   navigator={navigator}
+                  transport={transport}
                   onClose={() => setSelectedTestCard(null)}
                 />
               )}
@@ -1592,7 +1643,19 @@ export function FeatureProfileView({
                       <tbody>
                         {profile.discovery.changed_files.slice(0, 12).map((f) => (
                           <tr key={f.path}>
-                            <td className="mono">{f.path}</td>
+                            <td className="mono">
+                              {navigator?.openFile ? (
+                                <button
+                                  type="button"
+                                  className="file-link-btn"
+                                  onClick={() => navigator.openFile!(f.path)}
+                                >
+                                  {f.path}
+                                </button>
+                              ) : (
+                                f.path
+                              )}
+                            </td>
                             <td className="mono tabular">{`+${f.added_lines} / -${f.deleted_lines}`}</td>
                           </tr>
                         ))}

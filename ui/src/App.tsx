@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { destroyFork, fetchExtendedSnapshot, subscribeLiveEvents } from './api';
 import { CommandPalette } from './components/CommandPalette';
 import { FeatureProfileView } from './components/FeatureProfileView';
 import { ForksView } from './components/ForksView';
@@ -8,11 +7,19 @@ import { ProofRunsView } from './components/ProofRunsView';
 import {
   sortProfilesNewestFirst,
   tabLabel,
+  type AgentPromptPayload,
   type ConsoleJourneyIntent,
   type ConsoleNavigator,
   type JourneyHistoryEntry,
   type SequencedJourneyIntent,
 } from './navigation';
+import {
+  createHttpTransport,
+  createMcpAppTransport,
+  detectConsoleSurface,
+  type ConsoleTransport,
+  type McpHostStatus,
+} from './transport';
 import type {
   AutoMeasureResponse,
   ConsoleExtendedSnapshot,
@@ -170,7 +177,19 @@ function NavIcon({ id }: { id: ConsoleTabId }) {
   }
 }
 
-export function App() {
+export interface AppProps {
+  transport?: ConsoleTransport;
+}
+
+export function App({ transport: injectedTransport }: AppProps = {}) {
+  const transport = useMemo<ConsoleTransport>(() => {
+    if (injectedTransport) return injectedTransport;
+    return detectConsoleSurface() === 'mcp-app'
+      ? createMcpAppTransport()
+      : createHttpTransport();
+  }, [injectedTransport]);
+  const isMcpApp = transport.surface === 'mcp-app';
+
   const [navState, dispatchNav] = useReducer(navReducer, {
     activeTab: 'profiles',
     activeIntent: null,
@@ -188,6 +207,15 @@ export function App() {
   const [debouncedBearerToken, setDebouncedBearerToken] = useState('');
   const [pollIntervalMs, setPollIntervalMs] = useState<number>(5000);
   const [sseState, setSseState] = useState<SseConnectionState>('connecting');
+  const [mcpHostStatus, setMcpHostStatus] = useState<McpHostStatus>({
+    connected: false,
+    hostName: null,
+    displayMode: 'inline',
+    canFullscreen: false,
+    canMessageAgent: false,
+    canUpdateContext: false,
+    workspaceRoot: null,
+  });
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' | 'info' } | null>(null);
@@ -287,14 +315,87 @@ export function App() {
     [showToast]
   );
 
+  const handleSendToAgent = useCallback(
+    (payload: AgentPromptPayload) => {
+      if (!transport.sendPromptToAgent) {
+        copyText(payload.contextMarkdown || payload.prompt, 'agent prompt');
+        return;
+      }
+      void transport
+        .sendPromptToAgent(payload)
+        .then((sent) => {
+          if (sent) {
+            showToast('Sent to agent', 'ok');
+          } else {
+            copyText(payload.contextMarkdown || payload.prompt, 'agent prompt');
+          }
+        })
+        .catch(() => {
+          copyText(payload.contextMarkdown || payload.prompt, 'agent prompt');
+        });
+    },
+    [copyText, showToast, transport]
+  );
+
+  const handleOpenFile = useCallback(
+    (filePath: string, line?: number) => {
+      const refLabel = line && line > 0 ? `${filePath}:${line}` : filePath;
+      if (!transport.openWorkspaceFile) {
+        copyText(refLabel, 'file path');
+        return;
+      }
+      void transport
+        .openWorkspaceFile(filePath, line)
+        .then((opened) => {
+          if (opened) {
+            showToast(`Opened ${refLabel}`, 'ok');
+          } else {
+            copyText(refLabel, 'file path');
+          }
+        })
+        .catch(() => {
+          copyText(refLabel, 'file path');
+        });
+    },
+    [copyText, showToast, transport]
+  );
+
+  const handleToggleFullscreen = useCallback(() => {
+    if (!transport.toggleFullscreen) return;
+    void transport
+      .toggleFullscreen()
+      .then((mode) => {
+        setMcpHostStatus((prev) => ({ ...prev, displayMode: mode }));
+      })
+      .catch(() => {
+        showToast('Display mode change unsupported', 'info');
+      });
+  }, [showToast, transport]);
+
   const consoleNavigator = useMemo<ConsoleNavigator>(
     () => ({
       navigate: navigateWithIntent,
       consumeIntent,
       copyText,
       goBack,
+      isMcpApp,
+      sendToAgent:
+        isMcpApp && (mcpHostStatus.canMessageAgent || mcpHostStatus.canUpdateContext)
+          ? handleSendToAgent
+          : undefined,
+      openFile: isMcpApp ? handleOpenFile : undefined,
     }),
-    [navigateWithIntent, consumeIntent, copyText, goBack]
+    [
+      navigateWithIntent,
+      consumeIntent,
+      copyText,
+      goBack,
+      isMcpApp,
+      mcpHostStatus.canMessageAgent,
+      mcpHostStatus.canUpdateContext,
+      handleSendToAgent,
+      handleOpenFile,
+    ]
   );
 
   useEffect(() => {
@@ -310,37 +411,43 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [settingsOpen]);
 
-  const refresh = useCallback(async (explicitToken?: string) => {
-    const seq = ++fetchSeqRef.current;
-    const tok = explicitToken !== undefined ? explicitToken : tokenRef.current;
-    try {
-      const ext = await fetchExtendedSnapshot(tok);
-      if (seq !== fetchSeqRef.current) return;
-      setData(ext);
-      setStatusMessage('Connected');
+  const refresh = useCallback(
+    async (explicitToken?: string) => {
+      const seq = ++fetchSeqRef.current;
+      const tok = explicitToken !== undefined ? explicitToken : tokenRef.current;
+      try {
+        const ext = await transport.fetchExtendedSnapshot(tok);
+        if (seq !== fetchSeqRef.current) return;
+        setData(ext);
+        setStatusMessage('Connected');
 
-      const sorted = sortProfilesNewestFirst(ext.feature_profiles);
-      setSelectedProfileId((prev) => {
-        if (prev && sorted.some((p) => p.profile_id === prev)) return prev;
-        return sorted[0]?.profile_id ?? null;
-      });
+        const sorted = sortProfilesNewestFirst(ext.feature_profiles);
+        setSelectedProfileId((prev) => {
+          if (prev && sorted.some((p) => p.profile_id === prev)) return prev;
+          return sorted[0]?.profile_id ?? null;
+        });
 
-      if (!autoSelectedInitialTabRef.current && !userSelectedTabRef.current) {
-        autoSelectedInitialTabRef.current = true;
-        if (sorted.length > 0) {
-          dispatchNav({ type: 'auto_focus_tab', tab: 'profiles' });
-        } else if (ext.snapshot.active_forks.length > 0) {
-          dispatchNav({ type: 'auto_focus_tab', tab: 'forks' });
-        } else if (ext.snapshot.recent_runs.length > 0 || (ext.replay_sessions?.length ?? 0) > 0) {
-          dispatchNav({ type: 'auto_focus_tab', tab: 'runs' });
+        if (!autoSelectedInitialTabRef.current && !userSelectedTabRef.current) {
+          autoSelectedInitialTabRef.current = true;
+          if (sorted.length > 0) {
+            dispatchNav({ type: 'auto_focus_tab', tab: 'profiles' });
+          } else if (ext.snapshot.active_forks.length > 0) {
+            dispatchNav({ type: 'auto_focus_tab', tab: 'forks' });
+          } else if (
+            ext.snapshot.recent_runs.length > 0 ||
+            (ext.replay_sessions?.length ?? 0) > 0
+          ) {
+            dispatchNav({ type: 'auto_focus_tab', tab: 'runs' });
+          }
         }
+      } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatusMessage(`Error: ${msg}`);
       }
-    } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatusMessage(`Error: ${msg}`);
-    }
-  }, []);
+    },
+    [transport]
+  );
 
   const handleManualRefresh = useCallback(() => {
     tokenRef.current = bearerTokenInput;
@@ -357,24 +464,53 @@ export function App() {
   }, [refresh]);
 
   useEffect(() => {
-    void refresh(debouncedBearerToken);
-  }, [refresh, debouncedBearerToken]);
+    if (!isMcpApp || !transport.connectMcpHost) return;
+    void transport
+      .connectMcpHost({
+        onToolPush: (ev) => {
+          setData((prev) => ({
+            ...prev,
+            ...ev.snapshotPatch,
+            snapshot: ev.snapshotPatch.snapshot ?? prev.snapshot,
+          }));
+          setStatusMessage('Connected');
+          if (ev.focusProfileId) {
+            setSelectedProfileId(ev.focusProfileId);
+          }
+          if (ev.focusTab) {
+            dispatchNav({ type: 'auto_focus_tab', tab: ev.focusTab });
+          }
+        },
+        onThemeChange: (hostTheme) => {
+          setTheme(hostTheme);
+        },
+        onHostStatusChange: (status) => {
+          setMcpHostStatus(status);
+        },
+      })
+      .then(() => refresh());
+  }, [isMcpApp, refresh, transport]);
 
   useEffect(() => {
-    if (pollIntervalMs <= 0) return;
+    if (isMcpApp) return;
+    void refresh(debouncedBearerToken);
+  }, [isMcpApp, refresh, debouncedBearerToken]);
+
+  useEffect(() => {
+    if (isMcpApp || pollIntervalMs <= 0) return;
     const id = window.setInterval(() => {
       void refresh();
     }, pollIntervalMs);
     return () => window.clearInterval(id);
-  }, [refresh, pollIntervalMs]);
+  }, [isMcpApp, refresh, pollIntervalMs]);
 
   useEffect(() => {
-    return subscribeLiveEvents(scheduleSseRefresh, setSseState, debouncedBearerToken);
-  }, [scheduleSseRefresh, debouncedBearerToken]);
+    return transport.subscribeLiveEvents(scheduleSseRefresh, setSseState, debouncedBearerToken);
+  }, [transport, scheduleSseRefresh, debouncedBearerToken]);
 
   const handleDestroyFork = async (forkId: string): Promise<boolean> => {
     try {
-      await destroyFork({ fork_id: forkId }, bearerTokenInput);
+      await transport.destroyFork({ fork_id: forkId }, bearerTokenInput);
       showToast(`Removed ${forkId}`, 'ok');
       await refresh(bearerTokenInput);
       return true;
@@ -436,7 +572,12 @@ export function App() {
           : 'Offline';
 
   return (
-    <div className="console-shell" data-theme={theme} data-accent="gold">
+    <div
+      className="console-shell"
+      data-theme={theme}
+      data-accent="gold"
+      data-surface={transport.surface}
+    >
       <header className="topbar topbar-centered">
         <div className="topbar-inner">
           <div className="brand">
@@ -481,10 +622,17 @@ export function App() {
               title="Refresh"
               onClick={handleManualRefresh}
             >
-              <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
-                <span className="sse-dot" aria-hidden="true" />
-                <span>{sseLabel}</span>
-              </span>
+              {isMcpApp ? (
+                <span className="mcp-host-pill" data-testid="mcp-host-status">
+                  <span className="sse-dot" aria-hidden="true" />
+                  <span>{mcpHostStatus.hostName ? `MCP · ${mcpHostStatus.hostName}` : 'MCP'}</span>
+                </span>
+              ) : (
+                <span className={`sse-pill sse-${sseState}`} data-testid="sse-status">
+                  <span className="sse-dot" aria-hidden="true" />
+                  <span>{sseLabel}</span>
+                </span>
+              )}
             </button>
           </div>
 
@@ -521,62 +669,94 @@ export function App() {
               <kbd className="kbd-chip">⌘K</kbd>
             </button>
 
-            <button
-              type="button"
-              className={`cmd-trigger ${settingsOpen ? 'cmd-trigger-active' : ''}`}
-              aria-expanded={settingsOpen}
-              aria-label="Toggle Settings"
-              onClick={() => setSettingsOpen((prev) => !prev)}
-            >
-              <span>{settingsOpen ? 'Done' : 'Settings'}</span>
-            </button>
+            {isMcpApp ? (
+              <>
+                <button
+                  type="button"
+                  className="cmd-trigger"
+                  aria-label="Refresh"
+                  onClick={handleManualRefresh}
+                >
+                  <span>Refresh</span>
+                </button>
+                {mcpHostStatus.canFullscreen && (
+                  <button
+                    type="button"
+                    className="cmd-trigger"
+                    data-testid="mcp-fullscreen-btn"
+                    aria-label={
+                      mcpHostStatus.displayMode === 'fullscreen'
+                        ? 'Exit Fullscreen'
+                        : 'Expand Fullscreen'
+                    }
+                    onClick={handleToggleFullscreen}
+                  >
+                    <span>
+                      {mcpHostStatus.displayMode === 'fullscreen' ? 'Inline' : 'Expand'}
+                    </span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className={`cmd-trigger ${settingsOpen ? 'cmd-trigger-active' : ''}`}
+                aria-expanded={settingsOpen}
+                aria-label="Toggle Settings"
+                onClick={() => setSettingsOpen((prev) => !prev)}
+              >
+                <span>{settingsOpen ? 'Done' : 'Settings'}</span>
+              </button>
+            )}
           </div>
         </div>
 
-        <div
-          className={`topbar-deck ${settingsOpen ? 'topbar-deck-open' : 'topbar-deck-collapsed'}`}
-          data-testid="topbar-system-deck"
-        >
-          <div className="topbar-deck-inner">
-            <input
-              type="password"
-              aria-label="Access token"
-              placeholder="Access token"
-              value={bearerTokenInput}
-              onChange={(e) => setBearerTokenInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  handleManualRefresh();
-                }
-              }}
-              className="topbar-input-token"
-            />
-            <select
-              aria-label="Auto refresh"
-              value={String(pollIntervalMs)}
-              onChange={(e) => setPollIntervalMs(Number(e.target.value))}
-            >
-              <option value="2000">2s</option>
-              <option value="5000">5s</option>
-              <option value="15000">15s</option>
-              <option value="0">Paused</option>
-            </select>
-            <button type="button" className="btn-ghost-sm" onClick={handleManualRefresh}>
-              Refresh
-            </button>
-            <button
-              type="button"
-              className="theme-toggle"
-              aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
-              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            >
-              {theme === 'dark' ? 'Light' : 'Dark'}
-            </button>
-            <span className="muted-text mono" data-testid="console-status">
-              {statusMessage}
-            </span>
+        {!isMcpApp && (
+          <div
+            className={`topbar-deck ${settingsOpen ? 'topbar-deck-open' : 'topbar-deck-collapsed'}`}
+            data-testid="topbar-system-deck"
+          >
+            <div className="topbar-deck-inner">
+              <input
+                type="password"
+                aria-label="Access token"
+                placeholder="Access token"
+                value={bearerTokenInput}
+                onChange={(e) => setBearerTokenInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    handleManualRefresh();
+                  }
+                }}
+                className="topbar-input-token"
+              />
+              <select
+                aria-label="Auto refresh"
+                value={String(pollIntervalMs)}
+                onChange={(e) => setPollIntervalMs(Number(e.target.value))}
+              >
+                <option value="2000">2s</option>
+                <option value="5000">5s</option>
+                <option value="15000">15s</option>
+                <option value="0">Paused</option>
+              </select>
+              <button type="button" className="btn-ghost-sm" onClick={handleManualRefresh}>
+                Refresh
+              </button>
+              <button
+                type="button"
+                className="theme-toggle"
+                aria-label={theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'}
+                onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              >
+                {theme === 'dark' ? 'Light' : 'Dark'}
+              </button>
+              <span className="muted-text mono" data-testid="console-status">
+                {statusMessage}
+              </span>
+            </div>
           </div>
-        </div>
+        )}
       </header>
 
       <main className="main-stage main-stage-centered">
@@ -599,6 +779,7 @@ export function App() {
               replaySessions={data.replay_sessions ?? []}
               bearerToken={debouncedBearerToken}
               navigator={consoleNavigator}
+              transport={transport}
               intent={activeIntent?.tab === 'profiles' ? activeIntent : null}
             />
           )}

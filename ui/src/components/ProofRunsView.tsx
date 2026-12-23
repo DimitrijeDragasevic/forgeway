@@ -877,6 +877,30 @@ export function ProofRunsView({
                               {copyCmd.label}
                             </button>
                           )}
+                          {navigator?.sendToAgent && (
+                            <button
+                              type="button"
+                              className="btn-ghost-sm"
+                              data-testid="ask-agent-span-btn"
+                              onClick={() =>
+                                navigator.sendToAgent!({
+                                  prompt: `Investigate trace span ${activeHop.method} ${activeHop.route} (${activeHop.duration_ms.toFixed(1)}ms, status ${activeHop.status})${activeHop.sql_statement ? ` executing SQL: ${activeHop.sql_statement}` : ''}.`,
+                                  contextMarkdown: [
+                                    `### Makefast Trace Span #${activeHop.seq}`,
+                                    `- **Operation:** \`${activeHop.protocol} ${activeHop.method} ${activeHop.route}\``,
+                                    `- **Status:** \`${activeHop.status}\` · **Duration:** \`${activeHop.duration_ms.toFixed(1)}ms\``,
+                                    activeHop.sql_statement ? `- **SQL:** \`${activeHop.sql_statement}\`` : '',
+                                    activeHop.diff_note ? `- **Diff:** ${activeHop.diff_note}` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join('\n'),
+                                  contextLabel: `Trace · ${activeHop.route}`,
+                                })
+                              }
+                            >
+                              Ask Agent
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1013,7 +1037,23 @@ export function ProofRunsView({
                       <tr key={`${fn.symbol}-${idx}`}>
                         <td className="mono strong">{fn.symbol}</td>
                         <td className="mono muted-text">
-                          {fn.file ? (fn.line && fn.line > 0 ? `${fn.file}:${fn.line}` : fn.file) : '—'}
+                          {fn.file ? (
+                            navigator?.openFile ? (
+                              <button
+                                type="button"
+                                className="file-link-btn"
+                                onClick={() => navigator.openFile!(fn.file!, fn.line ?? undefined)}
+                              >
+                                {fn.line && fn.line > 0 ? `${fn.file}:${fn.line}` : fn.file}
+                              </button>
+                            ) : fn.line && fn.line > 0 ? (
+                              `${fn.file}:${fn.line}`
+                            ) : (
+                              fn.file
+                            )
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="mono tabular">{`${fn.self_ms.toFixed(1)} ms`}</td>
                         <td className="mono tabular">{`${fn.self_pct.toFixed(1)}%`}</td>

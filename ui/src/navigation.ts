@@ -46,11 +46,20 @@ export interface JourneyHistoryEntry {
   reason?: string | null;
 }
 
+export interface AgentPromptPayload {
+  prompt: string;
+  contextMarkdown?: string;
+  contextLabel?: string;
+}
+
 export interface ConsoleNavigator {
   navigate: (intent: ConsoleJourneyIntent) => void;
   consumeIntent: (seq: number) => void;
   copyText: (text: string, label: string) => void;
   goBack: () => void;
+  isMcpApp?: boolean;
+  sendToAgent?: (payload: AgentPromptPayload) => void;
+  openFile?: (filePath: string, line?: number) => void;
 }
 
 export function tabLabel(tab: ConsoleTabId): string {
