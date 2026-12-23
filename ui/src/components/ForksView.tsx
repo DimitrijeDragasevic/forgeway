@@ -74,6 +74,227 @@ const KIND_META: Record<
   },
 };
 
+export interface ForkEdgeLayout {
+  key: string;
+  edge: ForkObjectEdge;
+  d: string;
+  sameCol: boolean;
+  pill: {
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    labelX: number;
+    labelY: number;
+    text: string;
+  } | null;
+}
+
+export interface ForkGraphLayout {
+  svgW: number;
+  svgH: number;
+  colXs: readonly [number, number, number];
+  nodeW: number;
+  nodeH: number;
+  posMap: Map<string, { x: number; y: number; w: number; h: number; col: 0 | 1 | 2 }>;
+  edgeLayouts: ForkEdgeLayout[];
+}
+
+export function computeForkGraphLayout(graph: ForkTopologyGraph): ForkGraphLayout {
+  const cols: [ForkObjectNode[], ForkObjectNode[], ForkObjectNode[]] = [[], [], []];
+  for (const node of graph.nodes) {
+    const c = KIND_META[node.kind]?.column ?? 1;
+    cols[c].push(node);
+  }
+  const maxRows = Math.max(1, cols[0].length, cols[1].length, cols[2].length);
+  const nodeW = 220;
+  const nodeH = 68;
+  const rowGap = 22;
+  const padTop = 38;
+  const padBottom = 26;
+  const svgW = 900;
+  // Two symmetric 92px inter-column gutters: [248..340] (center 294) and [560..652] (center 606)
+  const colXs = [28, 340, 652] as const;
+  const gutterCenters = [294, 606] as const;
+
+  const baseSvgH = Math.max(
+    236,
+    padTop + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap + padBottom
+  );
+
+  const posMap = new Map<
+    string,
+    { x: number; y: number; w: number; h: number; col: 0 | 1 | 2 }
+  >();
+  cols.forEach((colNodes, colIdx) => {
+    const totalH =
+      colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * rowGap;
+    const startY = Math.max(padTop, Math.round((baseSvgH - totalH) / 2));
+    colNodes.forEach((node, rowIdx) => {
+      posMap.set(node.object_id, {
+        x: colXs[colIdx],
+        y: startY + rowIdx * (nodeH + rowGap),
+        w: nodeW,
+        h: nodeH,
+        col: colIdx as 0 | 1 | 2,
+      });
+    });
+  });
+
+  interface PendingEdgePill {
+    edgeIdx: number;
+    gutterIdx: 0 | 1;
+    labelX: number;
+    desiredLabelY: number;
+    pillW: number;
+    pillH: number;
+    text: string;
+  }
+
+  const rawEdges: Array<{
+    key: string;
+    edge: ForkObjectEdge;
+    d: string;
+    sameCol: boolean;
+    pendingPill: PendingEdgePill | null;
+  }> = [];
+
+  const gutterPills: [PendingEdgePill[], PendingEdgePill[]] = [[], []];
+
+  graph.edges.forEach((edge, edgeIdx) => {
+    const fromPos = posMap.get(edge.from_id);
+    const toPos = posMap.get(edge.to_id);
+    if (!fromPos || !toPos) return;
+
+    const sameCol = fromPos.col === toPos.col;
+    const forward = toPos.col >= fromPos.col;
+    const x1 = sameCol
+      ? fromPos.x + fromPos.w / 2
+      : forward
+        ? fromPos.x + fromPos.w
+        : fromPos.x;
+    const y1 = sameCol
+      ? fromPos.y <= toPos.y
+        ? fromPos.y + fromPos.h
+        : fromPos.y
+      : fromPos.y + fromPos.h / 2;
+    const x2 = sameCol
+      ? toPos.x + toPos.w / 2
+      : forward
+        ? toPos.x
+        : toPos.x + toPos.w;
+    const y2 = sameCol
+      ? fromPos.y <= toPos.y
+        ? toPos.y
+        : toPos.y + toPos.h
+      : toPos.y + toPos.h / 2;
+    const midX = (x1 + x2) / 2;
+    const d = sameCol
+      ? `M ${x1} ${y1} L ${x2} ${y2}`
+      : `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+
+    let pendingPill: PendingEdgePill | null = null;
+    if (!sameCol) {
+      const gutterIdx: 0 | 1 = forward
+        ? (Math.max(0, toPos.col - 1) as 0 | 1)
+        : (Math.min(1, toPos.col) as 0 | 1);
+      const labelX = gutterCenters[gutterIdx];
+      const text =
+        edge.relation.length > 10 ? `${edge.relation.slice(0, 9)}…` : edge.relation;
+      // Bounded to <= 76px inside a 92px gutter -> >= 8px horizontal clearance from nodes on both sides
+      const pillW = Math.min(76, Math.max(32, text.length * 6.2 + 10));
+      const pillH = 14;
+      const desiredLabelY = y1 * 0.18 + y2 * 0.82 + 3;
+      pendingPill = {
+        edgeIdx,
+        gutterIdx,
+        labelX,
+        desiredLabelY,
+        pillW,
+        pillH,
+        text,
+      };
+      gutterPills[gutterIdx].push(pendingPill);
+    }
+
+    rawEdges.push({
+      key: `${edge.from_id}->${edge.to_id}#${edgeIdx}`,
+      edge,
+      d,
+      sameCol,
+      pendingPill,
+    });
+  });
+
+  // 1D vertical interval separation pass per inter-column gutter:
+  // Every pill spans [labelY - 10, labelY + 4] (height 14px). Enforcing labelY >= 38
+  // keeps pillTop >= 28 (strictly below column headers at y=20), and minStep = 18px
+  // guarantees >= 4px vertical separation between any two pills in the same gutter.
+  const solvedLabelY = new Map<number, number>();
+  let maxPillBottom = 0;
+  const minLabelY = 38;
+  const minStep = 18;
+
+  for (const pills of gutterPills) {
+    if (pills.length === 0) continue;
+    pills.sort((a, b) => a.desiredLabelY - b.desiredLabelY || a.edgeIdx - b.edgeIdx);
+    const ys = pills.map((p) => Math.max(minLabelY, p.desiredLabelY));
+    for (let i = 1; i < ys.length; i++) {
+      if (ys[i] < ys[i - 1] + minStep) {
+        ys[i] = ys[i - 1] + minStep;
+      }
+    }
+    const maxAllowedInBase = baseSvgH - 18;
+    if (ys[ys.length - 1] > maxAllowedInBase) {
+      const overflow = ys[ys.length - 1] - maxAllowedInBase;
+      const availableTopSlack = Math.max(0, ys[0] - minLabelY);
+      const shiftUp = Math.min(overflow, availableTopSlack);
+      if (shiftUp > 0) {
+        for (let i = 0; i < ys.length; i++) {
+          ys[i] -= shiftUp;
+        }
+      }
+    }
+    for (let i = 0; i < pills.length; i++) {
+      solvedLabelY.set(pills[i].edgeIdx, ys[i]);
+      maxPillBottom = Math.max(maxPillBottom, ys[i] + 4);
+    }
+  }
+
+  const svgH = Math.max(baseSvgH, Math.ceil(maxPillBottom + 18));
+
+  const edgeLayouts: ForkEdgeLayout[] = rawEdges.map((item) => {
+    if (!item.pendingPill) {
+      return {
+        key: item.key,
+        edge: item.edge,
+        d: item.d,
+        sameCol: item.sameCol,
+        pill: null,
+      };
+    }
+    const p = item.pendingPill;
+    const labelY = solvedLabelY.get(p.edgeIdx) ?? Math.max(minLabelY, p.desiredLabelY);
+    return {
+      key: item.key,
+      edge: item.edge,
+      d: item.d,
+      sameCol: item.sameCol,
+      pill: {
+        x: p.labelX - p.pillW / 2,
+        y: labelY - 10,
+        w: p.pillW,
+        h: p.pillH,
+        labelX: p.labelX,
+        labelY,
+        text: p.text,
+      },
+    };
+  });
+
+  return { svgW, svgH, colXs, nodeW, nodeH, posMap, edgeLayouts };
+}
+
 function shortPathName(raw: string): string {
   const parts = raw.replace(/\/+$/, '').split('/').filter(Boolean);
   if (parts.length === 0) return raw || 'root';
@@ -392,42 +613,10 @@ export function ForksView({
     }
   };
 
-  const layout = useMemo(() => {
-    const cols: [ForkObjectNode[], ForkObjectNode[], ForkObjectNode[]] = [[], [], []];
-    for (const node of filteredGraph.nodes) {
-      const c = KIND_META[node.kind]?.column ?? 1;
-      cols[c].push(node);
-    }
-    const maxRows = Math.max(1, cols[0].length, cols[1].length, cols[2].length);
-    const nodeW = 224;
-    const nodeH = 68;
-    const rowGap = 22;
-    const padTop = 38;
-    const padBottom = 26;
-    const svgW = 860;
-    const svgH = Math.max(
-      236,
-      padTop + maxRows * nodeH + Math.max(0, maxRows - 1) * rowGap + padBottom
-    );
-    const colXs = [28, 318, 608] as const;
-
-    const posMap = new Map<string, { x: number; y: number; w: number; h: number }>();
-    cols.forEach((colNodes, colIdx) => {
-      const totalH =
-        colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * rowGap;
-      const startY = Math.max(padTop, Math.round((svgH - totalH) / 2));
-      colNodes.forEach((node, rowIdx) => {
-        posMap.set(node.object_id, {
-          x: colXs[colIdx],
-          y: startY + rowIdx * (nodeH + rowGap),
-          w: nodeW,
-          h: nodeH,
-        });
-      });
-    });
-
-    return { svgW, svgH, colXs, posMap };
-  }, [filteredGraph.nodes]);
+  const layout = useMemo(
+    () => computeForkGraphLayout(filteredGraph),
+    [filteredGraph]
+  );
 
   const totalLogical = forks.reduce((acc, f) => acc + Math.max(0, f.logical_bytes), 0);
   const totalPhysical = forks.reduce((acc, f) => acc + Math.max(0, f.physical_delta_bytes), 0);
@@ -593,56 +782,37 @@ export function ForksView({
                   </text>
                 </g>
 
-                {filteredGraph.edges.map((edge, edgeIdx) => {
-                  const fromPos = layout.posMap.get(edge.from_id);
-                  const toPos = layout.posMap.get(edge.to_id);
-                  if (!fromPos || !toPos) return null;
-
-                  const sameCol = fromPos.x === toPos.x;
-                  const x1 = sameCol ? fromPos.x + fromPos.w / 2 : fromPos.x + fromPos.w;
-                  const y1 = sameCol ? fromPos.y + fromPos.h : fromPos.y + fromPos.h / 2;
-                  const x2 = sameCol ? toPos.x + toPos.w / 2 : toPos.x;
-                  const y2 = sameCol ? toPos.y : toPos.y + toPos.h / 2;
-                  const midX = (x1 + x2) / 2;
-                  const d = sameCol
-                    ? `M ${x1} ${y1} L ${x2} ${y2}`
-                    : `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+                {layout.edgeLayouts.map((edgeItem) => {
                   const isHighlighted =
                     activeObject &&
-                    (edge.from_id === activeObject.object_id ||
-                      edge.to_id === activeObject.object_id);
-                  const labelX = x2 - 34;
-                  const labelY =
-                    y1 * 0.14 +
-                    y2 * 0.86 +
-                    (edgeIdx % 2 === 0 ? -1 : 1) * (Math.abs(y2 - y1) < 12 ? 0 : 2);
-                  const pillW = Math.max(32, edge.relation.length * 6.4 + 10);
+                    (edgeItem.edge.from_id === activeObject.object_id ||
+                      edgeItem.edge.to_id === activeObject.object_id);
 
                   return (
-                    <g key={`${edge.from_id}->${edge.to_id}`} pointerEvents="none">
+                    <g key={edgeItem.key} pointerEvents="none">
                       <path
-                        d={d}
+                        d={edgeItem.d}
                         className={isHighlighted ? 'kinetic-edge-accent' : 'kinetic-edge-base'}
                       />
-                      {!sameCol && (
-                        <g>
+                      {edgeItem.pill && (
+                        <g data-testid="fork-edge-pill">
                           <rect
-                            x={labelX - pillW / 2}
-                            y={labelY - 10}
-                            width={pillW}
-                            height={14}
+                            x={edgeItem.pill.x}
+                            y={edgeItem.pill.y}
+                            width={edgeItem.pill.w}
+                            height={edgeItem.pill.h}
                             rx={4}
                             fill="rgba(11, 16, 19, 0.92)"
                             stroke="rgba(255, 255, 255, 0.08)"
                             strokeWidth="0.8"
                           />
                           <text
-                            x={labelX}
-                            y={labelY}
+                            x={edgeItem.pill.labelX}
+                            y={edgeItem.pill.labelY}
                             textAnchor="middle"
                             className="svg-axis-label mono"
                           >
-                            {edge.relation}
+                            {edgeItem.pill.text}
                           </text>
                         </g>
                       )}

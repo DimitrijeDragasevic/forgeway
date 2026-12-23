@@ -477,7 +477,11 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
           if (ev.focusProfileId) {
             setSelectedProfileId(ev.focusProfileId);
           }
-          if (ev.focusTab) {
+          if (ev.focusForkId) {
+            autoSelectedInitialTabRef.current = true;
+            navigateWithIntent({ tab: 'forks', focusForkId: ev.focusForkId });
+          } else if (ev.focusTab) {
+            autoSelectedInitialTabRef.current = true;
             dispatchNav({ type: 'auto_focus_tab', tab: ev.focusTab });
           }
         },
@@ -489,7 +493,7 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
         },
       })
       .then(() => refresh());
-  }, [isMcpApp, refresh, transport]);
+  }, [isMcpApp, navigateWithIntent, refresh, transport]);
 
   useEffect(() => {
     if (isMcpApp) return;

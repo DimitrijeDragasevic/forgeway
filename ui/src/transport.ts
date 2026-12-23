@@ -263,7 +263,9 @@ export function parseStructuredToolPayload(
       snapshotPatch: {
         snapshot: {
           ...current.snapshot,
-          active_forks: current.snapshot.active_forks.filter((f) => f.fork_id !== removedId),
+          active_forks: structured.removed
+            ? current.snapshot.active_forks.filter((f) => f.fork_id !== removedId)
+            : current.snapshot.active_forks,
         },
       },
     };
@@ -330,6 +332,12 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
 
   let connected = false;
   let connectPromise: Promise<void> | null = null;
+  let listenersAttached = false;
+  let activeHandlers: {
+    onToolPush: (ev: ToolResultPushEvent) => void;
+    onThemeChange: (theme: ConsoleTheme) => void;
+    onHostStatusChange: (status: McpHostStatus) => void;
+  } | null = null;
   let workspaceRoot: string | null = null;
   let latestSnapshot: ConsoleExtendedSnapshot = {
     snapshot: emptyDashboardSnapshot(),
@@ -408,39 +416,62 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
     }
   };
 
+  const attachListenersOnce = () => {
+    if (listenersAttached) return;
+    listenersAttached = true;
+
+    app.addEventListener('toolresult', (params: unknown) => {
+      const parsed = parseStructuredToolPayload(params, latestSnapshot);
+      if (parsed) {
+        latestSnapshot = {
+          ...latestSnapshot,
+          ...parsed.snapshotPatch,
+          snapshot: parsed.snapshotPatch.snapshot ?? latestSnapshot.snapshot,
+        };
+        activeHandlers?.onToolPush(parsed);
+      }
+    });
+
+    app.addEventListener('hostcontextchanged', (params: unknown) => {
+      const ctx = (params as McpUiHostContext | undefined) ?? app.getHostContext();
+      applyHostThemeAndVars(ctx, activeHandlers?.onThemeChange);
+      activeHandlers?.onHostStatusChange(buildHostStatus());
+    });
+  };
+
   const ensureConnected = async (handlers?: {
     onToolPush: (ev: ToolResultPushEvent) => void;
     onThemeChange: (theme: ConsoleTheme) => void;
     onHostStatusChange: (status: McpHostStatus) => void;
   }): Promise<void> => {
-    if (connected) return;
-    if (connectPromise) return connectPromise;
-
     if (handlers) {
-      app.addEventListener('toolresult', (params: unknown) => {
-        const parsed = parseStructuredToolPayload(params, latestSnapshot);
-        if (parsed) {
-          latestSnapshot = {
-            ...latestSnapshot,
-            ...parsed.snapshotPatch,
-            snapshot: parsed.snapshotPatch.snapshot ?? latestSnapshot.snapshot,
-          };
-          handlers.onToolPush(parsed);
-        }
-      });
+      activeHandlers = handlers;
+    }
+    attachListenersOnce();
 
-      app.addEventListener('hostcontextchanged', (params: unknown) => {
-        const ctx = (params as McpUiHostContext | undefined) ?? app.getHostContext();
+    if (connected) {
+      if (handlers) {
+        const ctx = app.getHostContext();
         applyHostThemeAndVars(ctx, handlers.onThemeChange);
         handlers.onHostStatusChange(buildHostStatus());
-      });
+      }
+      return;
+    }
+    if (connectPromise) {
+      await connectPromise;
+      if (handlers) {
+        const ctx = app.getHostContext();
+        applyHostThemeAndVars(ctx, handlers.onThemeChange);
+        handlers.onHostStatusChange(buildHostStatus());
+      }
+      return;
     }
 
     connectPromise = app.connect().then(() => {
       connected = true;
       const ctx = app.getHostContext();
-      applyHostThemeAndVars(ctx, handlers?.onThemeChange);
-      handlers?.onHostStatusChange(buildHostStatus());
+      applyHostThemeAndVars(ctx, activeHandlers?.onThemeChange);
+      activeHandlers?.onHostStatusChange(buildHostStatus());
     });
 
     return connectPromise;
@@ -472,6 +503,12 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
           extractStructured<DashboardSnapshot>('status_snapshot', {}),
           extractStructured<InspectTraceToolPayload>('inspect_trace', { limit: 25 }),
         ]);
+
+        if (dashResult.status === 'rejected' && traceResult.status === 'rejected') {
+          throw dashResult.reason instanceof Error
+            ? dashResult.reason
+            : new Error(String(dashResult.reason ?? 'MCP snapshot unavailable'));
+        }
 
         const snapshot: DashboardSnapshot =
           dashResult.status === 'fulfilled' ? dashResult.value : latestSnapshot.snapshot;

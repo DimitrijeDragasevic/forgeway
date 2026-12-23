@@ -1786,6 +1786,10 @@ table tbody tr:hover {
   animation: kineticMarch 1.2s linear infinite;
 }
 
+.kinetic-node-selected > rect:first-of-type {
+  filter: drop-shadow(0 0 8px rgba(245, 197, 24, 0.22));
+}
+
 .kinetic-node-title {
   fill: #eef4f6;
   font-size: 12.5px;

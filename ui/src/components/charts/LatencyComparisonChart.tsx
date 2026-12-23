@@ -16,8 +16,59 @@ interface MetricPair {
   candVal: number;
 }
 
-function computeNiceUpperBound(rawMax: number): { scaleMax: number; decimals: number } {
-  const safeMax = Math.max(0.05, rawMax * 1.24);
+export interface LatencyPointLayout {
+  key: string;
+  label: string;
+  baseVal: number;
+  candVal: number;
+  groupLeft: number;
+  groupW: number;
+  cx: number;
+  yBase: number;
+  yCand: number;
+  deltaPct: number;
+  nodeColor: string;
+  deltaClass: 'svg-delta-err' | 'svg-delta-warn' | 'svg-delta-ok';
+  baseLabelText: string;
+  candLabelText: string;
+  baseLabelX: number;
+  baseLabelY: number;
+  baseAnchor: 'middle' | 'end' | 'start';
+  candLabelX: number;
+  candLabelY: number;
+  candAnchor: 'middle' | 'end' | 'start';
+  groupLabelY: number;
+  deltaLabelY: number;
+  deltaLabelText: string;
+}
+
+export interface LatencyChartGeometry {
+  svgWidth: number;
+  svgHeight: number;
+  padLeft: number;
+  padRight: number;
+  padTop: number;
+  padBottom: number;
+  plotW: number;
+  plotH: number;
+  scaleMax: number;
+  decimals: number;
+  ticks: Array<{ value: number; y: number; label: string }>;
+  points: LatencyPointLayout[];
+  baseCurveD: string;
+  candCurveD: string;
+  areaD: string;
+  curveColor: string;
+}
+
+function sanitizeLatencyMs(raw: number): number {
+  if (!Number.isFinite(raw) || raw < 0) return 0;
+  return Math.min(raw, 3_600_000);
+}
+
+export function computeNiceUpperBound(rawMax: number): { scaleMax: number; decimals: number } {
+  const cleanMax = sanitizeLatencyMs(rawMax);
+  const safeMax = Math.max(0.05, cleanMax * 1.24);
   const exponent = Math.floor(Math.log10(safeMax));
   const magnitude = Math.pow(10, exponent);
   const normalized = safeMax / magnitude;
@@ -41,16 +92,22 @@ function computeNiceUpperBound(rawMax: number): { scaleMax: number; decimals: nu
   return { scaleMax, decimals };
 }
 
-function formatAxisTick(value: number, decimals: number): string {
-  if (Math.abs(value) < 1e-9) return '0ms';
-  if (decimals === 0) return `${Math.round(value)}ms`;
-  return `${value.toFixed(decimals)}ms`;
+export function formatAxisTick(value: number, decimals: number): string {
+  const v = sanitizeLatencyMs(value);
+  if (Math.abs(v) < 1e-9) return '0ms';
+  if (v >= 100_000) return `${Math.round(v / 1000)}s`;
+  if (v >= 10_000) return `${(v / 1000).toFixed(1)}s`;
+  if (decimals === 0) return `${Math.round(v)}ms`;
+  return `${v.toFixed(decimals)}ms`;
 }
 
-function formatNodeLabel(value: number): string {
-  if (value < 1) return `${value.toFixed(2)}ms`;
-  if (value < 100) return `${value.toFixed(1)}ms`;
-  return `${value.toFixed(0)}ms`;
+export function formatNodeLabel(value: number): string {
+  const v = sanitizeLatencyMs(value);
+  if (v >= 100_000) return `${Math.round(v / 1000)}s`;
+  if (v >= 10_000) return `${(v / 1000).toFixed(1)}s`;
+  if (v < 1) return `${v.toFixed(2)}ms`;
+  if (v < 100) return `${v.toFixed(1)}ms`;
+  return `${v.toFixed(0)}ms`;
 }
 
 function buildSmoothCurvePath(pts: Array<{ x: number; y: number }>): string {
@@ -66,26 +123,39 @@ function buildSmoothCurvePath(pts: Array<{ x: number; y: number }>): string {
   return d;
 }
 
-export function LatencyComparisonChart({
-  baseline,
-  candidate,
-  baselineLabel = 'Base',
-  candidateLabel = 'Change',
-}: LatencyComparisonChartProps) {
-  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
-  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
-
+export function solveLatencyChartGeometry(
+  baseline: Pick<WorkloadProfile, 'p50_ms' | 'p95_ms' | 'p99_ms' | 'max_ms'>,
+  candidate: Pick<WorkloadProfile, 'p50_ms' | 'p95_ms' | 'p99_ms' | 'max_ms'>
+): LatencyChartGeometry {
   const pairs: MetricPair[] = [
-    { key: 'p50', label: 'p50', baseVal: baseline.p50_ms, candVal: candidate.p50_ms },
-    { key: 'p95', label: 'p95', baseVal: baseline.p95_ms, candVal: candidate.p95_ms },
-    { key: 'p99', label: 'p99', baseVal: baseline.p99_ms, candVal: candidate.p99_ms },
-    { key: 'max', label: 'max', baseVal: baseline.max_ms, candVal: candidate.max_ms },
+    {
+      key: 'p50',
+      label: 'p50',
+      baseVal: sanitizeLatencyMs(baseline.p50_ms),
+      candVal: sanitizeLatencyMs(candidate.p50_ms),
+    },
+    {
+      key: 'p95',
+      label: 'p95',
+      baseVal: sanitizeLatencyMs(baseline.p95_ms),
+      candVal: sanitizeLatencyMs(candidate.p95_ms),
+    },
+    {
+      key: 'p99',
+      label: 'p99',
+      baseVal: sanitizeLatencyMs(baseline.p99_ms),
+      candVal: sanitizeLatencyMs(candidate.p99_ms),
+    },
+    {
+      key: 'max',
+      label: 'max',
+      baseVal: sanitizeLatencyMs(baseline.max_ms),
+      candVal: sanitizeLatencyMs(candidate.max_ms),
+    },
   ];
 
   const rawMax = Math.max(0.1, ...pairs.flatMap((p) => [p.baseVal, p.candVal]));
   const { scaleMax, decimals } = computeNiceUpperBound(rawMax);
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => scaleMax * t);
 
   const svgWidth = 760;
   const svgHeight = 196;
@@ -98,6 +168,15 @@ export function LatencyComparisonChart({
   const groupW = plotW / pairs.length;
 
   const yPos = (v: number) => padTop + plotH - (Math.max(0, v) / scaleMax) * plotH;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+    const val = scaleMax * t;
+    return {
+      value: val,
+      y: yPos(val),
+      label: formatAxisTick(val, decimals),
+    };
+  });
 
   const basePts = pairs.map((p, idx) => ({
     x: padLeft + idx * groupW + groupW / 2,
@@ -115,20 +194,138 @@ export function LatencyComparisonChart({
       ? `${candCurveD} L ${candPts[candPts.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${candPts[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
       : '';
 
-  const p99DeltaPct =
-    baseline.p99_ms > 0.0001
-      ? ((candidate.p99_ms - baseline.p99_ms) / baseline.p99_ms) * 100
-      : 0;
+  const baseP99 = sanitizeLatencyMs(baseline.p99_ms);
+  const candP99 = sanitizeLatencyMs(candidate.p99_ms);
+  const p99DeltaPct = baseP99 > 0.0001 ? ((candP99 - baseP99) / baseP99) * 100 : 0;
   const curveColor =
     p99DeltaPct > 15 ? '#ff453a' : p99DeltaPct > 5 ? '#ffd60a' : '#30d158';
 
+  const bottomLimit = padTop + plotH - 4;
+  const points: LatencyPointLayout[] = pairs.map((pair, idx) => {
+    const groupLeft = padLeft + idx * groupW;
+    const cx = basePts[idx].x;
+    const yBase = basePts[idx].y;
+    const yCand = candPts[idx].y;
+
+    const deltaPct =
+      pair.baseVal > 0.0001
+        ? ((pair.candVal - pair.baseVal) / pair.baseVal) * 100
+        : 0;
+    const nodeColor =
+      deltaPct > 15 ? '#ff453a' : deltaPct > 5 ? '#ffd60a' : '#30d158';
+    const deltaClass =
+      deltaPct > 15
+        ? 'svg-delta-err'
+        : deltaPct > 5
+          ? 'svg-delta-warn'
+          : 'svg-delta-ok';
+
+    const vGap = Math.abs(yCand - yBase);
+    const candHigherOnScreen = yCand <= yBase;
+    const upperY = Math.min(yBase, yCand);
+    const lowerY = Math.max(yBase, yCand);
+    let baseLabelX = cx;
+    let candLabelX = cx;
+    let baseAnchor: 'middle' | 'end' | 'start' = 'middle';
+    let candAnchor: 'middle' | 'end' | 'start' = 'middle';
+    let baseLabelY: number;
+    let candLabelY: number;
+
+    // Require vGap >= 26 so the lower label's top edge (lowerY - 17.5) stays strictly
+    // below the upper node circle's outer bottom (upperY + 4.9) with >= 3.6px margin.
+    if (vGap >= 26 && upperY >= 24) {
+      baseLabelY = Math.max(14, yBase - 8);
+      candLabelY = Math.max(14, yCand - 9);
+    } else if (upperY >= 24 && lowerY + 16 <= bottomLimit) {
+      baseLabelY = candHigherOnScreen ? lowerY + 16 : Math.max(14, yBase - 9);
+      candLabelY = candHigherOnScreen ? Math.max(14, yCand - 9) : lowerY + 16;
+    } else {
+      baseLabelX = cx - 8;
+      candLabelX = cx + 8;
+      baseAnchor = 'end';
+      candAnchor = 'start';
+      const clampedY = Math.min(bottomLimit - 2, Math.max(15, (yBase + yCand) / 2 - 6));
+      baseLabelY = clampedY;
+      candLabelY = clampedY;
+    }
+
+    return {
+      key: pair.key,
+      label: pair.label,
+      baseVal: pair.baseVal,
+      candVal: pair.candVal,
+      groupLeft,
+      groupW,
+      cx,
+      yBase,
+      yCand,
+      deltaPct,
+      nodeColor,
+      deltaClass,
+      baseLabelText: formatNodeLabel(pair.baseVal),
+      candLabelText: formatNodeLabel(pair.candVal),
+      baseLabelX,
+      baseLabelY,
+      baseAnchor,
+      candLabelX,
+      candLabelY,
+      candAnchor,
+      groupLabelY: padTop + plotH + 15,
+      deltaLabelY: padTop + plotH + 29,
+      deltaLabelText: formatDeltaPct(deltaPct),
+    };
+  });
+
+  return {
+    svgWidth,
+    svgHeight,
+    padLeft,
+    padRight,
+    padTop,
+    padBottom,
+    plotW,
+    plotH,
+    scaleMax,
+    decimals,
+    ticks,
+    points,
+    baseCurveD,
+    candCurveD,
+    areaD,
+    curveColor,
+  };
+}
+
+export function LatencyComparisonChart({
+  baseline,
+  candidate,
+  baselineLabel = 'Base',
+  candidateLabel = 'Change',
+}: LatencyComparisonChartProps) {
+  const [hoveredKey, setHoveredKey] = useState<string | null>(null);
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+
+  const geometry = solveLatencyChartGeometry(baseline, candidate);
+  const {
+    svgWidth,
+    svgHeight,
+    padLeft,
+    padRight,
+    padTop,
+    plotH,
+    ticks,
+    points,
+    baseCurveD,
+    candCurveD,
+    areaD,
+    curveColor,
+  } = geometry;
+
   const inspectedKey = hoveredKey ?? pinnedKey;
-  const hoveredPair = pairs.find((p) => p.key === inspectedKey) ?? null;
+  const hoveredPair = points.find((p) => p.key === inspectedKey) ?? null;
   const hoveredDeltaMs = hoveredPair ? hoveredPair.candVal - hoveredPair.baseVal : 0;
-  const hoveredDeltaPct =
-    hoveredPair && hoveredPair.baseVal > 0.0001
-      ? ((hoveredPair.candVal - hoveredPair.baseVal) / hoveredPair.baseVal) * 100
-      : 0;
+  const hoveredDeltaPct = hoveredPair ? hoveredPair.deltaPct : 0;
 
   return (
     <div className="panel-card" data-testid="latency-comparison-chart">
@@ -161,30 +358,27 @@ export function LatencyComparisonChart({
             </linearGradient>
           </defs>
 
-          {ticks.map((tickVal, idx) => {
-            const y = yPos(tickVal);
-            return (
-              <g key={idx}>
-                <line
-                  x1={padLeft}
-                  y1={y}
-                  x2={svgWidth - padRight}
-                  y2={y}
-                  className={idx === 0 ? 'svg-axis-line' : 'svg-grid-line'}
-                  stroke={idx === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)'}
-                  strokeWidth={1}
-                />
-                <text
-                  x={padLeft - 8}
-                  y={y + 4}
-                  textAnchor="end"
-                  className="svg-axis-label tabular"
-                >
-                  {formatAxisTick(tickVal, decimals)}
-                </text>
-              </g>
-            );
-          })}
+          {ticks.map((tick, idx) => (
+            <g key={idx}>
+              <line
+                x1={padLeft}
+                y1={tick.y}
+                x2={svgWidth - padRight}
+                y2={tick.y}
+                className={idx === 0 ? 'svg-axis-line' : 'svg-grid-line'}
+                stroke={idx === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.07)'}
+                strokeWidth={1}
+              />
+              <text
+                x={padLeft - 8}
+                y={tick.y + 4}
+                textAnchor="end"
+                className="svg-axis-label tabular"
+              >
+                {tick.label}
+              </text>
+            </g>
+          ))}
 
           {areaD && <path d={areaD} fill={`url(#lat-area-${uid})`} />}
 
@@ -206,78 +400,33 @@ export function LatencyComparisonChart({
             strokeLinecap="round"
           />
 
-          {pairs.map((pair, idx) => {
-            const groupLeft = padLeft + idx * groupW;
-            const cx = basePts[idx].x;
-            const yBase = basePts[idx].y;
-            const yCand = candPts[idx].y;
-            const isHovered = hoveredKey === pair.key;
-            const isPinned = pinnedKey === pair.key;
-
-            const deltaPct =
-              pair.baseVal > 0.0001
-                ? ((pair.candVal - pair.baseVal) / pair.baseVal) * 100
-                : 0;
-            const nodeColor =
-              deltaPct > 15 ? '#ff453a' : deltaPct > 5 ? '#ffd60a' : '#30d158';
-            const deltaClass =
-              deltaPct > 15
-                ? 'svg-delta-err'
-                : deltaPct > 5
-                  ? 'svg-delta-warn'
-                  : 'svg-delta-ok';
-
-            const vGap = Math.abs(yCand - yBase);
-            const bottomLimit = padTop + plotH - 4;
-            const candHigherOnScreen = yCand <= yBase;
-            const upperY = Math.min(yBase, yCand);
-            const lowerY = Math.max(yBase, yCand);
-            let baseLabelX = cx;
-            let candLabelX = cx;
-            let baseAnchor: 'middle' | 'end' | 'start' = 'middle';
-            let candAnchor: 'middle' | 'end' | 'start' = 'middle';
-            let baseLabelY: number;
-            let candLabelY: number;
-
-            if (vGap >= 20 && upperY >= 22) {
-              baseLabelY = Math.max(13, yBase - 8);
-              candLabelY = Math.max(13, yCand - 9);
-            } else if (upperY >= 22 && lowerY + 15 <= bottomLimit) {
-              baseLabelY = candHigherOnScreen ? lowerY + 15 : Math.max(13, yBase - 8);
-              candLabelY = candHigherOnScreen ? Math.max(13, yCand - 9) : lowerY + 15;
-            } else {
-              baseLabelX = cx - 8;
-              candLabelX = cx + 8;
-              baseAnchor = 'end';
-              candAnchor = 'start';
-              const clampedY = Math.min(bottomLimit, Math.max(15, (yBase + yCand) / 2 - 8));
-              baseLabelY = clampedY;
-              candLabelY = clampedY;
-            }
+          {points.map((pt) => {
+            const isHovered = hoveredKey === pt.key;
+            const isPinned = pinnedKey === pt.key;
 
             return (
               <g
-                key={pair.key}
+                key={pt.key}
                 className="svg-interactive-group"
                 tabIndex={0}
                 role="button"
-                aria-label={`${pair.label}: ${baselineLabel} ${formatDurationMs(pair.baseVal)} vs ${candidateLabel} ${formatDurationMs(pair.candVal)}`}
+                aria-label={`${pt.label}: ${baselineLabel} ${formatDurationMs(pt.baseVal)} vs ${candidateLabel} ${formatDurationMs(pt.candVal)}`}
                 aria-pressed={isPinned}
-                onMouseEnter={() => setHoveredKey(pair.key)}
-                onFocus={() => setHoveredKey(pair.key)}
-                onBlur={() => setHoveredKey((prev) => (prev === pair.key ? null : prev))}
-                onClick={() => setPinnedKey((prev) => (prev === pair.key ? null : pair.key))}
+                onMouseEnter={() => setHoveredKey(pt.key)}
+                onFocus={() => setHoveredKey(pt.key)}
+                onBlur={() => setHoveredKey((prev) => (prev === pt.key ? null : prev))}
+                onClick={() => setPinnedKey((prev) => (prev === pt.key ? null : pt.key))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    setPinnedKey((prev) => (prev === pair.key ? null : pair.key));
+                    setPinnedKey((prev) => (prev === pt.key ? null : pt.key));
                   }
                 }}
               >
                 <rect
-                  x={groupLeft + 6}
+                  x={pt.groupLeft + 6}
                   y={Math.max(2, padTop - 10)}
-                  width={groupW - 12}
+                  width={pt.groupW - 12}
                   height={plotH + 44}
                   rx={4}
                   className={
@@ -290,64 +439,64 @@ export function LatencyComparisonChart({
                 />
 
                 <line
-                  x1={cx}
-                  y1={yBase}
-                  x2={cx}
-                  y2={yCand}
+                  x1={pt.cx}
+                  y1={pt.yBase}
+                  x2={pt.cx}
+                  y2={pt.yCand}
                   stroke="rgba(161, 161, 170, 0.36)"
                   strokeWidth={1.2}
                   strokeDasharray="2 2"
                 />
 
                 <circle
-                  cx={cx}
-                  cy={yBase}
+                  cx={pt.cx}
+                  cy={pt.yBase}
                   r={3.5}
                   fill="#111216"
                   stroke="#a1a1aa"
                   strokeWidth={1.6}
                 />
                 <text
-                  x={baseLabelX}
-                  y={baseLabelY}
-                  textAnchor={baseAnchor}
+                  x={pt.baseLabelX}
+                  y={pt.baseLabelY}
+                  textAnchor={pt.baseAnchor}
                   className="svg-bar-value tabular"
                 >
-                  {formatNodeLabel(pair.baseVal)}
+                  {pt.baseLabelText}
                 </text>
 
                 <circle
-                  cx={cx}
-                  cy={yCand}
+                  cx={pt.cx}
+                  cy={pt.yCand}
                   r={4.2}
-                  fill={nodeColor}
+                  fill={pt.nodeColor}
                   stroke="#ffffff"
                   strokeWidth={1.4}
                 />
                 <text
-                  x={candLabelX}
-                  y={candLabelY}
-                  textAnchor={candAnchor}
+                  x={pt.candLabelX}
+                  y={pt.candLabelY}
+                  textAnchor={pt.candAnchor}
                   className="svg-bar-value-strong tabular"
                 >
-                  {formatNodeLabel(pair.candVal)}
+                  {pt.candLabelText}
                 </text>
 
                 <text
-                  x={cx}
-                  y={padTop + plotH + 15}
+                  x={pt.cx}
+                  y={pt.groupLabelY}
                   textAnchor="middle"
                   className="svg-group-label"
                 >
-                  {pair.label}
+                  {pt.label}
                 </text>
                 <text
-                  x={cx}
-                  y={padTop + plotH + 29}
+                  x={pt.cx}
+                  y={pt.deltaLabelY}
                   textAnchor="middle"
-                  className={`svg-delta-label tabular ${deltaClass}`}
+                  className={`svg-delta-label tabular ${pt.deltaClass}`}
                 >
-                  {formatDeltaPct(deltaPct)}
+                  {pt.deltaLabelText}
                 </text>
               </g>
             );

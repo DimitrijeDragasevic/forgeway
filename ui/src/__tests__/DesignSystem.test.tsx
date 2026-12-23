@@ -58,6 +58,15 @@ describe('Design System & Core Views', () => {
             missing.push(`${rel}:${cls}`);
           }
         }
+        for (const expr of m[1].matchAll(/\$\{([^}]*)\}/g)) {
+          for (const lit of expr[1].matchAll(/[?:]\s*['"]([a-z][a-z0-9-]{2,})['"]/g)) {
+            for (const cls of lit[1].split(/\s+/).filter(Boolean)) {
+              if (!cls.endsWith('-') && !definedClasses.has(cls)) {
+                missing.push(`${rel}:${cls}`);
+              }
+            }
+          }
+        }
       }
     }
     expect(missing).toEqual([]);
