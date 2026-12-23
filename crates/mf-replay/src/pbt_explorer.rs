@@ -17,6 +17,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_DB_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use bytes::Bytes;
 use mf_protocol::{
@@ -588,6 +591,8 @@ fn extract_collection_array(body_utf8: &str) -> Option<Vec<Value>> {
 fn restore_clean_sqlite(cfg: &PropertyExploreConfig) {
     if let (Some(ref src), Some(ref dst)) = (&cfg.clean_sqlite_backup, &cfg.candidate_db) {
         if src.is_file() && !dst.starts_with("postgres://") && !dst.starts_with("postgresql://") {
+            let _ = fs::remove_file(format!("{dst}-wal"));
+            let _ = fs::remove_file(format!("{dst}-shm"));
             let _ = fs::copy(src, Path::new(dst));
         }
     }
@@ -809,8 +814,12 @@ pub async fn explore_api_properties_async(
                 && Path::new(db_path).is_file()
             {
                 restore_clean_sqlite(cfg);
-                let snap_before =
-                    std::env::temp_dir().join(format!("mf-read-purity-{}.sqlite", cfg.seed));
+                let snap_before = std::env::temp_dir().join(format!(
+                    "mf-read-purity-{}-{}-{}.sqlite",
+                    std::process::id(),
+                    cfg.seed,
+                    TEMP_DB_SEQ.fetch_add(1, Ordering::Relaxed)
+                ));
                 let _ = fs::copy(Path::new(db_path), &snap_before);
                 let mut purity_ok = true;
                 let mut offending_step: Option<CounterexampleStep> = None;
@@ -934,7 +943,12 @@ pub async fn explore_api_properties_async(
                     && !db.starts_with("postgresql://")
                     && Path::new(db).is_file()
                 {
-                    let tmp = std::env::temp_dir().join(format!("mf-idem-mid-{}.sqlite", cfg.seed));
+                    let tmp = std::env::temp_dir().join(format!(
+                        "mf-idem-mid-{}-{}-{}.sqlite",
+                        std::process::id(),
+                        cfg.seed,
+                        TEMP_DB_SEQ.fetch_add(1, Ordering::Relaxed)
+                    ));
                     fs::copy(Path::new(db), &tmp)
                         .ok()
                         .map(|_| (db.clone(), tmp))

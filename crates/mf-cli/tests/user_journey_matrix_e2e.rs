@@ -557,8 +557,8 @@ async fn j03_ai_agent_mcp_oracle_stdio_and_http_auth_journey() {
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(
         tools.len(),
-        10,
-        "default oracle must expose exactly 10 tools"
+        12,
+        "default oracle must expose exactly 12 tools"
     );
 
     let sql_text: Value =

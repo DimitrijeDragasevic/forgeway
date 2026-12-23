@@ -5,6 +5,7 @@
 
 pub mod auto_measure;
 pub mod autonomous;
+pub mod diff_mutator;
 pub mod executor;
 pub mod gateway;
 pub mod git_driver;
@@ -15,6 +16,7 @@ pub mod tools;
 
 pub use auto_measure::*;
 pub use autonomous::*;
+pub use diff_mutator::*;
 pub use executor::*;
 pub use gateway::*;
 pub use git_driver::*;

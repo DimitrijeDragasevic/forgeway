@@ -425,4 +425,135 @@ describe('FeatureProfileView (Changes tab)', () => {
     expect(card).toHaveTextContent('Guardrails');
     expect(card).toHaveTextContent('TaskCompletion');
   });
+
+  it('renders deep verification proof cards and paired statistical confidence cleanly', () => {
+    const verifiedProfile = makeProfile({
+      statistical_comparison: {
+        schedule: 'paired_abba_sprt',
+        confidence_level: 0.99,
+        abba_quartets_completed: 6,
+        baseline_samples: 24,
+        candidate_samples: 24,
+        hodges_lehmann_p50_shift_ms: -3.8,
+        p50_ci_low_ms: -5.1,
+        p50_ci_high_ms: -2.4,
+        p95_shift_ms: -7.2,
+        p95_ci_low_ms: -9.5,
+        p95_ci_high_ms: -4.8,
+        mann_whitney_u: 96,
+        mann_whitney_p_value: 0.002,
+        cliffs_delta: -0.66,
+        sprt_log_likelihood_ratio: -5.4,
+        sprt_decision: 'accept_clean',
+        early_stopped: true,
+        endpoints: [],
+        summary: 'Paired A-B-B-A (6 rounds, 99% CI): median shift -3.80ms [-5.10ms, -2.40ms], early-stopped clean.',
+      },
+      db_post_state_diff: {
+        engine: 'sqlite',
+        tables_checked: 3,
+        tables_changed: 0,
+        auto_masked_columns_total: 2,
+        integrity_ok: true,
+        foreign_key_violations: 0,
+        table_deltas: [],
+        passed: true,
+        summary: '3 tables identical after auto-masking 2 volatile columns; 0 FK orphans.',
+      },
+      invariants: {
+        total_rules: 2,
+        passed_rules: 2,
+        failed_rules: 0,
+        vacuous_rules: 0,
+        outcomes: [
+          {
+            name: 'ledger-balanced',
+            kind: 'sql',
+            evaluations: 1,
+            vacuous: false,
+            passed: true,
+            detail: 'sum(debits) == sum(credits)',
+          },
+        ],
+        passed: true,
+      },
+      property_exploration: {
+        seed: 42,
+        routes_explored: 2,
+        cases_executed: 24,
+        total_requests_sent: 60,
+        properties_checked: [],
+        counterexamples: [
+          {
+            property: 'status_5xx_freedom',
+            original_steps: 4,
+            shrunk_steps: 1,
+            shrink_rounds: 6,
+            steps: [
+              {
+                method: 'POST',
+                path: '/api/claim',
+                body: '{"qty":0}',
+                observed_status: 500,
+              },
+            ],
+            explanation: 'POST /api/claim returned HTTP 500 on zero boundary.',
+          },
+        ],
+        passed: false,
+        summary: '1 property violation shrunk to 1 request.',
+      },
+      race_proof: {
+        schedules_tested: 2,
+        concurrency: 4,
+        pg_wire_barrier_used: false,
+        routes_tested: ['POST /api/claim'],
+        anomalies: [],
+        passed: true,
+        summary: '2 barrier schedules tested across 4 parallel workers; 0 races.',
+      },
+      diff_mutations: {
+        files_scanned: 1,
+        total_mutants: 4,
+        killed_mutants: 3,
+        survived_mutants: 1,
+        mutation_score_pct: 75,
+        min_required_score_pct: 80,
+        parallel_workers: 4,
+        mutants: [
+          {
+            mutant_id: 'mut-01',
+            file: 'src/billing.py',
+            line: 14,
+            operator: 'gte_to_lt_boundary',
+            original_snippet: 'if subtotal >= 1000:',
+            mutated_snippet: 'if subtotal < 1000:',
+            killed: false,
+            duration_ms: 42,
+          },
+        ],
+        passed: false,
+        summary: '3/4 diff mutants killed (75.0% < 80.0%).',
+      },
+    });
+
+    render(<FeatureProfileView profiles={[verifiedProfile]} />);
+
+    expect(screen.getByText('Database State')).toBeInTheDocument();
+    expect(screen.getAllByText('Data Invariants').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('API Properties')).toBeInTheDocument();
+    expect(screen.getByText('Concurrency')).toBeInTheDocument();
+    expect(screen.getByText('Test Coverage (Mutations)')).toBeInTheDocument();
+
+    const proofCard = screen.getByTestId('verification-proof-card');
+    expect(proofCard).toHaveTextContent('ledger-balanced');
+    expect(proofCard).toHaveTextContent('POST /api/claim → 500');
+    expect(proofCard).toHaveTextContent('Uncovered branch at src/billing.py:14');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Metrics' }));
+    const statsCard = screen.getByTestId('statistical-confidence-card');
+    expect(statsCard).toHaveTextContent('Speed Confidence');
+    expect(statsCard).toHaveTextContent('6 paired rounds');
+    expect(statsCard).toHaveTextContent('Median (p50) shift');
+  });
 });

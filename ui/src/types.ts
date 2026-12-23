@@ -670,6 +670,198 @@ export interface CiOptimizationReport {
   proposed_branch?: string | null;
 }
 
+export interface DbTableStateDelta {
+  table: string;
+  base_row_count: number;
+  candidate_row_count: number;
+  auto_masked_columns?: string[];
+  missing_rows: number;
+  extra_rows: number;
+  sample_differences?: string[];
+  identical: boolean;
+}
+
+export interface DbPostStateDiffReport {
+  engine: string;
+  tables_checked: number;
+  tables_changed: number;
+  auto_masked_columns_total: number;
+  integrity_ok: boolean;
+  foreign_key_violations: number;
+  table_deltas: DbTableStateDelta[];
+  passed: boolean;
+  summary: string;
+}
+
+export interface InvariantOutcome {
+  name: string;
+  kind: string;
+  route?: string | null;
+  evaluations: number;
+  vacuous: boolean;
+  passed: boolean;
+  detail: string;
+}
+
+export interface InvariantVerificationReport {
+  total_rules: number;
+  passed_rules: number;
+  failed_rules: number;
+  vacuous_rules: number;
+  outcomes: InvariantOutcome[];
+  passed: boolean;
+}
+
+export interface EndpointStatisticalSummary {
+  method: string;
+  path: string;
+  sample_pairs: number;
+  hodges_lehmann_shift_ms: number;
+  ci_low_ms: number;
+  ci_high_ms: number;
+  mann_whitney_p_value: number;
+  cliffs_delta: number;
+  sql_queries_per_req_base?: number;
+  sql_queries_per_req_candidate?: number;
+  n_plus_one_detected?: boolean;
+  statistically_regressed: boolean;
+}
+
+export interface StatisticalComparisonReport {
+  schedule: string;
+  confidence_level: number;
+  abba_quartets_completed: number;
+  baseline_samples: number;
+  candidate_samples: number;
+  hodges_lehmann_p50_shift_ms: number;
+  p50_ci_low_ms: number;
+  p50_ci_high_ms: number;
+  p95_shift_ms: number;
+  p95_ci_low_ms: number;
+  p95_ci_high_ms: number;
+  mann_whitney_u: number;
+  mann_whitney_p_value: number;
+  cliffs_delta: number;
+  sprt_log_likelihood_ratio: number;
+  sprt_decision: string;
+  early_stopped: boolean;
+  n_plus_one_endpoints?: string[];
+  endpoints: EndpointStatisticalSummary[];
+  summary: string;
+}
+
+export interface CounterexampleStep {
+  method: string;
+  path: string;
+  headers?: Record<string, string>;
+  body?: string;
+  observed_status: number;
+  response_excerpt?: string;
+}
+
+export interface ShrunkCounterexample {
+  property: string;
+  original_steps: number;
+  shrunk_steps: number;
+  shrink_rounds: number;
+  steps: CounterexampleStep[];
+  replay_corpus_path?: string | null;
+  explanation: string;
+}
+
+export interface PropertyCheckOutcome {
+  property: string;
+  cases_tested: number;
+  passed: boolean;
+  detail: string;
+}
+
+export interface PropertyExplorationReport {
+  seed: number;
+  routes_explored: number;
+  cases_executed: number;
+  total_requests_sent: number;
+  properties_checked: PropertyCheckOutcome[];
+  counterexamples: ShrunkCounterexample[];
+  passed: boolean;
+  summary: string;
+}
+
+export interface IsolationAnomalyFinding {
+  anomaly_kind: string;
+  route: string;
+  concurrency: number;
+  schedule: string;
+  cycle_edges?: string[];
+  responses_summary: string;
+  replay_corpus_path?: string | null;
+  explanation: string;
+}
+
+export interface ConcurrencyRaceProofReport {
+  schedules_tested: number;
+  concurrency: number;
+  pg_wire_barrier_used: boolean;
+  routes_tested: string[];
+  anomalies: IsolationAnomalyFinding[];
+  passed: boolean;
+  summary: string;
+}
+
+export interface BrowserBoundaryFinding {
+  route: string;
+  mutation_kind: string;
+  console_errors: number;
+  dom_leak_tokens: string[];
+  explanation: string;
+}
+
+export interface BrowserBoundaryProbeReport {
+  routes_probed: number;
+  mutations_tested: number;
+  findings: BrowserBoundaryFinding[];
+  passed: boolean;
+  summary: string;
+}
+
+export interface MutantOutcome {
+  mutant_id: string;
+  file: string;
+  line: number;
+  operator: string;
+  original_snippet: string;
+  mutated_snippet: string;
+  killed: boolean;
+  killed_by?: string | null;
+  duration_ms: number;
+}
+
+export interface DiffMutationReport {
+  files_scanned: number;
+  total_mutants: number;
+  killed_mutants: number;
+  survived_mutants: number;
+  mutation_score_pct: number;
+  min_required_score_pct?: number | null;
+  parallel_workers: number;
+  mutants: MutantOutcome[];
+  passed: boolean;
+  summary: string;
+}
+
+export interface ExternalProverAttestation {
+  name: string;
+  kind: string;
+  command: string;
+  sandbox_backend: string;
+  network_denied: boolean;
+  exit_code: number;
+  duration_ms: number;
+  output_sha256: string;
+  passed: boolean;
+  summary: string;
+}
+
 export interface FeatureComparisonProfile {
   profile_id: string;
   created_at_utc: string;
@@ -692,6 +884,14 @@ export interface FeatureComparisonProfile {
   discovery?: AutoMeasureDiscoveryReport | null;
   cpu_profile_delta?: CpuProfileDelta | null;
   genai?: GenAiDelta | null;
+  statistical_comparison?: StatisticalComparisonReport | null;
+  db_post_state_diff?: DbPostStateDiffReport | null;
+  invariants?: InvariantVerificationReport | null;
+  property_exploration?: PropertyExplorationReport | null;
+  race_proof?: ConcurrencyRaceProofReport | null;
+  browser_boundary_probe?: BrowserBoundaryProbeReport | null;
+  diff_mutations?: DiffMutationReport | null;
+  prover_attestations?: ExternalProverAttestation[];
 }
 
 export interface GenAiMetrics {

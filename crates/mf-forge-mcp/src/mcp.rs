@@ -1,7 +1,7 @@
 //! Stateless `2026-07-28` Model Context Protocol (MCP) server over JSON-RPC 2.0
 //! (line-delimited stdio and Streamable HTTP without stateful session IDs),
 //! supporting constant-time Bearer token authentication, tool invocation audit hooks,
-//! and all 23 typed Makefast platform tools (10 focused Verification Oracle tools by default).
+//! and all 25 typed Makefast platform tools (12 focused Verification Oracle tools by default).
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -25,7 +25,8 @@ use mf_protocol::{
     CompareBranchRequest, CompareBranchResponse, DashboardSnapshot, DriftAndImportReport, ForkSpec,
     IncidentReport, InspectTraceRequest, InspectTraceResponse, MakefastOperations,
     ProofBundleInput, ProtocolError, ReplayTrafficRequest, SignedAuditReceipt, SqlProveRequest,
-    SqlProveResponse, StackComponentEntry, TriForkProofReport,
+    SqlProveResponse, StackComponentEntry, TriForkProofReport, VerifyDiffMutationsRequest,
+    VerifyDiffMutationsResponse, VerifyPropertiesRequest, VerifyPropertiesResponse,
 };
 use mf_telemetry::ActiveAlarm;
 use serde::{Deserialize, Serialize};
@@ -85,11 +86,11 @@ pub struct OAuthProtectedResourceMetadata {
 }
 
 /// Extended platform operations expanding [`McpServer`] from 6 core proof tools to either
-/// the 10-tool Verification Oracle default or all 23 typed Makefast platform tools
+/// the 12-tool Verification Oracle default or all 25 typed Makefast platform tools
 /// (`compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`,
-/// `status_snapshot`, `alarm_list`, `alarm_ack`, `incident_list`, `changelog_list`,
-/// `pr_approve`, `stack_audit`, `policy_eval`, `drift_detect`, `canary_eval`,
-/// `profile_auto_measure`, and `ci_optimize_pipeline`).
+/// `verify_properties`, `verify_diff_mutations`, `status_snapshot`, `alarm_list`, `alarm_ack`,
+/// `incident_list`, `changelog_list`, `pr_approve`, `stack_audit`, `policy_eval`, `drift_detect`,
+/// `canary_eval`, `profile_auto_measure`, and `ci_optimize_pipeline`).
 pub trait MakefastPlatformExtensions: Send + Sync {
     /// Collects the live fleet [`DashboardSnapshot`] (`status_snapshot`).
     fn status_snapshot(&self) -> Result<DashboardSnapshot, ProtocolError>;
@@ -228,6 +229,27 @@ pub trait MakefastPlatformExtensions: Send + Sync {
             "inspect_trace requires a live MakefastEngine workspace".to_string(),
         ))
     }
+
+    /// Stateful choice-sequence API property exploration, post-state DB diffing, `[[invariants]]`,
+    /// and concurrency race proving (`verify_properties`).
+    fn verify_properties(
+        &self,
+        _req: VerifyPropertiesRequest,
+    ) -> Result<VerifyPropertiesResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "verify_properties requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
+
+    /// Parallel Copy-on-Write diff-scoped mutation adequacy verification (`verify_diff_mutations`).
+    fn verify_diff_mutations(
+        &self,
+        _req: VerifyDiffMutationsRequest,
+    ) -> Result<VerifyDiffMutationsResponse, ProtocolError> {
+        Err(ProtocolError::Operation(
+            "verify_diff_mutations requires a live MakefastEngine workspace".to_string(),
+        ))
+    }
 }
 
 /// Tool surface profile exposed by [`McpServer`].
@@ -235,9 +257,10 @@ pub trait MakefastPlatformExtensions: Send + Sync {
 pub enum McpToolProfile {
     /// 6 minimal `MakefastOperations` core proof tools (`McpServer::new`).
     CoreOnly,
-    /// 10 focused Verification Oracle tools for AI coding agents (`makefast mcp` default):
+    /// 12 focused Verification Oracle tools for AI coding agents (`makefast mcp` default):
     /// `fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`,
-    /// `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`.
+    /// `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`,
+    /// `verify_diff_mutations`, `receipt_verify`, `status_snapshot`.
     VerificationOracle,
     /// Full enterprise platform surface (all core + verification oracle + ops/platform tools).
     FullPlatform,
@@ -336,7 +359,7 @@ impl<O: MakefastOperations> McpServer<O> {
     }
 
     /// Attaches [`MakefastPlatformExtensions`] in focused **Verification Oracle** mode
-    /// (the default for `makefast mcp` — 10 crisp verification tools for coding agents).
+    /// (the default for `makefast mcp` — 12 crisp verification tools for coding agents).
     pub fn with_verification_oracle(
         mut self,
         extensions: Arc<dyn MakefastPlatformExtensions>,
@@ -686,6 +709,8 @@ impl<O: MakefastOperations> McpServer<O> {
                 | "replay_traffic"
                 | "browser_prove"
                 | "inspect_trace"
+                | "verify_properties"
+                | "verify_diff_mutations"
         );
         if profile == McpToolProfile::VerificationOracle && !is_oracle_tool {
             return Err(format!(
@@ -735,6 +760,28 @@ impl<O: MakefastOperations> McpServer<O> {
                 };
                 Ok(ext
                     .inspect_trace(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "verify_properties" => {
+                let req: VerifyPropertiesRequest = if raw_args.is_null() {
+                    VerifyPropertiesRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'verify_properties': {e}"))?
+                };
+                Ok(ext
+                    .verify_properties(req)
+                    .and_then(|res| to_value_or_protocol_err(&res)))
+            }
+            "verify_diff_mutations" => {
+                let req: VerifyDiffMutationsRequest = if raw_args.is_null() {
+                    VerifyDiffMutationsRequest::default()
+                } else {
+                    serde_json::from_value(raw_args)
+                        .map_err(|e| format!("Invalid params for 'verify_diff_mutations': {e}"))?
+                };
+                Ok(ext
+                    .verify_diff_mutations(req)
                     .and_then(|res| to_value_or_protocol_err(&res)))
             }
             "status_snapshot" => {
@@ -1769,7 +1816,17 @@ fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
                     "candidate_url": { "type": ["string", "null"] },
                     "browser_base_url": { "type": ["string", "null"] },
                     "browser_candidate_url": { "type": ["string", "null"] },
-                    "browser_routes": { "type": "array", "items": { "type": "string" } }
+                    "browser_routes": { "type": "array", "items": { "type": "string" } },
+                    "base_a_db": { "type": ["string", "null"], "description": "Optional SQLite path or postgres:// URI for Base-A post-state DB diff" },
+                    "base_b_db": { "type": ["string", "null"], "description": "Optional SQLite path or postgres:// URI for Base-B noise-masking oracle" },
+                    "candidate_db": { "type": ["string", "null"], "description": "Optional SQLite path or postgres:// URI for Candidate post-state DB diff & SQL [[invariants]]" },
+                    "openapi_path": { "type": ["string", "null"], "description": "Workspace-relative OpenAPI 3.0/3.1 JSON path for property exploration" },
+                    "explore_properties": { "type": ["boolean", "null"], "description": "Run choice-sequence API property exploration & counterexample shrinking" },
+                    "explore_cases": { "type": ["integer", "null"], "minimum": 1, "maximum": 200 },
+                    "prove_races": { "type": ["boolean", "null"], "description": "Run barrier-synchronized concurrency race & isolation anomaly proving" },
+                    "mutate_diff": { "type": ["boolean", "null"], "description": "Run parallel CoW diff-scoped mutation testing on modified lines" },
+                    "max_mutants": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
+                    "browser_boundary_fuzz": { "type": ["boolean", "null"], "description": "Probe frontend routes with null/empty/zero/Unicode boundary JSON payloads in Chrome" }
                 },
                 "additionalProperties": false
             }
@@ -1827,6 +1884,42 @@ fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "limit": { "type": ["integer", "null"], "minimum": 1, "maximum": 50 },
                     "profile_id": { "type": ["string", "null"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "verify_properties",
+            "description": "Run stateful choice-sequence API property exploration (read purity, idempotence, pagination partition, 5xx freedom, shrunk minimal counterexamples), post-state DB equivalence diffing, declarative [[invariants]], and concurrency race proving.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target_url": { "type": ["string", "null"], "description": "Candidate HTTP base URL to explore" },
+                    "baseline_url": { "type": ["string", "null"], "description": "Optional baseline HTTP base URL for differential refinement" },
+                    "openapi_path": { "type": ["string", "null"], "description": "Optional workspace-relative OpenAPI 3.0/3.1 JSON path" },
+                    "routes": { "type": "array", "items": { "type": "string" }, "description": "Routes to explore ('GET /api/items', 'POST /api/claim')" },
+                    "base_a_db": { "type": ["string", "null"], "description": "Optional Base-A SQLite path or postgres:// URI" },
+                    "base_b_db": { "type": ["string", "null"], "description": "Optional Base-B SQLite path or postgres:// URI" },
+                    "candidate_db": { "type": ["string", "null"], "description": "Optional Candidate SQLite path or postgres:// URI" },
+                    "explore_cases": { "type": ["integer", "null"], "minimum": 1, "maximum": 200 },
+                    "prove_races": { "type": ["boolean", "null"] },
+                    "race_concurrency": { "type": ["integer", "null"], "minimum": 2, "maximum": 32 },
+                    "seed": { "type": ["integer", "null"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "verify_diff_mutations",
+            "description": "Run parallel Copy-on-Write diff-scoped mutation testing strictly on git-diff-touched lines inside network-denied OS sandboxes and report any surviving mutants.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "baseline_ref": { "type": ["string", "null"], "description": "Baseline git ref (defaults to main or HEAD~1)" },
+                    "candidate_ref": { "type": ["string", "null"], "description": "Candidate git ref or WORKTREE" },
+                    "max_mutants": { "type": ["integer", "null"], "minimum": 1, "maximum": 64 },
+                    "min_mutation_score_pct": { "type": ["number", "null"], "minimum": 0.0, "maximum": 100.0 },
+                    "test_cmd": { "type": ["string", "null"], "description": "Optional custom test command override" }
                 },
                 "additionalProperties": false
             }

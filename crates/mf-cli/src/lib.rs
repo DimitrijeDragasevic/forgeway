@@ -4,7 +4,7 @@
 //! - `mf-fork` (CoW directory/DB cloning, relational SQLite & deterministic PII/secret masking)
 //! - `mf-replay` (L7 recording proxy, egress stubbing, Tri-Fork & live SQLite migration lock proof)
 //! - `mf-browser` (supervised stock Headless Chrome CDP controller, pure-Rust PNG codec & Twin-Fork `DeFlaker`)
-//! - `mf-forge-mcp` (SQLite WAL state store, live GitHub/GitLab REST, Slack ChatOps & 16-tool `2026-07-28` MCP)
+//! - `mf-forge-mcp` (SQLite WAL state store, live GitHub/GitLab REST, Slack ChatOps & 12/25-tool `2026-07-28` MCP)
 //! - `mf-incident` (PagerDuty/Datadog/OTel alert parser, pre-incident snapshot selector, fix-prover)
 //! - `mf-control` (HTTP/SSE control plane, OpenAPI 3.1, OIDC JWT auth, signed audit log & VPC job queue)
 //! - `mf-ui` (Air-gapped interactive Web Console + PWA Web Push & `ratatui` Terminal UI)
@@ -1368,9 +1368,54 @@ impl MakefastPlatformExtensions for MakefastEngine {
         if let Some(ref corpus) = req.corpus_path {
             confine_mcp_workspace_path(self.root_dir(), corpus, "compare_branch.corpus_path")?;
         }
+        for (field, val) in [
+            ("compare_branch.base_a_db", req.base_a_db.as_deref()),
+            ("compare_branch.base_b_db", req.base_b_db.as_deref()),
+            ("compare_branch.candidate_db", req.candidate_db.as_deref()),
+        ] {
+            if let Some(db) = val {
+                if !compare_engine::is_postgres_dsn(db) {
+                    confine_mcp_workspace_path(self.root_dir(), db, field)?;
+                }
+            }
+        }
+        if let Some(ref oa) = req.openapi_path {
+            confine_mcp_workspace_path(self.root_dir(), oa, "compare_branch.openapi_path")?;
+        }
         // Keep normalized trimmed strings if unchanged
         req.migrations_dir = req.migrations_dir.map(|s| s.trim().to_string());
         self.compare_branch_blocking(&req)
+    }
+
+    fn verify_properties(
+        &self,
+        req: mf_protocol::VerifyPropertiesRequest,
+    ) -> Result<mf_protocol::VerifyPropertiesResponse, ProtocolError> {
+        for (field, val) in [
+            ("verify_properties.base_a_db", req.base_a_db.as_deref()),
+            ("verify_properties.base_b_db", req.base_b_db.as_deref()),
+            (
+                "verify_properties.candidate_db",
+                req.candidate_db.as_deref(),
+            ),
+        ] {
+            if let Some(db) = val {
+                if !compare_engine::is_postgres_dsn(db) {
+                    confine_mcp_workspace_path(self.root_dir(), db, field)?;
+                }
+            }
+        }
+        if let Some(ref oa) = req.openapi_path {
+            confine_mcp_workspace_path(self.root_dir(), oa, "verify_properties.openapi_path")?;
+        }
+        self.verify_properties_blocking(&req)
+    }
+
+    fn verify_diff_mutations(
+        &self,
+        req: mf_protocol::VerifyDiffMutationsRequest,
+    ) -> Result<mf_protocol::VerifyDiffMutationsResponse, ProtocolError> {
+        self.verify_diff_mutations_blocking(&req)
     }
 
     fn sql_prove(

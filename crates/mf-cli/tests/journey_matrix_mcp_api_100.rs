@@ -325,8 +325,8 @@ async fn j042_mcp_full_platform_23_tools_exhaustive_matrix() {
         .collect();
     assert_eq!(
         tool_names.len(),
-        23,
-        "expected all 23 platform MCP tools: {tool_names:?}"
+        25,
+        "expected all 25 platform MCP tools: {tool_names:?}"
     );
     sub_tests += 1;
 

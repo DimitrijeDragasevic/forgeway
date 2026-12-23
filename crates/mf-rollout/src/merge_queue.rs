@@ -24,6 +24,24 @@ pub struct MergeQueueBisectionReport {
     pub evaluations_run: usize,
 }
 
+/// Pinpointed 2-way semantic merge interaction where both `earlier_pr` and `evicted_pr` pass
+/// individually on `main`, yet their combined speculative state violates an invariant or test.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairwiseSemanticConflict {
+    pub earlier_pr: u64,
+    pub evicted_pr: u64,
+}
+
+/// Extended report returned by [`SpeculativeMergeQueue::evaluate_batch_with_pairwise_bisection_report`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairwiseMergeQueueBisectionReport {
+    pub items: Vec<MergeQueueItem>,
+    pub merged_prs: Vec<u64>,
+    pub evicted_prs: Vec<u64>,
+    pub semantic_conflicts: Vec<PairwiseSemanticConflict>,
+    pub evaluations_run: usize,
+}
+
 /// Durable, forge-agnostic speculative merge queue with `O(log N)` binary-search bisection.
 pub struct SpeculativeMergeQueue {
     conn: Mutex<Connection>,
@@ -432,6 +450,185 @@ impl SpeculativeMergeQueue {
             items,
             merged_prs,
             evicted_prs,
+            evaluations_run,
+        })
+    }
+
+    /// Evaluates the active speculative batch with **2-way semantic conflict localization**:
+    /// - Runs `O(log N)` cumulative prefix bisection first (`1` check on the happy path).
+    /// - Whenever prefix bisection isolates `culprit` at `culprit_idx > 0` (`active[..culprit_idx]`
+    ///   passed, `active[..=culprit_idx]` failed), tests `[culprit]` in isolation:
+    ///   - If `[culprit]` fails alone, evicts `culprit` as a standalone regression.
+    ///   - If `[culprit]` **passes** alone, performs a second `O(log culprit_idx)` binary search
+    ///     over `active[..culprit_idx]` paired with `culprit` to pinpoint the exact earlier PR `#K`
+    ///     that semantically conflicts with `culprit`, recording `#K` in `eviction_reason` and
+    ///     [`PairwiseSemanticConflict`].
+    pub fn evaluate_batch_with_pairwise_bisection_report<F>(
+        &self,
+        mut run_batch_proof: F,
+    ) -> Result<PairwiseMergeQueueBisectionReport, RolloutError>
+    where
+        F: FnMut(&[MergeQueueItem]) -> bool,
+    {
+        let _eval_guard = self
+            .eval_lock
+            .lock()
+            .map_err(|e| RolloutError::LockPoisoned(e.to_string()))?;
+
+        let mut active: Vec<MergeQueueItem> = {
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut fetched = Vec::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT pr_number, commit_sha, author, status, eviction_reason
+                     FROM merge_queue_entries
+                     WHERE status IN ('queued', 'speculating')
+                     ORDER BY seq ASC",
+                )?;
+                let rows = stmt.query_map([], |row| {
+                    let pr_i64: i64 = row.get(0)?;
+                    let commit_sha: String = row.get(1)?;
+                    let author: String = row.get(2)?;
+                    let status_raw: String = row.get(3)?;
+                    let eviction_reason: Option<String> = row.get(4)?;
+                    Ok((pr_i64, commit_sha, author, status_raw, eviction_reason))
+                })?;
+                for row in rows {
+                    let (pr_i64, commit_sha, author, status_raw, eviction_reason) = row?;
+                    let _ = str_to_status(&status_raw)?;
+                    fetched.push(MergeQueueItem {
+                        pr_number: pr_i64 as u64,
+                        commit_sha,
+                        author,
+                        status: MergeQueueEntryStatus::Speculating,
+                        eviction_reason,
+                    });
+                }
+            }
+            if fetched.is_empty() {
+                tx.commit()?;
+                return Ok(PairwiseMergeQueueBisectionReport {
+                    items: Vec::new(),
+                    merged_prs: Vec::new(),
+                    evicted_prs: Vec::new(),
+                    semantic_conflicts: Vec::new(),
+                    evaluations_run: 0,
+                });
+            }
+            let now = now_utc_rfc3339();
+            let spec_str = status_to_str(MergeQueueEntryStatus::Speculating);
+            for item in &mut fetched {
+                item.eviction_reason = None;
+                tx.execute(
+                    "UPDATE merge_queue_entries
+                     SET status = ?1, eviction_reason = NULL, updated_at_utc = ?2
+                     WHERE pr_number = ?3",
+                    params![spec_str, now, item.pr_number as i64],
+                )?;
+            }
+            tx.commit()?;
+            fetched
+        };
+
+        let original_order: Vec<u64> = active.iter().map(|i| i.pr_number).collect();
+        let mut finalized: BTreeMap<u64, MergeQueueItem> = BTreeMap::new();
+        let mut semantic_conflicts: Vec<PairwiseSemanticConflict> = Vec::new();
+        let mut evaluations_run = 0usize;
+        let mut eval = |slice: &[MergeQueueItem]| -> bool {
+            evaluations_run += 1;
+            run_batch_proof(slice)
+        };
+
+        let mut healthy_prefix_len: usize = 0;
+        while healthy_prefix_len < active.len() {
+            if eval(&active) {
+                break;
+            }
+            let mut lo = healthy_prefix_len;
+            let mut hi = active.len() - 1;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if eval(&active[..=mid]) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+
+            let culprit_idx = lo;
+            let mut culprit = active.remove(culprit_idx);
+            let reason = if culprit_idx == 0 {
+                format!(
+                    "isolated by speculative bisection: head PR #{} ({}) failed batch proof",
+                    culprit.pr_number, culprit.commit_sha
+                )
+            } else if !eval(std::slice::from_ref(&culprit)) {
+                format!(
+                    "isolated by speculative bisection: PR #{} ({}) failed standalone proof",
+                    culprit.pr_number, culprit.commit_sha
+                )
+            } else {
+                // `culprit` passed alone! Binary-search `active[..culprit_idx]` paired with `culprit`
+                // to isolate the exact earlier PR `#K` causing the semantic merge interaction.
+                let mut p_lo = 0usize;
+                let mut p_hi = culprit_idx - 1;
+                while p_lo < p_hi {
+                    let p_mid = p_lo + (p_hi - p_lo) / 2;
+                    let mut probe_batch: Vec<MergeQueueItem> = active[..=p_mid].to_vec();
+                    probe_batch.push(culprit.clone());
+                    if eval(&probe_batch) {
+                        p_lo = p_mid + 1;
+                    } else {
+                        p_hi = p_mid;
+                    }
+                }
+                let earlier_pr = active[p_lo].pr_number;
+                semantic_conflicts.push(PairwiseSemanticConflict {
+                    earlier_pr,
+                    evicted_pr: culprit.pr_number,
+                });
+                format!(
+                    "isolated by pairwise speculative bisection: 2-way semantic merge interaction between PR #{} and PR #{} ({}) — both pass individually",
+                    earlier_pr, culprit.pr_number, culprit.commit_sha
+                )
+            };
+
+            culprit.status = MergeQueueEntryStatus::EvictedRegression;
+            culprit.eviction_reason = Some(reason.clone());
+            self.update_entry_status(culprit.pr_number, culprit.status, Some(&reason))?;
+            finalized.insert(culprit.pr_number, culprit);
+            healthy_prefix_len = culprit_idx;
+        }
+
+        for mut healthy in active {
+            healthy.status = MergeQueueEntryStatus::ReadyToMerge;
+            healthy.eviction_reason = None;
+            self.update_entry_status(healthy.pr_number, healthy.status, None)?;
+            finalized.insert(healthy.pr_number, healthy);
+        }
+
+        let mut items = Vec::with_capacity(original_order.len());
+        for pr_num in original_order {
+            if let Some(item) = finalized.remove(&pr_num) {
+                items.push(item);
+            }
+        }
+        let merged_prs = items
+            .iter()
+            .filter(|i| i.status == MergeQueueEntryStatus::ReadyToMerge)
+            .map(|i| i.pr_number)
+            .collect();
+        let evicted_prs = items
+            .iter()
+            .filter(|i| i.status == MergeQueueEntryStatus::EvictedRegression)
+            .map(|i| i.pr_number)
+            .collect();
+        Ok(PairwiseMergeQueueBisectionReport {
+            items,
+            merged_prs,
+            evicted_prs,
+            semantic_conflicts,
             evaluations_run,
         })
     }

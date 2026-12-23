@@ -303,12 +303,12 @@ pub fn detect_adya_isolation_cycles(events: &[TxOperationEvent]) -> Vec<AdyaCycl
             .iter()
             .filter(|e| e.kind == AdyaEdgeKind::Rw)
             .collect();
-        let distinct_resources: BTreeSet<&str> =
-            scc_edges.iter().map(|e| e.resource.as_str()).collect();
+        let rw_distinct_resources: BTreeSet<&str> =
+            rw_edges.iter().map(|e| e.resource.as_str()).collect();
 
         let anomaly_kind = if all_ww {
             "dirty_write_g0".to_string()
-        } else if rw_edges.len() >= 2 && distinct_resources.len() >= 2 {
+        } else if rw_edges.len() >= 2 && rw_distinct_resources.len() >= 2 {
             "write_skew_g2_item".to_string()
         } else if !rw_edges.is_empty() {
             "lost_update_g1c".to_string()
@@ -356,6 +356,8 @@ impl Default for RaceProverConfig {
 fn restore_sqlite_snapshot(cfg: &RaceProverConfig) {
     if let (Some(ref src), Some(ref dst)) = (&cfg.clean_sqlite_backup, &cfg.candidate_db) {
         if src.is_file() && !dst.starts_with("postgres://") && !dst.starts_with("postgresql://") {
+            let _ = fs::remove_file(format!("{dst}-wal"));
+            let _ = fs::remove_file(format!("{dst}-shm"));
             let _ = fs::copy(src, Path::new(dst));
         }
     }

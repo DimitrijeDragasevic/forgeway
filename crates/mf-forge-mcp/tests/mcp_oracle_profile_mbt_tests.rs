@@ -31,7 +31,9 @@ use mf_protocol::{
     HostHardwareProfile, IacBlastRadiusReport, IncidentReport, InspectTraceRequest,
     InspectTraceResponse, MakefastOperations, ProofBundleInput, ProtocolError,
     ReplayTrafficRequest, RiskLevel, SignedAuditReceipt, SqlMigrationLintReport, SqlProveRequest,
-    SqlProveResponse, StorageBackendKind, TriForkProofReport, WorkloadProfile,
+    SqlProveResponse, StorageBackendKind, TriForkProofReport, VerifyDiffMutationsRequest,
+    VerifyDiffMutationsResponse, VerifyPropertiesRequest, VerifyPropertiesResponse,
+    WorkloadProfile,
 };
 use mf_telemetry::ActiveAlarm;
 use proptest::prelude::*;
@@ -55,6 +57,8 @@ const ORACLE_TOOLS: &[&str] = &[
     "replay_traffic",
     "browser_prove",
     "inspect_trace",
+    "verify_properties",
+    "verify_diff_mutations",
     "receipt_verify",
     "status_snapshot",
 ];
@@ -399,6 +403,49 @@ impl MakefastPlatformExtensions for OracleMbtHarness {
             active_forks: self.forks.lock().unwrap().clone(),
         })
     }
+
+    fn verify_properties(
+        &self,
+        req: VerifyPropertiesRequest,
+    ) -> Result<VerifyPropertiesResponse, ProtocolError> {
+        let passed = !req.routes.iter().any(|r| r.contains("broken"));
+        Ok(VerifyPropertiesResponse {
+            db_post_state_diff: None,
+            invariants: None,
+            property_exploration: None,
+            race_proof: None,
+            passed,
+            failure_reasons: if passed {
+                Vec::new()
+            } else {
+                vec!["property failed".to_string()]
+            },
+        })
+    }
+
+    fn verify_diff_mutations(
+        &self,
+        req: VerifyDiffMutationsRequest,
+    ) -> Result<VerifyDiffMutationsResponse, ProtocolError> {
+        let min_req = req.min_mutation_score_pct.unwrap_or(80.0);
+        let passed = min_req <= 90.0;
+        Ok(VerifyDiffMutationsResponse {
+            report: mf_protocol::DiffMutationReport {
+                files_scanned: 1,
+                total_mutants: 4,
+                killed_mutants: 4,
+                survived_mutants: 0,
+                mutation_score_pct: 100.0,
+                min_required_score_pct: Some(min_req),
+                parallel_workers: 4,
+                mutants: Vec::new(),
+                passed,
+                summary: "4/4 diff mutants killed".to_string(),
+            },
+            passed,
+            failure_reasons: Vec::new(),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -412,6 +459,8 @@ enum ProfileMbtOp {
     CallReplayTraffic,
     CallBrowserProve,
     CallInspectTrace,
+    CallVerifyProperties { broken: bool },
+    CallVerifyDiffMutations,
     CallStatusSnapshot,
     CallEnterpriseTool { idx: usize },
 }
@@ -435,6 +484,8 @@ fn arb_op() -> impl Strategy<Value = ProfileMbtOp> {
         2 => Just(ProfileMbtOp::CallReplayTraffic),
         2 => Just(ProfileMbtOp::CallBrowserProve),
         3 => Just(ProfileMbtOp::CallInspectTrace),
+        2 => any::<bool>().prop_map(|broken| ProfileMbtOp::CallVerifyProperties { broken }),
+        2 => Just(ProfileMbtOp::CallVerifyDiffMutations),
         2 => Just(ProfileMbtOp::CallStatusSnapshot),
         4 => (0usize..ENTERPRISE_ONLY_TOOLS.len()).prop_map(|idx| ProfileMbtOp::CallEnterpriseTool { idx }),
     ]
@@ -535,6 +586,26 @@ fn op_to_jsonrpc(id: usize, op: &ProfileMbtOp) -> Value {
             "params": {
                 "name": "inspect_trace",
                 "arguments": { "limit": 5 }
+            }
+        }),
+        ProfileMbtOp::CallVerifyProperties { broken } => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_properties",
+                "arguments": {
+                    "routes": [if *broken { "GET /api/broken" } else { "GET /api/ok" }]
+                }
+            }
+        }),
+        ProfileMbtOp::CallVerifyDiffMutations => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "verify_diff_mutations",
+                "arguments": { "max_mutants": 4 }
             }
         }),
         ProfileMbtOp::CallStatusSnapshot => json!({
@@ -691,7 +762,7 @@ proptest! {
                                 }
                             }
                             McpToolProfile::FullPlatform => {
-                                prop_assert_eq!(names.len(), 23);
+                                prop_assert_eq!(names.len(), 25);
                                 for tool in ORACLE_TOOLS {
                                     prop_assert!(names.contains(tool));
                                 }
@@ -733,6 +804,8 @@ proptest! {
                     ProfileMbtOp::CallReplayTraffic
                     | ProfileMbtOp::CallBrowserProve
                     | ProfileMbtOp::CallInspectTrace
+                    | ProfileMbtOp::CallVerifyProperties { .. }
+                    | ProfileMbtOp::CallVerifyDiffMutations
                     | ProfileMbtOp::CallStatusSnapshot => {
                         if profile == McpToolProfile::CoreOnly {
                             prop_assert!(resp.get("error").is_some());
@@ -842,6 +915,8 @@ fn exhaustive_all_3x23_mcp_profile_tool_dispatch_matrix() {
             json!({ "base_url": "http://127.0.0.1:1", "candidate_url": "http://127.0.0.1:2" }),
         ),
         ("inspect_trace", json!({})),
+        ("verify_properties", json!({})),
+        ("verify_diff_mutations", json!({})),
         ("status_snapshot", json!({})),
         ("alarm_list", json!({})),
         ("alarm_ack", json!({ "alarm_id": "a1", "actor": "oncall" })),
@@ -867,8 +942,8 @@ fn exhaustive_all_3x23_mcp_profile_tool_dispatch_matrix() {
 
     for (label, srv, expected_count) in [
         ("CoreOnly", &core_srv, 6usize),
-        ("VerificationOracle", &oracle_srv, 10usize),
-        ("FullPlatform", &full_srv, 23usize),
+        ("VerificationOracle", &oracle_srv, 12usize),
+        ("FullPlatform", &full_srv, 25usize),
     ] {
         let list_resp: Value = serde_json::from_str(
             &srv.handle_jsonrpc_str(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)

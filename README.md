@@ -18,8 +18,8 @@ Makefast gives you real copies without the wait:
 
 1. **Instant, Private Copies.** Instead of duplicating a 10 GB database file by file, Makefast shares unchanged disk blocks with the original and only stores what your test changes. Real customer info is replaced with fake data, and the copy has no internet access—so tests can never email a real user or charge a real card.
 2. **Honest Results.** Behavior checks freeze the clock and randomness so flaky tests disappear. Speed checks run separately at full native speed so tracing never skews your numbers.
-3. **Clear Proof on Every PR.** One command (`makefast compare`) runs behavior, database lock, speed, and OpenTelemetry `gen_ai.*` checks (LLM latency, cost, tokens, handoffs, guardrails), explains **why a PR failed**, signs a proof receipt, and opens in the 3-tab dashboard (**Changes**, **Sandboxes**, **Traces**).
-4. **Built as a Verification Oracle for AI Coding Agents.** Connect Claude Code, Cursor, or Codex over `makefast mcp` (10 focused verification tools, zero API keys in Makefast) so your agent verifies edits against real sandboxes, databases, and traces before asking you to merge.
+3. **Clear Proof on Every PR.** One command (`makefast compare`) runs behavior, post-state database integrity & `[[invariants]]`, optional stateful API exploration (`--explore`), parallel race checks (`--prove-races`), diff-scoped mutation coverage (`--mutate`), database lock proofs, paired `A-B-B-A` statistical speed checks, and OpenTelemetry `gen_ai.*` checks—explaining **why a PR failed**, signing a proof receipt, and opening in the 3-tab dashboard (**Changes**, **Sandboxes**, **Traces**).
+4. **Built as a Verification Oracle for AI Coding Agents.** Connect Claude Code, Cursor, or Codex over `makefast mcp` (12 focused verification tools including `compare_branch`, `verify_properties`, and `verify_diff_mutations`, with zero API keys in Makefast) so your agent verifies edits against real sandboxes, databases, concurrency races, and traces before asking you to merge.
 
 ---
 

@@ -349,7 +349,7 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
     .await;
     assert_eq!(status_list, StatusCode::OK);
     let tools = list_val["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 25);
 
     let tool_names: Vec<&str> = tools
         .iter()
@@ -381,6 +381,8 @@ async fn bearer_authenticated_mcp_exposes_all_16_platform_tools_and_records_audi
             "replay_traffic",
             "browser_prove",
             "inspect_trace",
+            "verify_properties",
+            "verify_diff_mutations",
         ]
     );
 

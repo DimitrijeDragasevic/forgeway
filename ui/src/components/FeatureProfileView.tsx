@@ -98,6 +98,45 @@ function buildPrReportMarkdown(profile: FeatureComparisonProfile): string {
     }
   }
 
+  if (profile.statistical_comparison) {
+    lines.push('', '### Speed Confidence', `- ${profile.statistical_comparison.summary}`);
+  }
+
+  const verLines: string[] = [];
+  if (profile.db_post_state_diff) {
+    verLines.push(
+      `- **Database State (${profile.db_post_state_diff.passed ? 'PASS' : 'FAIL'}):** ${profile.db_post_state_diff.summary}`
+    );
+  }
+  if (profile.invariants) {
+    verLines.push(
+      `- **Data Invariants (${profile.invariants.passed ? 'PASS' : 'FAIL'}):** ${profile.invariants.passed_rules}/${profile.invariants.total_rules} passed`
+    );
+  }
+  if (profile.property_exploration) {
+    verLines.push(
+      `- **API Properties (${profile.property_exploration.passed ? 'PASS' : 'FAIL'}):** ${profile.property_exploration.summary}`
+    );
+  }
+  if (profile.race_proof) {
+    verLines.push(
+      `- **Concurrency (${profile.race_proof.passed ? 'PASS' : 'FAIL'}):** ${profile.race_proof.summary}`
+    );
+  }
+  if (profile.diff_mutations) {
+    verLines.push(
+      `- **Test Coverage (${profile.diff_mutations.passed ? 'PASS' : 'FAIL'}):** ${profile.diff_mutations.summary}`
+    );
+  }
+  if (profile.browser_boundary_probe) {
+    verLines.push(
+      `- **UI Edge Cases (${profile.browser_boundary_probe.passed ? 'PASS' : 'FAIL'}):** ${profile.browser_boundary_probe.summary}`
+    );
+  }
+  if (verLines.length > 0) {
+    lines.push('', '### Verification', ...verLines);
+  }
+
   return lines.join('\n');
 }
 
@@ -320,6 +359,75 @@ export function buildMeasureTests(
       status: px === 0 ? 'pass' : 'fail',
       summary: 'Headless Chrome screenshot',
       metric: `${px} px diff`,
+    });
+  }
+
+  if (profile.db_post_state_diff) {
+    const db = profile.db_post_state_diff;
+    cards.push({
+      id: 'db-state-diff',
+      name: 'Database State',
+      status: db.passed ? 'pass' : 'fail',
+      summary: `${db.tables_checked} tables · ${db.engine}`,
+      metric: db.tables_changed === 0 ? 'Rows match' : `${db.tables_changed} table(s) differ`,
+    });
+  }
+
+  if (profile.invariants) {
+    const inv = profile.invariants;
+    cards.push({
+      id: 'data-invariants',
+      name: 'Data Invariants',
+      status: inv.passed ? 'pass' : 'fail',
+      summary: `${inv.total_rules} rule(s) checked`,
+      metric: `${inv.passed_rules}/${inv.total_rules} passed`,
+    });
+  }
+
+  if (profile.property_exploration) {
+    const prop = profile.property_exploration;
+    cards.push({
+      id: 'property-explorer',
+      name: 'API Properties',
+      status: prop.passed ? 'pass' : 'fail',
+      summary: `${prop.routes_explored} routes · ${prop.cases_executed} runs`,
+      metric:
+        prop.counterexamples.length === 0
+          ? '0 edge-case bugs'
+          : `${prop.counterexamples.length} minimal repro(s)`,
+    });
+  }
+
+  if (profile.race_proof) {
+    const race = profile.race_proof;
+    cards.push({
+      id: 'concurrency-proof',
+      name: 'Concurrency',
+      status: race.passed ? 'pass' : 'fail',
+      summary: `${race.schedules_tested} schedules · ${race.concurrency}× parallel`,
+      metric: race.anomalies.length === 0 ? 'No races' : `${race.anomalies.length} race(s) caught`,
+    });
+  }
+
+  if (profile.diff_mutations) {
+    const muts = profile.diff_mutations;
+    cards.push({
+      id: 'diff-mutations',
+      name: 'Test Coverage (Mutations)',
+      status: muts.passed ? 'pass' : 'fail',
+      summary: `${muts.files_scanned} changed file(s)`,
+      metric: `${muts.killed_mutants}/${muts.total_mutants} caught (${muts.mutation_score_pct.toFixed(0)}%)`,
+    });
+  }
+
+  if (profile.browser_boundary_probe) {
+    const bf = profile.browser_boundary_probe;
+    cards.push({
+      id: 'browser-boundaries',
+      name: 'UI Edge Cases',
+      status: bf.passed ? 'pass' : 'fail',
+      summary: `${bf.routes_probed} routes · ${bf.mutations_tested} payloads`,
+      metric: bf.findings.length === 0 ? 'Clean DOM' : `${bf.findings.length} UI leak(s)`,
     });
   }
 
@@ -1273,6 +1381,186 @@ export function FeatureProfileView({
                 />
               )}
 
+              {(profile.db_post_state_diff ||
+                profile.invariants ||
+                profile.property_exploration ||
+                profile.race_proof ||
+                profile.diff_mutations ||
+                profile.browser_boundary_probe ||
+                (profile.prover_attestations && profile.prover_attestations.length > 0)) && (
+                <div className="panel-card" data-testid="verification-proof-card">
+                  <div className="panel-card-header">
+                    <h3 className="panel-card-title">Deep Verification</h3>
+                  </div>
+                  <div className="view-stack" style={{ gap: '0.55rem' }}>
+                    {profile.db_post_state_diff && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">Database Post-State</span>
+                          <Badge
+                            label={profile.db_post_state_diff.passed ? 'Pass' : 'Fail'}
+                            tone={profile.db_post_state_diff.passed ? 'ok' : 'err'}
+                          />
+                        </div>
+                        <div className="muted-text" style={{ fontSize: '0.84rem', marginTop: '0.2rem' }}>
+                          {profile.db_post_state_diff.summary}
+                        </div>
+                      </div>
+                    )}
+
+                    {profile.invariants && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">Data Invariants</span>
+                          <Badge
+                            label={`${profile.invariants.passed_rules}/${profile.invariants.total_rules} passed`}
+                            tone={profile.invariants.passed ? 'ok' : 'err'}
+                          />
+                        </div>
+                        {profile.invariants.outcomes.map((o) => (
+                          <div
+                            key={o.name}
+                            className="mono"
+                            style={{ fontSize: '0.8rem', marginTop: '0.2rem' }}
+                          >
+                            {`${o.passed ? 'PASS' : 'FAIL'} · ${o.name} (${o.kind}): ${o.detail}`}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {profile.property_exploration && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">API Property Explorer</span>
+                          <Badge
+                            label={profile.property_exploration.passed ? 'Pass' : 'Fail'}
+                            tone={profile.property_exploration.passed ? 'ok' : 'err'}
+                          />
+                        </div>
+                        <div className="muted-text" style={{ fontSize: '0.84rem', marginTop: '0.2rem' }}>
+                          {profile.property_exploration.summary}
+                        </div>
+                        {profile.property_exploration.counterexamples.map((cex, idx) => (
+                          <div key={`${cex.property}-${idx}`} style={{ marginTop: '0.35rem' }}>
+                            <div style={{ fontSize: '0.83rem' }}>
+                              <strong>{cex.property}</strong>
+                              {` (shrunk ${cex.original_steps} → ${cex.shrunk_steps} step(s)): ${cex.explanation}`}
+                            </div>
+                            {cex.steps.length > 0 && (
+                              <pre className="test-replay-log mono" style={{ marginTop: '0.25rem' }}>
+                                {cex.steps
+                                  .map(
+                                    (s) =>
+                                      `${s.method} ${s.path} → ${s.observed_status}${s.body ? `  ${s.body}` : ''}`
+                                  )
+                                  .join('\n')}
+                              </pre>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {profile.race_proof && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">Concurrency & Isolation</span>
+                          <Badge
+                            label={profile.race_proof.passed ? 'Pass' : 'Fail'}
+                            tone={profile.race_proof.passed ? 'ok' : 'err'}
+                          />
+                        </div>
+                        <div className="muted-text" style={{ fontSize: '0.84rem', marginTop: '0.2rem' }}>
+                          {profile.race_proof.summary}
+                        </div>
+                        {profile.race_proof.anomalies.map((anom, idx) => (
+                          <div
+                            key={`${anom.route}-${idx}`}
+                            className="mono"
+                            style={{ fontSize: '0.8rem', marginTop: '0.25rem' }}
+                          >
+                            {anom.explanation}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {profile.diff_mutations && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">Changed-Line Mutation Coverage</span>
+                          <Badge
+                            label={`${profile.diff_mutations.mutation_score_pct.toFixed(0)}% caught`}
+                            tone={profile.diff_mutations.passed ? 'ok' : 'err'}
+                          />
+                        </div>
+                        <div className="muted-text" style={{ fontSize: '0.84rem', marginTop: '0.2rem' }}>
+                          {profile.diff_mutations.summary}
+                        </div>
+                        {profile.diff_mutations.mutants
+                          .filter((m) => !m.killed)
+                          .slice(0, 6)
+                          .map((m) => (
+                            <pre
+                              key={m.mutant_id}
+                              className="test-replay-log mono"
+                              style={{ marginTop: '0.25rem' }}
+                            >
+                              {`Uncovered branch at ${m.file}:${m.line} (${m.operator})\n- ${m.original_snippet}\n+ ${m.mutated_snippet}`}
+                            </pre>
+                          ))}
+                      </div>
+                    )}
+
+                    {profile.browser_boundary_probe && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">UI Edge Cases</span>
+                          <Badge
+                            label={profile.browser_boundary_probe.passed ? 'Pass' : 'Fail'}
+                            tone={profile.browser_boundary_probe.passed ? 'ok' : 'err'}
+                          />
+                        </div>
+                        <div className="muted-text" style={{ fontSize: '0.84rem', marginTop: '0.2rem' }}>
+                          {profile.browser_boundary_probe.summary}
+                        </div>
+                        {profile.browser_boundary_probe.findings.map((f, idx) => (
+                          <div
+                            key={`${f.route}-${f.mutation_kind}-${idx}`}
+                            className="mono"
+                            style={{ fontSize: '0.8rem', marginTop: '0.2rem' }}
+                          >
+                            {f.explanation}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {profile.prover_attestations && profile.prover_attestations.length > 0 && (
+                      <div className="diff-drawer">
+                        <div className="meta-pills" style={{ justifyContent: 'space-between' }}>
+                          <span className="strong">Sandboxed Test Suites</span>
+                          <Badge
+                            label={`${profile.prover_attestations.filter((a) => a.passed).length}/${profile.prover_attestations.length} passed`}
+                            tone={profile.prover_attestations.every((a) => a.passed) ? 'ok' : 'err'}
+                          />
+                        </div>
+                        {profile.prover_attestations.map((att) => (
+                          <div
+                            key={att.name}
+                            className="mono"
+                            style={{ fontSize: '0.8rem', marginTop: '0.2rem' }}
+                          >
+                            {`${att.passed ? 'PASS' : 'FAIL'} · ${att.name} (${att.kind}) · ${att.duration_ms}ms · sha256:${att.output_sha256.slice(0, 12)}`}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {profile.ci_steps.length > 0 && (
                 <CiWaterfallChart
                   steps={profile.ci_steps}
@@ -1404,6 +1692,59 @@ export function FeatureProfileView({
                   baselineLabel={profile.baseline_ref}
                   candidateLabel={profile.candidate_ref}
                 />
+              )}
+
+              {profile.statistical_comparison && (
+                <div className="panel-card" data-testid="statistical-confidence-card">
+                  <div className="panel-card-header">
+                    <h3 className="panel-card-title">Speed Confidence</h3>
+                    <Badge
+                      label={`${(profile.statistical_comparison.confidence_level * 100).toFixed(0)}% CI · ${profile.statistical_comparison.abba_quartets_completed} paired rounds`}
+                      tone={
+                        profile.statistical_comparison.sprt_decision === 'reject_regression' ||
+                        profile.statistical_comparison.sprt_decision === 'regressed'
+                          ? 'err'
+                          : profile.statistical_comparison.sprt_decision === 'indeterminate_noise'
+                            ? 'neutral'
+                            : 'ok'
+                      }
+                    />
+                  </div>
+                  <div className="muted-text" style={{ fontSize: '0.85rem', marginBottom: '0.55rem' }}>
+                    {profile.statistical_comparison.summary}
+                  </div>
+                  <div className="table-wrap table-wrap-flush">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Estimate</th>
+                          <th>Shift</th>
+                          <th>Confidence Range</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>Median (p50) shift</td>
+                          <td className="mono tabular">
+                            {formatDeltaMs(profile.statistical_comparison.hodges_lehmann_p50_shift_ms)}
+                          </td>
+                          <td className="mono tabular">
+                            {`[${formatDeltaMs(profile.statistical_comparison.p50_ci_low_ms)}, ${formatDeltaMs(profile.statistical_comparison.p50_ci_high_ms)}]`}
+                          </td>
+                        </tr>
+                        <tr>
+                          <td>Tail (p95) shift</td>
+                          <td className="mono tabular">
+                            {formatDeltaMs(profile.statistical_comparison.p95_shift_ms)}
+                          </td>
+                          <td className="mono tabular">
+                            {`[${formatDeltaMs(profile.statistical_comparison.p95_ci_low_ms)}, ${formatDeltaMs(profile.statistical_comparison.p95_ci_high_ms)}]`}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               )}
 
               {profile.genai && (

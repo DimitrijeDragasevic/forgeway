@@ -22,8 +22,8 @@ So Makefast runs two separate checks on identical copies of your app:
 
 | Check | Question it answers | What Makefast does |
 | :--- | :--- | :--- |
-| **1. Behavior** | *"Did anything break?"* | Freezes clocks and random numbers, replays recorded requests (including optional canonical JSON + SSE cassettes for LLM APIs), checks database migrations for table locks, and compares browser screenshots pixel by pixel. |
-| **2. Speed** | *"Did it get slower or heavier?"* | Turns off proxies and frozen clocks. Runs old and new code side by side at full speed, measuring response times, memory, build time, SQL/CPU traces, and OpenTelemetry `gen_ai.*` spans (LLM latency, cost/req, tokens/req, agent handoffs, guardrails, and external evals). |
+| **1. Behavior** | *"Did anything break?"* | Freezes clocks and random numbers, replays recorded requests (including optional canonical JSON + SSE cassettes for LLM APIs), diffs post-state database tables & foreign keys, enforces declarative `[[invariants]]` (SQL, CEL, Wasm), optionally explores edge-case API sequences (`--explore`), proves concurrent routes have no race bugs (`--prove-races`), mutation-tests changed lines across parallel copies (`--mutate`), checks database migrations for table locks, and compares browser screenshots pixel by pixel. |
+| **2. Speed** | *"Did it get slower or heavier?"* | Turns off proxies and frozen clocks. Runs old and new code side by side in interleaved `A-B-B-A` rounds at full speed, computing confidence intervals on response times alongside memory, build time, SQL/CPU traces, and OpenTelemetry `gen_ai.*` spans (LLM latency, cost/req, tokens/req, agent handoffs, guardrails, and external evals). |
 
 `makefast compare` orchestrates both checks in one run and combines them into a single **Why This PR Failed** report and **signed summary** (using `Ed25519` signing so nobody can fake or edit the results) posted to your pull request and local dashboard.
 
@@ -31,7 +31,7 @@ So Makefast runs two separate checks on identical copies of your app:
 
 ## Two Ways to Run It
 
-- **On your laptop or in CI (default):** Run the single `makefast` binary (`makefast compare`, `makefast fork`, `makefast prove`). Everything saves locally in SQLite, with a 3-tab built-in web dashboard (**Changes**, **Sandboxes**, **Traces** via `makefast ui`), terminal view (`makefast tui`), and a **10-tool Verification Oracle** MCP server for AI coding editors (`makefast mcp`; pass `--platform-tools` for all 23 enterprise tools).
+- **On your laptop or in CI (default):** Run the single `makefast` binary (`makefast compare`, `makefast fork`, `makefast prove`). Everything saves locally in SQLite, with a 3-tab built-in web dashboard (**Changes**, **Sandboxes**, **Traces** via `makefast ui`), terminal view (`makefast tui`), and a **12-tool Verification Oracle** MCP server for AI coding editors (`makefast mcp`; pass `--platform-tools` for all 25 enterprise tools).
 - **For a larger team or private cloud:** Use `makefast platform serve` (central server using PostgreSQL) and `makefast platform worker` on your cloud machines. Workers connect *out* to the server, so you never have to open inbound firewall ports into your network.
 
 ---

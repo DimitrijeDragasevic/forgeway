@@ -241,6 +241,8 @@ fn mcp_verification_oracle_default_and_platform_namespace_work_end_to_end() {
             "replay_traffic",
             "browser_prove",
             "inspect_trace",
+            "verify_properties",
+            "verify_diff_mutations",
             "receipt_verify",
             "status_snapshot",
         ]
@@ -407,6 +409,7 @@ async fn compare_branch_honors_approval_modes_and_mcp_confines_paths_and_tools()
             json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sql_prove","arguments":{"migrations_dir":outside_sql.display().to_string()}}}),
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sql_prove","arguments":{"migrations_dir":"../outside_secret.sql"}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"replay_traffic","arguments":{"corpus_path":"../outside_secret.sql","base_a":"http://127.0.0.1:1","base_b":"http://127.0.0.1:2","candidate":"http://127.0.0.1:3"}}}),
+            json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"verify_properties","arguments":{"candidate_db":"../outside_secret.sql"}}}),
         ] {
             writeln!(stdin, "{req}").unwrap();
         }
@@ -418,7 +421,7 @@ async fn compare_branch_honors_approval_modes_and_mcp_confines_paths_and_tools()
         .filter(|l| !l.trim().is_empty())
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(replies.len(), 5);
+    assert_eq!(replies.len(), 6);
     assert!(replies[0]["error"]["message"]
         .as_str()
         .unwrap_or("")
@@ -430,4 +433,5 @@ async fn compare_branch_honors_approval_modes_and_mcp_confines_paths_and_tools()
     assert_eq!(replies[2]["result"]["isError"], true);
     assert_eq!(replies[3]["result"]["isError"], true);
     assert_eq!(replies[4]["result"]["isError"], true);
+    assert_eq!(replies[5]["result"]["isError"], true);
 }

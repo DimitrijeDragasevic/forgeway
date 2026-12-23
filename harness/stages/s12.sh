@@ -11,6 +11,9 @@
 # CHECK: S12-07 new — makefast ci init --write bootstraps .github/workflows/makefast.yml and makefast ci optimize --verify empirically measures Baseline vs Optimized CI DAG across Dual CoW Forks with hardware context, runner sizing, and zero dropped tests
 # CHECK: S12-08 new — makefast compare captures live OTLP gen_ai.* spans across forked baseline vs candidate servers, populates profile.genai, enforces [genai] budgets, and signs a verified Ed25519 receipt
 # CHECK: S12-09 new — makefast doctor reports real host readiness without mutating .makefast/, ci init emits canonical --baseline-ref, and action.yml executes dual-fork auto-measure with verified receipt outputs
+# CHECK: S12-10 new — makefast compare catches silent post-state SQLite corruption and declarative SQL/CEL [[invariants]] violations behind HTTP 200 OK with paired A-B-B-A SPRT statistical confidence
+# CHECK: S12-11 new — makefast compare --explore --prove-races catches live TOCTOU voucher double-claim concurrency race and signs verified DSSE receipt
+# CHECK: S12-12 new — makefast compare --mutate blocks surviving diff-scoped mutants under weak tests and 12-tool makefast mcp verifies 100% killed mutants once strengthened
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -664,4 +667,313 @@ if [ "$S12_DOC_RC" -eq 0 ] && [ "$doctor_clean" -eq 1 ] && [ "$ci_flags_ok" -eq 
   pass_check "S12-09" "makefast doctor passed read-only, ci init emitted canonical --baseline-ref, and action.yml executed dual-fork proof gate with verified receipt"
 else
   fail_check "S12-09" "release readiness check failed (doc_rc=$S12_DOC_RC clean=$doctor_clean ci_flags=$ci_flags_ok action_rc=$action_rc gh_out=$(tr '\n' ';' <"$ACTION_GH_OUT"))"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-10: Post-State SQLite Diff + Declarative [[invariants]] + Paired A-B-B-A SPRT
+# ---------------------------------------------------------------------------
+MATH_DB_REPO="$S12_DIR/math-db-repo"
+mkdir -p "$MATH_DB_REPO"
+git -C "$MATH_DB_REPO" init -q -b main
+git -C "$MATH_DB_REPO" config user.email "s12@makefast.dev"
+git -C "$MATH_DB_REPO" config user.name "S12 Harness"
+
+cat >"$MATH_DB_REPO/makefast.toml" <<'EOF'
+[project]
+name = "math-ledger"
+default_branch = "main"
+
+[verify]
+post_state_db_diff = true
+sprt_confidence = 0.99
+
+[[invariants]]
+name = "non-negative-balances"
+sql = "SELECT COUNT(*) = 0 FROM accounts WHERE balance_cents < 0"
+
+[[invariants]]
+name = "charge-200-ok"
+route = "GET /api/charge"
+cel = "response.status == 200"
+EOF
+
+python3 - "$MATH_DB_REPO/ledger.sqlite" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance_cents INTEGER NOT NULL)")
+conn.execute("INSERT INTO accounts (id, balance_cents) VALUES (1, 1000)")
+conn.commit()
+conn.close()
+PY
+
+cat >"$MATH_DB_REPO/server.py" <<'PY'
+import json, os, sqlite3
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+PORT = int(os.environ.get("PORT", "8080"))
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        if self.path.startswith("/api/charge"):
+            conn = sqlite3.connect("ledger.sqlite")
+            conn.execute("UPDATE accounts SET balance_cents = MAX(0, balance_cents - 100) WHERE id = 1")
+            conn.commit()
+            conn.close()
+        body = json.dumps({"ok": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("127.0.0.1", PORT), H).serve_forever()
+PY
+
+git -C "$MATH_DB_REPO" add .
+git -C "$MATH_DB_REPO" commit -q -m "base safe ledger"
+git -C "$MATH_DB_REPO" checkout -q -b feat/silent-overdraft
+sed -i.bak 's/MAX(0, balance_cents - 100)/-500/' "$MATH_DB_REPO/server.py" && rm -f "$MATH_DB_REPO/server.py.bak"
+git -C "$MATH_DB_REPO" add server.py
+git -C "$MATH_DB_REPO" commit -q -m "silent db overdraft behind 200 OK"
+
+run_cmd S12_MATH_DB "$MAKEFAST_BIN" --root "$MATH_DB_REPO" --json compare \
+  --baseline-ref main --candidate-ref HEAD \
+  --rounds 2 --warmup-rounds 0 --concurrency 1 \
+  --start-cmd "python3 server.py" --health-path /health --endpoint "GET /api/charge"
+
+if [ "$S12_MATH_DB_RC" -eq 2 ] && \
+   jq -e '
+     (.passed == false) and
+     (.verdict == "blocked_regression") and
+     (.receipt_verified == true) and
+     (.db_post_state_diff.passed == false) and
+     (.invariants.passed == false) and
+     (.statistical_comparison.schedule == "paired_abba_sprt")
+   ' <<<"$S12_MATH_DB_OUT" >/dev/null 2>&1; then
+  pass_check "S12-10" "makefast compare caught silent post-state SQLite corruption & SQL [[invariants]] violation behind HTTP 200 OK with paired A-B-B-A SPRT stats"
+else
+  fail_check "S12-10" "post-state DB diff & invariants check failed (rc=$S12_MATH_DB_RC out=${S12_MATH_DB_OUT:0:320})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-11: Choice-Sequence API Explorer + Concurrency Race Prover (--explore --prove-races)
+# ---------------------------------------------------------------------------
+MATH_RACE_REPO="$S12_DIR/math-race-repo"
+mkdir -p "$MATH_RACE_REPO"
+git -C "$MATH_RACE_REPO" init -q -b main
+git -C "$MATH_RACE_REPO" config user.email "s12@makefast.dev"
+git -C "$MATH_RACE_REPO" config user.name "S12 Harness"
+
+cat >"$MATH_RACE_REPO/makefast.toml" <<'EOF'
+[project]
+name = "math-vouchers"
+default_branch = "main"
+
+[[invariants]]
+name = "single-voucher-claim"
+sql = "SELECT COALESCE(SUM(claimed), 0) <= 1 FROM vouchers"
+EOF
+
+python3 - "$MATH_RACE_REPO/vouchers.sqlite" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("CREATE TABLE vouchers (code TEXT PRIMARY KEY, claimed INTEGER NOT NULL)")
+conn.execute("INSERT INTO vouchers (code, claimed) VALUES ('PROMO-1', 0)")
+conn.commit()
+conn.close()
+PY
+
+cat >"$MATH_RACE_REPO/server.py" <<'PY'
+import json, os, sqlite3, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", "8080"))
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        body = json.dumps({"ok": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n > 0:
+            _ = self.rfile.read(n)
+        conn = sqlite3.connect("vouchers.sqlite", timeout=5.0, isolation_level=None)
+        cur = conn.execute("UPDATE vouchers SET claimed = claimed + 1 WHERE code = 'PROMO-1' AND claimed = 0")
+        ok = cur.rowcount == 1
+        conn.close()
+        code = 200 if ok else 409
+        body = json.dumps({"claimed": ok}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+PY
+
+git -C "$MATH_RACE_REPO" add .
+git -C "$MATH_RACE_REPO" commit -q -m "atomic voucher baseline"
+git -C "$MATH_RACE_REPO" checkout -q -b feat/toctou-race
+
+cat >"$MATH_RACE_REPO/server.py" <<'PY'
+import json, os, sqlite3, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("PORT", "8080"))
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        body = json.dumps({"ok": True}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        if n > 0:
+            _ = self.rfile.read(n)
+        conn = sqlite3.connect("vouchers.sqlite", timeout=5.0, isolation_level=None)
+        row = conn.execute("SELECT claimed FROM vouchers WHERE code = 'PROMO-1'").fetchone()
+        already = row[0] if row else 1
+        if already == 0:
+            time.sleep(0.04)
+            conn.execute("UPDATE vouchers SET claimed = claimed + 1 WHERE code = 'PROMO-1'")
+            ok = True
+        else:
+            ok = False
+        conn.close()
+        code = 200 if ok else 409
+        body = json.dumps({"claimed": ok}).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+PY
+
+git -C "$MATH_RACE_REPO" add server.py
+git -C "$MATH_RACE_REPO" commit -q -m "introduce toctou voucher double claim"
+
+run_cmd S12_MATH_RACE "$MAKEFAST_BIN" --root "$MATH_RACE_REPO" --json compare \
+  --baseline-ref main --candidate-ref HEAD \
+  --rounds 1 --warmup-rounds 0 --concurrency 2 \
+  --explore --explore-cases 6 --prove-races \
+  --start-cmd "python3 server.py" --health-path /health \
+  --endpoint "GET /health" --endpoint "POST /api/claim"
+
+if [ "$S12_MATH_RACE_RC" -eq 2 ] && \
+   jq -e '
+     (.passed == false) and
+     (.verdict == "blocked_regression") and
+     (.receipt_verified == true) and
+     (.property_exploration != null) and
+     (.race_proof.passed == false) and
+     ((.race_proof.anomalies | length) >= 1)
+   ' <<<"$S12_MATH_RACE_OUT" >/dev/null 2>&1; then
+  pass_check "S12-11" "makefast compare --explore --prove-races caught live TOCTOU voucher double-claim concurrency race and signed verified receipt"
+else
+  fail_check "S12-11" "concurrency race prover check failed (rc=$S12_MATH_RACE_RC out=${S12_MATH_RACE_OUT:0:320})"
+fi
+
+# ---------------------------------------------------------------------------
+# S12-12: Diff-Scoped CoW Mutation Gate (--mutate) + 12-Tool MCP Verification Oracle
+# ---------------------------------------------------------------------------
+MATH_MUT_REPO="$S12_DIR/math-mut-repo"
+mkdir -p "$MATH_MUT_REPO/tests"
+git -C "$MATH_MUT_REPO" init -q -b main
+git -C "$MATH_MUT_REPO" config user.email "s12@makefast.dev"
+git -C "$MATH_MUT_REPO" config user.name "S12 Harness"
+
+cat >"$MATH_MUT_REPO/makefast.toml" <<'EOF'
+[project]
+name = "math-mutations"
+default_branch = "main"
+
+[verify]
+min_mutation_score_pct = 100.0
+EOF
+
+cat >"$MATH_MUT_REPO/discount.py" <<'PY'
+def final_price(subtotal, discount):
+    return max(0, subtotal - discount)
+PY
+
+cat >"$MATH_MUT_REPO/tests/test_discount.py" <<'PY'
+import unittest
+import discount
+
+class DiscountTest(unittest.TestCase):
+    def test_basic(self):
+        self.assertEqual(discount.final_price(100, 20), 80)
+PY
+
+git -C "$MATH_MUT_REPO" add .
+git -C "$MATH_MUT_REPO" commit -q -m "base discount"
+git -C "$MATH_MUT_REPO" checkout -q -b feat/vip-tier
+
+cat >"$MATH_MUT_REPO/discount.py" <<'PY'
+def final_price(subtotal, discount, vip=False):
+    if subtotal >= 1000 and vip:
+        return max(0, subtotal - discount - 50)
+    return max(0, subtotal - discount)
+PY
+
+git -C "$MATH_MUT_REPO" add discount.py
+git -C "$MATH_MUT_REPO" commit -q -m "add untested vip tier"
+
+run_cmd S12_MUT_WEAK "$MAKEFAST_BIN" --root "$MATH_MUT_REPO" --json compare \
+  --baseline-ref main --candidate-ref HEAD \
+  --rounds 1 --warmup-rounds 0 --concurrency 1 \
+  --mutate --max-mutants 6
+
+# Strengthen test suite to cover boundary 1000, 999, and vip=False/True, then verify via 12-tool MCP stdio!
+cat >"$MATH_MUT_REPO/tests/test_discount.py" <<'PY'
+import unittest
+import discount
+
+class DiscountTest(unittest.TestCase):
+    def test_boundaries(self):
+        self.assertEqual(discount.final_price(100, 20, False), 80)
+        self.assertEqual(discount.final_price(1000, 100, True), 850)
+        self.assertEqual(discount.final_price(999, 100, True), 899)
+        self.assertEqual(discount.final_price(1200, 100, False), 1100)
+        self.assertEqual(discount.final_price(30, 10, True), 20)
+PY
+
+git -C "$MATH_MUT_REPO" add tests/test_discount.py
+git -C "$MATH_MUT_REPO" commit -q -m "add vip boundary assertions"
+
+MCP_OUT_FILE="$S12_DIR/mcp-math.jsonl"
+"$MAKEFAST_BIN" --root "$MATH_MUT_REPO" mcp >"$MCP_OUT_FILE" <<'EOF'
+{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"verify_properties","arguments":{}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"verify_diff_mutations","arguments":{"baseline_ref":"main","candidate_ref":"HEAD","max_mutants":6,"min_mutation_score_pct":100.0}}}
+EOF
+
+mcp_tools_cnt="$(sed -n '1p' "$MCP_OUT_FILE" | jq -r '.result.tools | length' 2>/dev/null || echo 0)"
+mcp_mut_passed="$(sed -n '3p' "$MCP_OUT_FILE" | jq -r '.result.structuredContent.passed' 2>/dev/null || echo false)"
+mcp_mut_survived="$(sed -n '3p' "$MCP_OUT_FILE" | jq -r '.result.structuredContent.report.survived_mutants' 2>/dev/null || echo 99)"
+
+if [ "$S12_MUT_WEAK_RC" -eq 2 ] && \
+   jq -e '(.passed == false) and (.diff_mutations.passed == false) and (.diff_mutations.survived_mutants >= 1)' <<<"$S12_MUT_WEAK_OUT" >/dev/null 2>&1 && \
+   [ "$mcp_tools_cnt" -eq 12 ] && \
+   [ "$mcp_mut_passed" = "true" ] && \
+   [ "$mcp_mut_survived" -eq 0 ]; then
+  pass_check "S12-12" "makefast compare --mutate blocked surviving diff mutants under weak tests and 12-tool makefast mcp verified 100% killed mutants once strengthened"
+else
+  fail_check "S12-12" "diff mutation & 12-tool MCP check failed (weak_rc=$S12_MUT_WEAK_RC tools=$mcp_tools_cnt mut_passed=$mcp_mut_passed survived=$mcp_mut_survived)"
 fi

@@ -640,7 +640,14 @@ impl MakefastEngine {
                             .to_string()
                     }
                 })
-                .or_else(|| discover_single_workspace_sqlite_db(self.root_dir()));
+                .or_else(|| {
+                    let post_state_snap = self.state_dir().join("post-state-candidate.sqlite");
+                    if post_state_snap.is_file() {
+                        Some(post_state_snap.display().to_string())
+                    } else {
+                        discover_single_workspace_sqlite_db(self.root_dir())
+                    }
+                });
             let (inv_report, inv_failures) = evaluate_configured_invariants_async(
                 self.root_dir(),
                 &self.config().invariants,
@@ -913,7 +920,13 @@ impl MakefastEngine {
                         let fork_dir = PathBuf::from(&fork_handle.fork_dir);
                         let _ = decouple_hardlinks_in_worktree(&fork_dir);
                         if !profile.candidate_ref.eq_ignore_ascii_case("WORKTREE") {
-                            let _ = materialize_git_ref_in_fork(&fork_dir, &profile.candidate_ref);
+                            if let Err(e) =
+                                materialize_git_ref_in_fork(&fork_dir, &profile.candidate_ref)
+                            {
+                                let _ = ephemeral_fm.destroy_fork(&fork_handle.fork_id);
+                                let _ = fs::remove_dir_all(&scratch_base);
+                                return Err(ProtocolError::from(e));
+                            }
                         }
                         let fork_db = req
                             .candidate_db
@@ -1180,6 +1193,226 @@ impl MakefastEngine {
             }
         }
 
+        // Plane 1I: Optional Diff-Scoped Parallel CoW Mutation Adequacy Gate (`--mutate` / `[verify].mutate_diff`)
+        let do_mutate = req.mutate_diff.unwrap_or(self.config().verify.mutate_diff);
+        let mut mutation_signal = None;
+        if do_mutate {
+            let started = Instant::now();
+            let mut_rep = mf_agent::verify_diff_mutations_in_workspace(
+                self.root_dir(),
+                self.state_dir(),
+                &self.config().project.default_branch,
+                self.config().verify.max_mutants,
+                self.config().verify.min_mutation_score_pct,
+                &mf_protocol::VerifyDiffMutationsRequest {
+                    baseline_ref: Some(profile.baseline_ref.clone()),
+                    candidate_ref: req.candidate_ref.clone(),
+                    max_mutants: req.max_mutants,
+                    min_mutation_score_pct: self.config().verify.min_mutation_score_pct,
+                    test_cmd: None,
+                },
+            )
+            .await?;
+            let ms = started.elapsed().as_millis() as u64;
+            profile.ci_steps.push(CiStepReport {
+                name: "diff-mutation-gate".to_string(),
+                status: if mut_rep.passed {
+                    "passed".to_string()
+                } else {
+                    "failed".to_string()
+                },
+                duration_ms: ms,
+                detail: Some(mut_rep.summary.clone()),
+            });
+            if !mut_rep.passed {
+                plane1_failures.push(format!(
+                    "Diff Mutation Coverage failed: {}",
+                    mut_rep.summary
+                ));
+                for m in mut_rep.mutants.iter().filter(|m| !m.killed).take(5) {
+                    plane1_failures.push(format!(
+                        "Surviving mutant `{}` at `{}:{}` (`{}` -> `{}`): add a test covering this changed branch",
+                        m.operator, m.file, m.line, m.original_snippet, m.mutated_snippet
+                    ));
+                }
+            }
+            mutation_signal = Some(ExternalCheckSignal {
+                source: "diff-mutation-gate".to_string(),
+                passed: mut_rep.passed,
+                raised_risk: if mut_rep.passed {
+                    None
+                } else {
+                    Some(RiskLevel::High)
+                },
+                summary: mut_rep.summary.clone(),
+            });
+            profile.diff_mutations = Some(mut_rep);
+        }
+
+        // Plane 1J: Sandboxed External Prover & PBT Suite Attestation (`[[verify.suites]]`)
+        let mut prover_signals: Vec<ExternalCheckSignal> = Vec::new();
+        if !self.config().verify.suites.is_empty() {
+            let scratch_base = std::env::temp_dir().join(format!(
+                "makefast-prover-{}-{}",
+                std::process::id(),
+                &mf_protocol::sha256_hex(now_utc_rfc3339().as_bytes())[..10]
+            ));
+            let _ = fs::create_dir_all(&scratch_base);
+            let prover_fm = ForkManager::new(scratch_base.join("fm"))
+                .map(|fm| fm.with_allow_unsealed(true))
+                .map_err(|e| ProtocolError::Operation(format!("init prover ForkManager: {e}")))?;
+            let forks_root = scratch_base.join("forks");
+            let _ = fs::create_dir_all(&forks_root);
+            let fork_handle = prover_fm
+                .create_fork_with_options(
+                    &ForkSpec {
+                        fork_id: "plane1-prover".to_string(),
+                        source_dir: self.root_dir().display().to_string(),
+                        target_root: forks_root.display().to_string(),
+                        backend: StorageBackendPreference::Auto,
+                        mask_pii: false,
+                        mask_salt: String::new(),
+                        virtual_time_offset_sec: 0,
+                        db_port: None,
+                        egress_stub_endpoint: None,
+                    },
+                    ForkCreateOptions {
+                        allow_unsealed: true,
+                        allow_copy_fallback: true,
+                    },
+                )
+                .map_err(|e| {
+                    let _ = fs::remove_dir_all(&scratch_base);
+                    ProtocolError::Operation(format!("create prover CoW fork: {e}"))
+                })?;
+            let fork_dir = PathBuf::from(&fork_handle.fork_dir);
+            let _ = decouple_hardlinks_in_worktree(&fork_dir);
+            if let Some(ref cand_ref) = req.candidate_ref {
+                if !cand_ref.eq_ignore_ascii_case("WORKTREE") {
+                    if let Err(e) = materialize_git_ref_in_fork(&fork_dir, cand_ref) {
+                        let _ = prover_fm.destroy_fork(&fork_handle.fork_id);
+                        let _ = fs::remove_dir_all(&scratch_base);
+                        return Err(ProtocolError::from(e));
+                    }
+                }
+            }
+
+            let backend = mf_agent::host_default_sandbox_backend();
+            let backend_label = match backend {
+                mf_protocol::AgentSandboxBackend::MacosSeatbelt => "macos_seatbelt",
+                mf_protocol::AgentSandboxBackend::LinuxBubblewrap => "linux_bubblewrap",
+                mf_protocol::AgentSandboxBackend::MicroVm => "micro_vm",
+            };
+            let inherited_env: BTreeMap<String, String> = std::env::vars().collect();
+
+            for suite in &self.config().verify.suites {
+                let exec_dir = match suite
+                    .working_dir
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != ".")
+                {
+                    Some(rel_wd) => match crate::confine_config_path_within_root(
+                        &fork_dir,
+                        rel_wd,
+                        "verify.suites.working_dir",
+                    ) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let _ = prover_fm.destroy_fork(&fork_handle.fork_id);
+                            let _ = fs::remove_dir_all(&scratch_base);
+                            return Err(ProtocolError::InvalidConfig(e.to_string()));
+                        }
+                    },
+                    None => fork_dir.clone(),
+                };
+                let argv = vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    suite.command.clone(),
+                ];
+                let exec = mf_agent::run_command_in_sandbox(
+                    backend,
+                    &exec_dir,
+                    &argv,
+                    &inherited_env,
+                    std::time::Duration::from_secs(120),
+                )
+                .await
+                .map_err(|e| {
+                    let _ = prover_fm.destroy_fork(&fork_handle.fork_id);
+                    let _ = fs::remove_dir_all(&scratch_base);
+                    ProtocolError::Operation(format!(
+                        "external prover `{}` failed: {e}",
+                        suite.name
+                    ))
+                })?;
+
+                let combined_out = format!("{}\n{}", exec.stdout_utf8, exec.stderr_utf8);
+                let output_sha256 = mf_protocol::sha256_hex(combined_out.as_bytes());
+                let passed_suite = exec.succeeded();
+                let exit_code = exec.exit_code.unwrap_or(-1);
+                let summary = format!(
+                    "suite `{}` ({}) {} in {}ms (sha256={})",
+                    suite.name,
+                    suite.kind,
+                    if passed_suite { "passed" } else { "FAILED" },
+                    exec.duration_ms,
+                    &output_sha256[..12]
+                );
+
+                profile.ci_steps.push(CiStepReport {
+                    name: format!("prover-{}", suite.name),
+                    status: if passed_suite {
+                        "passed".to_string()
+                    } else {
+                        "failed".to_string()
+                    },
+                    duration_ms: exec.duration_ms,
+                    detail: Some(summary.clone()),
+                });
+                if !passed_suite {
+                    plane1_failures.push(format!(
+                        "Verification suite `{}` (`{}`) failed (exit {}): {}",
+                        suite.name,
+                        suite.command,
+                        exit_code,
+                        combined_out
+                            .lines()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("non-zero exit")
+                    ));
+                }
+                prover_signals.push(ExternalCheckSignal {
+                    source: format!("verify-suite:{}", suite.name),
+                    passed: passed_suite,
+                    raised_risk: if passed_suite {
+                        None
+                    } else {
+                        Some(RiskLevel::High)
+                    },
+                    summary: format!("{} [output_sha256={output_sha256}]", summary),
+                });
+                profile
+                    .prover_attestations
+                    .push(mf_protocol::ExternalProverAttestation {
+                        name: suite.name.clone(),
+                        kind: suite.kind.clone(),
+                        command: suite.command.clone(),
+                        sandbox_backend: backend_label.to_string(),
+                        network_denied: exec.network_denied,
+                        exit_code,
+                        duration_ms: exec.duration_ms,
+                        output_sha256,
+                        passed: passed_suite,
+                        summary,
+                    });
+            }
+
+            let _ = prover_fm.destroy_fork(&fork_handle.fork_id);
+            let _ = fs::remove_dir_all(&scratch_base);
+        }
+
         // Merge Plane 1 + Plane 2 failure reasons and escalate verdict if any Plane 1 check failed
         enrich_profile_failure_reasons(&mut profile);
         let mut genai_external_signal = None;
@@ -1266,6 +1499,10 @@ impl MakefastEngine {
         if let Some(sig) = browser_fuzz_signal {
             external_signals.push(sig);
         }
+        if let Some(sig) = mutation_signal {
+            external_signals.push(sig);
+        }
+        external_signals.extend(prover_signals);
         let bundle = ProofBundleInput {
             repo: format!("local/{}", profile.app_name),
             pr_number: None,
@@ -1545,50 +1782,82 @@ impl MakefastEngine {
             let _ = fs::remove_file(tmp);
         }
 
-        // 3. Evaluate SQL invariants configured in `makefast.toml` when present
+        // 3. Evaluate `[[invariants]]` configured in `makefast.toml` (fail-closed on vacuity!)
         let invariants = if !self.config().invariants.is_empty() {
-            let sql_only_rules: Vec<_> = self
-                .config()
-                .invariants
-                .iter()
-                .filter(|r| r.sql.is_some())
-                .cloned()
-                .collect();
-            if !sql_only_rules.is_empty() {
-                let mut outcomes = Vec::new();
-                for r in &sql_only_rules {
-                    if let (Some(ref db), Some(ref sql)) = (&resolved_cand_db, &r.sql) {
-                        let out = mf_replay::evaluate_sql_invariant_async(
-                            db,
-                            &r.name,
-                            sql,
-                            r.allow_vacuous,
-                        )
-                        .await
-                        .map_err(|e| ProtocolError::Operation(e.to_string()))?;
-                        if !out.passed {
-                            failure_reasons.push(format!(
-                                "Data Invariant `{}` failed: {}",
-                                r.name, out.detail
-                            ));
+            let mut outcomes = Vec::new();
+            for r in &self.config().invariants {
+                if let Some(ref sql) = r.sql {
+                    let out = if let Some(ref db) = resolved_cand_db {
+                        mf_replay::evaluate_sql_invariant_async(db, &r.name, sql, r.allow_vacuous)
+                            .await
+                            .map_err(|e| ProtocolError::Operation(e.to_string()))?
+                    } else {
+                        mf_protocol::InvariantOutcome {
+                            name: r.name.clone(),
+                            kind: "sql".to_string(),
+                            route: r.route.clone(),
+                            evaluations: 0,
+                            vacuous: true,
+                            passed: r.allow_vacuous,
+                            detail: if r.allow_vacuous {
+                                "no candidate_db available (allowed via allow_vacuous=true)"
+                                    .to_string()
+                            } else {
+                                "no candidate_db available for SQL invariant (vacuous check failed closed)"
+                                    .to_string()
+                            },
                         }
-                        outcomes.push(out);
+                    };
+                    if !out.passed {
+                        failure_reasons.push(format!(
+                            "Data Invariant `{}` failed: {}",
+                            r.name, out.detail
+                        ));
                     }
+                    outcomes.push(out);
+                } else {
+                    let kind = if r.wasm_module.is_some() {
+                        "wasm"
+                    } else {
+                        "cel"
+                    };
+                    let out = mf_protocol::InvariantOutcome {
+                        name: r.name.clone(),
+                        kind: kind.to_string(),
+                        route: r.route.clone(),
+                        evaluations: 0,
+                        vacuous: true,
+                        passed: r.allow_vacuous,
+                        detail: if r.allow_vacuous {
+                            format!(
+                                "{kind} invariant skipped in standalone verify_properties (allow_vacuous=true)"
+                            )
+                        } else {
+                            format!(
+                                "{kind} trace invariant requires `compare_branch` workload traces (vacuous check failed closed)"
+                            )
+                        },
+                    };
+                    if !out.passed {
+                        failure_reasons.push(format!(
+                            "Data Invariant `{}` failed: {}",
+                            r.name, out.detail
+                        ));
+                    }
+                    outcomes.push(out);
                 }
-                let total = outcomes.len();
-                let passed_cnt = outcomes.iter().filter(|o| o.passed).count();
-                let vac_cnt = outcomes.iter().filter(|o| o.vacuous).count();
-                Some(mf_protocol::InvariantVerificationReport {
-                    total_rules: total,
-                    passed_rules: passed_cnt,
-                    failed_rules: total.saturating_sub(passed_cnt),
-                    vacuous_rules: vac_cnt,
-                    outcomes,
-                    passed: passed_cnt == total,
-                })
-            } else {
-                None
             }
+            let total = outcomes.len();
+            let passed_cnt = outcomes.iter().filter(|o| o.passed).count();
+            let vac_cnt = outcomes.iter().filter(|o| o.vacuous).count();
+            Some(mf_protocol::InvariantVerificationReport {
+                total_rules: total,
+                passed_rules: passed_cnt,
+                failed_rules: total.saturating_sub(passed_cnt),
+                vacuous_rules: vac_cnt,
+                outcomes,
+                passed: passed_cnt == total,
+            })
         } else {
             None
         };
@@ -1609,6 +1878,45 @@ impl MakefastEngine {
         req: &VerifyPropertiesRequest,
     ) -> Result<VerifyPropertiesResponse, ProtocolError> {
         run_async_from_sync(self.verify_properties_async(req))
+    }
+
+    /// Standalone parallel CoW diff-scoped mutation testing oracle (`verify_diff_mutations` MCP tool).
+    pub async fn verify_diff_mutations_async(
+        &self,
+        req: &mf_protocol::VerifyDiffMutationsRequest,
+    ) -> Result<mf_protocol::VerifyDiffMutationsResponse, ProtocolError> {
+        let report = mf_agent::verify_diff_mutations_in_workspace(
+            self.root_dir(),
+            self.state_dir(),
+            &self.config().project.default_branch,
+            self.config().verify.max_mutants,
+            self.config().verify.min_mutation_score_pct,
+            req,
+        )
+        .await?;
+        let mut failure_reasons = Vec::new();
+        if !report.passed {
+            failure_reasons.push(report.summary.clone());
+            for m in report.mutants.iter().filter(|m| !m.killed).take(8) {
+                failure_reasons.push(format!(
+                    "Surviving mutant `{}` at `{}:{}` (`{}` -> `{}`)",
+                    m.operator, m.file, m.line, m.original_snippet, m.mutated_snippet
+                ));
+            }
+        }
+        let passed = report.passed;
+        Ok(mf_protocol::VerifyDiffMutationsResponse {
+            report,
+            passed,
+            failure_reasons,
+        })
+    }
+
+    pub fn verify_diff_mutations_blocking(
+        &self,
+        req: &mf_protocol::VerifyDiffMutationsRequest,
+    ) -> Result<mf_protocol::VerifyDiffMutationsResponse, ProtocolError> {
+        run_async_from_sync(self.verify_diff_mutations_async(req))
     }
 }
 

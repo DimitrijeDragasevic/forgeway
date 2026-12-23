@@ -12,7 +12,7 @@ Put these global flags **before** any subcommand:
 | Command | What it does |
 | :--- | :--- |
 | `makefast init [--ci] [--force]` | Scans your repo and creates `makefast.toml`. Add `--ci` to also add a GitHub Actions workflow. ([Details](init.md)) |
-| `makefast compare` *(alias: `check`)* | **Hero Split-Plane check:** compares your branch vs. base on isolated copies—running sandboxed tests, SQL/Postgres (`pg_locks`) lock proofs, optional replay & screenshot diffs, and A/B speed/trace profiling into one verdict, one **Why This PR Failed** report, and one signed Ed25519 receipt. |
+| `makefast compare` *(alias: `check`)* | **Hero Split-Plane check:** compares your branch vs. base on isolated copies—running sandboxed tests, SQL/Postgres (`pg_locks`) lock proofs, post-state DB diffing, declarative `[[invariants]]`, optional API property exploration (`--explore`), parallel race proving (`--prove-races`), diff-scoped mutation testing (`--mutate`), and paired `A-B-B-A` statistical speed/trace profiling into one verdict, one **Why This PR Failed** report, and one signed Ed25519 receipt. |
 | `makefast fork create <name>` | Creates a private, offline copy of your database and/or running app with user data scrubbed (`list` / `destroy` / `subset` / `aurora-clone`). ([Aurora Guide](aws-aurora.md)) |
 | `makefast sql-lint <path>` | Flags SQL migrations that could lock tables and cause downtime. |
 | `makefast prove [--corpus <file>] [--migrations <dir>] [--live-db <sqlite\|postgres://...>]` | Runs Tri-Fork replay and/or live SQLite/PostgreSQL (`pg_locks`) migration lock proof and writes a signed Ed25519 proof receipt. |
@@ -20,7 +20,7 @@ Put these global flags **before** any subcommand:
 | `makefast replay --corpus <file> --target <url>` | Replays saved requests against a sandbox or URL and reports differences. |
 | `makefast profile auto\|compare\|hardware\|sandbox-run` | Measures branch latency, memory, routes, CPU hot functions, and server sizing. |
 | `makefast ui --insecure-no-auth` *(or `--token <tok>`)* | Opens the built-in 3-tab offline web dashboard (**Changes**, **Sandboxes**, **Traces**) at `http://127.0.0.1:8789`. |
-| `makefast mcp [--platform-tools]` | Starts the **10-tool Verification Oracle** MCP server for Claude Code, Cursor, or Codex (`fork_*`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`). Pass `--platform-tools` for all 23 tools. HTTP mode (`--http <addr>`) requires `--token` or `--oauth-issuer`. |
+| `makefast mcp [--platform-tools]` | Starts the **12-tool Verification Oracle** MCP server for Claude Code, Cursor, or Codex (`fork_*`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`). Pass `--platform-tools` for all 25 tools. HTTP mode (`--http <addr>`) requires `--token` or `--oauth-issuer`. |
 | `makefast status` | Shows active sandboxes and recent runs. |
 | `makefast doctor [--strict]` | Checks local OS, CoW filesystem, sandbox, database, and optional tool readiness (read-only). |
 | `makefast platform <subcommand>` | Enterprise & platform operations (listed below). |
@@ -59,6 +59,9 @@ makefast --root ./my-service compare \
   --live-db postgres://postgres:postgres@127.0.0.1:5432/app \
   --workload-query "SELECT count(*) FROM orders" \
   --markdown-out pr-report.md
+
+# Explore edge-case API sequences, prove concurrent routes have no double-spend races, and mutation-test changed lines
+makefast --root ./my-service compare --explore --prove-races --mutate
 
 # Pull a 1% FK-valid scrubbed Postgres subset or clone an AWS Aurora cluster
 makefast fork subset --source-url postgres://... --target-dir ./subset --percent 1.0

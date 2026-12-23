@@ -103,6 +103,17 @@ viewport_width = 1280
 viewport_height = 720
 max_pixel_diff = 0               # Require exact screenshot matches
 routes = ["/"]
+
+[verify]                         # Optional deep verification & statistical confidence
+post_state_db_diff = true        # Compare actual DB rows & foreign keys after requests
+explore_properties = false       # Set true (or pass --explore) to auto-probe edge cases & shrink bugs
+prove_races = false              # Set true (or pass --prove-races) to test parallel double-spend races
+mutate_diff = false              # Set true (or pass --mutate) to mutation-test changed lines in parallel
+sprt_confidence = 0.99           # Paired A-B-B-A confidence level for latency comparisons
+
+[[invariants]]                   # Optional business rules checked automatically on every run
+name = "balances-never-negative"
+sql = "SELECT COUNT(*) = 0 FROM accounts WHERE balance_cents < 0"
 ```
 
 ---
@@ -116,6 +127,9 @@ makefast --root ./my-service compare
 
 # Include a live PostgreSQL or SQLite database for real lock-duration proving (`pg_locks`)
 makefast --root ./my-service compare --migrations migrations --live-db postgres://user:pass@127.0.0.1:5432/app
+
+# Automatically explore API edge cases, test concurrent races, and mutation-test modified lines
+makefast --root ./my-service compare --explore --prove-races --mutate
 
 # See running copies and recent test verdicts
 makefast --root ./my-service status
@@ -171,9 +185,9 @@ Add this to your editor's MCP config file:
 }
 ```
 
-This starts Makefast's **Verification Oracle** with **10 focused tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `receipt_verify`, `status_snapshot`)—keeping your agent's context clean and deterministic with zero API keys inside Makefast.
+This starts Makefast's **Verification Oracle** with **12 focused tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`)—keeping your agent's context clean and deterministic with zero API keys inside Makefast.
 
-Need enterprise ops tools (alarms, cloud drift, canary evaluation, policy rules, CI optimizer) too? Pass `--platform-tools` to expose all **23 tools**.
+Need enterprise ops tools (alarms, cloud drift, canary evaluation, policy rules, CI optimizer) too? Pass `--platform-tools` to expose all **25 tools**.
 
 ---
 

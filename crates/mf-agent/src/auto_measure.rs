@@ -853,9 +853,21 @@ pub async fn run_auto_measure_pipeline(
     }
 
     // 6b. Automatic Dual-Fork Post-State SQLite Database Equivalence Check (when SQLite DB exists in forks).
+    let post_state_cand_snap = ctx.state_dir.join("post-state-candidate.sqlite");
+    let _ = fs::remove_file(&post_state_cand_snap);
+    let _ = fs::remove_file(ctx.state_dir.join("post-state-candidate.sqlite-wal"));
+    let _ = fs::remove_file(ctx.state_dir.join("post-state-candidate.sqlite-shm"));
     let mut captured_db_diff: Option<mf_protocol::DbPostStateDiffReport> = None;
-    if ctx.config.verify.post_state_db_diff {
-        if let Some((b_sqlite, c_sqlite)) = discover_matching_fork_sqlite_db(&base_dir, &cand_dir) {
+    if let Some((b_sqlite, c_sqlite)) = discover_matching_fork_sqlite_db(&base_dir, &cand_dir) {
+        let _ = fs::copy(&c_sqlite, &post_state_cand_snap);
+        let c_wal = PathBuf::from(format!("{}-wal", c_sqlite.display()));
+        if c_wal.is_file() {
+            let _ = fs::copy(
+                &c_wal,
+                ctx.state_dir.join("post-state-candidate.sqlite-wal"),
+            );
+        }
+        if ctx.config.verify.post_state_db_diff {
             if let Ok(diff_rep) = diff_database_post_state_async(
                 &b_sqlite.display().to_string(),
                 None,
@@ -1083,6 +1095,13 @@ fn git_ref_exists(dir: &Path, git_ref: &str) -> bool {
     if git_ref.eq_ignore_ascii_case("WORKTREE") {
         return true;
     }
+    let trimmed = git_ref.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
     Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -1090,7 +1109,8 @@ fn git_ref_exists(dir: &Path, git_ref: &str) -> bool {
             "rev-parse",
             "--verify",
             "--quiet",
-            &format!("{git_ref}^{{commit}}"),
+            "--end-of-options",
+            &format!("{trimmed}^{{commit}}"),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1281,13 +1301,23 @@ pub fn materialize_git_ref_in_fork(fork_dir: &Path, git_ref: &str) -> Result<(),
     if git_ref.eq_ignore_ascii_case("WORKTREE") {
         return Ok(());
     }
+    let trimmed = git_ref.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(AgentError::InvalidWorktree {
+            path: fork_dir.display().to_string(),
+            reason: format!("invalid git reference `{git_ref}`"),
+        });
+    }
 
     // Collect files existing in `git_ref` so any tracked or untracked source files introduced
     // after `git_ref` are removed cleanly while preserving warm build caches (`target`, `node_modules`).
     let tree_out = Command::new("git")
         .arg("-C")
         .arg(fork_dir)
-        .args(["ls-tree", "-r", "--name-only", git_ref])
+        .args(["ls-tree", "-r", "--name-only", "--end-of-options", trimmed])
         .stdin(Stdio::null())
         .output()?;
     if !tree_out.status.success() {

@@ -220,6 +220,9 @@ fn build_evaluation_documents(
                         "p99_ms": ep.p99_ms,
                         "body_changed": ep.body_changed,
                     },
+                    "baseline_response": {
+                        "status": ep.baseline_status,
+                    },
                     "trace": {
                         "sql_queries": avg_sql_per_req.ceil() as i64,
                         "sql_queries_per_req": avg_sql_per_req,
@@ -253,6 +256,7 @@ fn build_evaluation_documents(
                 "p95_ms": cand_wl.p95_ms,
                 "p99_ms": cand_wl.p99_ms,
             },
+            "baseline_response": Value::Null,
             "trace": {
                 "sql_queries": cand_wl.sql_queries_total,
                 "sql_queries_per_req": avg_sql_per_req,

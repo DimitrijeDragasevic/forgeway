@@ -765,6 +765,7 @@ fn evaluate_sqlite_sql_invariant(
     let mut evaluations = 0usize;
     let mut false_detail: Option<String> = None;
     let mut saw_null_only = true;
+    let mut saw_any_null = false;
 
     while let Some(r) = rows.next()? {
         let first = sqlite_value_to_json(r.get_ref(0)?);
@@ -789,8 +790,15 @@ fn evaluate_sqlite_sql_invariant(
                     ));
                 }
             }
-            None => {}
+            None => {
+                saw_any_null = true;
+            }
         }
+    }
+
+    if false_detail.is_none() && !saw_null_only && saw_any_null && !allow_vacuous {
+        false_detail =
+            Some("SQL predicate evaluated to NULL (UNKNOWN) on one or more rows".to_string());
     }
 
     let vacuous = evaluations == 0 || saw_null_only;
@@ -853,6 +861,7 @@ async fn evaluate_postgres_sql_invariant(
     let mut evaluations = 0usize;
     let mut false_detail: Option<String> = None;
     let mut saw_null_only = true;
+    let mut saw_any_null = false;
 
     for r in &rows {
         if r.is_empty() {
@@ -905,11 +914,18 @@ async fn evaluate_postgres_sql_invariant(
                     ));
                 }
             }
-            None => {}
+            None => {
+                saw_any_null = true;
+            }
         }
     }
 
     let _ = client.batch_execute("COMMIT;").await;
+
+    if false_detail.is_none() && !saw_null_only && saw_any_null && !allow_vacuous {
+        false_detail =
+            Some("SQL predicate evaluated to NULL (UNKNOWN) on one or more rows".to_string());
+    }
 
     let vacuous = evaluations == 0 || saw_null_only;
     let passed = if false_detail.is_some() {
