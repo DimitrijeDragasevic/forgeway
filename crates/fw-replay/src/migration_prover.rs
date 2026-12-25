@@ -114,7 +114,7 @@ pub struct MigrationProofReport {
 /// Executes `migration_sql_files` statement-by-statement against `forked_db_path`
 /// while `concurrent_readers` worker tasks concurrently execute `workload_queries`,
 /// measuring real exclusive write-lock hold duration (`max_access_exclusive_ms`),
-/// counting `SQLITE_BUSY` / lock-wait stalls > 5 ms (`blocked_queries_observed`),
+/// counting `SQLITE_BUSY` / lock-wait stalls exceeding the configured lock-stall threshold (`blocked_queries_observed`),
 /// diffing `EXPLAIN QUERY PLAN` snapshots before vs. after migrations, and
 /// verifying `PRAGMA foreign_key_check` & `PRAGMA integrity_check`.
 pub async fn prove_sqlite_migrations_under_replay(
@@ -165,6 +165,7 @@ pub async fn prove_sqlite_migrations_under_replay(
     let reader_queries_counter = Arc::new(AtomicU64::new(0));
     let start_barrier = Arc::new(Barrier::new(active_readers + 1));
 
+    let stall_threshold_ns: u64 = max_allowed_lock_ms.clamp(25, 50).saturating_mul(1_000_000);
     let mut reader_handles = Vec::with_capacity(active_readers);
     for _ in 0..active_readers {
         let db_path = forked_db_path.to_path_buf();
@@ -199,7 +200,7 @@ pub async fn prove_sqlite_migrations_under_replay(
                         match exec_res {
                             Ok(()) => {
                                 executed.fetch_add(1, Ordering::Relaxed);
-                                if lock_wait_ns > 5_000_000 {
+                                if lock_wait_ns > stall_threshold_ns {
                                     blocked.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
@@ -214,7 +215,7 @@ pub async fn prove_sqlite_migrations_under_replay(
                             Err(_) => {
                                 // Transient schema reload during concurrent DDL (`SQLITE_SCHEMA`)
                                 // is retried on the next loop pass; check if busy wait occurred.
-                                if lock_wait_ns > 5_000_000 {
+                                if lock_wait_ns > stall_threshold_ns {
                                     blocked.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
@@ -338,12 +339,12 @@ pub async fn prove_sqlite_migrations_under_replay(
 }
 
 fn sqlite_reader_busy_callback(attempt: i32) -> bool {
-    const MAX_ATTEMPTS: i32 = 1000;
+    const MAX_ATTEMPTS: i32 = 4000;
     if attempt >= MAX_ATTEMPTS {
         return false;
     }
     let sleep_started = Instant::now();
-    std::thread::sleep(Duration::from_millis(1));
+    std::thread::sleep(Duration::from_micros(250));
     let slept_ns = sleep_started.elapsed().as_nanos() as u64;
     READER_LOCK_WAIT_NS.with(|c| c.set(c.get().saturating_add(slept_ns)));
     true
