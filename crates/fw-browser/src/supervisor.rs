@@ -521,18 +521,33 @@ fn kill_process_group(pgid: u32) {
     #[cfg(unix)]
     {
         let neg_pgid = format!("-{pgid}");
+        // `kill -KILL -<pgid>` works portably across BSD/macOS `/bin/kill`,
+        // Linux procps-ng `/bin/kill`, and GNU coreutils `kill` (whereas
+        // procps-ng rejects `--` before `-<pgid>`). Fall back to POSIX shell
+        // builtin `kill` if `/bin/kill` is unavailable or rejects the syntax.
         for kill_bin in ["/bin/kill", "/usr/bin/kill", "kill"] {
             if std::process::Command::new(kill_bin)
-                .args(["-s", "KILL", "--", &neg_pgid])
+                .args(["-KILL", &neg_pgid])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
-                .is_ok()
+                .is_ok_and(|s| s.success())
             {
-                break;
+                return;
             }
         }
+        let _ = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "kill -KILL -- \"-$1\" 2>/dev/null || kill -KILL \"-$1\"",
+                "_",
+                &pgid.to_string(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
@@ -1058,15 +1073,24 @@ mod tests {
         );
 
         // Grandchild in the same process group must also be dead (`kill -0` returns non-zero).
-        let probe = std::process::Command::new("/bin/kill")
-            .args(["-0", &grandchild_pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .expect("run /bin/kill -0 probe");
+        // Allow a short window for PID 1 / subreaper on Linux to reap the SIGKILLed zombie.
+        let mut alive = true;
+        for _ in 0..100 {
+            let probe = std::process::Command::new("/bin/kill")
+                .args(["-0", &grandchild_pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .expect("run /bin/kill -0 probe");
+            if !probe.success() {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(
-            !probe.success(),
+            !alive,
             "grandchild process {grandchild_pid} must be terminated with process group {pgid}"
         );
     }

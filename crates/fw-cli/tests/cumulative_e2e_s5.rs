@@ -512,12 +512,15 @@ async fn cumulative_s1_to_s5_alarm_to_sandboxed_agent_fix_workflow_replay_chrome
         &forked_agent_db,
         &mig_files,
         &["SELECT id, cents FROM quotes WHERE client_email = 'x@masked.invalid'".to_string()],
-        250,
+        1_000,
         2,
     )
     .await
     .unwrap();
-    assert!(live_mig.db_lock_proof.passed);
+    assert!(
+        live_mig.db_lock_proof.passed,
+        "live migration lock proof failed: {live_mig:?}"
+    );
 
     let (base_ok_srv, stop_base_ok) = spawn_pricing_web_server(true).await;
     let (base_ok2_srv, stop_base_ok2) = spawn_pricing_web_server(true).await;

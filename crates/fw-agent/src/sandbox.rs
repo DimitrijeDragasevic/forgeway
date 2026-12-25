@@ -266,11 +266,10 @@ pub fn build_sandbox_command_with_policy(
             // `private_tmp`, so offline `cargo` / `rustc` inside Seatbelt never attempts to
             // re-download toolchains from the network.
             if !env.contains_key("RUSTUP_HOME") {
-                if let Some(rustup_dir) = extra_read_dirs
-                    .iter()
-                    .find(|d| d.ends_with("/.rustup") && Path::new(d).is_dir())
+                if let Some(rustup_dir) =
+                    resolve_safe_host_rustup_home(&extra_read_dirs, &sensitive_homes)
                 {
-                    env.insert("RUSTUP_HOME".to_string(), rustup_dir.clone());
+                    env.insert("RUSTUP_HOME".to_string(), rustup_dir);
                 }
             }
             let private_tmp = allocate_seatbelt_private_tmp_path()?;
@@ -305,12 +304,19 @@ pub fn build_sandbox_command_with_policy(
             env.insert("TEMP".to_string(), "/tmp".to_string());
 
             // Keep `plan.env` consistent with `MacosSeatbelt` (scrubbed caller env + synthetic
-            // temp/home vars), while tuning the concrete `--setenv` map passed to `bwrap` so
-            // read-only toolchain mounts (`~/.cargo/bin`, `~/.rustup`, `/opt`, etc.) and writable
-            // `/tmp` caches work seamlessly under `HOME=/tmp`.
+            // temp/home vars + host `RUSTUP_HOME` when present), while tuning the concrete
+            // `--setenv` map passed to `bwrap` so read-only toolchain mounts (`~/.cargo/bin`,
+            // `~/.rustup`, `/opt`, etc.) and writable `/tmp` caches work seamlessly under `HOME=/tmp`.
             let sensitive_homes = collect_sensitive_home_dirs(&canonical_wt, raw_env);
             let (extra_read_dirs, cargo_homes) =
                 collect_safe_toolchain_read_dirs(&env, &sensitive_homes);
+            if !env.contains_key("RUSTUP_HOME") {
+                if let Some(rustup_dir) =
+                    resolve_safe_host_rustup_home(&extra_read_dirs, &sensitive_homes)
+                {
+                    env.insert("RUSTUP_HOME".to_string(), rustup_dir);
+                }
+            }
 
             let mut bwrap_env = env.clone();
             // Inside bubblewrap only `/usr`, `/bin`, `/lib`, `/lib64`, `/opt`, safe toolchain
@@ -334,29 +340,7 @@ pub fn build_sandbox_command_with_policy(
                 bwrap_env.insert("PATH".to_string(), path_entries.join(":"));
             }
 
-            // `HOME` is rewritten to `/tmp` inside `bwrap`, so point `RUSTUP_HOME` at the host's
-            // read-only mounted rustup directory when present, and keep mutable caches (`CARGO_HOME`,
-            // `GOCACHE`) inside writable `/tmp`.
-            if !bwrap_env.contains_key("RUSTUP_HOME") {
-                let host_rustup = std::env::var("RUSTUP_HOME").ok().or_else(|| {
-                    sensitive_homes
-                        .iter()
-                        .map(|h| format!("{h}/.rustup"))
-                        .find(|p| Path::new(p).is_dir())
-                });
-                if let Some(rustup_dir) = host_rustup {
-                    if let Ok(canon) = fs::canonicalize(&rustup_dir) {
-                        if let Some(s) = canon.to_str() {
-                            let clean = s.trim_end_matches('/');
-                            if is_safe_sbpl_path(clean)
-                                && !is_disallowed_toolchain_dir(clean, &sensitive_homes)
-                            {
-                                bwrap_env.insert("RUSTUP_HOME".to_string(), clean.to_string());
-                            }
-                        }
-                    }
-                }
-            }
+            // Keep mutable caches (`CARGO_HOME`, `GOCACHE`) inside writable `/tmp`.
             if let Some(ch) = bwrap_env.get("CARGO_HOME") {
                 if !ch.starts_with("/tmp/") && ch != "/tmp" {
                     bwrap_env.insert("CARGO_HOME".to_string(), "/tmp/.cargo".to_string());
@@ -813,6 +797,34 @@ fn collect_safe_toolchain_read_dirs(
     }
 
     (out, cargo_homes)
+}
+
+fn resolve_safe_host_rustup_home(
+    extra_read_dirs: &[String],
+    sensitive_homes: &[String],
+) -> Option<String> {
+    if let Some(rustup_dir) = extra_read_dirs
+        .iter()
+        .find(|d| d.ends_with("/.rustup") && Path::new(d).is_dir())
+    {
+        return Some(rustup_dir.clone());
+    }
+    let host_rustup = std::env::var("RUSTUP_HOME").ok().or_else(|| {
+        sensitive_homes
+            .iter()
+            .map(|h| format!("{h}/.rustup"))
+            .find(|p| Path::new(p).is_dir())
+    })?;
+    let canon = fs::canonicalize(&host_rustup).ok()?;
+    let clean = canon.to_str()?.trim_end_matches('/');
+    if is_safe_sbpl_path(clean)
+        && !is_disallowed_toolchain_dir(clean, sensitive_homes)
+        && Path::new(clean).is_dir()
+    {
+        Some(clean.to_string())
+    } else {
+        None
+    }
 }
 
 pub(crate) fn validate_and_canonicalize_worktree(

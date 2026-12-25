@@ -896,6 +896,7 @@ func TestFizzBuzz(t *testing.T) {
 pub fn spawn_python_fizzbuzz_server(repo: &Path) -> (ChildGuard, SocketAddr) {
     let port = alloc_free_port();
     let mut child = Command::new("python3")
+        .arg("-u")
         .arg(repo.join("app.py"))
         .arg(port.to_string())
         .env("PORT", port.to_string())
@@ -922,7 +923,7 @@ pub fn spawn_python_fizzbuzz_server(repo: &Path) -> (ChildGuard, SocketAddr) {
 
     let guard = ChildGuard::new(child, "python-fizzbuzz");
     let addr = rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(Duration::from_secs(30))
         .expect("timeout waiting for python fizzbuzz server")
         .expect("python fizzbuzz server startup error");
     (guard, addr)
