@@ -640,7 +640,7 @@ fn write_private_shell_env_file(
     let parent = log_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("/tmp"));
+        .unwrap_or(Path::new("/tmp"));
     fs::create_dir_all(parent).map_err(|e| ForkError::io_at(parent, e))?;
     let safe_svc: String = service_name
         .chars()

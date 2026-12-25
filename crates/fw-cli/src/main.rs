@@ -2751,7 +2751,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                         let base_parent = ws_canon
                             .parent()
                             .filter(|p| !p.as_os_str().is_empty())
-                            .unwrap_or_else(|| Path::new("."));
+                            .unwrap_or(Path::new("."));
                         let dir = base_parent
                             .join(format!(".forgeway-wf-snapshots-{ws_hash}"))
                             .join(safe_job);
@@ -3031,7 +3031,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                     &fw_protocol::sha256_hex(canonical_root.to_string_lossy().as_bytes())[..12];
                 let fork_target = canonical_root
                     .parent()
-                    .unwrap_or_else(|| Path::new("/tmp"))
+                    .unwrap_or(Path::new("/tmp"))
                     .join(format!(".forgeway-agent-forks-{root_hash}"));
                 if let Ok(meta) = fs::symlink_metadata(&fork_target) {
                     if meta.file_type().is_symlink() {

@@ -4906,7 +4906,7 @@ pub fn resolve_export_dir(root_dir: &Path, raw: &str) -> Result<PathBuf, AgentEr
 }
 
 fn write_fork_file_cow_safe(target_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = target_path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
     let seq = AUTO_FORK_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_name = format!(

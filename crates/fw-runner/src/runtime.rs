@@ -435,7 +435,7 @@ impl RecordedWorkflowBundle {
         payload.push(b'\n');
 
         let seq = BUNDLE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let parent = path.parent().unwrap_or(Path::new("."));
         let tmp_path = parent.join(format!(".fw_bundle_tmp_{}_{}", std::process::id(), seq));
 
         let write_res = (|| -> std::io::Result<()> {

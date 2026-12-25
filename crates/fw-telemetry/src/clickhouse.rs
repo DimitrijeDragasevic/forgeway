@@ -496,7 +496,7 @@ impl ClickHouseClient {
             0.0
         } else {
             extract_ch_f64(obj.get("error_rate"))
-                .unwrap_or_else(|| (error_spans as f64) / (total_spans as f64))
+                .unwrap_or((error_spans as f64) / (total_spans as f64))
                 .clamp(0.0, 1.0)
         };
 
