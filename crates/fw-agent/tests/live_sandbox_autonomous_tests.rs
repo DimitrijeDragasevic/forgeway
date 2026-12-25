@@ -657,7 +657,7 @@ mode = "propose"
         sandbox_backend,
         verification_command: verification_command.clone(),
         verification_env: verification_env.clone(),
-        verification_timeout: Duration::from_secs(10),
+        verification_timeout: Duration::from_secs(60),
         forge: Some(&gh_adapter),
     })
     .await
@@ -753,7 +753,7 @@ mode = "ask"
         sandbox_backend,
         verification_command: verification_command.clone(),
         verification_env: verification_env.clone(),
-        verification_timeout: Duration::from_secs(10),
+        verification_timeout: Duration::from_secs(60),
         forge: Some(&gh_adapter),
     })
     .await
@@ -891,7 +891,7 @@ mode = "ask"
             sandbox_backend,
             verification_command: verification_command.clone(),
             verification_env: verification_env.clone(),
-            verification_timeout: Duration::from_secs(10),
+            verification_timeout: Duration::from_secs(60),
             forge: Some(&gh_adapter),
         })
         .await
@@ -936,7 +936,7 @@ mode = "ask"
             sandbox_backend,
             verification_command,
             verification_env,
-            verification_timeout: Duration::from_secs(10),
+            verification_timeout: Duration::from_secs(60),
             forge: Some(&gh_adapter),
         })
         .await

@@ -558,6 +558,7 @@ pub fn write_python_fizzbuzz_files(repo: &Path, fault: FizzBuzzFault, sql: SqlMi
     let app_py = format!(
         r#"import json
 import os
+import socketserver
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -654,9 +655,21 @@ class FizzBuzzHandler(BaseHTTPRequestHandler):
         self._send_json(404, {{"error": "not_found"}})
 
 
+class LocalFizzBuzzServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+    def server_bind(self):
+        # Bypass HTTPServer.server_bind()'s socket.getfqdn("127.0.0.1") reverse-DNS
+        # lookup, which can block 30s+ on macOS CI runners with slow mDNS/DNS search.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
+
+
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", sys.argv[1] if len(sys.argv) > 1 else "8080"))
-    server = ThreadingHTTPServer(("127.0.0.1", port), FizzBuzzHandler)
+    server = LocalFizzBuzzServer(("127.0.0.1", port), FizzBuzzHandler)
     print(f"FIZZBUZZ_READY http://127.0.0.1:{{port}}", flush=True)
     server.serve_forever()
 "#

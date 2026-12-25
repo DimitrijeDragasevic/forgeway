@@ -234,8 +234,8 @@ proptest! {
                             .compare_branch_async(&CompareBranchRequest {
                                 baseline_ref: Some("main".to_string()),
                                 candidate_ref: Some("HEAD".to_string()),
-                                rounds: Some(1),
-                                warmup_rounds: Some(0),
+                                rounds: Some(3),
+                                warmup_rounds: Some(1),
                                 concurrency: Some(1),
                                 migrations_dir: Some("migrations".to_string()),
                                 live_db: probe_db,
