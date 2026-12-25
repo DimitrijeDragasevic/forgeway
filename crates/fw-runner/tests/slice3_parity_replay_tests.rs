@@ -32,23 +32,27 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use tokio::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 struct UpstreamServerHandle {
     addr: SocketAddr,
+    hits: Arc<AtomicUsize>,
     stop_tx: Option<oneshot::Sender<()>>,
     join_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl UpstreamServerHandle {
-    async fn stop(mut self) {
+    async fn stop(mut self) -> Arc<AtomicUsize> {
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(());
         }
         if let Some(jh) = self.join_handle.take() {
             let _ = jh.await;
         }
+        self.hits
     }
 }
 
@@ -59,6 +63,8 @@ async fn spawn_local_upstream(
         .await
         .expect("bind local upstream");
     let addr = listener.local_addr().expect("upstream local_addr");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_bg = Arc::clone(&hits);
     let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
 
     let join_handle = tokio::spawn(async move {
@@ -69,10 +75,13 @@ async fn spawn_local_upstream(
                     let Ok((stream, _)) = accepted else { break };
                     let io = TokioIo::new(stream);
                     let routes = routes.clone();
+                    let hits_conn = Arc::clone(&hits_bg);
                     tokio::spawn(async move {
                         let svc = service_fn(move |req: Request<Incoming>| {
                             let routes = routes.clone();
+                            let hits_req = Arc::clone(&hits_conn);
                             async move {
+                                hits_req.fetch_add(1, Ordering::SeqCst);
                                 let path = req.uri().path().to_string();
                                 let resp = if let Some((status, ct, body)) = routes.get(&path) {
                                     Response::builder()
@@ -99,6 +108,7 @@ async fn spawn_local_upstream(
 
     UpstreamServerHandle {
         addr,
+        hits,
         stop_tx: Some(stop_tx),
         join_handle: Some(join_handle),
     }
@@ -249,12 +259,13 @@ jobs:
     bundle.save_to_file(&bundle_path).expect("save bundle");
     let loaded = RecordedWorkflowBundle::load_from_file(&bundle_path).expect("load bundle");
 
-    // Shut down upstream completely and verify it is dead before replay!
-    let dead_addr = upstream.addr;
-    upstream.stop().await;
-    assert!(
-        TcpStream::connect(dead_addr).await.is_err(),
-        "upstream server must be stopped before offline replay"
+    // Shut down upstream completely (joining its accept loop drops the TcpListener)
+    // and verify offline replay never hits upstream (immune to ephemeral port reuse).
+    let upstream_hits = upstream.stop().await;
+    let hits_before_replay = upstream_hits.load(Ordering::SeqCst);
+    assert_eq!(
+        hits_before_replay, 1,
+        "live recording must hit upstream once"
     );
 
     // Replay the saved bundle deterministically with the upstream server dead!
@@ -262,6 +273,12 @@ jobs:
         replay_recorded_workflow_job(&loaded, &replay_ws, &replay_snaps, None, Some(&signer))
             .await
             .expect("offline replay");
+
+    assert_eq!(
+        upstream_hits.load(Ordering::SeqCst),
+        hits_before_replay,
+        "offline replay must not contact upstream"
+    );
 
     assert!(verification.replay_report.passed);
     assert!(verification.step_count_matched);
@@ -388,14 +405,23 @@ jobs:
     let loaded = RecordedWorkflowBundle::load_from_file(&bundle_path).expect("load failing bundle");
 
     // Stop upstream server completely before replaying the failure on a laptop!
-    let dead_addr = upstream.addr;
-    upstream.stop().await;
-    assert!(TcpStream::connect(dead_addr).await.is_err());
+    let upstream_hits = upstream.stop().await;
+    let hits_before_replay = upstream_hits.load(Ordering::SeqCst);
+    assert_eq!(
+        hits_before_replay, 1,
+        "live recording must hit upstream once"
+    );
 
     let verification =
         replay_recorded_workflow_job(&loaded, &replay_ws, &replay_snaps, None, Some(&signer))
             .await
             .expect("replay failing workflow");
+
+    assert_eq!(
+        upstream_hits.load(Ordering::SeqCst),
+        hits_before_replay,
+        "offline failure replay must not contact upstream"
+    );
 
     assert!(
         !verification.replay_report.passed,

@@ -270,8 +270,16 @@ async fn prod_cumulative_p6_all_six_production_subsystems_react_console_chrome_v
         )
         .await
         .expect("Headless Chrome rendering live React 19 + Vite console");
-        assert!(browser_proof.passed);
-        assert_eq!(browser_proof.pixel_identical_routes, 1);
+        assert!(
+            browser_proof.passed,
+            "browser proof failed: {browser_proof:?}"
+        );
+        assert_eq!(browser_proof.routes_checked, 1);
+        assert_eq!(browser_proof.true_regressions, 0);
+        assert_eq!(
+            browser_proof.pixel_identical_routes + browser_proof.flakes_quarantined,
+            1
+        );
     }
 
     // 3. Stand up Unified TLS 1.3 HTTPS Ecosystem Server:

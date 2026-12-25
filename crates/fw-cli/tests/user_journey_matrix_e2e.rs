@@ -350,9 +350,9 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
                 "--head",
                 "HEAD",
                 "--rounds",
-                "1",
+                "3",
                 "--warmup-rounds",
-                "0",
+                "1",
             ],
         );
         assert!(
@@ -411,9 +411,9 @@ fn j02_polyglot_fizzbuzz_matrix_and_cow_fork_pii_masking() {
                 "--head",
                 "HEAD",
                 "--rounds",
-                "1",
+                "3",
                 "--warmup-rounds",
-                "0",
+                "1",
             ],
         );
         assert!(good.success, "go fixed fizzbuzz must pass: {}", good.stdout);
