@@ -481,7 +481,7 @@ pub fn validate_hcl_with_context(source: &str, file_ctx: &str) -> Result<(), Clo
                     found_end = true;
                     break;
                 }
-                validate_heredoc_line_interpolations(raw_line, line - 1).map_err(&err)?;
+                validate_heredoc_line_interpolations(raw_line, line - 1).map_err(err)?;
             }
             if !found_end {
                 return Err(err(format!(
@@ -775,7 +775,7 @@ pub(crate) fn validate_yaml_with_context(source: &str, file_ctx: &str) -> Result
     if source.trim().is_empty() {
         return Err(err("YAML manifest is empty".to_string()));
     }
-    check_no_unescaped_placeholders(source).map_err(&err)?;
+    check_no_unescaped_placeholders(source).map_err(err)?;
 
     for (idx, line) in source.lines().enumerate() {
         let line_no = idx + 1;
@@ -784,7 +784,7 @@ pub(crate) fn validate_yaml_with_context(source: &str, file_ctx: &str) -> Result
                 "line {line_no}: tab indentation is invalid in YAML"
             )));
         }
-        let code_part = strip_yaml_comment_and_check_quotes(line, line_no).map_err(&err)?;
+        let code_part = strip_yaml_comment_and_check_quotes(line, line_no).map_err(err)?;
         let _ = code_part;
     }
 
@@ -851,7 +851,7 @@ pub(crate) fn validate_cloudformation_yaml_with_context(
     if source.trim().is_empty() {
         return Err(err("CloudFormation YAML template is empty".to_string()));
     }
-    check_no_unescaped_placeholders(source).map_err(&err)?;
+    check_no_unescaped_placeholders(source).map_err(err)?;
 
     let mut in_block_scalar = false;
     let mut block_indent = 0usize;
@@ -871,7 +871,7 @@ pub(crate) fn validate_cloudformation_yaml_with_context(
                 continue;
             }
         }
-        let code_part = strip_yaml_comment_and_check_quotes(line, line_no).map_err(&err)?;
+        let code_part = strip_yaml_comment_and_check_quotes(line, line_no).map_err(err)?;
         let code_trimmed = code_part.trim_end();
         if code_trimmed.ends_with(": |")
             || code_trimmed.ends_with(": |-")

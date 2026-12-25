@@ -611,7 +611,7 @@ if ! PATH="$TERRAFORM_ONLY_DIR:$SYS_BIN_DIR" command -v forgeway >/dev/null 2>&1
 fi
 check_eq "S1-HERMETIC" "$hermetic_ok" "yes" "environment is hermetic and paths isolated"
 
-run_cmd MF forgeway plan
+run_cmd FW forgeway plan
 if [ "$FW_RC" -eq 0 ] && [[ "$FW_OUT" == *"forgeway-green-feature"* ]]; then
   pass_check "S1-FEATURE" "new feature present"
 else
