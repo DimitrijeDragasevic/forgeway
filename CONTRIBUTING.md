@@ -1,6 +1,6 @@
-# Contributing to Makefast
+# Contributing to Forgeway
 
-Thanks for your interest in contributing to Makefast!
+Thanks for your interest in contributing to Forgeway!
 
 ## Prerequisites
 
@@ -8,13 +8,13 @@ Thanks for your interest in contributing to Makefast!
 - **Node.js `22+`** (only when editing `ui/` or `landing/`)
 - **Linux testing extras** (optional for full CoW/isolation tests): `bubblewrap`, `iproute2`, `nftables`, `postgresql`, `xfsprogs` / `btrfs-progs`
 
-Run `makefast doctor` after building to verify your local environment.
+Run `forgeway doctor` after building to verify your local environment.
 
 ## Local Development Workflow
 
 ```bash
 # Build the CLI (uses bounded build parallelism on laptops)
-./scripts/cargo-safe.sh build -p mf-cli
+./scripts/cargo-safe.sh build -p fw-cli
 
 # Format, lint, and run the Rust workspace test suite
 cargo fmt --all -- --check
@@ -23,7 +23,7 @@ cargo test --workspace --no-fail-fast
 
 # Run real OpenTofu + Terraform engine integration tests
 eval "$(bash scripts/fetch-engines.sh)"
-MAKEFAST_REQUIRE_ENGINES=1 cargo test -p mf-cloud -p mf-cli
+FORGEWAY_REQUIRE_ENGINES=1 cargo test -p fw-cloud -p fw-cli
 
 # Web console checks (when editing ui/)
 cd ui && npm ci && npm run typecheck && npm test && npm run build
@@ -35,7 +35,7 @@ bash harness/run-proven.sh
 ## Engineering Expectations
 
 1. **Test real execution paths:** Do not mock out the system under test or weaken existing assertions to make checks pass.
-2. **Keep `ui/dist` in sync:** If you edit `ui/src/`, run `npm run build` inside `ui/` so the embedded bundle in `crates/mf-ui` stays current.
+2. **Keep `ui/dist` in sync:** If you edit `ui/src/`, run `npm run build` inside `ui/` so the embedded bundle in `crates/fw-ui` stays current.
 3. **Update the harness:** New features or CLI behavior changes should include unit/integration tests and corresponding coverage in `harness/`.
 4. **Stay clean:** Remove dead code, obsolete docs, and temporary files before opening a pull request.
 

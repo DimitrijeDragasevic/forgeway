@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { App } from '../App';
 
-describe('Makefast Landing Page & Interactive Demos', () => {
+describe('Forgeway Landing Page & Interactive Demos', () => {
   it('renders above-the-fold clarity headline, real benchmark proof, and copyable CLI', () => {
     render(<App />);
     expect(
@@ -37,7 +37,7 @@ describe('Makefast Landing Page & Interactive Demos', () => {
     expect(screen.getByText(/100 GB copied/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /AWS Aurora Fast Clone/i }));
-    expect(screen.getByText(/makefast fork aurora-clone/i)).toBeInTheDocument();
+    expect(screen.getByText(/forgeway fork aurora-clone/i)).toBeInTheDocument();
   });
 
   it('switches to Demo 3 (1% FK Subsetter & PII Scrubber) and toggles raw vs masked PII', () => {
@@ -45,7 +45,7 @@ describe('Makefast Landing Page & Interactive Demos', () => {
     fireEvent.click(screen.getByRole('tab', { name: /1% FK Subsetter & PII Scrubber/i }));
     expect(screen.getByTestId('demo-subset-scrubber')).toBeInTheDocument();
 
-    expect(screen.getByText(/user_90218@masked.makefast.local/i)).toBeInTheDocument();
+    expect(screen.getByText(/user_90218@masked.forgeway.local/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /PII Masking: ON/i }));
     expect(screen.getByText(/sarah\.chen@acmecorp\.io/i)).toBeInTheDocument();
   });
@@ -66,8 +66,8 @@ describe('Makefast Landing Page & Interactive Demos', () => {
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
 
     fireEvent.click(screen.getByRole('tab', { name: /GitHub Actions/i }));
-    expect(screen.getByText(/Makefast Dual-Fork Proof & A\/B Profile/i)).toBeInTheDocument();
-    expect(screen.getByText(/DimitrijeDragasevic\/makefast@v1/i)).toBeInTheDocument();
+    expect(screen.getByText(/Forgeway Dual-Fork Proof & A\/B Profile/i)).toBeInTheDocument();
+    expect(screen.getByText(/DimitrijeDragasevic\/forgeway@v1/i)).toBeInTheDocument();
   });
 
   it('exposes real external links to GitHub, docs, releases, and Apache-2.0 license', () => {
@@ -75,19 +75,19 @@ describe('Makefast Landing Page & Interactive Demos', () => {
     const githubLinks = screen.getAllByRole('link', { name: /GitHub/i });
     expect(githubLinks.length).toBeGreaterThanOrEqual(2);
     for (const link of githubLinks) {
-      expect(link).toHaveAttribute('href', 'https://github.com/DimitrijeDragasevic/makefast');
+      expect(link).toHaveAttribute('href', 'https://github.com/DimitrijeDragasevic/forgeway');
     }
     expect(screen.getByRole('link', { name: /^Docs$/i })).toHaveAttribute(
       'href',
-      'https://github.com/DimitrijeDragasevic/makefast/tree/main/docs'
+      'https://github.com/DimitrijeDragasevic/forgeway/tree/main/docs'
     );
     expect(screen.getByRole('link', { name: /^Releases$/i })).toHaveAttribute(
       'href',
-      'https://github.com/DimitrijeDragasevic/makefast/releases'
+      'https://github.com/DimitrijeDragasevic/forgeway/releases'
     );
     expect(screen.getByRole('link', { name: /^Apache-2\.0$/i })).toHaveAttribute(
       'href',
-      'https://github.com/DimitrijeDragasevic/makefast/blob/main/LICENSE'
+      'https://github.com/DimitrijeDragasevic/forgeway/blob/main/LICENSE'
     );
   });
 });

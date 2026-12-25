@@ -1,6 +1,6 @@
 {
-  "name": "makefast",
-  "displayName": "Makefast",
+  "name": "forgeway",
+  "displayName": "Forgeway",
   "version": "1.0.0",
   "description": "Instant Copy-on-Write branch verification, SQL lock proving, trace waterfall profiling, and native MCP App UI for AI coding agents.",
   "logo": "assets/logo.svg",
@@ -8,11 +8,11 @@
     "name": "Dimitrije Dragasevic",
     "url": "https://dimitrije.sh"
   },
-  "homepage": "https://github.com/DimitrijeDragasevic/makefast",
-  "repository": "https://github.com/DimitrijeDragasevic/makefast",
+  "homepage": "https://github.com/DimitrijeDragasevic/forgeway",
+  "repository": "https://github.com/DimitrijeDragasevic/forgeway",
   "suggestedPrompts": [
-    "Run Makefast compare_branch on my current changes and open the interactive verification report",
-    "Check our SQL migrations for table lock hazards with Makefast sql_prove",
-    "Open the Makefast console to inspect recent latency deltas, active sandboxes, and SQL/CPU traces"
+    "Run Forgeway compare_branch on my current changes and open the interactive verification report",
+    "Check our SQL migrations for table lock hazards with Forgeway sql_prove",
+    "Open the Forgeway console to inspect recent latency deltas, active sandboxes, and SQL/CPU traces"
   ]
 }

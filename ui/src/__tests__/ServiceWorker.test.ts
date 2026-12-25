@@ -20,8 +20,8 @@ async function loadServiceWorker() {
 
   const listeners = new Map<string, Listener[]>();
   const cacheStore = new Map<string, unknown>([
-    ['makefast-console-pwa-v5', {}],
-    ['makefast-ui-v2', {}],
+    ['forgeway-console-pwa-v5', {}],
+    ['forgeway-ui-v2', {}],
   ]);
 
   const skipWaiting = vi.fn();
@@ -79,7 +79,7 @@ async function loadServiceWorker() {
   };
 }
 
-describe('Makefast Console Service Worker (network-only)', () => {
+describe('Forgeway Console Service Worker (network-only)', () => {
   it('activates immediately without pre-caching any shell assets and purges legacy caches', async () => {
     const sw = await loadServiceWorker();
 
@@ -88,8 +88,8 @@ describe('Makefast Console Service Worker (network-only)', () => {
     expect(sw.cachesMock.open).not.toHaveBeenCalled();
 
     await sw.dispatch('activate', {});
-    expect(sw.cachesMock.delete).toHaveBeenCalledWith('makefast-console-pwa-v5');
-    expect(sw.cachesMock.delete).toHaveBeenCalledWith('makefast-ui-v2');
+    expect(sw.cachesMock.delete).toHaveBeenCalledWith('forgeway-console-pwa-v5');
+    expect(sw.cachesMock.delete).toHaveBeenCalledWith('forgeway-ui-v2');
     expect(sw.cacheStore.size).toBe(0);
     expect(sw.claim).toHaveBeenCalledTimes(1);
   });

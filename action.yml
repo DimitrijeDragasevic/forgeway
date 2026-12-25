@@ -1,10 +1,10 @@
-name: "Makefast Differential CI & Runtime Proof Gate"
+name: "Forgeway Differential CI & Runtime Proof Gate"
 description: "Run isolated Copy-on-Write dual-fork A/B benchmarking, test & SQL lock verification, and Ed25519 DSSE PR proof gating."
-author: "Makefast"
+author: "Forgeway"
 
 inputs:
   root:
-    description: "Repository root directory containing makefast.toml"
+    description: "Repository root directory containing forgeway.toml"
     required: false
     default: "."
   baseline-ref:
@@ -63,14 +63,14 @@ inputs:
     description: "Run empirical CI pipeline bottleneck and runner-sizing audit"
     required: false
     default: "false"
-  makefast-version:
-    description: "Makefast release tag to download when not pre-installed (e.g. v1.0.0 or latest)"
+  forgeway-version:
+    description: "Forgeway release tag to download when not pre-installed (e.g. v1.0.0 or latest)"
     required: false
     default: "latest"
-  makefast-bin:
-    description: "Path to pre-installed makefast binary (resolves from PATH, downloads release, or builds from source when omitted)"
+  forgeway-bin:
+    description: "Path to pre-installed forgeway binary (resolves from PATH, downloads release, or builds from source when omitted)"
     required: false
-    default: "makefast"
+    default: "forgeway"
 
 outputs:
   profile-id:
@@ -92,12 +92,12 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Resolve or Install Makefast Binary
+    - name: Resolve or Install Forgeway Binary
       id: resolve_bin
       shell: bash
       env:
-        INPUT_BIN: ${{ inputs.makefast-bin }}
-        INPUT_VERSION: ${{ inputs.makefast-version }}
+        INPUT_BIN: ${{ inputs.forgeway-bin }}
+        INPUT_VERSION: ${{ inputs.forgeway-version }}
         ACTION_PATH: ${{ github.action_path }}
         GH_TOKEN: ${{ github.token }}
       run: |
@@ -109,32 +109,32 @@ runs:
         elif command -v "$INPUT_BIN" >/dev/null 2>&1; then
           RESOLVED="$(command -v "$INPUT_BIN")"
         else
-          INSTALL_DIR="${RUNNER_TEMP:-/tmp}/makefast-bin"
+          INSTALL_DIR="${RUNNER_TEMP:-/tmp}/forgeway-bin"
           mkdir -p "$INSTALL_DIR"
           if [ -x "$ACTION_PATH/scripts/install.sh" ]; then
-            if MAKEFAST_VERSION="$INPUT_VERSION" MAKEFAST_INSTALL_DIR="$INSTALL_DIR" \
+            if FORGEWAY_VERSION="$INPUT_VERSION" FORGEWAY_INSTALL_DIR="$INSTALL_DIR" \
                  sh "$ACTION_PATH/scripts/install.sh" >/dev/null 2>&1 && \
-               [ -x "$INSTALL_DIR/makefast" ]; then
-              RESOLVED="$INSTALL_DIR/makefast"
+               [ -x "$INSTALL_DIR/forgeway" ]; then
+              RESOLVED="$INSTALL_DIR/forgeway"
             fi
           fi
           if [ -z "$RESOLVED" ] && [ -f "$ACTION_PATH/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
-            echo "Building makefast from action source at $ACTION_PATH..." >&2
-            cargo build --release --manifest-path "$ACTION_PATH/Cargo.toml" -p mf-cli >&2
-            if [ -x "$ACTION_PATH/target/release/makefast" ]; then
-              RESOLVED="$ACTION_PATH/target/release/makefast"
+            echo "Building forgeway from action source at $ACTION_PATH..." >&2
+            cargo build --release --manifest-path "$ACTION_PATH/Cargo.toml" -p fw-cli >&2
+            if [ -x "$ACTION_PATH/target/release/forgeway" ]; then
+              RESOLVED="$ACTION_PATH/target/release/forgeway"
             fi
           fi
         fi
 
         if [ -z "$RESOLVED" ] || [ ! -x "$RESOLVED" ]; then
-          echo "::error::Could not locate, download, or build makefast binary ('$INPUT_BIN'). Pass makefast-bin or publish a GitHub Release for version '$INPUT_VERSION'."
+          echo "::error::Could not locate, download, or build forgeway binary ('$INPUT_BIN'). Pass forgeway-bin or publish a GitHub Release for version '$INPUT_VERSION'."
           exit 1
         fi
 
         echo "bin=$RESOLVED" >> "$GITHUB_OUTPUT"
 
-    - name: Run Makefast Split-Plane Compare & Proof Gate
+    - name: Run Forgeway Split-Plane Compare & Proof Gate
       id: auto_measure
       shell: bash
       env:
@@ -200,7 +200,7 @@ runs:
         fi
 
         if [ ! -s "$OUT_JSON" ]; then
-          echo "::error::makefast compare exited with code $COMPARE_RC and produced no JSON output"
+          echo "::error::forgeway compare exited with code $COMPARE_RC and produced no JSON output"
           exit 1
         fi
 
@@ -227,6 +227,6 @@ runs:
         fi
 
         if [ "$COMPARE_RC" -ne 0 ] || [ "$PASSED" != "true" ] || [ "$VERDICT" = "blocked_regression" ] || [ "$VERIFIED" != "true" ]; then
-          echo "::error::Makefast proof gate blocked merge (profile=$PROFILE_ID verdict=$VERDICT passed=$PASSED receipt_verified=$VERIFIED)"
+          echo "::error::Forgeway proof gate blocked merge (profile=$PROFILE_ID verdict=$VERDICT passed=$PASSED receipt_verified=$VERIFIED)"
           exit 1
         fi

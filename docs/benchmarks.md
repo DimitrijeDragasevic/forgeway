@@ -8,7 +8,7 @@ Every number on this page comes from real, repeatable test runs saved in [`measu
 
 ## 1. Copying a Database or Live App
 
-Normally, setting up a test database means exporting a backup and restoring it (`pg_dump | pg_restore`). Makefast uses your disk's snapshot feature instead, which shares untouched blocks and only writes what changes.
+Normally, setting up a test database means exporting a backup and restoring it (`pg_dump | pg_restore`). Forgeway uses your disk's snapshot feature instead, which shares untouched blocks and only writes what changes.
 
 ![How Long It Takes to Copy a Database or Live App](assets/benchmark-fork-latency.svg)
 
@@ -34,11 +34,11 @@ Normally, setting up a test database means exporting a backup and restoring it (
 | **XFS fast file copy** | **83 ms** `[74–92]` | `1.1 MB` | `3,511` vs `5,527` writes/sec |
 | **Btrfs fast file copy** | **305 ms** `[271–325]` | `1.0 MB` | `4,009` vs `6,568` writes/sec |
 
-*Good to know:* Writing to a snapshot disk is **22%–39% slower** than writing to a plain disk because shared blocks split on first write. Makefast always compares old and new code on identical copies so that difference cancels out.
+*Good to know:* Writing to a snapshot disk is **22%–39% slower** than writing to a plain disk because shared blocks split on first write. Forgeway always compares old and new code on identical copies so that difference cancels out.
 
 ### Memory & startup trade-offs
 - **Pausing a container (`CRIU`) vs. Small VMs (`Firecracker`):** Resuming a container is fastest for one copy (`214 ms`), but uses **202 MB** of RAM per copy and caps at **13–14 copies** in a 4 GB VM. Resuming a small Firecracker VM takes **192 ms** (vs. **11.6 s** fresh boot), uses only **4.3 MB** of extra RAM per copy, and fits **50+ copies** on the same machine.
-- **Ready-made private networks:** Creating a brand-new isolated network takes **25 ms**. Grabbing a pre-built one from Makefast's ready pool takes **0.01 ms**.
+- **Ready-made private networks:** Creating a brand-new isolated network takes **25 ms**. Grabbing a pre-built one from Forgeway's ready pool takes **0.01 ms**.
 - **Under heavy CPU load:** VM resume stays around **200 ms** until all 4 CPUs are 100% busy, where it rises to **453 ms** ([raw report](../measurements/restore-load/README.md)).
 
 ---
@@ -48,14 +48,14 @@ Normally, setting up a test database means exporting a backup and restoring it (
 ![Test Repeatability: What Matches 100% of the Time](assets/benchmark-determinism.svg)
 
 ### What matches 100% of the time
-- **Browser screenshots (`100/100`):** In normal Chrome, real web pages only produce identical screenshots **7%–23%** of the time. With Makefast's frozen clock and fixed randomness, stock headless Chrome produces **100% identical** screenshots, page HTML, request order, and console logs across all `16/16` real-app tests.
+- **Browser screenshots (`100/100`):** In normal Chrome, real web pages only produce identical screenshots **7%–23%** of the time. With Forgeway's frozen clock and fixed randomness, stock headless Chrome produces **100% identical** screenshots, page HTML, request order, and console logs across all `16/16` real-app tests.
 - **One-at-a-time API replay (`100/100`):** Replaying recorded requests one by one produces byte-for-byte identical responses and database rows every time.
 - **Real user sessions:** Replaying a 6-step Next.js login-and-browse session against a fresh database copy with a frozen clock matched **50/60** responses with **0** unexplained diffs. Without a frozen clock—or without a real database copy—matches dropped to **0/60**.
 
 ### Honest limits (where results still vary)
-- **Many users at once:** When 16 users hit an app simultaneously, requests finish in slightly different orders (`0/100` byte-identical). For parallel tests, Makefast checks that the **final database rows match** instead of expecting identical ordering.
-- **Recording slows apps down:** Recording traffic cuts throughput by about **41%** (`2,602 → 1,531 req/s` in Python; `17.4k → 10.2k req/s` in Go). That is why Makefast runs speed benchmarks separately with recording off.
-- **Open database connections:** When cloning a live app, any open connection to an external database resets and needs one automatic retry (handled by Makefast).
+- **Many users at once:** When 16 users hit an app simultaneously, requests finish in slightly different orders (`0/100` byte-identical). For parallel tests, Forgeway checks that the **final database rows match** instead of expecting identical ordering.
+- **Recording slows apps down:** Recording traffic cuts throughput by about **41%** (`2,602 → 1,531 req/s` in Python; `17.4k → 10.2k req/s` in Go). That is why Forgeway runs speed benchmarks separately with recording off.
+- **Open database connections:** When cloning a live app, any open connection to an external database resets and needs one automatic retry (handled by Forgeway).
 
 ---
 

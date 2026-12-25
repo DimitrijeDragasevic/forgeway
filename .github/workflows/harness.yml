@@ -1,8 +1,8 @@
-# Makefast Full End-to-End Harness Workflow (stages 1..proven with Btrfs/ZFS/XFS/Postgres/K3s/bwrap).
+# Forgeway Full End-to-End Harness Workflow (stages 1..proven with Btrfs/ZFS/XFS/Postgres/K3s/bwrap).
 # Runs on every PR to `main`, on `main` pushes touching harness/fork/CLI/scripts/dependencies,
 # nightly at 03:00 UTC, and on manual dispatch. Cached with `Swatinem/rust-cache@v2` + `lld`
 # and pinned engine binary caching to cut release build time from ~12m to ~2m.
-name: Makefast Harness
+name: Forgeway Harness
 
 on:
   pull_request:
@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: makefast-harness-${{ github.ref }}
+  group: forgeway-harness-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -77,14 +77,14 @@ jobs:
         name: Cache pinned OpenTofu and Terraform binaries
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/makefast-engines
-          key: mf-engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-engines.sh', 'crates/mf-cloud/tests/fixtures/plans/versions.txt') }}
+          path: ${{ runner.temp }}/forgeway-engines
+          key: fw-engines-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-engines.sh', 'crates/fw-cloud/tests/fixtures/plans/versions.txt') }}
 
       - id: linux_harness_deps
         name: Provision Linux CoW filesystems, PostgreSQL, sandbox, linker, and K3s for harness
         run: |
           if [ -n "${RUNNER_TEMP:-}" ] && [ -n "${GITHUB_ENV:-}" ]; then
-            echo "MAKEFAST_ENGINE_CACHE=$RUNNER_TEMP/makefast-engines" >> "$GITHUB_ENV"
+            echo "FORGEWAY_ENGINE_CACHE=$RUNNER_TEMP/forgeway-engines" >> "$GITHUB_ENV"
           fi
           if [ -n "${GITHUB_ENV:-}" ] && command -v sccache >/dev/null 2>&1; then
             echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"

@@ -57,7 +57,7 @@ export interface MeasureTestCard {
 function buildPrReportMarkdown(profile: FeatureComparisonProfile): string {
   const verdict = verdictDisplay(profile.delta.verdict);
   const lines: string[] = [
-    `## Makefast Report — ${verdict.label} (${profile.feature_name})`,
+    `## Forgeway Report — ${verdict.label} (${profile.feature_name})`,
     '',
     `Refs: \`${profile.baseline_ref}\` → \`${profile.candidate_ref}\` | p99: ${formatDurationMs(profile.candidate_workload.p99_ms)} (${formatDeltaPct(profile.delta.p99_delta_pct)}) | Memory: ${profile.candidate_workload.peak_rss_mb.toFixed(1)} MB`,
   ];
@@ -456,7 +456,7 @@ function buildFallbackTestSource(
       start_line: 1,
       language: matchedTarget.language || 'text',
       source_code: matchedTarget.source_code,
-      cli_command: matchedTarget.command.join(' ') || `makefast compare`,
+      cli_command: matchedTarget.command.join(' ') || `forgeway compare`,
     };
   }
   const slug = card.id.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
@@ -468,7 +468,7 @@ function buildFallbackTestSource(
     profile?.candidate_build?.command &&
     profile.candidate_build.command !== '(external)'
       ? profile.candidate_build.command
-      : `makefast profile compare --baseline-url ${baseOrigin} --candidate-url ${candOrigin}`;
+      : `forgeway profile compare --baseline-url ${baseOrigin} --candidate-url ${candOrigin}`;
 
   return {
     test_id: card.id,
@@ -988,12 +988,12 @@ export function FeatureProfileView({
         <div className="panel-card empty-state-card">
           <div className="empty">No measured changes yet.</div>
           <div className="empty-cli-row">
-            <code className="mono">makefast compare</code>
+            <code className="mono">forgeway compare</code>
             {navigator && (
               <button
                 type="button"
                 className="btn-ghost-sm"
-                onClick={() => navigator.copyText('makefast compare', 'CLI command')}
+                onClick={() => navigator.copyText('forgeway compare', 'CLI command')}
               >
                 Copy
               </button>
@@ -1153,9 +1153,9 @@ export function FeatureProfileView({
                     data-testid="send-report-to-agent-btn"
                     onClick={() =>
                       navigator.sendToAgent!({
-                        prompt: `Review Makefast check results for ${profile.feature_name} (${profile.baseline_ref} -> ${profile.candidate_ref}) and address any regressions.`,
+                        prompt: `Review Forgeway check results for ${profile.feature_name} (${profile.baseline_ref} -> ${profile.candidate_ref}) and address any regressions.`,
                         contextMarkdown: buildPrReportMarkdown(profile),
-                        contextLabel: `Makefast · ${profile.feature_name}`,
+                        contextLabel: `Forgeway · ${profile.feature_name}`,
                       })
                     }
                   >
@@ -1255,9 +1255,9 @@ export function FeatureProfileView({
                       data-testid="send-failure-to-agent-btn"
                       onClick={() =>
                         navigator.sendToAgent!({
-                          prompt: `Fix the failing Makefast verification checks on ${profile.feature_name} (${profile.candidate_ref}) and re-verify with compare_branch.`,
+                          prompt: `Fix the failing Forgeway verification checks on ${profile.feature_name} (${profile.candidate_ref}) and re-verify with compare_branch.`,
                           contextMarkdown: buildPrReportMarkdown(profile),
-                          contextLabel: `Makefast Failure · ${profile.feature_name}`,
+                          contextLabel: `Forgeway Failure · ${profile.feature_name}`,
                         })
                       }
                     >

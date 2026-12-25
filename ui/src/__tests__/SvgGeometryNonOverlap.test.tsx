@@ -388,7 +388,7 @@ describe('Mathematical 2D Bounding-Box Non-Overlap Proofs (SVG Geometry)', () =>
       for (let k = 0; k < forkCount; k++) {
         const sharedSrc = rng() < 0.6;
         const srcDir = sharedSrc
-          ? '/var/lib/makefast/golden-pg17'
+          ? '/var/lib/forgeway/golden-pg17'
           : `/volumes/very-long-snapshot-origin-${k}/golden-cluster-${k}`;
         forks.push({
           fork_id:

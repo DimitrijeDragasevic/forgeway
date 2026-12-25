@@ -6,10 +6,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 eval "$(bash "$ROOT/scripts/fetch-engines.sh")"
-[ -n "${MAKEFAST_TEST_TOFU:-}" ] && [ -x "$MAKEFAST_TEST_TOFU" ]
-[ -n "${MAKEFAST_TEST_TERRAFORM:-}" ] && [ -x "$MAKEFAST_TEST_TERRAFORM" ]
-export MAKEFAST_REQUIRE_ENGINES=1
+[ -n "${FORGEWAY_TEST_TOFU:-}" ] && [ -x "$FORGEWAY_TEST_TOFU" ]
+[ -n "${FORGEWAY_TEST_TERRAFORM:-}" ] && [ -x "$FORGEWAY_TEST_TERRAFORM" ]
+export FORGEWAY_REQUIRE_ENGINES=1
 
 cd "$ROOT"
-cargo test -p mf-cloud --test engine_plan_reader_tests "$@"
-cargo test -p mf-cli --test plan_command_tests "$@"
+cargo test -p fw-cloud --test engine_plan_reader_tests "$@"
+cargo test -p fw-cli --test plan_command_tests "$@"

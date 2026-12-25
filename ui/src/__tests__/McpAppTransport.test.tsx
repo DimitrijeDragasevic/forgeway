@@ -117,8 +117,8 @@ function createFakeMcpHost() {
     {
       fork_id: 'fork-mcp-88',
       created_at_utc: '2026-12-23T01:00:00Z',
-      source_dir: '/repo/.makefast/golden',
-      fork_dir: '/repo/.makefast/forks/fork-mcp-88',
+      source_dir: '/repo/.forgeway/golden',
+      fork_dir: '/repo/.forgeway/forks/fork-mcp-88',
       backend_used: 'apfs_clone',
       duration_ms: 28,
       physical_delta_bytes: 4096,
@@ -284,7 +284,7 @@ describe('MCP App Native Transport (Antigravity, Claude App & Codex)', () => {
       expect(host.updatedContexts.length).toBe(1);
       expect(host.updatedContexts[0]).toContain('Why This PR Failed');
       expect(host.sentMessages.length).toBe(1);
-      expect(host.sentMessages[0].text).toContain('Fix the failing Makefast verification checks');
+      expect(host.sentMessages[0].text).toContain('Fix the failing Forgeway verification checks');
     });
 
     // Clicking fullscreen button calls `requestDisplayMode({ mode: 'fullscreen' })`

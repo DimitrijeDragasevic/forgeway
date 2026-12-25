@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { PR_SCENARIOS, type PrScenario } from '../data/makefastData';
+import { PR_SCENARIOS, type PrScenario } from '../data/forgewayData';
 import { CopyButton } from './CopyButton';
 
 export function PrGateWaterfallDemo() {
@@ -37,7 +37,7 @@ export function PrGateWaterfallDemo() {
       <div className="demo-topbar">
         <div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
-            Interactive Makefast Console Preview · Select a pull request to inspect its dual-fork trace
+            Interactive Forgeway Console Preview · Select a pull request to inspect its dual-fork trace
           </div>
           <div className="scenario-pills" role="tablist" aria-label="Pull request scenarios">
             {PR_SCENARIOS.map((item) => (
@@ -108,7 +108,7 @@ export function PrGateWaterfallDemo() {
               background: 'var(--emerald-soft)',
             }}
           >
-            {`✓ makefast platform receipt-verify ${scenario.receipt.id}.json\n  status:    ${scenario.receipt.verifiedAt}\n  key:       ${scenario.receipt.keyFingerprint}\n  signature: ${scenario.receipt.signature}\n  sha256:    ${scenario.receipt.payloadSha256}\n  evidence:  [${scenario.receipt.evidence.join(', ')}]`}
+            {`✓ forgeway platform receipt-verify ${scenario.receipt.id}.json\n  status:    ${scenario.receipt.verifiedAt}\n  key:       ${scenario.receipt.keyFingerprint}\n  signature: ${scenario.receipt.signature}\n  sha256:    ${scenario.receipt.payloadSha256}\n  evidence:  [${scenario.receipt.evidence.join(', ')}]`}
           </div>
         )}
 

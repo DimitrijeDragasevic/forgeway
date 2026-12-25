@@ -34,7 +34,7 @@
   <rect x="46" y="135" width="408" height="10" rx="5" fill="#151e24"/>
   <rect x="46" y="135" width="76" height="10" rx="5" fill="url(#badBar)"/>
 
-  <text x="46" y="166" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">With Makefast fixed clock &amp; randomness: 100% identical</text>
+  <text x="46" y="166" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">With Forgeway fixed clock &amp; randomness: 100% identical</text>
   <rect x="46" y="173" width="408" height="10" rx="5" fill="#151e24"/>
   <rect x="46" y="173" width="408" height="10" rx="5" fill="url(#okBar)"/>
 
@@ -64,7 +64,7 @@
   <rect x="488" y="210" width="444" height="108" rx="12" fill="#14120a" stroke="#3d3214"/>
   <text x="506" y="234" fill="#f5c518" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="13.5" font-weight="700">What Does NOT Repeat Byte-for-Byte</text>
   <text x="506" y="258" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">• Heavy parallel traffic (16 users at once) finishes in different orders.</text>
-  <text x="506" y="276" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">  → Makefast checks that final database rows match, ignoring order.</text>
+  <text x="506" y="276" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">  → Forgeway checks that final database rows match, ignoring order.</text>
   <text x="506" y="296" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">• Speed tests always run separately without recording enabled.</text>
 
   <!-- Footer -->

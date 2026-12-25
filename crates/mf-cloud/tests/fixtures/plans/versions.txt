@@ -1,7 +1,0 @@
-Plans in this directory were made by these engines (`version` output, first line):
-tofu: OpenTofu v1.13.11
-terraform: Terraform v1.17.2
-
-Regenerate with both engine variables set:
-MAKEFAST_TEST_TOFU=<tofu> MAKEFAST_TEST_TERRAFORM=<terraform> \
-  cargo test -p mf-cloud --test engine_plan_reader_tests -- --ignored regenerate_plan_fixtures

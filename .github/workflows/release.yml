@@ -1,4 +1,4 @@
-name: Makefast Release
+name: Forgeway Release
 
 on:
   push:
@@ -75,14 +75,14 @@ jobs:
           key: release-${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p mf-cli
+        run: cargo build --release --locked --target ${{ matrix.target }} -p fw-cli
 
       - name: Smoke-test compiled binary
         if: matrix.native_smoke
         shell: bash
         run: |
           set -euo pipefail
-          BIN="target/${{ matrix.target }}/release/makefast"
+          BIN="target/${{ matrix.target }}/release/forgeway"
           "$BIN" --version
           "$BIN" stack --audit
           DOCTOR_JSON="$("$BIN" --json doctor || true)"
@@ -93,12 +93,12 @@ jobs:
         run: |
           set -euo pipefail
           STAGE="$(mktemp -d)"
-          cp "target/${{ matrix.target }}/release/makefast" "$STAGE/makefast"
+          cp "target/${{ matrix.target }}/release/forgeway" "$STAGE/forgeway"
           cp LICENSE README.md CHANGELOG.md "$STAGE/"
-          chmod 0755 "$STAGE/makefast"
+          chmod 0755 "$STAGE/forgeway"
           mkdir -p dist
-          ASSET="makefast-${{ matrix.target }}.tar.gz"
-          tar -czf "dist/${ASSET}" -C "$STAGE" makefast LICENSE README.md CHANGELOG.md
+          ASSET="forgeway-${{ matrix.target }}.tar.gz"
+          tar -czf "dist/${ASSET}" -C "$STAGE" forgeway LICENSE README.md CHANGELOG.md
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${ASSET}" > "${ASSET}.sha256")
           else
@@ -139,10 +139,10 @@ jobs:
 
           # End-to-end verification of scripts/install.sh against the built Linux x86_64 archive
           TEST_DIR="$(mktemp -d)"
-          MAKEFAST_DOWNLOAD_BASE_URL="file://${PWD}" \
-          MAKEFAST_INSTALL_DIR="${TEST_DIR}" \
+          FORGEWAY_DOWNLOAD_BASE_URL="file://${PWD}" \
+          FORGEWAY_INSTALL_DIR="${TEST_DIR}" \
             sh "${GITHUB_WORKSPACE}/scripts/install.sh"
-          "${TEST_DIR}/makefast" --version
+          "${TEST_DIR}/forgeway" --version
           rm -rf "$TEST_DIR"
 
       - name: Publish GitHub Release
@@ -152,5 +152,5 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" artifacts/* \
-            --title "Makefast ${TAG}" \
+            --title "Forgeway ${TAG}" \
             --generate-notes

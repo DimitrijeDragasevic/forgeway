@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="How Makefast Keeps Your Data, Code, and Live App Safe">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 390" width="960" height="390" role="img" aria-label="How Forgeway Keeps Your Data, Code, and Live App Safe">
   <defs>
     <linearGradient id="sbg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#050506"/>
@@ -26,7 +26,7 @@
   <rect x="1" y="1" width="958" height="388" rx="16" fill="url(#sbg)" stroke="#1b242a" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="32" y="40" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Makefast Keeps Your Data &amp; Live App Safe</text>
+  <text x="32" y="40" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Forgeway Keeps Your Data &amp; Live App Safe</text>
   <text x="32" y="61" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Four simple rules stop leaks, block damage to production, and prevent broken PRs from passing</text>
 
   <!-- Card 1: Locked by Default -->

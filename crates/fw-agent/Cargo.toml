@@ -1,0 +1,44 @@
+[package]
+name = "fw-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Sandboxed agent executor, auto-measure diff engine, and GitInject quarantine for Forgeway."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+[dependencies]
+fw-protocol.workspace = true
+fw-fork.workspace = true
+fw-forge-mcp.workspace = true
+fw-gate.workspace = true
+fw-replay.workspace = true
+fw-rollout.workspace = true
+fw-telemetry.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rcgen.workspace = true
+tokio-rustls.workspace = true

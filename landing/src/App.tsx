@@ -4,7 +4,7 @@ import { CopyButton } from './components/CopyButton';
 import { ForkRaceSimulator } from './components/ForkRaceSimulator';
 import { PrGateWaterfallDemo } from './components/PrGateWaterfallDemo';
 import { SubsetScrubberDemo } from './components/SubsetScrubberDemo';
-import { HONEST_LIMITS, QUICKSTART_TABS, VERIFIED_BENCHMARKS } from './data/makefastData';
+import { HONEST_LIMITS, QUICKSTART_TABS, VERIFIED_BENCHMARKS } from './data/forgewayData';
 
 type DemoTabId = 'pr-gate' | 'fork-race' | 'subset-pii' | 'ai-mcp';
 
@@ -15,8 +15,8 @@ const DEMO_TABS: Array<{ id: DemoTabId; num: string; label: string; badge: strin
   { id: 'ai-mcp', num: '04', label: 'AI Agent MCP Self-Fix Loop', badge: '10 Oracle Tools (+13 Ops)' },
 ];
 
-const HERO_INSTALL_CMD = 'makefast init && makefast compare';
-const GITHUB_URL = 'https://github.com/DimitrijeDragasevic/makefast';
+const HERO_INSTALL_CMD = 'forgeway init && forgeway compare';
+const GITHUB_URL = 'https://github.com/DimitrijeDragasevic/forgeway';
 const DOCS_URL = `${GITHUB_URL}/tree/main/docs`;
 const RELEASES_URL = `${GITHUB_URL}/releases`;
 const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
@@ -38,9 +38,9 @@ export function App() {
       {/* Sticky Precision Header */}
       <header className="site-nav">
         <div className="container nav-inner">
-          <a href="#top" className="brand-link" aria-label="Makefast Home">
+          <a href="#top" className="brand-link" aria-label="Forgeway Home">
             <img src="/icon.svg" alt="" className="brand-mark" width={30} height={30} />
-            <span>Makefast</span>
+            <span>Forgeway</span>
             <span className="brand-tag mono">v1.0 · Apache-2.0</span>
           </a>
 
@@ -132,7 +132,7 @@ export function App() {
             </div>
 
             {/* Above-the-Fold Real PR Proof Artifact */}
-            <div className="hero-proof-card" aria-label="Example Makefast Pull Request Proof Report">
+            <div className="hero-proof-card" aria-label="Example Forgeway Pull Request Proof Report">
               <div className="hero-proof-header">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                   <div className="window-dots" aria-hidden="true">
@@ -141,7 +141,7 @@ export function App() {
                     <span className="window-dot" />
                   </div>
                   <span className="mono" style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    makefast prove · PR #418
+                    forgeway prove · PR #418
                   </span>
                 </div>
                 <span className="pill pill-fail">BLOCKED · Regression</span>
@@ -260,12 +260,12 @@ export function App() {
               </div>
               <h2 className="section-title">Don&apos;t trust landing-page adjectives. Inspect the real workflow.</h2>
               <p className="section-lead">
-                Explore four interactive simulations modeled directly on Makefast&apos;s Rust engine, offline 3-tab
+                Explore four interactive simulations modeled directly on Forgeway&apos;s Rust engine, offline 3-tab
                 Obsidian &amp; Gold console, verified Apple M4 Max benchmarks, and Verification Oracle MCP server.
               </p>
             </div>
 
-            <div className="demo-switcher" role="tablist" aria-label="Interactive Makefast demos">
+            <div className="demo-switcher" role="tablist" aria-label="Interactive Forgeway demos">
               {DEMO_TABS.map((tab) => (
                 <button
                   key={tab.id}
@@ -298,11 +298,11 @@ export function App() {
               <div className="eyebrow">
                 <span>Split-Plane Architecture</span>
               </div>
-              <h2 className="section-title">Why Makefast splits Behavior Checks from Speed Checks.</h2>
+              <h2 className="section-title">Why Forgeway splits Behavior Checks from Speed Checks.</h2>
               <p className="section-lead">
                 Our own benchmarks proved a hard truth: anything that forces 100% repeatability destroys throughput
                 (serializing requests cuts it <strong>91%</strong>, syscall tracing cuts it <strong>63%</strong>, and
-                HTTP proxy recording cuts it <strong>41%</strong>). So Makefast runs two separate, clean lanes on
+                HTTP proxy recording cuts it <strong>41%</strong>). So Forgeway runs two separate, clean lanes on
                 identical CoW copies—never corrupting your latency numbers.
               </p>
             </div>
@@ -385,7 +385,7 @@ export function App() {
               </div>
               <h2 className="section-title">Built for skeptical security teams and large Postgres estates.</h2>
               <p className="section-lead">
-                If a required token, sandbox, or real proof check is missing, Makefast refuses to guess or rubber-stamp
+                If a required token, sandbox, or real proof check is missing, Forgeway refuses to guess or rubber-stamp
                 a merge.
               </p>
             </div>
@@ -397,7 +397,7 @@ export function App() {
                 <p>
                   Every fork runs inside an isolated network namespace with internet access cut off. Recorded external
                   API responses replay from disk; unrecorded calls hard-fail with <span className="mono">HTTP 599</span>.
-                  Built-in <span className="mono">makefast platform aws-emulator</span> serves{' '}
+                  Built-in <span className="mono">forgeway platform aws-emulator</span> serves{' '}
                   <span className="mono">S3, SQS, DynamoDB, STS, KMS, SecretsManager, SSM, IAM, EventBridge</span> on
                   port <span className="mono">4566</span> completely offline.
                 </p>
@@ -408,7 +408,7 @@ export function App() {
                 <h3>Ed25519 DSSE Receipts</h3>
                 <p>
                   Every passing check signs an uneditable proof receipt verifiable offline via{' '}
-                  <span className="mono">makefast platform receipt-verify</span>—no faked green checks on CI or AI PRs.
+                  <span className="mono">forgeway platform receipt-verify</span>—no faked green checks on CI or AI PRs.
                 </p>
               </div>
 
@@ -416,8 +416,8 @@ export function App() {
                 <span className="pill pill-info">AWS Aurora + OIDC</span>
                 <h3>Least-Privilege Fast Clones</h3>
                 <p>
-                  One command (<span className="mono">makefast platform up --cloud aws --aurora-only</span>) generates GitHub
-                  OIDC OpenTofu IAM locked strictly to <span className="mono">makefast-fork-*</span> clusters. Cannot
+                  One command (<span className="mono">forgeway platform up --cloud aws --aurora-only</span>) generates GitHub
+                  OIDC OpenTofu IAM locked strictly to <span className="mono">forgeway-fork-*</span> clusters. Cannot
                   touch production.
                 </p>
               </div>
@@ -426,7 +426,7 @@ export function App() {
                 <span className="pill pill-warn">OpenTofu &amp; Terraform</span>
                 <h3>Secret-Redacted PR Plans</h3>
                 <p>
-                  <span className="mono">makefast plan</span> strips secret values—and copies of those values—from
+                  <span className="mono">forgeway plan</span> strips secret values—and copies of those values—from
                   terminal output, JSON, and PR comments before posting infrastructure diffs.
                 </p>
               </div>
@@ -435,9 +435,9 @@ export function App() {
                 <span className="pill pill-ok">Scale When Ready</span>
                 <h3>Laptop Binary → Private VPC Fleet</h3>
                 <p>
-                  Start with the zero-config offline SQLite binary + <span className="mono">makefast ui</span>. Grow
-                  into <span className="mono">makefast platform serve</span> and outbound-TLS{' '}
-                  <span className="mono">makefast platform worker</span> nodes with zero inbound firewall ports.
+                  Start with the zero-config offline SQLite binary + <span className="mono">forgeway ui</span>. Grow
+                  into <span className="mono">forgeway platform serve</span> and outbound-TLS{' '}
+                  <span className="mono">forgeway platform worker</span> nodes with zero inbound firewall ports.
                 </p>
               </div>
             </div>
@@ -464,7 +464,7 @@ export function App() {
                   <tr>
                     <th>Workload</th>
                     <th>Old Way</th>
-                    <th>With Makefast</th>
+                    <th>With Forgeway</th>
                     <th>Verified Difference</th>
                   </tr>
                 </thead>
@@ -476,7 +476,7 @@ export function App() {
                         {row.oldWay}
                       </td>
                       <td className="mono" style={{ color: 'var(--emerald)', fontWeight: 700 }}>
-                        {row.makefast}
+                        {row.forgeway}
                       </td>
                       <td>
                         <span className={`pill ${row.highlight ? 'pill-ok' : 'pill-info'} mono`}>{row.delta}</span>
@@ -491,7 +491,7 @@ export function App() {
               <h3 style={{ margin: '0 0 6px', fontSize: 18 }}>Honest Limits (What Still Has Trade-Offs)</h3>
               <p style={{ margin: 0, fontSize: 14, color: 'var(--text-secondary)' }}>
                 We publish every trade-off we encountered in our 12-stage real-software test harness so you know
-                exactly how Makefast behaves before adopting it.
+                exactly how Forgeway behaves before adopting it.
               </p>
               <div className="limits-grid">
                 {HONEST_LIMITS.map((item) => (
@@ -505,7 +505,7 @@ export function App() {
           </div>
         </section>
 
-        {/* Comparison Table: Mocks vs Staging vs Makefast */}
+        {/* Comparison Table: Mocks vs Staging vs Forgeway */}
         <section className="section">
           <div className="container">
             <div className="section-header">
@@ -522,7 +522,7 @@ export function App() {
                     <th>Capability</th>
                     <th>Mocked Unit Tests</th>
                     <th>Shared Staging / pg_dump</th>
-                    <th style={{ color: 'var(--emerald)' }}>Makefast</th>
+                    <th style={{ color: 'var(--emerald)' }}>Forgeway</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -582,7 +582,7 @@ export function App() {
               <h2 className="section-title">Run locally, gate GitHub PRs, or wire into Claude Code.</h2>
               <p className="section-lead">
                 Zero cloud account required. Apache-2.0 open source. Keeps your Git repo and plain{' '}
-                <span className="mono">makefast.toml</span> in charge.
+                <span className="mono">forgeway.toml</span> in charge.
               </p>
             </div>
 
@@ -658,7 +658,7 @@ export function App() {
         <div className="container footer-inner">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <img src="/icon.svg" alt="" width={22} height={22} style={{ borderRadius: 6 }} />
-            <strong style={{ color: 'var(--text-primary)' }}>Makefast</strong>
+            <strong style={{ color: 'var(--text-primary)' }}>Forgeway</strong>
             <span>· Apache-2.0 License · Built in Rust</span>
           </div>
           <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap' }}>

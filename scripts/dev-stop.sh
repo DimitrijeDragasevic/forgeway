@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop all local Makefast development servers started by ./scripts/dev-start.sh.
+# Stop all local Forgeway development servers started by ./scripts/dev-start.sh.
 #
 # Usage:
 #   ./scripts/dev-stop.sh
@@ -7,7 +7,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
-DEV_DIR="$REPO_ROOT/.makefast/dev"
+DEV_DIR="$REPO_ROOT/.forgeway/dev"
 
 STOPPED=0
 
@@ -51,11 +51,11 @@ stop_pid_file() {
 }
 
 stop_pid_file "Vite HMR frontend" "$DEV_DIR/vite.pid" "vite"
-stop_pid_file "Makefast UI backend" "$DEV_DIR/backend.pid" "makefast"
-stop_pid_file "Makefast AWS emulator" "$DEV_DIR/emulator.pid" "makefast"
+stop_pid_file "Forgeway UI backend" "$DEV_DIR/backend.pid" "forgeway"
+stop_pid_file "Forgeway AWS emulator" "$DEV_DIR/emulator.pid" "forgeway"
 
 rm -f "$DEV_DIR/state.env"
 
 if [ "$STOPPED" -eq 0 ]; then
-  echo "No Makefast dev server processes were running."
+  echo "No Forgeway dev server processes were running."
 fi

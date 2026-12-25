@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PII_SAMPLE_RECORDS, SUBSET_SCHEMA_TABLES } from '../data/makefastData';
+import { PII_SAMPLE_RECORDS, SUBSET_SCHEMA_TABLES } from '../data/forgewayData';
 import { CopyButton } from './CopyButton';
 
 const SUBSET_STAGES = [
@@ -10,7 +10,7 @@ const SUBSET_STAGES = [
   { id: 5, title: '5. PII Masking', desc: 'Replaces emails, phones & keys deterministically' },
 ];
 
-const SUBSET_CMD = `makefast fork subset \\
+const SUBSET_CMD = `forgeway fork subset \\
   --source-url "postgresql://readonly@prod-aurora.cluster-ro.us-east-1.rds.amazonaws.com:5432/app" \\
   --target-dir ./golden-1pct \\
   --percent 1.0`;

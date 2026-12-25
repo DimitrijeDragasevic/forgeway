@@ -1,6 +1,6 @@
 # Security Policy
 
-Makefast is designed around fail-closed isolation and offline verification. For an overview of its security architecture—authentication defaults, network egress sealing, OS sandboxing, secret redaction, and Ed25519 receipts—see [docs/security.md](docs/security.md).
+Forgeway is designed around fail-closed isolation and offline verification. For an overview of its security architecture—authentication defaults, network egress sealing, OS sandboxing, secret redaction, and Ed25519 receipts—see [docs/security.md](docs/security.md).
 
 ## Supported Versions
 
@@ -17,6 +17,6 @@ Instead, report them privately using **GitHub Security Advisories** ("Report a v
 Please include:
 - A clear description of the vulnerability and affected crate/command.
 - Minimal steps to reproduce (or a proof-of-concept).
-- Any relevant OS, kernel, filesystem, or Makefast version details (`makefast --version` and `makefast --json doctor`).
+- Any relevant OS, kernel, filesystem, or Forgeway version details (`forgeway --version` and `forgeway --json doctor`).
 
 You can expect an acknowledgment within **72 hours** and coordinated disclosure once a fix is ready.

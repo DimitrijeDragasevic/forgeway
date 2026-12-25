@@ -11,7 +11,7 @@ set -euo pipefail
 
 S10_DIR="$WORK/s10"
 mkdir -p "$S10_DIR/repo" "$S10_DIR/migrations"
-printf '[project]\nname = "s10-ops"\n\n[approval]\nmode = "ask"\n' > "$S10_DIR/repo/makefast.toml"
+printf '[project]\nname = "s10-ops"\n\n[approval]\nmode = "ask"\n' > "$S10_DIR/repo/forgeway.toml"
 
 cat > "$S10_DIR/canary-good.json" <<'JSON'
 {
@@ -43,15 +43,15 @@ cat > "$S10_DIR/canary-bad.json" <<'JSON'
 }
 JSON
 
-run_cmd S10_GOOD "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout canary-eval "$S10_DIR/canary-good.json"
-run_cmd S10_BAD "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout canary-eval "$S10_DIR/canary-bad.json"
-run_cmd S10_FB "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout feedback-record \
+run_cmd S10_GOOD "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout canary-eval "$S10_DIR/canary-good.json"
+run_cmd S10_BAD "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout canary-eval "$S10_DIR/canary-bad.json"
+run_cmd S10_FB "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout feedback-record \
   --pr 99 --commit abcdef99 --service checkout --reason "canary 5xx spike" --files "src/checkout.rs,src/pay.rs"
 
-run_cmd S10_MQ1 "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout merge-queue enqueue --pr 101 --commit c101 --author alice
-run_cmd S10_MQ2 "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout merge-queue enqueue --pr 102 --commit c102 --author bob
-run_cmd S10_MQ3 "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout merge-queue enqueue --pr 103 --commit c103 --author carol
-run_cmd S10_MQ_RUN "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json rollout merge-queue run --failing-prs 102
+run_cmd S10_MQ1 "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout merge-queue enqueue --pr 101 --commit c101 --author alice
+run_cmd S10_MQ2 "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout merge-queue enqueue --pr 102 --commit c102 --author bob
+run_cmd S10_MQ3 "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout merge-queue enqueue --pr 103 --commit c103 --author carol
+run_cmd S10_MQ_RUN "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json rollout merge-queue run --failing-prs 102
 
 if [ "$S10_GOOD_RC" -eq 0 ] && jq -e '.decision == "promote"' <<<"$S10_GOOD_OUT" >/dev/null 2>&1 && \
    [ "$S10_BAD_RC" -eq 2 ] && jq -e '.decision == "rollback"' <<<"$S10_BAD_OUT" >/dev/null 2>&1 && \
@@ -82,11 +82,11 @@ SET lock_timeout = '2s';
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS note text;
 SQL
 
-run_cmd S10_DRIFT "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json drift \
+run_cmd S10_DRIFT "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json drift \
   --cloud aws --inventory "$S10_DIR/aws-inv.json" --import-out "$S10_DIR/aws-imports.tf"
-run_cmd S10_MIG "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json migration-gov \
+run_cmd S10_MIG "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json migration-gov \
   "$S10_DIR/migrations" --pgroll-out "$S10_DIR/pgroll.json"
-run_cmd S10_STACK "$MAKEFAST_BIN" --root "$S10_DIR/repo" --json stack --audit
+run_cmd S10_STACK "$FORGEWAY_BIN" --root "$S10_DIR/repo" --json stack --audit
 
 drift_ok=0
 if [ "$S10_DRIFT_RC" -eq 0 ] && \

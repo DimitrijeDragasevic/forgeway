@@ -30,7 +30,7 @@ import type {
 
 const EMPTY_SNAPSHOT: ConsoleExtendedSnapshot = {
   snapshot: {
-    project_name: 'makefast',
+    project_name: 'forgeway',
     approval_mode: 'ask',
     cloud: null,
     public_key_hex: '',
@@ -221,7 +221,7 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' | 'info' } | null>(null);
   const [theme, setTheme] = useState<ConsoleTheme>(() => {
     try {
-      const saved = window.localStorage.getItem('mf_console_theme');
+      const saved = window.localStorage.getItem('fw_console_theme');
       if (saved === 'light' || saved === 'dark') return saved;
     } catch {
       // ignore storage errors
@@ -249,7 +249,7 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem('mf_console_theme', theme);
+      window.localStorage.setItem('fw_console_theme', theme);
     } catch {
       // ignore storage errors
     }

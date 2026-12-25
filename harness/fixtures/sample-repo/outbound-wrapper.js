@@ -113,7 +113,7 @@ async function handle(req, res) {
   }
 
   if (url.pathname === "/api/outbound-check" && req.method === "GET") {
-    const target = process.env.OUTBOUND_CHECK_URL || "http://example.com/makefast-probe";
+    const target = process.env.OUTBOUND_CHECK_URL || "http://example.com/forgeway-probe";
     try {
       const out = await httpGetWithProxy(target);
       return send(
@@ -124,7 +124,7 @@ async function handle(req, res) {
           ok: true,
           target,
           status: out.status,
-          standin: out.headers["x-makefast-standin"] === "true",
+          standin: out.headers["x-forgeway-standin"] === "true",
           body: out.body,
         }),
       );

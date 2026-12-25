@@ -102,14 +102,14 @@ export interface ConsoleTransport {
 
 export function detectConsoleSurface(): ConsoleSurfaceMode {
   if (typeof document !== 'undefined') {
-    const meta = document.querySelector('meta[name="makefast-surface"]');
+    const meta = document.querySelector('meta[name="forgeway-surface"]');
     if (meta?.getAttribute('content') === 'mcp-app') {
       return 'mcp-app';
     }
   }
   if (typeof window !== 'undefined') {
-    const win = window as unknown as { __MAKEFAST_SURFACE__?: string };
-    if (win.__MAKEFAST_SURFACE__ === 'mcp-app') {
+    const win = window as unknown as { __FORGEWAY_SURFACE__?: string };
+    if (win.__FORGEWAY_SURFACE__ === 'mcp-app') {
       return 'mcp-app';
     }
     try {
@@ -128,7 +128,7 @@ function isObject(val: unknown): val is Record<string, unknown> {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
-function emptyDashboardSnapshot(projectName = 'makefast'): DashboardSnapshot {
+function emptyDashboardSnapshot(projectName = 'forgeway'): DashboardSnapshot {
   return {
     project_name: projectName,
     approval_mode: 'ask',
@@ -325,7 +325,7 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
   const app: McpSdkLike =
     customApp ??
     (new McpExtApp(
-      { name: 'Makefast', version: '1.0.0' },
+      { name: 'Forgeway', version: '1.0.0' },
       {},
       { autoResize: true, webMcpBridge: false }
     ) as unknown as McpSdkLike);
@@ -642,7 +642,7 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
         const passThroughSchema = {
           '~standard': {
             version: 1,
-            vendor: 'makefast',
+            vendor: 'forgeway',
             validate: (v: unknown) => ({ value: v }),
           },
           parse: (v: unknown) => v,

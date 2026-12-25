@@ -886,7 +886,7 @@ export function ProofRunsView({
                                 navigator.sendToAgent!({
                                   prompt: `Investigate trace span ${activeHop.method} ${activeHop.route} (${activeHop.duration_ms.toFixed(1)}ms, status ${activeHop.status})${activeHop.sql_statement ? ` executing SQL: ${activeHop.sql_statement}` : ''}.`,
                                   contextMarkdown: [
-                                    `### Makefast Trace Span #${activeHop.seq}`,
+                                    `### Forgeway Trace Span #${activeHop.seq}`,
                                     `- **Operation:** \`${activeHop.protocol} ${activeHop.method} ${activeHop.route}\``,
                                     `- **Status:** \`${activeHop.status}\` · **Duration:** \`${activeHop.duration_ms.toFixed(1)}ms\``,
                                     activeHop.sql_statement ? `- **SQL:** \`${activeHop.sql_statement}\`` : '',
@@ -1070,7 +1070,7 @@ export function ProofRunsView({
           <div className="empty">No recorded traces yet.</div>
           <div className="empty-cli-row">
             <code className="mono">
-              makefast record --upstream 127.0.0.1:8080 --corpus-out corpus.json
+              forgeway record --upstream 127.0.0.1:8080 --corpus-out corpus.json
             </code>
             {navigator && (
               <button
@@ -1078,7 +1078,7 @@ export function ProofRunsView({
                 className="btn-ghost-sm"
                 onClick={() =>
                   navigator.copyText(
-                    'makefast record --upstream 127.0.0.1:8080 --corpus-out corpus.json',
+                    'forgeway record --upstream 127.0.0.1:8080 --corpus-out corpus.json',
                     'CLI command'
                   )
                 }

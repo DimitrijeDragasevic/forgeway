@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the local Makefast development servers (Rust backend API + Vite React HMR).
+# Start the local Forgeway development servers (Rust backend API + Vite React HMR).
 #
 # Usage:
 #   ./scripts/dev-start.sh [options]
@@ -7,8 +7,8 @@
 # Options:
 #   --root <DIR>          Target project directory (default: repository root)
 #   --port <PORT>         Vite HMR frontend port (default: 5173)
-#   --backend-port <PORT> Makefast backend API/UI port (default: 8789)
-#   --backend-only        Start only `makefast ui` without Vite HMR
+#   --backend-port <PORT> Forgeway backend API/UI port (default: 8789)
+#   --backend-only        Start only `forgeway ui` without Vite HMR
 #   --with-emulator       Also start the 9-service local AWS emulator (port 4566)
 #   --emulator-port <P>   Port for local AWS emulator (default: 4566)
 #   --build               Force a fresh `cargo build` before starting
@@ -19,9 +19,9 @@ SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd -P)"
 
 TARGET_ROOT="$REPO_ROOT"
-VITE_PORT="${MAKEFAST_VITE_PORT:-5173}"
-BACKEND_PORT="${MAKEFAST_BACKEND_PORT:-8789}"
-EMULATOR_PORT="${MAKEFAST_EMULATOR_PORT:-4566}"
+VITE_PORT="${FORGEWAY_VITE_PORT:-5173}"
+BACKEND_PORT="${FORGEWAY_BACKEND_PORT:-8789}"
+EMULATOR_PORT="${FORGEWAY_EMULATOR_PORT:-4566}"
 BACKEND_ONLY=0
 WITH_EMULATOR=0
 FORCE_BUILD=0
@@ -78,7 +78,7 @@ done
 
 mkdir -p "$TARGET_ROOT"
 TARGET_ROOT="$(cd -P "$TARGET_ROOT" && pwd -P)"
-DEV_DIR="$REPO_ROOT/.makefast/dev"
+DEV_DIR="$REPO_ROOT/.forgeway/dev"
 mkdir -p "$DEV_DIR"
 
 is_matching_pid_alive() {
@@ -94,9 +94,9 @@ is_matching_pid_alive() {
   [[ "$cmd" == *"$pattern"* ]]
 }
 
-if is_matching_pid_alive "$DEV_DIR/backend.pid" "makefast" || \
+if is_matching_pid_alive "$DEV_DIR/backend.pid" "forgeway" || \
    is_matching_pid_alive "$DEV_DIR/vite.pid" "vite"; then
-  echo "Makefast dev server is already running."
+  echo "Forgeway dev server is already running."
   if [ -f "$DEV_DIR/state.env" ]; then
     # shellcheck disable=SC1090
     source "$DEV_DIR/state.env"
@@ -112,22 +112,22 @@ if is_matching_pid_alive "$DEV_DIR/backend.pid" "makefast" || \
   exit 0
 fi
 
-# Resolve or build the makefast binary (prefer whichever of debug/release is newer).
-MAKEFAST_BIN=""
-if [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/makefast" ] && [ -x "$REPO_ROOT/target/debug/makefast" ]; then
-  if [ "$REPO_ROOT/target/debug/makefast" -nt "$REPO_ROOT/target/release/makefast" ]; then
-    MAKEFAST_BIN="$REPO_ROOT/target/debug/makefast"
+# Resolve or build the forgeway binary (prefer whichever of debug/release is newer).
+FORGEWAY_BIN=""
+if [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/forgeway" ] && [ -x "$REPO_ROOT/target/debug/forgeway" ]; then
+  if [ "$REPO_ROOT/target/debug/forgeway" -nt "$REPO_ROOT/target/release/forgeway" ]; then
+    FORGEWAY_BIN="$REPO_ROOT/target/debug/forgeway"
   else
-    MAKEFAST_BIN="$REPO_ROOT/target/release/makefast"
+    FORGEWAY_BIN="$REPO_ROOT/target/release/forgeway"
   fi
-elif [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/makefast" ]; then
-  MAKEFAST_BIN="$REPO_ROOT/target/release/makefast"
-elif [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/debug/makefast" ]; then
-  MAKEFAST_BIN="$REPO_ROOT/target/debug/makefast"
+elif [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/release/forgeway" ]; then
+  FORGEWAY_BIN="$REPO_ROOT/target/release/forgeway"
+elif [ "$FORCE_BUILD" -eq 0 ] && [ -x "$REPO_ROOT/target/debug/forgeway" ]; then
+  FORGEWAY_BIN="$REPO_ROOT/target/debug/forgeway"
 else
-  echo "Building makefast CLI..."
-  bash "$REPO_ROOT/scripts/cargo-safe.sh" build -p mf-cli
-  MAKEFAST_BIN="$REPO_ROOT/target/debug/makefast"
+  echo "Building forgeway CLI..."
+  bash "$REPO_ROOT/scripts/cargo-safe.sh" build -p fw-cli
+  FORGEWAY_BIN="$REPO_ROOT/target/debug/forgeway"
 fi
 
 if [ "$BACKEND_ONLY" -eq 0 ] && [ ! -d "$REPO_ROOT/ui/node_modules" ]; then
@@ -169,7 +169,7 @@ cleanup_on_failure() {
 # 1. Optional local AWS 9-service emulator
 if [ "$WITH_EMULATOR" -eq 1 ]; then
   : > "$DEV_DIR/emulator.log"
-  nohup "$MAKEFAST_BIN" --root "$TARGET_ROOT" aws-emulator --bind "127.0.0.1:${EMULATOR_PORT}" \
+  nohup "$FORGEWAY_BIN" --root "$TARGET_ROOT" aws-emulator --bind "127.0.0.1:${EMULATOR_PORT}" \
     >"$DEV_DIR/emulator.log" 2>&1 </dev/null &
   EMU_PID=$!
   echo "$EMU_PID" > "$DEV_DIR/emulator.pid"
@@ -179,14 +179,14 @@ if [ "$WITH_EMULATOR" -eq 1 ]; then
   fi
 fi
 
-# 2. Makefast backend API & embedded console
+# 2. Forgeway backend API & embedded console
 : > "$DEV_DIR/backend.log"
-nohup "$MAKEFAST_BIN" --root "$TARGET_ROOT" ui --bind "127.0.0.1:${BACKEND_PORT}" --insecure-no-auth \
+nohup "$FORGEWAY_BIN" --root "$TARGET_ROOT" ui --bind "127.0.0.1:${BACKEND_PORT}" --insecure-no-auth \
   >"$DEV_DIR/backend.log" 2>&1 </dev/null &
 BACKEND_PID=$!
 echo "$BACKEND_PID" > "$DEV_DIR/backend.pid"
 
-if ! wait_for_url "http://127.0.0.1:${BACKEND_PORT}/api/snapshot" "$BACKEND_PID" "$DEV_DIR/backend.log" "Makefast backend"; then
+if ! wait_for_url "http://127.0.0.1:${BACKEND_PORT}/api/snapshot" "$BACKEND_PID" "$DEV_DIR/backend.log" "Forgeway backend"; then
   cleanup_on_failure
   exit 1
 fi
@@ -197,8 +197,8 @@ if [ "$BACKEND_ONLY" -eq 0 ]; then
   VITE_BIN="$REPO_ROOT/ui/node_modules/.bin/vite"
   (
     cd "$REPO_ROOT/ui"
-    MAKEFAST_BACKEND_URL="http://127.0.0.1:${BACKEND_PORT}" \
-    MAKEFAST_VITE_PORT="${VITE_PORT}" \
+    FORGEWAY_BACKEND_URL="http://127.0.0.1:${BACKEND_PORT}" \
+    FORGEWAY_VITE_PORT="${VITE_PORT}" \
     nohup "$VITE_BIN" --host 127.0.0.1 --port "${VITE_PORT}" --strictPort \
       >"$DEV_DIR/vite.log" 2>&1 </dev/null &
     echo $! > "$DEV_DIR/vite.pid"
@@ -219,7 +219,7 @@ SAVED_BACKEND_ONLY="$BACKEND_ONLY"
 SAVED_WITH_EMULATOR="$WITH_EMULATOR"
 EOF
 
-echo "Makefast local dev stack started:"
+echo "Forgeway local dev stack started:"
 echo "  Project Root        : $TARGET_ROOT"
 if [ "$BACKEND_ONLY" -eq 0 ]; then
   echo "  Frontend (Vite HMR) : http://127.0.0.1:${VITE_PORT}  (PID $(cat "$DEV_DIR/vite.pid"))"

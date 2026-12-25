@@ -225,7 +225,7 @@ function makeRichFork(index: number): ForkHandle {
     fork_id: `fork-pr-${pr}`,
     created_at_utc: `2026-12-18T12:${String(index % 60).padStart(2, '0')}:00Z`,
     source_dir: '/repo/golden',
-    fork_dir: `/repo/.makefast/forks/fork-pr-${pr}`,
+    fork_dir: `/repo/.forgeway/forks/fork-pr-${pr}`,
     backend_used: 'apfs_clone',
     duration_ms: 85 + index * 5,
     physical_delta_bytes: 4096 * (index + 1),
@@ -451,7 +451,7 @@ describe('Exhaustive Web Console User Journey Matrix (100+ UI Interactions & 1,0
         screen.queryByRole('button', { name: 'Switch to Light Theme' }) ??
         screen.getByRole('button', { name: 'Switch to Dark Theme' });
       fireEvent.click(themeBtn);
-      expect(['light', 'dark']).toContain(localStorage.getItem('mf_console_theme'));
+      expect(['light', 'dark']).toContain(localStorage.getItem('fw_console_theme'));
       ops += 1;
     }
 
@@ -546,7 +546,7 @@ describe('Exhaustive Web Console User Journey Matrix (100+ UI Interactions & 1,0
         );
       }
       if (url.includes('/api/v1/profiles/export-tests')) {
-        return new Response(JSON.stringify({ exported_files: ['tests/fb.json'], target_dir: '.makefast/exported' }), { status: 200 });
+        return new Response(JSON.stringify({ exported_files: ['tests/fb.json'], target_dir: '.forgeway/exported' }), { status: 200 });
       }
       return new Response(JSON.stringify(snap), { status: 200 });
     }) as typeof fetch;

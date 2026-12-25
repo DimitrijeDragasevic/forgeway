@@ -1,0 +1,83 @@
+[package]
+name = "fw-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Forgeway CLI: Copy-on-Write app and database branching, deterministic replay, SQL lock proving, and PR proof gating."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+[lib]
+name = "fw_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "forgeway"
+path = "src/main.rs"
+
+[features]
+test-utils = ["fw-ui/test-utils"]
+
+[dependencies]
+fw-protocol.workspace = true
+fw-gate.workspace = true
+fw-fork.workspace = true
+fw-replay.workspace = true
+fw-browser.workspace = true
+fw-forge-mcp.workspace = true
+fw-incident.workspace = true
+fw-control.workspace = true
+fw-ui.workspace = true
+fw-cloud.workspace = true
+fw-runner.workspace = true
+fw-agent.workspace = true
+fw-worker.workspace = true
+fw-drift.workspace = true
+fw-rollout.workspace = true
+fw-telemetry.workspace = true
+anyhow.workspace = true
+clap = { workspace = true, features = ["env"] }
+hex.workspace = true
+indicatif.workspace = true
+inquire.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+fw-cli = { path = ".", features = ["test-utils"] }
+fw-ui = { path = "../fw-ui", features = ["test-utils"] }
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+opentelemetry-proto.workspace = true
+p256.workspace = true
+proptest.workspace = true
+prost.workspace = true
+rcgen.workspace = true
+rsa.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+expectrl.workspace = true

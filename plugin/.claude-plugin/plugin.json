@@ -1,11 +1,11 @@
 {
-  "name": "makefast",
+  "name": "forgeway",
   "version": "1.0.0",
   "description": "Instant Copy-on-Write branch verification, SQL lock proving, trace waterfall profiling, and native MCP App UI.",
   "author": {
     "name": "Dimitrije Dragasevic",
     "url": "https://dimitrije.sh"
   },
-  "homepage": "https://github.com/DimitrijeDragasevic/makefast",
-  "repository": "https://github.com/DimitrijeDragasevic/makefast"
+  "homepage": "https://github.com/DimitrijeDragasevic/forgeway",
+  "repository": "https://github.com/DimitrijeDragasevic/forgeway"
 }

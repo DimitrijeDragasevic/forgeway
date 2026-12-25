@@ -1,0 +1,51 @@
+[package]
+name = "fw-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Control-plane HTTP/SSE server, OIDC JWT/JWKS auth, webhook verification, and signed audit store for Forgeway."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+[dependencies]
+fw-agent.workspace = true
+fw-protocol.workspace = true
+fw-forge-mcp.workspace = true
+fw-gate.workspace = true
+fw-incident.workspace = true
+fw-runner.workspace = true
+fw-telemetry.workspace = true
+fw-ui.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+mime_guess.workspace = true
+p256.workspace = true
+reqwest.workspace = true
+rsa.workspace = true
+rusqlite.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+tokio-rustls.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+fw-worker.workspace = true
+proptest.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true

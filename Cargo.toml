@@ -1,23 +1,23 @@
 [workspace]
 resolver = "2"
 members = [
-  "crates/mf-protocol",
-  "crates/mf-gate",
-  "crates/mf-fork",
-  "crates/mf-replay",
-  "crates/mf-browser",
-  "crates/mf-forge-mcp",
-  "crates/mf-incident",
-  "crates/mf-control",
-  "crates/mf-ui",
-  "crates/mf-cloud",
-  "crates/mf-runner",
-  "crates/mf-agent",
-  "crates/mf-worker",
-  "crates/mf-drift",
-  "crates/mf-rollout",
-  "crates/mf-telemetry",
-  "crates/mf-cli",
+  "crates/fw-protocol",
+  "crates/fw-gate",
+  "crates/fw-fork",
+  "crates/fw-replay",
+  "crates/fw-browser",
+  "crates/fw-forge-mcp",
+  "crates/fw-incident",
+  "crates/fw-control",
+  "crates/fw-ui",
+  "crates/fw-cloud",
+  "crates/fw-runner",
+  "crates/fw-agent",
+  "crates/fw-worker",
+  "crates/fw-drift",
+  "crates/fw-rollout",
+  "crates/fw-telemetry",
+  "crates/fw-cli",
 ]
 
 [workspace.package]
@@ -26,9 +26,9 @@ edition = "2021"
 license = "Apache-2.0"
 rust-version = "1.88"
 description = "Copy-on-Write app and database branching, deterministic replay, SQL lock proving, and Ed25519 PR proof gating."
-repository = "https://github.com/DimitrijeDragasevic/makefast"
-homepage = "https://github.com/DimitrijeDragasevic/makefast"
-documentation = "https://github.com/DimitrijeDragasevic/makefast/tree/main/docs"
+repository = "https://github.com/DimitrijeDragasevic/forgeway"
+homepage = "https://github.com/DimitrijeDragasevic/forgeway"
+documentation = "https://github.com/DimitrijeDragasevic/forgeway/tree/main/docs"
 readme = "README.md"
 keywords = ["testing", "ci", "sandbox", "postgres", "copy-on-write"]
 categories = ["development-tools::testing", "command-line-utilities"]
@@ -41,22 +41,22 @@ strip = "symbols"
 
 [workspace.dependencies]
 aho-corasick = "1"
-mf-protocol = { version = "1.0.0", path = "crates/mf-protocol" }
-mf-gate = { version = "1.0.0", path = "crates/mf-gate" }
-mf-fork = { version = "1.0.0", path = "crates/mf-fork" }
-mf-replay = { version = "1.0.0", path = "crates/mf-replay" }
-mf-browser = { version = "1.0.0", path = "crates/mf-browser" }
-mf-forge-mcp = { version = "1.0.0", path = "crates/mf-forge-mcp" }
-mf-incident = { version = "1.0.0", path = "crates/mf-incident" }
-mf-control = { version = "1.0.0", path = "crates/mf-control" }
-mf-ui = { version = "1.0.0", path = "crates/mf-ui" }
-mf-cloud = { version = "1.0.0", path = "crates/mf-cloud" }
-mf-runner = { version = "1.0.0", path = "crates/mf-runner" }
-mf-agent = { version = "1.0.0", path = "crates/mf-agent" }
-mf-worker = { version = "1.0.0", path = "crates/mf-worker" }
-mf-drift = { version = "1.0.0", path = "crates/mf-drift" }
-mf-rollout = { version = "1.0.0", path = "crates/mf-rollout" }
-mf-telemetry = { version = "1.0.0", path = "crates/mf-telemetry" }
+fw-protocol = { version = "1.0.0", path = "crates/fw-protocol" }
+fw-gate = { version = "1.0.0", path = "crates/fw-gate" }
+fw-fork = { version = "1.0.0", path = "crates/fw-fork" }
+fw-replay = { version = "1.0.0", path = "crates/fw-replay" }
+fw-browser = { version = "1.0.0", path = "crates/fw-browser" }
+fw-forge-mcp = { version = "1.0.0", path = "crates/fw-forge-mcp" }
+fw-incident = { version = "1.0.0", path = "crates/fw-incident" }
+fw-control = { version = "1.0.0", path = "crates/fw-control" }
+fw-ui = { version = "1.0.0", path = "crates/fw-ui" }
+fw-cloud = { version = "1.0.0", path = "crates/fw-cloud" }
+fw-runner = { version = "1.0.0", path = "crates/fw-runner" }
+fw-agent = { version = "1.0.0", path = "crates/fw-agent" }
+fw-worker = { version = "1.0.0", path = "crates/fw-worker" }
+fw-drift = { version = "1.0.0", path = "crates/fw-drift" }
+fw-rollout = { version = "1.0.0", path = "crates/fw-rollout" }
+fw-telemetry = { version = "1.0.0", path = "crates/fw-telemetry" }
 
 aes-gcm = "0.10"
 anyhow = "1"

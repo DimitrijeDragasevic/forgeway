@@ -4,8 +4,8 @@
 #
 # Exercises every helper in lib.sh (both passing and failing outcomes, under
 # `set -euo pipefail` to prove failed checks never abort a stage), check_no_leftovers
-# (clean run, leaked background sleep, makefast-plan-123 in TMPDIR, mock mount
-# under $WORK, mock mf-harness-test process and limactl VM), scrub_record_text
+# (clean run, leaked background sleep, forgeway-plan-123 in TMPDIR, mock mount
+# under $WORK, mock fw-harness-test process and limactl VM), scrub_record_text
 # (host, user, HOME, TMPDIR, WORK, and repo root scrubbing), and run.sh end-to-end
 # (proven=0 no-op, K>=2 --vm guard, dirty binary worktree refusal, dirty harness
 # --record refusal, missing check ID / early-exit detection, --red pass and failure
@@ -181,7 +181,7 @@ assert_Status_in_tsv "check_path_absent_with_control dangling control fail" "$TS
 assert_ok "run_cmd captures OUT/ERR/ALL/RC without aborting on non-zero exit" [ "$?" -eq 0 ]
 
 # ---------------------------------------------------------------------------
-# 4. Test check_no_leftovers (clean, leaked sleep, makefast-plan-123, mount, VM).
+# 4. Test check_no_leftovers (clean, leaked sleep, forgeway-plan-123, mount, VM).
 # ---------------------------------------------------------------------------
 LO_WORK="$W/lo-work"
 LO_TMP="$W/lo-tmp"
@@ -268,13 +268,13 @@ sleep 0.1
 assert_ok "check_no_leftovers catches real leaked background sleep" [ "$sleep_rc" -ne 0 ]
 assert_ok "check_no_leftovers diagnostic mentions lingering process/pgid" grep -Eq "lingering (process|runner)" <<<"$sleep_diag"
 
-# 4c. makefast-plan-123 file in TMPDIR is caught!
-touch "$LO_TMP/makefast-plan-123"
+# 4c. forgeway-plan-123 file in TMPDIR is caught!
+touch "$LO_TMP/forgeway-plan-123"
 plan_diag="$(PATH="$LO_MOCK:$PATH" check_no_leftovers "$LO_WORK" "$LO_TMP" "999991")"
 plan_rc=$?
-rm -f "$LO_TMP/makefast-plan-123"
-assert_ok "check_no_leftovers catches makefast-plan-123 in TMPDIR" [ "$plan_rc" -ne 0 ]
-assert_ok "check_no_leftovers names makefast-plan-123" grep -q "makefast-plan-123" <<<"$plan_diag"
+rm -f "$LO_TMP/forgeway-plan-123"
+assert_ok "check_no_leftovers catches forgeway-plan-123 in TMPDIR" [ "$plan_rc" -ne 0 ]
+assert_ok "check_no_leftovers names forgeway-plan-123" grep -q "forgeway-plan-123" <<<"$plan_diag"
 
 # 4d. Mock mount output under $WORK (and ensuring sibling $WORK-other is NOT falsely flagged).
 printf 'overlay on %s-other type overlay (rw)\n' "$LO_WORK" > "$LO_STATE/mount"
@@ -289,20 +289,20 @@ mnt_rc=$?
 assert_ok "check_no_leftovers catches mount under WORK" [ "$mnt_rc" -ne 0 ]
 assert_ok "check_no_leftovers diagnostic mentions mount" grep -q "lingering mount" <<<"$mnt_diag"
 
-# 4e. Mock mf-harness-test process in ps AND limactl list.
-printf '42424     1 42424 42424 /usr/local/bin/qemu-system-aarch64 -name mf-harness-test\n' > "$LO_STATE/ps"
+# 4e. Mock fw-harness-test process in ps AND limactl list.
+printf '42424     1 42424 42424 /usr/local/bin/qemu-system-aarch64 -name fw-harness-test\n' > "$LO_STATE/ps"
 vm_ps_diag="$(PATH="$LO_MOCK:$PATH" check_no_leftovers "$LO_WORK" "$LO_TMP" "999991")"
 vm_ps_rc=$?
 : > "$LO_STATE/ps"
-assert_ok "check_no_leftovers catches mf-harness-test process in ps" [ "$vm_ps_rc" -ne 0 ]
-assert_ok "check_no_leftovers diagnostic mentions mf-harness-test" grep -q "mf-harness-test" <<<"$vm_ps_diag"
+assert_ok "check_no_leftovers catches fw-harness-test process in ps" [ "$vm_ps_rc" -ne 0 ]
+assert_ok "check_no_leftovers diagnostic mentions fw-harness-test" grep -q "fw-harness-test" <<<"$vm_ps_diag"
 
-printf 'mf-harness-s2|Running\nother-vm|Running\n' > "$LO_STATE/lima"
+printf 'fw-harness-s2|Running\nother-vm|Running\n' > "$LO_STATE/lima"
 vm_lima_diag="$(PATH="$LO_MOCK:$PATH" check_no_leftovers "$LO_WORK" "$LO_TMP" "999991")"
 vm_lima_rc=$?
 : > "$LO_STATE/lima"
-assert_ok "check_no_leftovers catches mf-harness-* VM in limactl" [ "$vm_lima_rc" -ne 0 ]
-assert_ok "check_no_leftovers diagnostic mentions mf-harness-s2" grep -q "mf-harness-s2" <<<"$vm_lima_diag"
+assert_ok "check_no_leftovers catches fw-harness-* VM in limactl" [ "$vm_lima_rc" -ne 0 ]
+assert_ok "check_no_leftovers diagnostic mentions fw-harness-s2" grep -q "fw-harness-s2" <<<"$vm_lima_diag"
 
 # 4f. F10: Leaked process in its OWN new process group (`setpgrp(0,0)`) spawned inside a
 #     new session is STILL caught by check_no_leftovers via session matching!
@@ -395,10 +395,10 @@ FAKE_USER="privatesomeone"
 FAKE_HOST="secret-macbook.local"
 FAKE_HOME="/Users/privatesomeone"
 FAKE_TMP="/var/folders/ab/cd+ef/T"
-FAKE_WORK="$FAKE_TMP/makefast-harness.12345"
-FAKE_REPO="$FAKE_HOME/Desktop/projects/makefast"
+FAKE_WORK="$FAKE_TMP/forgeway-harness.12345"
+FAKE_REPO="$FAKE_HOME/Desktop/projects/forgeway"
 
-raw_sample="user=${FAKE_USER} host=${FAKE_HOST} short=secret-macbook work=${FAKE_WORK}/repo/makefast.toml tmp=${FAKE_TMP}/x repo=${FAKE_REPO}/harness home=${FAKE_HOME}/.aws tool_git: git version 2.50.1 os_arch: darwin/arm64"
+raw_sample="user=${FAKE_USER} host=${FAKE_HOST} short=secret-macbook work=${FAKE_WORK}/repo/forgeway.toml tmp=${FAKE_TMP}/x repo=${FAKE_REPO}/harness home=${FAKE_HOME}/.aws tool_git: git version 2.50.1 os_arch: darwin/arm64"
 scrubbed_sample="$(
   WORK="$FAKE_WORK" \
   TMPDIR="$FAKE_TMP" \
@@ -436,8 +436,8 @@ f02_ci="$(USER="ci" LOGNAME="ci" HARNESS_CALLER_USER="ci" scrub_record_text ".gi
 assert_ok "F02: USER=ci does not mangle .github/workflows/ci.yml or stage runner" \
   [ "$f02_ci" = ".github/workflows/ci.yml stage runner" ]
 
-# 5c. F01 regression check: eval "$(MAKEFAST_ENGINE_CACHE=... bash scripts/fetch-engines.sh)"
-#     exports MAKEFAST_TEST_TOFU and MAKEFAST_TEST_TERRAFORM to child processes!
+# 5c. F01 regression check: eval "$(FORGEWAY_ENGINE_CACHE=... bash scripts/fetch-engines.sh)"
+#     exports FORGEWAY_TEST_TOFU and FORGEWAY_TEST_TERRAFORM to child processes!
 F01_CACHE="$W/f01-engine-cache"
 f01_os="$(uname -s | tr '[:upper:]' '[:lower:]')"
 f01_raw_arch="$(uname -m)"
@@ -465,14 +465,14 @@ chmod +x \
 f01_export_ok=0
 (
   set -euo pipefail
-  unset MAKEFAST_TEST_TOFU MAKEFAST_TEST_TERRAFORM
-  eval "$(MAKEFAST_ENGINE_CACHE="$F01_CACHE" bash "$REPO_ROOT/scripts/fetch-engines.sh")"
-  child_pair="$(bash -c 'printf "%s|%s" "${MAKEFAST_TEST_TOFU:-}" "${MAKEFAST_TEST_TERRAFORM:-}"')"
-  [ -n "${MAKEFAST_TEST_TOFU:-}" ] && [ -x "$MAKEFAST_TEST_TOFU" ]
-  [ -n "${MAKEFAST_TEST_TERRAFORM:-}" ] && [ -x "$MAKEFAST_TEST_TERRAFORM" ]
-  [ "$child_pair" = "${MAKEFAST_TEST_TOFU}|${MAKEFAST_TEST_TERRAFORM}" ]
+  unset FORGEWAY_TEST_TOFU FORGEWAY_TEST_TERRAFORM
+  eval "$(FORGEWAY_ENGINE_CACHE="$F01_CACHE" bash "$REPO_ROOT/scripts/fetch-engines.sh")"
+  child_pair="$(bash -c 'printf "%s|%s" "${FORGEWAY_TEST_TOFU:-}" "${FORGEWAY_TEST_TERRAFORM:-}"')"
+  [ -n "${FORGEWAY_TEST_TOFU:-}" ] && [ -x "$FORGEWAY_TEST_TOFU" ]
+  [ -n "${FORGEWAY_TEST_TERRAFORM:-}" ] && [ -x "$FORGEWAY_TEST_TERRAFORM" ]
+  [ "$child_pair" = "${FORGEWAY_TEST_TOFU}|${FORGEWAY_TEST_TERRAFORM}" ]
 ) && f01_export_ok=1
-assert_ok "F01: eval of scripts/fetch-engines.sh exports MAKEFAST_TEST_TOFU and MAKEFAST_TEST_TERRAFORM to child processes" [ "$f01_export_ok" -eq 1 ]
+assert_ok "F01: eval of scripts/fetch-engines.sh exports FORGEWAY_TEST_TOFU and FORGEWAY_TEST_TERRAFORM to child processes" [ "$f01_export_ok" -eq 1 ]
 
 # ---------------------------------------------------------------------------
 # 6. End-to-end tests of harness/run.sh in an isolated scratch harness repo.
@@ -517,8 +517,8 @@ chmod +x "$ENG_DIR/tofu" "$ENG_DIR/terraform"
 
 cat > "$HREPO/scripts/fetch-engines.sh" <<EOF
 #!/usr/bin/env bash
-printf 'export MAKEFAST_TEST_TOFU=%s/tofu\n' "$ENG_DIR"
-printf 'export MAKEFAST_TEST_TERRAFORM=%s/terraform\n' "$ENG_DIR"
+printf 'export FORGEWAY_TEST_TOFU=%s/tofu\n' "$ENG_DIR"
+printf 'export FORGEWAY_TEST_TERRAFORM=%s/terraform\n' "$ENG_DIR"
 EOF
 chmod +x "$HREPO/scripts/fetch-engines.sh"
 
@@ -535,22 +535,22 @@ exit 0
 EOF
 chmod +x "$CALLER_SNEAK_BIN/terraform" "$CALLER_SNEAK_BIN/tofu"
 
-# Stand-in makefast binary inside its own git repository ($BREPO), controlled by
+# Stand-in forgeway binary inside its own git repository ($BREPO), controlled by
 # a file outside the git repo ($E2E/bin-mode) so changing behavior keeps $BREPO clean!
 BIN_MODE_FILE="$E2E/bin-mode"
 printf 'baseline\n' > "$BIN_MODE_FILE"
-cat > "$BREPO/bin/makefast" <<EOF
+cat > "$BREPO/bin/forgeway" <<EOF
 #!/usr/bin/env bash
 mode="\$(cat "$BIN_MODE_FILE" 2>/dev/null || echo baseline)"
 if [ "\$mode" = "green" ]; then
-  echo "makefast-green-feature"
+  echo "forgeway-green-feature"
   exit 0
 else
-  echo "makefast-baseline-only"
+  echo "forgeway-baseline-only"
   exit 1
 fi
 EOF
-chmod +x "$BREPO/bin/makefast"
+chmod +x "$BREPO/bin/forgeway"
 
 init_clean_git_repo() {
   local dir="$1"
@@ -577,7 +577,7 @@ init_clean_git_repo "$BREPO"
 # - S1-HERMETIC (baseline): verifies AWS_PROFILE and TF_CLI_ARGS were scrubbed by env -i,
 #   sample repo + app + .github were copied, git repo has no origin, and sneaky host
 #   engines did NOT enter TOFU_ONLY_DIR or TERRAFORM_ONLY_DIR!
-# - S1-FEATURE (new): passes only when binary outputs makefast-green-feature.
+# - S1-FEATURE (new): passes only when binary outputs forgeway-green-feature.
 cat > "$HREPO/harness/stages/s1.sh" <<'EOF'
 #!/usr/bin/env bash
 # CHECK: S1-HERMETIC baseline — hermetic env, sample repo git setup, and engine PATH isolation
@@ -600,19 +600,19 @@ fi
 if PATH="$TERRAFORM_ONLY_DIR:$SYS_BIN_DIR" command -v tofu >/dev/null 2>&1; then
   hermetic_ok="tofu-leaked-into-terraform-only"
 fi
-if ! PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR" command -v makefast >/dev/null 2>&1; then
-  hermetic_ok="makefast-missing-under-both"
+if ! PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR" command -v forgeway >/dev/null 2>&1; then
+  hermetic_ok="forgeway-missing-under-both"
 fi
-if ! PATH="$TOFU_ONLY_DIR:$SYS_BIN_DIR" command -v makefast >/dev/null 2>&1; then
-  hermetic_ok="makefast-missing-under-tofu-only"
+if ! PATH="$TOFU_ONLY_DIR:$SYS_BIN_DIR" command -v forgeway >/dev/null 2>&1; then
+  hermetic_ok="forgeway-missing-under-tofu-only"
 fi
-if ! PATH="$TERRAFORM_ONLY_DIR:$SYS_BIN_DIR" command -v makefast >/dev/null 2>&1; then
-  hermetic_ok="makefast-missing-under-terraform-only"
+if ! PATH="$TERRAFORM_ONLY_DIR:$SYS_BIN_DIR" command -v forgeway >/dev/null 2>&1; then
+  hermetic_ok="forgeway-missing-under-terraform-only"
 fi
 check_eq "S1-HERMETIC" "$hermetic_ok" "yes" "environment is hermetic and paths isolated"
 
-run_cmd MF makefast plan
-if [ "$MF_RC" -eq 0 ] && [[ "$MF_OUT" == *"makefast-green-feature"* ]]; then
+run_cmd MF forgeway plan
+if [ "$FW_RC" -eq 0 ] && [[ "$FW_OUT" == *"forgeway-green-feature"* ]]; then
   pass_check "S1-FEATURE" "new feature present"
 else
   fail_check "S1-FEATURE" "new feature absent on baseline ($HOME / $WORK)"
@@ -623,7 +623,7 @@ init_clean_git_repo "$HREPO"
 
 # 6a. Dirty binary git worktree MUST be refused!
 printf 'untracked\n' > "$BREPO/dirty.txt"
-dirty_bin_out="$(PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/makefast" 2>&1)"
+dirty_bin_out="$(PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/forgeway" 2>&1)"
 dirty_bin_rc=$?
 rm -f "$BREPO/dirty.txt"
 assert_ok "run.sh refuses binary from dirty git worktree" [ "$dirty_bin_rc" -ne 0 ]
@@ -636,7 +636,7 @@ red_ok_out="$(
   AWS_PROFILE="leak" \
   TF_CLI_ARGS="-destroy" \
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/forgeway" 2>&1
 )"
 red_ok_rc=$?
 assert_ok "run.sh 1 --red passes on baseline binary (baseline=PASS, new=FAIL) with AWS_PROFILE/TF_CLI_ARGS scrubbed" [ "$red_ok_rc" -eq 0 ]
@@ -645,7 +645,7 @@ assert_ok "red run record verdict is PASS" grep -q "^verdict: PASS$" <<<"$red_ok
 # 6c. Normal run against baseline binary MUST FAIL (because S1-FEATURE fails).
 norm_fail_out="$(
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/forgeway" 2>&1
 )"
 norm_fail_rc=$?
 assert_ok "normal run fails when S1-FEATURE fails" [ "$norm_fail_rc" -ne 0 ]
@@ -654,7 +654,7 @@ assert_ok "normal fail record verdict is FAIL" grep -q "^verdict: FAIL$" <<<"$no
 # 6d. Red run MUST FAIL if a 'new' check accidentally passes on the baseline!
 printf 'green\n' > "$BIN_MODE_FILE"
 PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/makefast" >/dev/null 2>&1
+  bash "$HREPO/harness/run.sh" 1 --red --binary "$BREPO/bin/forgeway" >/dev/null 2>&1
 red_accidental_pass_rc=$?
 assert_ok "run.sh --red fails when a 'new' check passes on baseline" [ "$red_accidental_pass_rc" -ne 0 ]
 
@@ -663,7 +663,7 @@ RECORD_FILE="$E2E/proof-s1.record"
 AWS_PROFILE="leak" \
 TF_CLI_ARGS="-destroy" \
 PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$RECORD_FILE" >/dev/null 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/forgeway" --record "$RECORD_FILE" >/dev/null 2>&1
 green_rc=$?
 assert_ok "normal run passes on green binary" [ "$green_rc" -eq 0 ]
 assert_ok "--record file was written" [ -f "$RECORD_FILE" ]
@@ -693,7 +693,7 @@ fi
 # 6f. Dirty harness tree MUST be refused when --record is passed!
 printf '# dirty\n' >> "$HREPO/harness/stages/s1.sh"
 PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$E2E/bad.record" >/dev/null 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/forgeway" --record "$E2E/bad.record" >/dev/null 2>&1
 dirty_rec_rc=$?
 git -C "$HREPO" checkout -- harness/stages/s1.sh
 assert_ok "run.sh refuses --record on dirty harness tree" [ "$dirty_rec_rc" -ne 0 ]
@@ -713,7 +713,7 @@ commit_all "$HREPO"
 
 # S1 passes (green mode), S2 baseline check fails -> --red for K=2 --vm MUST fail!
 PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 2 --vm --red --binary "$BREPO/bin/makefast" >/dev/null 2>&1
+  bash "$HREPO/harness/run.sh" 2 --vm --red --binary "$BREPO/bin/forgeway" >/dev/null 2>&1
 red_base_fail_rc=$?
 assert_ok "run.sh --red fails when a 'baseline' check fails" [ "$red_base_fail_rc" -ne 0 ]
 
@@ -733,7 +733,7 @@ commit_all "$HREPO"
 
 early_exit_out="$(
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 2 --vm --binary "$BREPO/bin/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 2 --vm --binary "$BREPO/bin/forgeway" 2>&1
 )"
 early_exit_rc=$?
 assert_ok "run.sh fails when stage exits 0 early leaving declared check unreported" [ "$early_exit_rc" -ne 0 ]
@@ -746,7 +746,7 @@ f02_e2e_out="$(
   LOGNAME="runner" \
   HOSTNAME="vm" \
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/makefast" --record "$f02_e2e_rec" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$BREPO/bin/forgeway" --record "$f02_e2e_rec" 2>&1
 )"
 f02_e2e_rc=$?
 assert_ok "F02 E2E: run.sh 1 succeeds under USER=runner HOSTNAME=vm" [ "$f02_e2e_rc" -eq 0 ]
@@ -755,55 +755,55 @@ assert_ok "F02 E2E: vm: 0 header is preserved" grep -q "^vm: 0$" "$f02_e2e_rec"
 assert_ok "F02 E2E: check prefix is preserved" grep -q "^check S1-HERMETIC \[stage=1 kind=baseline\] PASS — " "$f02_e2e_rec"
 assert_ok "F02 E2E: verdict: PASS is preserved" grep -q "^verdict: PASS$" "$f02_e2e_rec"
 
-# 6j. F08 E2E: Out-of-tree --binary requires clean MAKEFAST_BINARY_TREE (and optional matching MAKEFAST_BINARY_COMMIT)!
+# 6j. F08 E2E: Out-of-tree --binary requires clean FORGEWAY_BINARY_TREE (and optional matching FORGEWAY_BINARY_COMMIT)!
 OOT_DIR="$E2E/out-of-tree"
 mkdir -p "$OOT_DIR"
-cp "$BREPO/bin/makefast" "$OOT_DIR/makefast"
-chmod +x "$OOT_DIR/makefast"
-ln -sf "$OOT_DIR/makefast" "$OOT_DIR/makefast-symlink"
+cp "$BREPO/bin/forgeway" "$OOT_DIR/forgeway"
+chmod +x "$OOT_DIR/forgeway"
+ln -sf "$OOT_DIR/forgeway" "$OOT_DIR/forgeway-symlink"
 brepo_head="$(git -C "$BREPO" rev-parse HEAD)"
 
 oot_notree_out="$(
-  unset MAKEFAST_BINARY_TREE
-  MAKEFAST_BINARY_COMMIT="$brepo_head" \
+  unset FORGEWAY_BINARY_TREE
+  FORGEWAY_BINARY_COMMIT="$brepo_head" \
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/forgeway" 2>&1
 )"
 oot_notree_rc=$?
-assert_ok "F08: out-of-tree binary without MAKEFAST_BINARY_TREE is refused" [ "$oot_notree_rc" -ne 0 ]
-assert_ok "F08: missing MAKEFAST_BINARY_TREE error mentions MAKEFAST_BINARY_TREE" grep -q "MAKEFAST_BINARY_TREE" <<<"$oot_notree_out"
+assert_ok "F08: out-of-tree binary without FORGEWAY_BINARY_TREE is refused" [ "$oot_notree_rc" -ne 0 ]
+assert_ok "F08: missing FORGEWAY_BINARY_TREE error mentions FORGEWAY_BINARY_TREE" grep -q "FORGEWAY_BINARY_TREE" <<<"$oot_notree_out"
 
 printf 'untracked-dirty\n' > "$BREPO/oot-dirty.txt"
 oot_dirty_out="$(
-  MAKEFAST_BINARY_TREE="$BREPO" \
-  MAKEFAST_BINARY_COMMIT="$brepo_head" \
+  FORGEWAY_BINARY_TREE="$BREPO" \
+  FORGEWAY_BINARY_COMMIT="$brepo_head" \
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/forgeway" 2>&1
 )"
 oot_dirty_rc=$?
 rm -f "$BREPO/oot-dirty.txt"
-assert_ok "F08: out-of-tree binary with dirty MAKEFAST_BINARY_TREE is refused" [ "$oot_dirty_rc" -ne 0 ]
-assert_ok "F08: dirty MAKEFAST_BINARY_TREE error mentions dirty" grep -qi "dirty" <<<"$oot_dirty_out"
+assert_ok "F08: out-of-tree binary with dirty FORGEWAY_BINARY_TREE is refused" [ "$oot_dirty_rc" -ne 0 ]
+assert_ok "F08: dirty FORGEWAY_BINARY_TREE error mentions dirty" grep -qi "dirty" <<<"$oot_dirty_out"
 
 oot_badcommit_out="$(
-  MAKEFAST_BINARY_TREE="$BREPO" \
-  MAKEFAST_BINARY_COMMIT="0000000000000000000000000000000000000000" \
+  FORGEWAY_BINARY_TREE="$BREPO" \
+  FORGEWAY_BINARY_COMMIT="0000000000000000000000000000000000000000" \
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/forgeway" 2>&1
 )"
 oot_badcommit_rc=$?
-assert_ok "F08: out-of-tree binary with mismatched MAKEFAST_BINARY_COMMIT is refused" [ "$oot_badcommit_rc" -ne 0 ]
-assert_ok "F08: mismatched MAKEFAST_BINARY_COMMIT error mentions MAKEFAST_BINARY_COMMIT" \
-  grep -q "MAKEFAST_BINARY_COMMIT" <<<"$oot_badcommit_out"
+assert_ok "F08: out-of-tree binary with mismatched FORGEWAY_BINARY_COMMIT is refused" [ "$oot_badcommit_rc" -ne 0 ]
+assert_ok "F08: mismatched FORGEWAY_BINARY_COMMIT error mentions FORGEWAY_BINARY_COMMIT" \
+  grep -q "FORGEWAY_BINARY_COMMIT" <<<"$oot_badcommit_out"
 
 oot_clean_out="$(
-  MAKEFAST_BINARY_TREE="$BREPO" \
+  FORGEWAY_BINARY_TREE="$BREPO" \
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/makefast-symlink" 2>&1
+  bash "$HREPO/harness/run.sh" 1 --binary "$OOT_DIR/forgeway-symlink" 2>&1
 )"
 oot_clean_rc=$?
-assert_ok "F08: out-of-tree symlinked binary with clean MAKEFAST_BINARY_TREE passes" [ "$oot_clean_rc" -eq 0 ]
-assert_ok "F08: out-of-tree record resolves binary_commit from MAKEFAST_BINARY_TREE" \
+assert_ok "F08: out-of-tree symlinked binary with clean FORGEWAY_BINARY_TREE passes" [ "$oot_clean_rc" -eq 0 ]
+assert_ok "F08: out-of-tree record resolves binary_commit from FORGEWAY_BINARY_TREE" \
   grep -q "^binary_commit: ${brepo_head}$" <<<"$oot_clean_out"
 
 # 6k. F09 E2E: Stage stderr diagnostic surfaces on run.sh stderr (scrubbed) when run fails,
@@ -824,7 +824,7 @@ f09_stdout_file="$E2E/f09.stdout"
 f09_stderr_file="$E2E/f09.stderr"
 f09_rc=0
 PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 2 --vm --binary "$BREPO/bin/makefast" \
+  bash "$HREPO/harness/run.sh" 2 --vm --binary "$BREPO/bin/forgeway" \
   >"$f09_stdout_file" 2>"$f09_stderr_file" || f09_rc=$?
 assert_ok "F09: failing stage run exits non-zero" [ "$f09_rc" -ne 0 ]
 assert_ok "F09: stage stderr diagnostic surfaces on run.sh stderr (scrubbed)" \
@@ -862,7 +862,7 @@ commit_all "$HREPO"
 
 f10_e2e_out="$(
   PATH="$LO_MOCK:$CALLER_SNEAK_BIN:$PATH" \
-  bash "$HREPO/harness/run.sh" 2 --vm --binary "$BREPO/bin/makefast" 2>&1
+  bash "$HREPO/harness/run.sh" 2 --vm --binary "$BREPO/bin/forgeway" 2>&1
 )"
 f10_e2e_rc=$?
 f10_e2e_pid="$(tr -d '[:space:]' < "$F10_E2E_PID_FILE" 2>/dev/null || true)"
@@ -878,7 +878,7 @@ assert_ok "F10 E2E: record reports leftovers: FAIL with lingering process" \
 assert_ok "F10 E2E: run.sh session cleanup killed the leaked new-pgid child" [ "$f10_e2e_killed" -eq 1 ]
 
 # ---------------------------------------------------------------------------
-# 7. Test validate_iac_module and iac_has_no_makefast_org_default helpers.
+# 7. Test validate_iac_module and iac_has_no_forgeway_org_default helpers.
 # ---------------------------------------------------------------------------
 IAC_TEST_DIR="$W/iac-helper-test"
 mkdir -p "$IAC_TEST_DIR/good-mod" "$IAC_TEST_DIR/bad-fmt" "$IAC_TEST_DIR/bad-val" "$IAC_TEST_DIR/cache"
@@ -931,18 +931,18 @@ cat > "$IAC_TEST_DIR/vars-good.tf" <<'EOF'
 variable "github_repository" {
   type = string
   validation {
-    condition     = !startswith(lower(var.github_repository), "makefast-org/")
-    error_message = "must not use makefast-org placeholder"
+    condition     = !startswith(lower(var.github_repository), "forgeway-org/")
+    error_message = "must not use forgeway-org placeholder"
   }
 }
 EOF
 cat > "$IAC_TEST_DIR/vars-bad-default.tf" <<'EOF'
 variable "github_repository" {
   type    = string
-  default = "makefast-org/demo"
+  default = "forgeway-org/demo"
   validation {
-    condition     = !startswith(lower(var.github_repository), "makefast-org/")
-    error_message = "must not use makefast-org placeholder"
+    condition     = !startswith(lower(var.github_repository), "forgeway-org/")
+    error_message = "must not use forgeway-org placeholder"
   }
 }
 EOF
@@ -952,12 +952,12 @@ variable "github_repository" {
 }
 EOF
 
-assert_ok "iac_has_no_makefast_org_default accepts required var with guard" \
-  iac_has_no_makefast_org_default "$IAC_TEST_DIR/vars-good.tf"
-assert_ok "iac_has_no_makefast_org_default rejects hardcoded makefast-org/ default" \
-  bash -c 'source "$1"; ! iac_has_no_makefast_org_default "$2"' _ "$LIB_SH" "$IAC_TEST_DIR/vars-bad-default.tf"
-assert_ok "iac_has_no_makefast_org_default rejects missing makefast-org/ guard" \
-  bash -c 'source "$1"; ! iac_has_no_makefast_org_default "$2"' _ "$LIB_SH" "$IAC_TEST_DIR/vars-no-guard.tf"
+assert_ok "iac_has_no_forgeway_org_default accepts required var with guard" \
+  iac_has_no_forgeway_org_default "$IAC_TEST_DIR/vars-good.tf"
+assert_ok "iac_has_no_forgeway_org_default rejects hardcoded forgeway-org/ default" \
+  bash -c 'source "$1"; ! iac_has_no_forgeway_org_default "$2"' _ "$LIB_SH" "$IAC_TEST_DIR/vars-bad-default.tf"
+assert_ok "iac_has_no_forgeway_org_default rejects missing forgeway-org/ guard" \
+  bash -c 'source "$1"; ! iac_has_no_forgeway_org_default "$2"' _ "$LIB_SH" "$IAC_TEST_DIR/vars-no-guard.tf"
 
 # ---------------------------------------------------------------------------
 # Summary

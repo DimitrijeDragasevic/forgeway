@@ -1,0 +1,38 @@
+[package]
+name = "fw-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Outbound-TLS private network worker verifying Ed25519-signed Forgeway job envelopes."
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+[dependencies]
+fw-protocol.workspace = true
+fw-control.workspace = true
+fw-fork.workspace = true
+fw-replay.workspace = true
+fw-gate.workspace = true
+fw-forge-mcp.workspace = true
+fw-incident.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+rcgen.workspace = true
+tempfile.workspace = true
+tokio-rustls.workspace = true

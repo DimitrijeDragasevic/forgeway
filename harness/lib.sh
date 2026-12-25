@@ -273,13 +273,13 @@ validate_iac_module() {
   return 0
 }
 
-# Verify a generated `variables.tf` does NOT hardcode a `default = "makefast-org/..."`
+# Verify a generated `variables.tf` does NOT hardcode a `default = "forgeway-org/..."`
 # OIDC trust repository, keeps `github_repository` required (no default), and enforces
-# a validation guard rejecting `makefast-org/`.
-iac_has_no_makefast_org_default() {
+# a validation guard rejecting `forgeway-org/`.
+iac_has_no_forgeway_org_default() {
   local vars_file="${1:-}"
   [ -f "$vars_file" ] || return 1
-  if grep -Eq '^[[:space:]]*default[[:space:]]*=.*makefast-org/' "$vars_file"; then
+  if grep -Eq '^[[:space:]]*default[[:space:]]*=.*forgeway-org/' "$vars_file"; then
     return 1
   fi
   awk '
@@ -291,7 +291,7 @@ iac_has_no_makefast_org_default() {
     }
     in_var {
       if ($0 ~ /^[[:space:]]*default[[:space:]]*=/) has_default = 1
-      if ($0 ~ /makefast-org\// && $0 ~ /startswith|validation|condition|error_message/) has_guard = 1
+      if ($0 ~ /forgeway-org\// && $0 ~ /startswith|validation|condition|error_message/) has_guard = 1
       tmp = $0
       n_open = gsub(/\{/, "{", tmp)
       n_close = gsub(/\}/, "}", tmp)
@@ -520,10 +520,10 @@ check_no_leftovers() {
     fi
   fi
 
-  # (c) makefast-plan-* entries inside <tmpdir>.
+  # (c) forgeway-plan-* entries inside <tmpdir>.
   if [ -n "$tmpdir" ] && [ -d "$tmpdir" ]; then
     local plan_hits=""
-    plan_hits="$(find "$tmpdir" -name 'makefast-plan-*' 2>/dev/null || true)"
+    plan_hits="$(find "$tmpdir" -name 'forgeway-plan-*' 2>/dev/null || true)"
     if [ -n "$plan_hits" ]; then
       local entry
       while IFS= read -r entry; do
@@ -533,13 +533,13 @@ check_no_leftovers() {
     fi
   fi
 
-  # (d) VMs named mf-harness-* (via limactl list if installed, and via ps command lines).
+  # (d) VMs named fw-harness-* (via limactl list if installed, and via ps command lines).
   if command -v limactl >/dev/null 2>&1; then
     local lima_out=""
     if lima_out="$(limactl list --format '{{.Name}}|{{.Status}}' 2>/dev/null)"; then
       local lima_hits=""
       lima_hits="$(
-        printf '%s\n' "$lima_out" | awk -F'|' '$1 ~ /^mf-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }'
+        printf '%s\n' "$lima_out" | awk -F'|' '$1 ~ /^fw-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }'
       )"
       if [ -n "$lima_hits" ]; then
         issues+="${lima_hits}"$'\n'
@@ -547,7 +547,7 @@ check_no_leftovers() {
     elif lima_out="$(limactl list 2>/dev/null)"; then
       local lima_hits2=""
       lima_hits2="$(
-        printf '%s\n' "$lima_out" | awk 'NR > 1 && $1 ~ /^mf-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }'
+        printf '%s\n' "$lima_out" | awk 'NR > 1 && $1 ~ /^fw-harness-/ { printf "lingering lima VM: %s (%s)\n", $1, $2 }'
       )"
       if [ -n "$lima_hits2" ]; then
         issues+="${lima_hits2}"$'\n'
@@ -580,7 +580,7 @@ check_no_leftovers() {
             p = pids[i]
             if (p in anc) continue
             if (parent[p] == (spid + 0)) continue
-            if (index(cmd[p], "mf-harness-") > 0) {
+            if (index(cmd[p], "fw-harness-") > 0) {
               printf "lingering harness VM process pid=%d: %s\n", p, cmd[p]
             }
           }
@@ -637,7 +637,7 @@ scrub_record_text() {
     local lower
     lower="$(printf '%s' "$raw" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
     case "$lower" in
-      pass|fail|missing|normal|red|baseline|new|darwin|linux|arm64|aarch64|amd64|x86_64|git|tofu|terraform|opentofu|version|main|vm|ci|qa|dev|app|ask|auto|propose|plan|init|fork|runner|stage|stages|check|postgres|yml|yaml|toml|infra|test|user|host|work|path|makefast|mode|verdict|leftovers|reason)
+      pass|fail|missing|normal|red|baseline|new|darwin|linux|arm64|aarch64|amd64|x86_64|git|tofu|terraform|opentofu|version|main|vm|ci|qa|dev|app|ask|auto|propose|plan|init|fork|runner|stage|stages|check|postgres|yml|yaml|toml|infra|test|user|host|work|path|forgeway|mode|verdict|leftovers|reason)
         return 0
         ;;
     esac
@@ -648,7 +648,7 @@ scrub_record_text() {
   _add_path_pair "${HARNESS_CALLER_WORK:-}" "<WORK>"
   _add_path_pair "${TMPDIR:-}" "<TMPDIR>"
   _add_path_pair "${HARNESS_CALLER_TMPDIR:-}" "<TMPDIR>"
-  _add_path_pair "${MAKEFAST_BIN:-}" "<MAKEFAST_BIN>"
+  _add_path_pair "${FORGEWAY_BIN:-}" "<FORGEWAY_BIN>"
   _add_path_pair "${TOFU_BIN:-}" "<TOFU_BIN>"
   _add_path_pair "${TERRAFORM_BIN:-}" "<TERRAFORM_BIN>"
   _add_path_pair "${HARNESS_ROOT:-}" "<HARNESS>"

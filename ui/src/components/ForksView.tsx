@@ -726,13 +726,13 @@ export function ForksView({
         <div className="panel-card empty-state-card">
           <div className="empty">No active sandboxes.</div>
           <div className="empty-cli-row">
-            <code className="mono">makefast fork create dev-twin</code>
+            <code className="mono">forgeway fork create dev-twin</code>
             {navigator && (
               <button
                 type="button"
                 className="btn-ghost-sm"
                 onClick={() =>
-                  navigator.copyText('makefast fork create dev-twin', 'CLI command')
+                  navigator.copyText('forgeway fork create dev-twin', 'CLI command')
                 }
               >
                 Copy

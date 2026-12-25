@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { STORAGE_BACKENDS, type StorageBackendSpec } from '../data/makefastData';
+import { STORAGE_BACKENDS, type StorageBackendSpec } from '../data/forgewayData';
 import { CopyButton } from './CopyButton';
 
 function formatDuration(ms: number): string {
@@ -25,17 +25,17 @@ export function ForkRaceSimulator() {
   // Anchored directly to measured 10 GB Apple M4 Max baseline: 60.7 s pg_dump|pg_restore vs 33 ms CoW snapshot
   const oldRestoreMs = Math.round(dbGb * 6070);
   // CoW metadata snapshot scales minimally with size (almost constant O(1) metadata pointer copy)
-  const makefastMs =
+  const forgewayMs =
     backend.id === 'aurora'
       ? Math.round(backend.baseCopyMsAt10Gb + Math.log2(Math.max(dbGb, 1)) * 180)
       : Math.round(backend.baseCopyMsAt10Gb + Math.log2(Math.max(dbGb, 1)) * 2.5);
 
-  const speedup = Math.max(1, Math.round(oldRestoreMs / makefastMs));
+  const speedup = Math.max(1, Math.round(oldRestoreMs / forgewayMs));
   const monthlyForks = dailyPrs * 22;
-  const hoursSavedPerMonth = (((oldRestoreMs - makefastMs) * monthlyForks) / 3_600_000).toFixed(1);
+  const hoursSavedPerMonth = (((oldRestoreMs - forgewayMs) * monthlyForks) / 3_600_000).toFixed(1);
   const oldDiskPerForkGb = dbGb;
-  const makefastDiskPerForkMb = backend.extraDiskMb;
-  const diskSavedPerDayGb = Math.max(0, dailyPrs * (oldDiskPerForkGb - makefastDiskPerForkMb / 1024));
+  const forgewayDiskPerForkMb = backend.extraDiskMb;
+  const diskSavedPerDayGb = Math.max(0, dailyPrs * (oldDiskPerForkGb - forgewayDiskPerForkMb / 1024));
 
   useEffect(() => {
     if (!raceRunning) return;
@@ -43,7 +43,7 @@ export function ForkRaceSimulator() {
     const totalFrames = 36;
     const timer = window.setInterval(() => {
       frame += 1;
-      // Makefast finishes in frame 2; pg_dump crawls across all frames
+      // Forgeway finishes in frame 2; pg_dump crawls across all frames
       const fastPct = Math.min(100, (frame / 2) * 100);
       const oldPct = Math.min(100, (frame / totalFrames) * 100);
       setRaceProgress({ oldPct, fastPct });
@@ -166,10 +166,10 @@ export function ForkRaceSimulator() {
             <div className="race-lane">
               <div className="race-lane-top">
                 <span style={{ fontWeight: 650 }}>
-                  Makefast <span className="mono" style={{ color: 'var(--emerald)' }}>({backend.name})</span>
+                  Forgeway <span className="mono" style={{ color: 'var(--emerald)' }}>({backend.name})</span>
                 </span>
                 <span className="mono" style={{ color: 'var(--emerald)', fontWeight: 700 }}>
-                  {formatDuration(makefastMs)} · {makefastDiskPerForkMb} MB delta
+                  {formatDuration(forgewayMs)} · {forgewayDiskPerForkMb} MB delta
                 </span>
               </div>
               <div className="race-bar-track">
@@ -179,7 +179,7 @@ export function ForkRaceSimulator() {
                     width: `${
                       raceRunning
                         ? raceProgress.fastPct
-                        : Math.max(2.5, Math.min(100, (makefastMs / oldRestoreMs) * 100 * 12))
+                        : Math.max(2.5, Math.min(100, (forgewayMs / oldRestoreMs) * 100 * 12))
                     }%`,
                   }}
                 />
@@ -222,7 +222,7 @@ export function ForkRaceSimulator() {
                 }}
               >
                 <span style={{ fontSize: 11.5, textTransform: 'uppercase', color: 'var(--text-muted)' }}>
-                  Exact Makefast Command
+                  Exact Forgeway Command
                 </span>
                 <CopyButton text={generatedCmd} label="Copy command" />
               </div>

@@ -5,11 +5,11 @@
 # Written from docs/plans/slice-2-tasks.md, docs/plans/slice-2-design.md, and
 # docs/plans/product-plan.md §7 row 2 (commit 685af8c).
 #
-# CHECK: S2-01 new — fork create reads S1 makefast.toml and clones live PostgreSQL on Btrfs under pgbench load with shared storage
+# CHECK: S2-01 new — fork create reads S1 forgeway.toml and clones live PostgreSQL on Btrfs under pgbench load with shared storage
 # CHECK: S2-02 new — forked PostgreSQL boots cleanly without recovery errors and retains seeded application and pgbench rows
 # CHECK: S2-03 new — forked service answers /healthz, preserves pre-fork signed-in session on /demo-workspace, and serves DB rows
 # CHECK: S2-04 new — write isolation holds in both directions between source and fork databases
-# CHECK: S2-05 new — outbound HTTP call from inside the fork is answered by the Makefast stand-in and logged
+# CHECK: S2-05 new — outbound HTTP call from inside the fork is answered by the Forgeway stand-in and logged
 # CHECK: S2-06 new — raw TCP, UDP, and DNS from inside the fork fail and increment nftables out_dropped with outside positive control passing
 # CHECK: S2-07 new — fork list reports running state, btrfs backend, DB port, service URL, network_sealed=true, and stand-in endpoint
 # CHECK: S2-08 new — second concurrent fork runs side by side without port conflicts or shared state
@@ -37,15 +37,15 @@ record_all_fail() {
 }
 
 # Build the guest execution script that runs inside the Linux VM (or locally on Linux).
-# It reads $WORK/repo as left behind by S1 (including makefast.toml from S1-28),
+# It reads $WORK/repo as left behind by S1 (including forgeway.toml from S1-28),
 # starts PostgreSQL on a real Btrfs subvolume + outbound-wrapper.js + pgbench load,
-# invokes the built Linux `makefast` binary as a user would, and emits TSV check results.
+# invokes the built Linux `forgeway` binary as a user would, and emits TSV check results.
 GUEST_SCRIPT="$WORK/s2-guest.sh"
 cat > "$GUEST_SCRIPT" <<'GUEST_EOF'
 #!/usr/bin/env bash
 set -uo pipefail
 
-MF_BIN="$1"
+FW_BIN="$1"
 REPO_DIR="$2"
 RUN_DIR="$3"
 OUT_TSV="$4"
@@ -95,7 +95,7 @@ cleanup_guest() {
   local fid
   for fid in "${CREATED_FORKS[@]:-}"; do
     [ -z "$fid" ] && continue
-    "$MF_BIN" --root "$REPO_DIR" fork destroy "$fid" >/dev/null 2>&1 || true
+    "$FW_BIN" --root "$REPO_DIR" fork destroy "$fid" >/dev/null 2>&1 || true
   done
   if [ "$STARTED_PG" -eq 1 ] && [ -d "$SRC_PGDATA" ]; then
     sudo -n -u postgres "$PG_BIN_DIR/pg_ctl" -D "$SRC_PGDATA" -m immediate stop >/dev/null 2>&1 || true
@@ -113,16 +113,16 @@ cleanup_guest() {
 }
 trap cleanup_guest EXIT
 
-# 1. Verify S1 left makefast.toml with [app] in $REPO_DIR
-if [ ! -f "$REPO_DIR/makefast.toml" ] || ! grep -q '\[\[app\.services\]\]' "$REPO_DIR/makefast.toml"; then
+# 1. Verify S1 left forgeway.toml with [app] in $REPO_DIR
+if [ ! -f "$REPO_DIR/forgeway.toml" ] || ! grep -q '\[\[app\.services\]\]' "$REPO_DIR/forgeway.toml"; then
   for cid in S2-01 S2-02 S2-03 S2-04 S2-05 S2-06 S2-07 S2-08 S2-09 S2-10 S2-11 S2-12 S2-13 S2-14 S2-15 S2-16 S2-17; do
-    emit "$cid" "FAIL" "S1 did not leave makefast.toml with [[app.services]] in repo"
+    emit "$cid" "FAIL" "S1 did not leave forgeway.toml with [[app.services]] in repo"
   done
   exit 0
 fi
 
 # 2. Prepare node_modules for sample app (cached outside $RUN_DIR for speed)
-APP_CACHE="/tmp/mf-s2-node-cache"
+APP_CACHE="/tmp/fw-s2-node-cache"
 if [ ! -d "$APP_CACHE/node_modules/pg" ]; then
   mkdir -p "$APP_CACHE"
   cp "$REPO_DIR/app/package.json" "$REPO_DIR/app/package-lock.json" "$APP_CACHE/"
@@ -218,16 +218,16 @@ if curl -fsS --max-time 5 http://1.1.1.1 >/dev/null 2>&1 || \
   OUTSIDE_CONTROL_OK=1
 fi
 
-# 6. Start concurrent pgbench write load while running `makefast fork create`
+# 6. Start concurrent pgbench write load while running `forgeway fork create`
 pgbench -h 127.0.0.1 -p "$SRC_PG_PORT" -U postgres -c 2 -j 2 -T 8 postgres >/dev/null 2>&1 &
 PGBENCH_PID=$!
 sleep 0.4
 
-# S2-01: Create fork f1 using S1's makefast.toml + live Btrfs PGDATA under pgbench write load
+# S2-01: Create fork f1 using S1's forgeway.toml + live Btrfs PGDATA under pgbench write load
 F1_JSON="$RUN_DIR/f1.json"
 F1_ERR="$RUN_DIR/f1.err"
 F1_RC=0
-"$MF_BIN" --root "$REPO_DIR" --json fork create f1 \
+"$FW_BIN" --root "$REPO_DIR" --json fork create f1 \
   --source "$SRC_PGDATA" \
   --target-root "$FORK_ROOT" \
   --source-db-url "postgres://postgres@127.0.0.1:$SRC_PG_PORT/postgres" \
@@ -306,8 +306,8 @@ fi
 if [ -n "$F1_SVC_URL" ] && \
    OUT_JSON="$(curl -fsS "$F1_SVC_URL/api/outbound-check" 2>/dev/null)" && \
    printf '%s' "$OUT_JSON" | jq -e '.ok == true and .standin == true' >/dev/null 2>&1 && \
-   [ -n "$F1_STANDIN_LOG" ] && [ -s "$F1_STANDIN_LOG" ] && grep -q 'makefast-probe' "$F1_STANDIN_LOG"; then
-  emit "S2-05" "PASS" "outbound HTTP call answered by Makefast stand-in and recorded in egress log"
+   [ -n "$F1_STANDIN_LOG" ] && [ -s "$F1_STANDIN_LOG" ] && grep -q 'forgeway-probe' "$F1_STANDIN_LOG"; then
+  emit "S2-05" "PASS" "outbound HTTP call answered by Forgeway stand-in and recorded in egress log"
 else
   emit "S2-05" "FAIL" "outbound HTTP call did not reach stand-in or log was empty"
 fi
@@ -317,7 +317,7 @@ if [ -n "$F1_NETNS" ] && [ -n "$F1_NFT_TABLE" ] && [ "$OUTSIDE_CONTROL_OK" -eq 1
   BEFORE_DROP="$(sudo -n ip netns exec "$F1_NETNS" nft list counter inet "$F1_NFT_TABLE" out_dropped 2>/dev/null | awk '/packets/ { for(i=1;i<=NF;i++) if($i=="packets") print $(i+1) }' | tail -n 1)"
   BEFORE_DROP="${BEFORE_DROP:-0}"
 
-  PROBE_OUT="$("$MF_BIN" --root "$REPO_DIR" --json fork probe-isolation f1 2>/dev/null || true)"
+  PROBE_OUT="$("$FW_BIN" --root "$REPO_DIR" --json fork probe-isolation f1 2>/dev/null || true)"
   AFTER_DROP="$(sudo -n ip netns exec "$F1_NETNS" nft list counter inet "$F1_NFT_TABLE" out_dropped 2>/dev/null | awk '/packets/ { for(i=1;i<=NF;i++) if($i=="packets") print $(i+1) }' | tail -n 1)"
   AFTER_DROP="${AFTER_DROP:-0}"
 
@@ -331,8 +331,8 @@ else
   emit "S2-06" "FAIL" "missing sealed netns (${F1_NETNS:-none}) or outside positive control (${OUTSIDE_CONTROL_OK})"
 fi
 
-# S2-07: `makefast fork list` shows live state, btrfs, ports, sealed flag, standin
-LIST_JSON="$("$MF_BIN" --root "$REPO_DIR" --json fork list 2>/dev/null || true)"
+# S2-07: `forgeway fork list` shows live state, btrfs, ports, sealed flag, standin
+LIST_JSON="$("$FW_BIN" --root "$REPO_DIR" --json fork list 2>/dev/null || true)"
 if printf '%s' "$LIST_JSON" | jq -e '.[] | select(.fork_id == "f1" and .backend_used == "btrfs" and .network_sealed == true and .runtime.state == "running" and (.runtime.services | length) >= 1 and (.egress_stub_endpoint | length) > 0)' >/dev/null 2>&1; then
   emit "S2-07" "PASS" "fork list reported live running state, btrfs backend, sealed network, service URL, and stand-in endpoint"
 else
@@ -343,7 +343,7 @@ fi
 F2_JSON="$RUN_DIR/f2.json"
 F2_ERR="$RUN_DIR/f2.err"
 F2_RC=0
-"$MF_BIN" --root "$REPO_DIR" --json fork create f2 \
+"$FW_BIN" --root "$REPO_DIR" --json fork create f2 \
   --source "$SRC_PGDATA" \
   --target-root "$FORK_ROOT" \
   --service-cmd "node outbound-wrapper.js" \
@@ -365,7 +365,7 @@ fi
 echo "seed-data" > "$EXT4_SRC/data.txt"
 EXT4_OUT="$RUN_DIR/ext4.out"
 EXT4_RC=0
-"$MF_BIN" --root "$REPO_DIR" fork create f-ext4 \
+"$FW_BIN" --root "$REPO_DIR" fork create f-ext4 \
   --source "$EXT4_SRC" \
   --target-root "$EXT4_FORKS" \
   --no-mask \
@@ -376,12 +376,12 @@ else
   emit "S2-09" "FAIL" "fork create on ext4 unexpectedly succeeded (rc=${EXT4_RC}) or did not explain missing CoW support"
 fi
 
-# S2-10: `makefast fork destroy` stops all processes, deletes netns & Btrfs subvolume, leaves source intact
+# S2-10: `forgeway fork destroy` stops all processes, deletes netns & Btrfs subvolume, leaves source intact
 F1_PG_PID="$(jq -r '.runtime.databases[0].pid // empty' "$F1_JSON" 2>/dev/null || true)"
 F1_SVC_PID="$(jq -r '.runtime.services[0].pid // empty' "$F1_JSON" 2>/dev/null || true)"
 D1_RC=0
-"$MF_BIN" --root "$REPO_DIR" fork destroy f1 >/dev/null 2>&1 || D1_RC=$?
-"$MF_BIN" --root "$REPO_DIR" fork destroy f2 >/dev/null 2>&1 || true
+"$FW_BIN" --root "$REPO_DIR" fork destroy f1 >/dev/null 2>&1 || D1_RC=$?
+"$FW_BIN" --root "$REPO_DIR" fork destroy f2 >/dev/null 2>&1 || true
 CREATED_FORKS=()
 sleep 0.2
 PG_DEAD=1
@@ -427,7 +427,7 @@ SQL
 FM_JSON="$RUN_DIR/f-masked.json"
 FM_ERR="$RUN_DIR/f-masked.err"
 FM_RC=0
-"$MF_BIN" --root "$REPO_DIR" --json fork create f-masked \
+"$FW_BIN" --root "$REPO_DIR" --json fork create f-masked \
   --source "$SRC_PGDATA" \
   --target-root "$FORK_ROOT" \
   --source-db-url "postgres://postgres@127.0.0.1:$SRC_PG_PORT/postgres" \
@@ -448,7 +448,7 @@ if [ "$FM_RC" -eq 0 ]; then
       LEAKED=1
     fi
   done
-  "$MF_BIN" --root "$REPO_DIR" fork destroy f-masked >/dev/null 2>&1 || true
+  "$FW_BIN" --root "$REPO_DIR" fork destroy f-masked >/dev/null 2>&1 || true
   CREATED_FORKS=()
   if [ "$FM_FIELDS" -gt 0 ] && [ "$FM_SECRETS" -gt 0 ] && [ "$LEAKED" -eq 0 ] && \
      [ "$FM_JOIN_CNT" = "2" ] && [ "$FM_FK_CNT" = "1" ] && [ "$SRC_INTACT" = "1" ]; then
@@ -462,7 +462,7 @@ fi
 
 # S2-11..S2-13: Kubernetes cluster fork (k3s inside VM)
 if command -v kubectl >/dev/null 2>&1 && kubectl get nodes >/dev/null 2>&1; then
-  KSRC_NS="mf-s2-src"
+  KSRC_NS="fw-s2-src"
   kubectl create namespace "$KSRC_NS" --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1
   # Verify source workload exists in cluster or deploy minimal pg+app workload
   if ! kubectl -n "$KSRC_NS" get deploy app >/dev/null 2>&1; then
@@ -553,7 +553,7 @@ spec:
                           opener = urllib.request.build_opener(urllib.request.ProxyHandler({'http': proxy}) if proxy else urllib.request.ProxyHandler({}))
                           with opener.open('http://example.com/cluster-probe', timeout=4) as r:
                               self.send_response(200); self.end_headers()
-                              self.wfile.write(json.dumps({'status': r.status, 'standin': r.headers.get('x-makefast-standin') == 'true'}).encode())
+                              self.wfile.write(json.dumps({'status': r.status, 'standin': r.headers.get('x-forgeway-standin') == 'true'}).encode())
                       else:
                           self.send_response(200); self.end_headers(); self.wfile.write(b'ok')
               http.server.HTTPServer(('0.0.0.0', 3000), H).serve_forever()
@@ -595,35 +595,35 @@ K8S_SRC
   CF_JSON="$RUN_DIR/cf.json"
   CF_ERR="$RUN_DIR/cf.err"
   CF_RC=0
-  "$MF_BIN" --root "$REPO_DIR" --json fork create kfork1 \
+  "$FW_BIN" --root "$REPO_DIR" --json fork create kfork1 \
     --cluster \
     --namespace "$KSRC_NS" \
     >"$CF_JSON" 2>"$CF_ERR" || CF_RC=$?
 
   if [ "$CF_RC" -eq 0 ] && \
-     kubectl get ns mf-fork-kfork1 >/dev/null 2>&1 && \
-     kubectl -n mf-fork-kfork1 get networkpolicy makefast-fork-egress-seal >/dev/null 2>&1 && \
-     kubectl -n mf-fork-kfork1 get pod -l app=app -o jsonpath='{.items[0].status.phase}' 2>/dev/null | grep -q Running; then
-    emit "S2-11" "PASS" "cluster fork created namespace mf-fork-kfork1 with cloned DB, running app pod, and egress NetworkPolicy"
+     kubectl get ns fw-fork-kfork1 >/dev/null 2>&1 && \
+     kubectl -n fw-fork-kfork1 get networkpolicy forgeway-fork-egress-seal >/dev/null 2>&1 && \
+     kubectl -n fw-fork-kfork1 get pod -l app=app -o jsonpath='{.items[0].status.phase}' 2>/dev/null | grep -q Running; then
+    emit "S2-11" "PASS" "cluster fork created namespace fw-fork-kfork1 with cloned DB, running app pod, and egress NetworkPolicy"
   else
     emit "S2-11" "FAIL" "cluster fork create failed (rc=${CF_RC}): $(head -c 240 "$CF_ERR")"
   fi
 
-  FORK_PG_POD="$(kubectl -n mf-fork-kfork1 get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
-  FORK_APP_POD="$(kubectl -n mf-fork-kfork1 get pods -l app=app -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  FORK_PG_POD="$(kubectl -n fw-fork-kfork1 get pods -l app=postgres -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+  FORK_APP_POD="$(kubectl -n fw-fork-kfork1 get pods -l app=app -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
   if [ -n "$FORK_PG_POD" ] && [ -n "$FORK_APP_POD" ]; then
     for _ in $(seq 1 30); do
-      if kubectl -n mf-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -tAc "SELECT 1;" >/dev/null 2>&1; then
+      if kubectl -n fw-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -tAc "SELECT 1;" >/dev/null 2>&1; then
         break
       fi
       sleep 1
     done
-    HAS_SEED="$(kubectl -n mf-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -tAc "SELECT count(*) FROM items WHERE name='cluster-seed';" 2>/dev/null || echo 0)"
-    kubectl -n mf-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -c "INSERT INTO items VALUES ('fork-only') ON CONFLICT DO NOTHING;" >/dev/null 2>&1 || true
+    HAS_SEED="$(kubectl -n fw-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -tAc "SELECT count(*) FROM items WHERE name='cluster-seed';" 2>/dev/null || echo 0)"
+    kubectl -n fw-fork-kfork1 exec "$FORK_PG_POD" -- psql -U postgres -c "INSERT INTO items VALUES ('fork-only') ON CONFLICT DO NOTHING;" >/dev/null 2>&1 || true
     SRC_LEAK="$(kubectl -n "$KSRC_NS" exec "$SRC_PG_POD" -- psql -U postgres -tAc "SELECT count(*) FROM items WHERE name='fork-only';" 2>/dev/null || echo 1)"
-    STANDIN_RESP="$(kubectl -n mf-fork-kfork1 exec "$FORK_APP_POD" -- python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/outbound', timeout=5).read().decode())" 2>/dev/null || true)"
+    STANDIN_RESP="$(kubectl -n fw-fork-kfork1 exec "$FORK_APP_POD" -- python3 -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:3000/outbound', timeout=5).read().decode())" 2>/dev/null || true)"
     RAW_BLOCKED=0
-    if ! kubectl -n mf-fork-kfork1 exec "$FORK_APP_POD" -- python3 -c "import socket; s=socket.create_connection(('1.1.1.1', 443), timeout=3); s.close()" >/dev/null 2>&1; then
+    if ! kubectl -n fw-fork-kfork1 exec "$FORK_APP_POD" -- python3 -c "import socket; s=socket.create_connection(('1.1.1.1', 443), timeout=3); s.close()" >/dev/null 2>&1; then
       RAW_BLOCKED=1
     fi
     if [ "$HAS_SEED" = "1" ] && [ "$SRC_LEAK" = "0" ] && \
@@ -633,23 +633,23 @@ K8S_SRC
       emit "S2-12" "FAIL" "cluster fork isolation/standin check failed (seed=$HAS_SEED leak=$SRC_LEAK standin=$STANDIN_RESP raw_blocked=$RAW_BLOCKED)"
     fi
   else
-    emit "S2-12" "FAIL" "cluster fork pods not available in mf-fork-kfork1"
+    emit "S2-12" "FAIL" "cluster fork pods not available in fw-fork-kfork1"
   fi
 
   CD_RC=0
-  "$MF_BIN" --root "$REPO_DIR" fork destroy kfork1 --cluster >/dev/null 2>&1 || CD_RC=$?
+  "$FW_BIN" --root "$REPO_DIR" fork destroy kfork1 --cluster >/dev/null 2>&1 || CD_RC=$?
   NS_STILL=0
   for _ in $(seq 1 30); do
-    if ! kubectl get ns mf-fork-kfork1 >/dev/null 2>&1; then
+    if ! kubectl get ns fw-fork-kfork1 >/dev/null 2>&1; then
       break
     fi
     sleep 1
   done
-  kubectl get ns mf-fork-kfork1 >/dev/null 2>&1 && NS_STILL=1
+  kubectl get ns fw-fork-kfork1 >/dev/null 2>&1 && NS_STILL=1
   if [ "$CF_RC" -eq 0 ] && [ "$CD_RC" -eq 0 ] && [ "$NS_STILL" -eq 0 ]; then
-    emit "S2-13" "PASS" "cluster fork destroy removed namespace mf-fork-kfork1, PVCs, and snapshots cleanly"
+    emit "S2-13" "PASS" "cluster fork destroy removed namespace fw-fork-kfork1, PVCs, and snapshots cleanly"
   else
-    emit "S2-13" "FAIL" "cluster fork destroy failed or namespace mf-fork-kfork1 remains (cf_rc=${CF_RC}, cd_rc=${CD_RC}, still=${NS_STILL})"
+    emit "S2-13" "FAIL" "cluster fork destroy failed or namespace fw-fork-kfork1 remains (cf_rc=${CF_RC}, cd_rc=${CD_RC}, still=${NS_STILL})"
   fi
 else
   emit "S2-11" "FAIL" "no reachable Kubernetes cluster (kubectl) inside VM"
@@ -674,7 +674,7 @@ if command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
     ZFS_JSON="$RUN_DIR/zfs-fork.json"
     ZFS_ERR="$RUN_DIR/zfs-fork.err"
     ZFS_RC=0
-    sudo -n "$MF_BIN" --root "$ZFS_REPO" --json fork create zf1 \
+    sudo -n "$FW_BIN" --root "$ZFS_REPO" --json fork create zf1 \
       --source "$ZFS_SRC_MNT" \
       --target-root "$ZFS_FORK_ROOT" \
       --no-mask \
@@ -689,7 +689,7 @@ if command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
       fi
     fi
     ZFS_DESTROY_RC=0
-    sudo -n "$MF_BIN" --root "$ZFS_REPO" fork destroy zf1 >/dev/null 2>&1 || ZFS_DESTROY_RC=$?
+    sudo -n "$FW_BIN" --root "$ZFS_REPO" fork destroy zf1 >/dev/null 2>&1 || ZFS_DESTROY_RC=$?
     sudo -n zpool destroy -f "$ZFS_POOL" >/dev/null 2>&1 || true
     CREATED_ZPOOL=""
     if [ "$ZFS_RC" -eq 0 ] && [ "$ZFS_ISO_OK" -eq 1 ] && [ "$ZFS_DESTROY_RC" -eq 0 ]; then
@@ -722,7 +722,7 @@ if command -v mkfs.xfs >/dev/null 2>&1; then
     XFS_RC=0
     XFS_REPO="$RUN_DIR/xfs-repo"
     mkdir -p "$XFS_REPO"
-    "$MF_BIN" --root "$XFS_REPO" --json fork create xf1 \
+    "$FW_BIN" --root "$XFS_REPO" --json fork create xf1 \
       --source "$XFS_SRC" \
       --target-root "$XFS_FORK_ROOT" \
       --no-mask \
@@ -737,7 +737,7 @@ if command -v mkfs.xfs >/dev/null 2>&1; then
       fi
     fi
     XFS_DESTROY_RC=0
-    "$MF_BIN" --root "$XFS_REPO" fork destroy xf1 >/dev/null 2>&1 || XFS_DESTROY_RC=$?
+    "$FW_BIN" --root "$XFS_REPO" fork destroy xf1 >/dev/null 2>&1 || XFS_DESTROY_RC=$?
     sudo -n umount -l "$XFS_MNT" >/dev/null 2>&1 || true
     MOUNTED_XFS=0
     if [ "$XFS_RC" -eq 0 ] && [ "$XFS_ISO_OK" -eq 1 ] && [ "$XFS_DESTROY_RC" -eq 0 ]; then
@@ -761,7 +761,7 @@ if command -v bwrap >/dev/null 2>&1; then
   BWRAP_ERR="$RUN_DIR/bwrap.err"
   BWRAP_RC=0
   sudo -n env AWS_SECRET_ACCESS_KEY="SUPERSECRETVALUE123" \
-    "$MF_BIN" --root "$REPO_DIR" --json agent sandbox-exec \
+    "$FW_BIN" --root "$REPO_DIR" --json agent sandbox-exec \
     --backend bubblewrap \
     --worktree "$BWRAP_WT" \
     -- python3 -c 'import os, socket
@@ -792,7 +792,7 @@ if [ "$(uname -s)" = "Linux" ]; then
   S2_RUN_DIR="$WORK/s2-linux"
   mkdir -p "$S2_RUN_DIR"
   S2_TSV="$WORK/s2-results.tsv"
-  bash "$GUEST_SCRIPT" "$MAKEFAST_BIN" "$WORK/repo" "$S2_RUN_DIR" "$S2_TSV"
+  bash "$GUEST_SCRIPT" "$FORGEWAY_BIN" "$WORK/repo" "$S2_RUN_DIR" "$S2_TSV"
   while IFS=$'\t' read -r cid outcome msg; do
     [ -z "$cid" ] && continue
     if [ "$outcome" = "PASS" ]; then
@@ -829,7 +829,7 @@ if [ "$VM_STATUS" != "Running" ]; then
   printf '%s\n' "$LIMA_VM" > "$WORK/.lima-started-by-harness"
 fi
 
-GUEST_BIN="${MAKEFAST_LINUX_BIN:-}"
+GUEST_BIN="${FORGEWAY_LINUX_BIN:-}"
 if [ -z "$GUEST_BIN" ]; then
   BIN_COMMIT="${HARNESS_BINARY_COMMIT:-}"
   BIN_REPO="${HARNESS_BINARY_REPO_ROOT:-}"
@@ -837,30 +837,30 @@ if [ -z "$GUEST_BIN" ]; then
     record_all_fail "missing HARNESS_BINARY_COMMIT or HARNESS_BINARY_REPO_ROOT for Linux VM build"
     exit 0
   fi
-  GUEST_BIN="/tmp/mf-harness-linux-bin-${BIN_COMMIT}"
+  GUEST_BIN="/tmp/fw-harness-linux-bin-${BIN_COMMIT}"
   if ! HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- test -x "$GUEST_BIN" 2>/dev/null; then
     SRC_TAR="$WORK/src-${BIN_COMMIT}.tar.gz"
     git -C "$BIN_REPO" archive --format=tar.gz "$BIN_COMMIT" > "$SRC_TAR"
     HOME="$LIMA_HOME" limactl shell "$LIMA_VM" -- bash -c "
       set -euo pipefail
-      rm -rf /tmp/mf-build-${BIN_COMMIT}
-      mkdir -p /tmp/mf-build-${BIN_COMMIT}
-      tar -xzf - -C /tmp/mf-build-${BIN_COMMIT}
-      cd /tmp/mf-build-${BIN_COMMIT}
+      rm -rf /tmp/fw-build-${BIN_COMMIT}
+      mkdir -p /tmp/fw-build-${BIN_COMMIT}
+      tar -xzf - -C /tmp/fw-build-${BIN_COMMIT}
+      cd /tmp/fw-build-${BIN_COMMIT}
       export PATH=\"\$HOME/.cargo/bin:\$PATH\"
-      CARGO_TARGET_DIR=/tmp/mf-linux-target CARGO_BUILD_JOBS=4 cargo build --release -p mf-cli >/dev/null
-      cp /tmp/mf-linux-target/release/makefast '${GUEST_BIN}'
+      CARGO_TARGET_DIR=/tmp/fw-linux-target CARGO_BUILD_JOBS=4 cargo build --release -p fw-cli >/dev/null
+      cp /tmp/fw-linux-target/release/forgeway '${GUEST_BIN}'
       chmod +x '${GUEST_BIN}'
-      rm -rf /tmp/mf-build-${BIN_COMMIT}
+      rm -rf /tmp/fw-build-${BIN_COMMIT}
     " < "$SRC_TAR" || {
-      record_all_fail "failed to build Linux makefast binary for commit ${BIN_COMMIT} inside VM ${LIMA_VM}"
+      record_all_fail "failed to build Linux forgeway binary for commit ${BIN_COMMIT} inside VM ${LIMA_VM}"
       exit 0
     }
   fi
 fi
 
-GUEST_RUN_DIR="/tmp/mf-s2-run-$$"
-GUEST_OUT_TSV="/tmp/mf-s2-results-$$.tsv"
+GUEST_RUN_DIR="/tmp/fw-s2-run-$$"
+GUEST_OUT_TSV="/tmp/fw-s2-results-$$.tsv"
 REPO_TAR="$WORK/s1-repo.tar.gz"
 tar -czf "$REPO_TAR" -C "$WORK" repo
 

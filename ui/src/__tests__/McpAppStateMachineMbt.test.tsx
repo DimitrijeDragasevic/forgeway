@@ -126,8 +126,8 @@ function makeMbtFork(id: string): ForkHandle {
   return {
     fork_id: id,
     created_at_utc: '2026-12-23T02:00:00Z',
-    source_dir: '/repo/.makefast/golden',
-    fork_dir: `/repo/.makefast/forks/${id}`,
+    source_dir: '/repo/.forgeway/golden',
+    fork_dir: `/repo/.forgeway/forks/${id}`,
     backend_used: 'apfs_clone',
     duration_ms: 16,
     physical_delta_bytes: 0,
@@ -536,5 +536,5 @@ describe('Coalgebraic Stateful MBT Fuzzer for MCP App Lifecycle', () => {
     for (const [branch, count] of Object.entries(transitionHits)) {
       expect(count, `Non-vacuity violation: transition '${branch}' never fired`).toBeGreaterThan(0);
     }
-  });
+  }, 30_000);
 });

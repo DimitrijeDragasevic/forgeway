@@ -1,9 +1,9 @@
 {
   "mcpServers": {
-    "makefast": {
+    "forgeway": {
       "command": "bash",
       "args": [
-        "${PLUGIN_ROOT}/bin/makefast-mcp"
+        "${PLUGIN_ROOT}/bin/forgeway-mcp"
       ]
     }
   }

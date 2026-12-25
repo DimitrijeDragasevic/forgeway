@@ -1,5 +1,5 @@
-# Makefast Web Console UI & Landing Page Workflow — runs when frontend files change.
-name: Makefast UI
+# Forgeway Web Console UI & Landing Page Workflow — runs when frontend files change.
+name: Forgeway UI
 
 on:
   push:
@@ -22,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: makefast-ui-${{ github.ref }}
+  group: forgeway-ui-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

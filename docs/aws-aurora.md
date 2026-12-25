@@ -1,6 +1,6 @@
 # AWS Aurora & 1% Database Subsetting
 
-Makefast gives you two ways to test against an AWS Aurora PostgreSQL database without copying a huge database onto every developer's laptop:
+Forgeway gives you two ways to test against an AWS Aurora PostgreSQL database without copying a huge database onto every developer's laptop:
 
 1. **Aurora Fast Clones (in AWS):** Uses Aurora's built-in Copy-on-Write storage cloning. No extra base copy needed.
 2. **1% Scrubbed Subset (local or CI):** Connects read-only to your Aurora reader (or clone), pulls a tiny 1% slice with every foreign key intact, scrubs all real user info, and saves a small local folder you can fork in milliseconds.
@@ -9,16 +9,16 @@ Makefast gives you two ways to test against an AWS Aurora PostgreSQL database wi
 
 ## 1. Set Up the AWS IAM Role (One Command)
 
-Makefast generates a minimal, least-privilege OpenTofu/Terraform module for you (use `--engine terraform` if you prefer Terraform):
+Forgeway generates a minimal, least-privilege OpenTofu/Terraform module for you (use `--engine terraform` if you prefer Terraform):
 
 ```bash
-makefast platform up --cloud aws --aurora-only --aurora-cluster my-prod-aurora
+forgeway platform up --cloud aws --aurora-only --aurora-cluster my-prod-aurora
 ```
 
 This creates `infra/aws/aurora_iam.tf` with:
 - **GitHub Actions OIDC login** — your CI never stores long-lived AWS keys.
-- **One role:** `<project>-makefast-aurora-cloner` (and optional `trusted_principal_arns` if you also want developers to assume it locally via AWS SSO).
-- **Hard safety limits:** The IAM policy allows cloning from `my-prod-aurora` into `makefast-fork-*`, and **only allows deleting clusters/instances prefixed with `makefast-fork-*` and tagged `ManagedBy=makefast-aurora-clone`**. It cannot delete or modify your production cluster.
+- **One role:** `<project>-forgeway-aurora-cloner` (and optional `trusted_principal_arns` if you also want developers to assume it locally via AWS SSO).
+- **Hard safety limits:** The IAM policy allows cloning from `my-prod-aurora` into `forgeway-fork-*`, and **only allows deleting clusters/instances prefixed with `forgeway-fork-*` and tagged `ManagedBy=forgeway-aurora-clone`**. It cannot delete or modify your production cluster.
 
 *(If you are also deploying a full AWS Fork-Pool VPC, drop `--aurora-only` and pass `--aurora-cluster my-prod-aurora` to attach the same policy to the worker role.)*
 
@@ -35,7 +35,7 @@ Copy the printed `aurora_cloner_role_arn` into your GitHub Actions workflow:
 ```yaml
 - uses: aws-actions/configure-aws-credentials@v4
   with:
-    role-to-assume: ${{ secrets.MAKEFAST_AURORA_ROLE_ARN }}
+    role-to-assume: ${{ secrets.FORGEWAY_AURORA_ROLE_ARN }}
     aws-region: us-east-1
 ```
 
@@ -47,7 +47,7 @@ Once your shell or CI has assumed the IAM role (standard `AWS_ACCESS_KEY_ID`, `A
 
 ```bash
 # Create an Aurora Copy-on-Write fast clone (Serverless v2 writer, 0.5–2.0 ACU)
-makefast fork aurora-clone \
+forgeway fork aurora-clone \
   --source-cluster my-prod-aurora \
   --fork-id pr-42 \
   --region us-east-1 \
@@ -56,13 +56,13 @@ makefast fork aurora-clone \
   --wait
 
 # Check status and connection endpoint
-makefast fork aurora-status --cluster makefast-fork-pr-42 --region us-east-1
+forgeway fork aurora-status --cluster forgeway-fork-pr-42 --region us-east-1
 
 # Tear down the clone and its writer instance when the PR closes
-makefast fork aurora-delete --fork-id pr-42 --region us-east-1
+forgeway fork aurora-delete --fork-id pr-42 --region us-east-1
 ```
 
-> **Safety guardrail:** Makefast always prefixes clones with `makefast-fork-` and locally refuses any `aurora-delete` targeting a cluster without that prefix before sending a request to AWS.
+> **Safety guardrail:** Forgeway always prefixes clones with `forgeway-fork-` and locally refuses any `aurora-delete` targeting a cluster without that prefix before sending a request to AWS.
 
 ---
 
@@ -71,7 +71,7 @@ makefast fork aurora-delete --fork-id pr-42 --region us-east-1
 Don't want to keep a full copy of a huge database around? Pull a **1% relational subset** straight from your Aurora reader endpoint (or from a temporary Aurora clone) into a small local folder:
 
 ```bash
-makefast fork subset \
+forgeway fork subset \
   --source-url "postgresql://readonly@my-prod-aurora.cluster-ro-xyz.us-east-1.rds.amazonaws.com:5432/app" \
   --target-dir ./golden-1pct \
   --percent 1.0
@@ -89,5 +89,5 @@ makefast fork subset \
 Once `./golden-1pct` is created, every local PR fork off it takes milliseconds:
 
 ```bash
-makefast fork create pr-42 --source ./golden-1pct
+forgeway fork create pr-42 --source ./golden-1pct
 ```

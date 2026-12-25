@@ -1,6 +1,6 @@
 {
-  "name": "Makefast Console",
-  "short_name": "Makefast",
+  "name": "Forgeway Console",
+  "short_name": "Forgeway",
   "description": "Offline Copy-on-Write Changes, Sandboxes, and Traces verification dashboard with Ed25519 proof receipts.",
   "start_url": "/",
   "scope": "/",

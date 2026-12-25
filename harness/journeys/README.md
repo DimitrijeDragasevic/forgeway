@@ -1,6 +1,6 @@
 # Exhaustive Multi-User Journey Matrix, Fuzzing & FizzBuzz Ship Gate
 
-This suite verifies Makefast the way real users install and operate it across **every user-facing surface**—CLI, Platform subcommands, all 25 MCP tools (12-tool Verification Oracle default + 13 enterprise `--platform-tools`), all `mf-ui` & `mf-control` HTTP/SSE/CSRF/auth routes, every Web Console UI interactive control, 4-viewport real Headless Chrome CDP, live PostgreSQL 17, OTLP telemetry/PromQL/alarms, local AWS emulator, polyglot FizzBuzz apps, and multi-layer fuzzing.
+This suite verifies Forgeway the way real users install and operate it across **every user-facing surface**—CLI, Platform subcommands, all 25 MCP tools (12-tool Verification Oracle default + 13 enterprise `--platform-tools`), all `fw-ui` & `fw-control` HTTP/SSE/CSRF/auth routes, every Web Console UI interactive control, 4-viewport real Headless Chrome CDP, live PostgreSQL 17, OTLP telemetry/PromQL/alarms, local AWS emulator, polyglot FizzBuzz apps, and multi-layer fuzzing.
 
 ## Running
 
@@ -12,7 +12,7 @@ bash harness/run-journeys.sh --matrix
 bash harness/run-journeys.sh --quick
 
 # Complete release ship gate (adds Split-Plane E2E/MBT, Live Chrome Console E2E, and entire UI Vitest suite)
-bash harness/run-journeys.sh --full --out-dir /tmp/makefast-ship-gate
+bash harness/run-journeys.sh --full --out-dir /tmp/forgeway-ship-gate
 
 # Compare against a prior baseline scorecard
 bash harness/run-journeys.sh --matrix --baseline /tmp/prev/matrix-report.json --out-dir /tmp/curr
@@ -47,8 +47,8 @@ bash harness/run-journeys.sh --matrix --baseline /tmp/prev/matrix-report.json --
 ### 3. Exhaustive MCP (All 25 Tools) & HTTP/Control-Plane Matrix (`journey_matrix_mcp_api_100.rs`, `J041`–`J045`, 590+ live calls)
 - `J041` 12-Tool Oracle MCP HTTP: all 13 enterprise tools blocked, CSRF/auth/405 guards, batch sizes 1..10 & >32 cap, 80+ live oracle calls (`115+` sub-tests)
 - `J042` 25-Tool Full Platform MCP (`--platform-tools`): 130+ live parameterized calls across every enterprise & oracle tool (`131+` sub-tests)
-- `J043` All 26 `mf-ui` HTTP/SSE/Action routes × no-auth `401` / bad-origin `403` / wrong-port `403` / `415` / `400` / `405` / `200` (`116` sub-tests)
-- `J044` `mf-control` Control Plane: 15 valid GitHub HMAC webhooks + 15 invalid HMAC `401` + 45 job claim/complete/409-conflict transitions + 24 APIs + real `worker --once` (`110` sub-tests)
+- `J043` All 26 `fw-ui` HTTP/SSE/Action routes × no-auth `401` / bad-origin `403` / wrong-port `403` / `415` / `400` / `405` / `200` (`116` sub-tests)
+- `J044` `fw-control` Control Plane: 15 valid GitHub HMAC webhooks + 15 invalid HMAC `401` + 45 job claim/complete/409-conflict transitions + 24 APIs + real `worker --once` (`110` sub-tests)
 - `J045` MCP Stdio Pipe Stress: 40 valid + 20 notifications + 60 malformed/traversal error frames + liveness probe (`121` sub-tests)
 
 ### 4. Exhaustive Web Console UI & 4-Viewport Chrome CDP Matrix (`ExhaustiveUserJourneysMatrix.test.tsx` + `journey_matrix_chrome_100.rs`, `J071`–`J077`, 1,000+ interactions)

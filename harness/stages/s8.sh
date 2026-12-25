@@ -11,7 +11,7 @@ set -euo pipefail
 
 S8_DIR="$WORK/s8"
 mkdir -p "$S8_DIR/repo" "$S8_DIR/obs-out" "$S8_DIR/golden-snap"
-printf '[project]\nname = "orders-api"\n\n[approval]\nmode = "ask"\n' > "$S8_DIR/repo/makefast.toml"
+printf '[project]\nname = "orders-api"\n\n[approval]\nmode = "ask"\n' > "$S8_DIR/repo/forgeway.toml"
 printf 'pre-incident-data-v1\n' > "$S8_DIR/golden-snap/state.txt"
 
 GW_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
@@ -28,7 +28,7 @@ cleanup_s8() {
 }
 trap cleanup_s8 EXIT
 
-"$MAKEFAST_BIN" --root "$S8_DIR/repo" telemetry gateway --bind "127.0.0.1:${GW_PORT}" >"$S8_DIR/gw.log" 2>&1 &
+"$FORGEWAY_BIN" --root "$S8_DIR/repo" telemetry gateway --bind "127.0.0.1:${GW_PORT}" >"$S8_DIR/gw.log" 2>&1 &
 GW_PID=$!
 
 for _ in $(seq 1 40); do
@@ -72,14 +72,14 @@ kill "$GW_PID" 2>/dev/null || true
 wait "$GW_PID" 2>/dev/null || true
 GW_PID=""
 
-run_cmd S8_GEN "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json telemetry generate --out "$S8_DIR/obs-out" --overwrite
-run_cmd S8_QUERY "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json telemetry query --service orders-api
-run_cmd S8_PROMQL "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json telemetry promql 'makefast_http_requests_total'
-run_cmd S8_EVAL "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json alarm eval --slo 0.99 --p99-ms 250
-run_cmd S8_LIST "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json alarm list
+run_cmd S8_GEN "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json telemetry generate --out "$S8_DIR/obs-out" --overwrite
+run_cmd S8_QUERY "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json telemetry query --service orders-api
+run_cmd S8_PROMQL "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json telemetry promql 'forgeway_http_requests_total'
+run_cmd S8_EVAL "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json alarm eval --slo 0.99 --p99-ms 250
+run_cmd S8_LIST "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json alarm list
 ALARM_ID="$(jq -r '.[0].alarm_id // empty' <<<"$S8_LIST_OUT")"
 if [ -n "$ALARM_ID" ]; then
-  run_cmd S8_ACK "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json alarm ack "$ALARM_ID" --by oncall-eng
+  run_cmd S8_ACK "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json alarm ack "$ALARM_ID" --by oncall-eng
 else
   S8_ACK_RC=1
 fi
@@ -123,7 +123,7 @@ for _ in $(seq 1 30); do
   sleep 0.1
 done
 
-run_cmd S8_SNAP "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json incident snapshot-register \
+run_cmd S8_SNAP "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json incident snapshot-register \
   snap-pre-inc --path "$S8_DIR/golden-snap" --commit abc1234 --created-at "2026-12-04T11:50:00Z"
 
 cat > "$S8_DIR/alert.json" <<'JSON'
@@ -163,7 +163,7 @@ cat > "$S8_DIR/inc-corpus.json" <<'JSON'
 }
 JSON
 
-run_cmd S8_REPRO "$MAKEFAST_BIN" --root "$S8_DIR/repo" --json incident reproduce \
+run_cmd S8_REPRO "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json incident reproduce \
   --alert "$S8_DIR/alert.json" \
   --corpus "$S8_DIR/inc-corpus.json" \
   --broken "http://127.0.0.1:${BRK_PORT}" \

@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PHYSICAL_SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+PLUGIN_DIR="$(cd -P "$PHYSICAL_SCRIPT_DIR/.." && pwd -P)"
+REPO_CANDIDATE="$(cd -P "$PLUGIN_DIR/.." 2>/dev/null && pwd -P || true)"
+
+supports_ui_apps() {
+  "$1" mcp --help 2>&1 | grep -q -- '--ui-apps'
+}
+
+resolve_forgeway_bin() {
+  if [ -n "${FORGEWAY_BIN:-}" ] && [ -x "${FORGEWAY_BIN}" ]; then
+    printf '%s\n' "${FORGEWAY_BIN}"
+    return 0
+  fi
+
+  local candidates=(
+    "${PLUGIN_DIR}/bin/forgeway"
+    "${REPO_CANDIDATE}/target/release/forgeway"
+    "${REPO_CANDIDATE}/target/debug/forgeway"
+  )
+  if command -v forgeway >/dev/null 2>&1; then
+    candidates+=("$(command -v forgeway)")
+  fi
+  candidates+=(
+    "$HOME/.local/bin/forgeway"
+    "$HOME/.cargo/bin/forgeway"
+  )
+
+  # First pass: prefer a binary with MCP Apps (`--ui-apps`) support
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ] && supports_ui_apps "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  # Fallback: any executable `forgeway` binary
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+BIN="$(resolve_forgeway_bin || true)"
+if [ -z "$BIN" ]; then
+  echo "forgeway-mcp: could not find 'forgeway' binary (install via scripts/install.sh or set FORGEWAY_BIN)." >&2
+  exit 1
+fi
+
+TARGET_ROOT="${FORGEWAY_ROOT:-}"
+if [ -z "$TARGET_ROOT" ]; then
+  if [ -f "$PWD/forgeway.toml" ] && [ "$PWD" != "$PLUGIN_DIR" ]; then
+    TARGET_ROOT="$PWD"
+  elif [ "$PWD" != "$PLUGIN_DIR" ] && GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
+    TARGET_ROOT="$GIT_TOP"
+  elif [ -f "${REPO_CANDIDATE}/Cargo.toml" ] && [ -f "${REPO_CANDIDATE}/action.yml" ]; then
+    TARGET_ROOT="${REPO_CANDIDATE}"
+  else
+    TARGET_ROOT="$PWD"
+  fi
+fi
+
+if [ ! -d "$TARGET_ROOT" ] || [ ! -w "$TARGET_ROOT" ]; then
+  TARGET_ROOT="${PLUGIN_DATA:-$HOME/.forgeway-workspace}"
+  mkdir -p "$TARGET_ROOT"
+fi
+
+if supports_ui_apps "$BIN"; then
+  exec "$BIN" --root "$TARGET_ROOT" mcp --ui-apps "$@"
+else
+  exec "$BIN" --root "$TARGET_ROOT" mcp "$@"
+fi

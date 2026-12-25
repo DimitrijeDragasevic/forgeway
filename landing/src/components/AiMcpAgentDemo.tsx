@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { AGENT_TASK_DEMOS, type AgentTaskDemo } from '../data/makefastData';
+import { AGENT_TASK_DEMOS, type AgentTaskDemo } from '../data/forgewayData';
 import { CopyButton } from './CopyButton';
 
 const MCP_SNIPPET = `{
   "mcpServers": {
-    "makefast": {
-      "command": "/usr/local/bin/makefast",
+    "forgeway": {
+      "command": "/usr/local/bin/forgeway",
       "args": ["--root", "/path/to/your-repo", "mcp"]
     }
   }
@@ -46,7 +46,7 @@ export function AiMcpAgentDemo() {
       <div className="demo-topbar">
         <div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
-            Native MCP Server (<span className="mono">makefast mcp</span> · 10 Verification Oracle tools, 23 with{' '}
+            Native MCP Server (<span className="mono">forgeway mcp</span> · 10 Verification Oracle tools, 23 with{' '}
             <span className="mono">--platform-tools</span>) · Zero network egress &amp; protected branches locked
           </div>
           <div className="scenario-pills">

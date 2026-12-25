@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch and verify pinned OpenTofu and Terraform binaries into an out-of-tree cache,
-# then emit shell export statements for MAKEFAST_TEST_TOFU and MAKEFAST_TEST_TERRAFORM on stdout.
+# then emit shell export statements for FORGEWAY_TEST_TOFU and FORGEWAY_TEST_TERRAFORM on stdout.
 set -euo pipefail
 
 TOFU_VERSION="1.13.11"
@@ -28,11 +28,11 @@ pinned_terraform_sha() {
 }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-DEFAULT_CACHE_DIR="${RUNNER_TEMP:-/tmp}/makefast-engines-$(id -u)"
-RAW_CACHE_DIR="${MAKEFAST_ENGINE_CACHE-${MAKEFAST_ENGINE_DIR-$DEFAULT_CACHE_DIR}}"
+DEFAULT_CACHE_DIR="${RUNNER_TEMP:-/tmp}/forgeway-engines-$(id -u)"
+RAW_CACHE_DIR="${FORGEWAY_ENGINE_CACHE-${FORGEWAY_ENGINE_DIR-$DEFAULT_CACHE_DIR}}"
 
 verify_versions_file() {
-  local versions_file="$REPO_ROOT/crates/mf-cloud/tests/fixtures/plans/versions.txt"
+  local versions_file="$REPO_ROOT/crates/fw-cloud/tests/fixtures/plans/versions.txt"
   if [ ! -f "$versions_file" ]; then
     return 0
   fi
@@ -213,7 +213,7 @@ symlink_owner_ok() {
 resolve_cache_dir() {
   local raw="$1"
   if [ -z "$raw" ]; then
-    printf 'fetch-engines: MAKEFAST_ENGINE_CACHE must not be empty\n' >&2
+    printf 'fetch-engines: FORGEWAY_ENGINE_CACHE must not be empty\n' >&2
     exit 1
   fi
 
@@ -415,5 +415,5 @@ ensure_engine \
   "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_SHA256SUMS" \
   "$TERRAFORM_PINNED_SHA"
 
-printf "export MAKEFAST_TEST_TOFU='%s'\n" "$(printf '%s' "$TOFU_BIN" | sed "s/'/'\\\\''/g")"
-printf "export MAKEFAST_TEST_TERRAFORM='%s'\n" "$(printf '%s' "$TERRAFORM_BIN" | sed "s/'/'\\\\''/g")"
+printf "export FORGEWAY_TEST_TOFU='%s'\n" "$(printf '%s' "$TOFU_BIN" | sed "s/'/'\\\\''/g")"
+printf "export FORGEWAY_TEST_TERRAFORM='%s'\n" "$(printf '%s' "$TERRAFORM_BIN" | sed "s/'/'\\\\''/g")"

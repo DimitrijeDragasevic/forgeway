@@ -1,21 +1,21 @@
-# `makefast init`
+# `forgeway init`
 
-`makefast init` reads the repository, asks about what it cannot read there, and writes a
-minimal `makefast.toml` at `--root`. It creates no other file: no `.makefast/` directory, no
+`forgeway init` reads the repository, asks about what it cannot read there, and writes a
+minimal `forgeway.toml` at `--root`. It creates no other file: no `.forgeway/` directory, no
 generated Dockerfiles, compose files or infrastructure. `--root` must be an existing
 directory; init does not create it.
 
-It refuses to replace an existing `makefast.toml` unless given `--force`, and refuses a
-`makefast.toml` that is a symlink, live or dangling, even with `--force`, since writing would
+It refuses to replace an existing `forgeway.toml` unless given `--force`, and refuses a
+`forgeway.toml` that is a symlink, live or dangling, even with `--force`, since writing would
 change a file somewhere else. The file is written whole or not at all: the text goes to a new temporary file
-(`.makefast.toml.<pid>.<n>.tmp`, never one that already exists), which is hard-linked into
+(`.forgeway.toml.<pid>.<n>.tmp`, never one that already exists), which is hard-linked into
 place, or with `--force` given the old file's permissions and renamed over it. On a
-filesystem without hard links, `makefast.toml` is created exclusively and removed if
+filesystem without hard links, `forgeway.toml` is created exclusively and removed if
 writing it fails.
 
 ```bash
-makefast --root ./shop init                       # in a terminal: asks
-makefast --root ./shop --no-prompt init \
+forgeway --root ./shop init                       # in a terminal: asks
+forgeway --root ./shop --no-prompt init \
   --cloud aws --compose-file docker-compose.yml   # without a terminal: flags only
 ```
 
@@ -25,7 +25,7 @@ out, as the table below says.
 
 ## What it detects
 
-The scan reads files only. It skips `.git`, `.terraform`, `.terragrunt-cache`, `.makefast`,
+The scan reads files only. It skips `.git`, `.terraform`, `.terragrunt-cache`, `.forgeway`,
 `node_modules`, `target`, `vendor`, `.venv`, `venv` and `__pycache__`, does not follow
 symlinks, and says so when it stops early.
 
@@ -66,7 +66,7 @@ symlinks, and says so when it stops early.
 | Question | Flag | Without a terminal and without the flag |
 |---|---|---|
 | Project name | `--name` | the directory name |
-| Default branch. `origin`'s default branch is preselected | `--default-branch` | the branch `refs/remotes/origin/HEAD` points to, read from `.git` without running git or touching the network. Without it, **not set**: the summary says "not set; Makefast assumes main until it is set". A local branch, even the only one, and the checked-out branch are not evidence |
+| Default branch. `origin`'s default branch is preselected | `--default-branch` | the branch `refs/remotes/origin/HEAD` points to, read from `.git` without running git or touching the network. Without it, **not set**: the summary says "not set; Forgeway assumes main until it is set". A local branch, even the only one, and the checked-out branch are not evidence |
 | Cloud: AWS, Google Cloud, Azure, or another or none. A cloud the configuration names is preselected | `--cloud aws\|gcp\|azure` | **not set**. The summary names the evidence it saw |
 | Root module, whenever at least one is found, or none of them (no `[iac]` is written). A lone one is preselected | `--iac-dir` | the lone root module, and the summary says so. Several are **refused**, listing them; with none, no `[iac]` is written |
 | Engine, OpenTofu or Terraform, once a root module is chosen. Preselected when the evidence agrees | `--engine` | the engine the evidence agrees on, and the summary names it; else OpenTofu. Evidence that disagrees is **refused**, naming each piece |
@@ -164,10 +164,10 @@ compose_service = "postgres"
 
 ### `[approval]`
 
-How Makefast handles a change it makes. Checks run in every mode, and a failing check stops
+How Forgeway handles a change it makes. Checks run in every mode, and a failing check stops
 a change whatever the mode.
 
-| `mode` | What Makefast does |
+| `mode` | What Forgeway does |
 |---|---|
 | `auto` | Opens the pull request and merges it itself once the checks pass |
 | `ask` (default) | Opens the pull request and waits for a person to approve |
@@ -181,13 +181,13 @@ without blocking the merge. `init` never writes it.
 
 ### `[iac]`
 
-The engine and root module `makefast plan` uses; see [plan.md](plan.md).
+The engine and root module `forgeway plan` uses; see [plan.md](plan.md).
 
 ### `[app]`
 
 The services and databases the user confirmed. Each entry needs at least one source:
 `dockerfile`, `compose_file` or `image` for a service, `compose_file` or `image` for a
-database. Paths are relative to `makefast.toml`.
+database. Paths are relative to `forgeway.toml`.
 
 | `[[app.services]]` key | Meaning |
 |---|---|
@@ -206,7 +206,7 @@ database. Paths are relative to `makefast.toml`.
 The older keys are still read: `[database]` by the worker and incident code, `[[services]]`
 by the worker and telemetry code. `init` does not write them.
 
-## Without a `makefast.toml`
+## Without a `forgeway.toml`
 
-Commands that need a configuration and find no `makefast.toml` use the directory name as
+Commands that need a configuration and find no `forgeway.toml` use the directory name as
 the project name, mode `ask`, and nothing else: no cloud, no database, no overrides.

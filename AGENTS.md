@@ -1,4 +1,4 @@
-# Makefast Project Rules
+# Forgeway Project Rules
 
 ## Architecture & Codebase Hygiene
 - Always take the optimal, long-term engineering approach rather than quick workarounds.
@@ -9,7 +9,7 @@
 - **Never** delete, disable, or weaken tests to make a build or check pass.
 - **Never** mock out the system under test or fake results to make tests pass; test real execution paths locally.
 - For every feature or architectural change, update and strengthen the existing `harness/` alongside the implementation.
-- Continuously evolve property-based, differential, and end-to-end tests with the long-term goal of Makefast fully testing Makefast.
+- Continuously evolve property-based, differential, and end-to-end tests with the long-term goal of Forgeway fully testing Forgeway.
 
 ## Reporting & Performance Profile Standards
 - Every performance and CI report should support baseline vs. modified (with/without feature) comparison.

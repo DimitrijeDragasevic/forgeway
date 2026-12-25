@@ -62,7 +62,7 @@ jobs:
         run: |
           python3 -c '
           import os, urllib.request, json
-          oidc = urllib.request.urlopen(urllib.request.Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "?audience=makefast", headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})).read().decode()
+          oidc = urllib.request.urlopen(urllib.request.Request(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "?audience=forgeway", headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})).read().decode()
           assert "value" in json.loads(oidc)
           proxy = urllib.request.ProxyHandler({"http": os.environ["HTTP_PROXY"]})
           opener = urllib.request.build_opener(proxy)
@@ -93,11 +93,11 @@ jobs:
           '
 YAML
 
-run_cmd S3_REC_PASS "$MAKEFAST_BIN" --root "$WORK/repo" --json run-workflow "$S3_DIR/pass.yml" \
+run_cmd S3_REC_PASS "$FORGEWAY_BIN" --root "$WORK/repo" --json run-workflow "$S3_DIR/pass.yml" \
   --job build --commit abcdef1234567 --workspace "$S3_DIR/ws-pass" --snapshot-root "$S3_DIR/snaps/pass" \
   --record-bundle "$S3_DIR/pass-bundle.json"
 
-run_cmd S3_REC_FAIL "$MAKEFAST_BIN" --root "$WORK/repo" --json run-workflow "$S3_DIR/fail.yml" \
+run_cmd S3_REC_FAIL "$FORGEWAY_BIN" --root "$WORK/repo" --json run-workflow "$S3_DIR/fail.yml" \
   --job failing --commit abcdef1234567 --workspace "$S3_DIR/ws-fail" --snapshot-root "$S3_DIR/snaps/fail" \
   --record-bundle "$S3_DIR/fail-bundle.json"
 
@@ -105,7 +105,7 @@ run_cmd S3_REC_FAIL "$MAKEFAST_BIN" --root "$WORK/repo" --json run-workflow "$S3
 kill "$UP_PID" 2>/dev/null || true
 wait "$UP_PID" 2>/dev/null || true
 
-run_cmd S3_REP_PASS "$MAKEFAST_BIN" --root "$WORK/repo" --json replay-workflow "$S3_DIR/pass-bundle.json" \
+run_cmd S3_REP_PASS "$FORGEWAY_BIN" --root "$WORK/repo" --json replay-workflow "$S3_DIR/pass-bundle.json" \
   --workspace "$S3_DIR/replay-pass" --snapshot-root "$S3_DIR/snaps/rpass"
 
 if [ "$S3_REC_PASS_RC" -eq 0 ] && [ "$S3_REP_PASS_RC" -eq 0 ] && \
@@ -116,7 +116,7 @@ else
   fail_check "S3-01" "S3 pass record/replay failed (rec_rc=$S3_REC_PASS_RC rep_rc=$S3_REP_PASS_RC)"
 fi
 
-run_cmd S3_REP_FAIL "$MAKEFAST_BIN" --root "$WORK/repo" --json replay-workflow "$S3_DIR/fail-bundle.json" \
+run_cmd S3_REP_FAIL "$FORGEWAY_BIN" --root "$WORK/repo" --json replay-workflow "$S3_DIR/fail-bundle.json" \
   --workspace "$S3_DIR/replay-fail" --snapshot-root "$S3_DIR/snaps/rfail"
 
 if [ "$S3_REC_FAIL_RC" -ne 0 ] && \

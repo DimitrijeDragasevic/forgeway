@@ -3,7 +3,7 @@
 # and Local AWS Emulator (zero cloud account).
 #
 # CHECK: S9-01 new — browser-replay-session proves 3/3 byte-identical DOM + PNG screenshots on dynamic page and exports Playwright spec
-# CHECK: S9-02 new — rollout tia-run auto-quarantines a same-SHA flaky test and aws-emulator serves all 9 AWS services + /_makefast/status locally
+# CHECK: S9-02 new — rollout tia-run auto-quarantines a same-SHA flaky test and aws-emulator serves all 9 AWS services + /_forgeway/status locally
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -11,7 +11,7 @@ set -euo pipefail
 
 S9_DIR="$WORK/s9"
 mkdir -p "$S9_DIR/repo" "$S9_DIR/aws-state"
-printf '[project]\nname = "s9-dev"\n\n[approval]\nmode = "ask"\n' > "$S9_DIR/repo/makefast.toml"
+printf '[project]\nname = "s9-dev"\n\n[approval]\nmode = "ask"\n' > "$S9_DIR/repo/forgeway.toml"
 
 WEB_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 AWS_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
@@ -33,7 +33,7 @@ HTML = b"""<!doctype html>
 <html>
 <head><meta charset="utf-8"><title>Deterministic Demo</title></head>
 <body style="font-family: sans-serif; padding: 20px;">
-  <h1 id="title">Makefast Browser Proof</h1>
+  <h1 id="title">Forgeway Browser Proof</h1>
   <p id="clock"></p>
   <p id="rand"></p>
   <script>
@@ -69,7 +69,7 @@ cat > "$S9_DIR/session.json" <<'JSON'
   "viewport": [800, 600],
   "steps": [
     { "kind": "navigate", "path": "/" },
-    { "kind": "assert_text", "selector": "#title", "expected_substring": "Makefast Browser Proof" },
+    { "kind": "assert_text", "selector": "#title", "expected_substring": "Forgeway Browser Proof" },
     { "kind": "screenshot", "label": "home" }
   ],
   "recorded_network": []
@@ -83,10 +83,10 @@ elif [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
   CHROME_ARGS=(--binary "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 fi
 
-run_cmd S9_BROWSER "$MAKEFAST_BIN" --root "$S9_DIR/repo" --json browser-replay-session \
+run_cmd S9_BROWSER "$FORGEWAY_BIN" --root "$S9_DIR/repo" --json browser-replay-session \
   "$S9_DIR/session.json" --origin "http://127.0.0.1:${WEB_PORT}" --runs 3 "${CHROME_ARGS[@]}"
 
-run_cmd S9_PW "$MAKEFAST_BIN" --root "$S9_DIR/repo" browser-export-playwright \
+run_cmd S9_PW "$FORGEWAY_BIN" --root "$S9_DIR/repo" browser-export-playwright \
   "$S9_DIR/session.json" --out "$S9_DIR/session.spec.ts"
 
 kill "$WEB_PID" 2>/dev/null || true
@@ -105,11 +105,11 @@ fi
 FLAKE_MARKER="$S9_DIR/flake-toggle"
 FLAKE_CMD="tests/flake_test=if [ ! -f '$FLAKE_MARKER' ]; then touch '$FLAKE_MARKER'; exit 0; else exit 1; fi"
 
-run_cmd S9_TIA1 "$MAKEFAST_BIN" --root "$S9_DIR/repo" --json rollout tia-run --commit deadbeef --cmd "$FLAKE_CMD"
-run_cmd S9_TIA2 "$MAKEFAST_BIN" --root "$S9_DIR/repo" --json rollout tia-run --commit deadbeef --cmd "$FLAKE_CMD"
-run_cmd S9_FLAKY "$MAKEFAST_BIN" --root "$S9_DIR/repo" --json rollout flaky list
+run_cmd S9_TIA1 "$FORGEWAY_BIN" --root "$S9_DIR/repo" --json rollout tia-run --commit deadbeef --cmd "$FLAKE_CMD"
+run_cmd S9_TIA2 "$FORGEWAY_BIN" --root "$S9_DIR/repo" --json rollout tia-run --commit deadbeef --cmd "$FLAKE_CMD"
+run_cmd S9_FLAKY "$FORGEWAY_BIN" --root "$S9_DIR/repo" --json rollout flaky list
 
-"$MAKEFAST_BIN" --root "$S9_DIR/repo" aws-emulator --bind "127.0.0.1:${AWS_PORT}" --state-dir "$S9_DIR/aws-state" >"$S9_DIR/aws.log" 2>&1 &
+"$FORGEWAY_BIN" --root "$S9_DIR/repo" aws-emulator --bind "127.0.0.1:${AWS_PORT}" --state-dir "$S9_DIR/aws-state" >"$S9_DIR/aws.log" 2>&1 &
 AWS_PID=$!
 
 for _ in $(seq 1 40); do
@@ -130,7 +130,7 @@ SEC_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: s
 SSM_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AmazonSSM.PutParameter' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Name":"/s9/env","Value":"prod","Type":"String"}' 2>/dev/null || true)"
 IAM_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -d 'Action=CreateRole&RoleName=s9-lambda-exec&AssumeRolePolicyDocument=%7B%7D' 2>/dev/null || true)"
 EVB_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AWSEvents.PutEvents' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Entries":[{"Source":"reassistant.s9","DetailType":"TestEvent","Detail":"{}"}]}' 2>/dev/null || true)"
-EMU_STATUS="$(curl -fsS "http://127.0.0.1:${AWS_PORT}/_makefast/status" 2>/dev/null || true)"
+EMU_STATUS="$(curl -fsS "http://127.0.0.1:${AWS_PORT}/_forgeway/status" 2>/dev/null || true)"
 
 kill "$AWS_PID" 2>/dev/null || true
 wait "$AWS_PID" 2>/dev/null || true
@@ -148,7 +148,7 @@ if [ "$S9_TIA1_RC" -eq 0 ] && \
    [[ "$IAM_OUT" == *"CreateRoleResult"* ]] && \
    [[ "$EVB_OUT" == *"FailedEntryCount"* ]] && \
    jq -e '.running == true and .total_requests >= 9 and (.services | length) == 9' <<<"$EMU_STATUS" >/dev/null 2>&1; then
-  pass_check "S9-02" "tia-run auto-quarantined same-SHA flaky test and aws-emulator served all 9 AWS services (S3, SQS, DynamoDB, STS, KMS, Secrets, SSM, IAM, EventBridge) + /_makefast/status"
+  pass_check "S9-02" "tia-run auto-quarantined same-SHA flaky test and aws-emulator served all 9 AWS services (S3, SQS, DynamoDB, STS, KMS, Secrets, SSM, IAM, EventBridge) + /_forgeway/status"
 else
   fail_check "S9-02" "flaky quarantine or 9-service AWS emulator failed (tia1=$S9_TIA1_RC s3='$S3_GET' status=${EMU_STATUS:0:220})"
 fi

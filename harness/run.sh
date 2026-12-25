@@ -197,14 +197,14 @@ done
 
 # Resolve --binary and enforce clean-tree provenance.
 if [ -z "$BINARY_ARG" ]; then
-  BINARY_ARG="$REPO_ROOT/target/release/makefast"
+  BINARY_ARG="$REPO_ROOT/target/release/forgeway"
 fi
 [ -f "$BINARY_ARG" ] || die "binary does not exist: $BINARY_ARG"
 [ -x "$BINARY_ARG" ] || die "binary is not executable: $BINARY_ARG"
 
-MAKEFAST_REAL="$(resolve_file_realpath "$BINARY_ARG")"
-MAKEFAST_BIN="$MAKEFAST_REAL"
-BINARY_SHA256="$(sha256_of_file "$MAKEFAST_REAL")"
+FORGEWAY_REAL="$(resolve_file_realpath "$BINARY_ARG")"
+FORGEWAY_BIN="$FORGEWAY_REAL"
+BINARY_SHA256="$(sha256_of_file "$FORGEWAY_REAL")"
 
 verify_clean_worktree_for_binary() {
   local tree_arg="$1"
@@ -228,7 +228,7 @@ verify_clean_worktree_for_binary() {
 
 BINARY_REPO_ROOT=""
 BINARY_COMMIT=""
-bin_dir="$(dirname "$MAKEFAST_REAL")"
+bin_dir="$(dirname "$FORGEWAY_REAL")"
 if BINARY_REPO_ROOT="$(git -C "$bin_dir" rev-parse --show-toplevel 2>/dev/null)" && \
    [ "$(git -C "$bin_dir" rev-parse --is-inside-work-tree 2>/dev/null || true)" = "true" ]; then
   bin_status="$(git -C "$BINARY_REPO_ROOT" status --porcelain --untracked-files=normal)"
@@ -236,38 +236,38 @@ if BINARY_REPO_ROOT="$(git -C "$bin_dir" rev-parse --show-toplevel 2>/dev/null)"
     die "refusing binary from dirty git worktree: $BINARY_REPO_ROOT"
   fi
   BINARY_COMMIT="$(git -C "$BINARY_REPO_ROOT" rev-parse HEAD)"
-  if [ -n "${MAKEFAST_BINARY_TREE:-}" ]; then
-    explicit_tree_root="$(verify_clean_worktree_for_binary "$MAKEFAST_BINARY_TREE" "MAKEFAST_BINARY_TREE")"
+  if [ -n "${FORGEWAY_BINARY_TREE:-}" ]; then
+    explicit_tree_root="$(verify_clean_worktree_for_binary "$FORGEWAY_BINARY_TREE" "FORGEWAY_BINARY_TREE")"
     explicit_tree_head="$(git -C "$explicit_tree_root" rev-parse HEAD)"
     if [ "$explicit_tree_head" != "$BINARY_COMMIT" ]; then
-      die "MAKEFAST_BINARY_TREE HEAD ($explicit_tree_head) does not match binary worktree HEAD ($BINARY_COMMIT)"
+      die "FORGEWAY_BINARY_TREE HEAD ($explicit_tree_head) does not match binary worktree HEAD ($BINARY_COMMIT)"
     fi
   fi
-  if [ -n "${MAKEFAST_BINARY_COMMIT:-}" ]; then
-    if [[ ! "$MAKEFAST_BINARY_COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
-      die "MAKEFAST_BINARY_COMMIT must be a clean git commit hash (got '$MAKEFAST_BINARY_COMMIT')"
+  if [ -n "${FORGEWAY_BINARY_COMMIT:-}" ]; then
+    if [[ ! "$FORGEWAY_BINARY_COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+      die "FORGEWAY_BINARY_COMMIT must be a clean git commit hash (got '$FORGEWAY_BINARY_COMMIT')"
     fi
-    resolved_override="$(git -C "$BINARY_REPO_ROOT" rev-parse --verify "${MAKEFAST_BINARY_COMMIT}^{commit}" 2>/dev/null)" || \
-      die "MAKEFAST_BINARY_COMMIT ($MAKEFAST_BINARY_COMMIT) not found in binary worktree ($BINARY_REPO_ROOT)"
+    resolved_override="$(git -C "$BINARY_REPO_ROOT" rev-parse --verify "${FORGEWAY_BINARY_COMMIT}^{commit}" 2>/dev/null)" || \
+      die "FORGEWAY_BINARY_COMMIT ($FORGEWAY_BINARY_COMMIT) not found in binary worktree ($BINARY_REPO_ROOT)"
     if [ "$resolved_override" != "$BINARY_COMMIT" ]; then
-      die "MAKEFAST_BINARY_COMMIT ($MAKEFAST_BINARY_COMMIT) does not match binary worktree HEAD ($BINARY_COMMIT)"
+      die "FORGEWAY_BINARY_COMMIT ($FORGEWAY_BINARY_COMMIT) does not match binary worktree HEAD ($BINARY_COMMIT)"
     fi
   fi
 else
-  if [ -z "${MAKEFAST_BINARY_TREE:-}" ]; then
-    die "binary is outside a git worktree and MAKEFAST_BINARY_TREE is not set"
+  if [ -z "${FORGEWAY_BINARY_TREE:-}" ]; then
+    die "binary is outside a git worktree and FORGEWAY_BINARY_TREE is not set"
   fi
-  BINARY_REPO_ROOT="$(verify_clean_worktree_for_binary "$MAKEFAST_BINARY_TREE" "MAKEFAST_BINARY_TREE")"
+  BINARY_REPO_ROOT="$(verify_clean_worktree_for_binary "$FORGEWAY_BINARY_TREE" "FORGEWAY_BINARY_TREE")"
   BINARY_COMMIT="$(git -C "$BINARY_REPO_ROOT" rev-parse HEAD 2>/dev/null)" || \
-    die "failed to resolve HEAD in MAKEFAST_BINARY_TREE: $BINARY_REPO_ROOT"
-  if [ -n "${MAKEFAST_BINARY_COMMIT:-}" ]; then
-    if [[ ! "$MAKEFAST_BINARY_COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
-      die "MAKEFAST_BINARY_COMMIT must be a clean git commit hash (got '$MAKEFAST_BINARY_COMMIT')"
+    die "failed to resolve HEAD in FORGEWAY_BINARY_TREE: $BINARY_REPO_ROOT"
+  if [ -n "${FORGEWAY_BINARY_COMMIT:-}" ]; then
+    if [[ ! "$FORGEWAY_BINARY_COMMIT" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+      die "FORGEWAY_BINARY_COMMIT must be a clean git commit hash (got '$FORGEWAY_BINARY_COMMIT')"
     fi
-    resolved_override="$(git -C "$BINARY_REPO_ROOT" rev-parse --verify "${MAKEFAST_BINARY_COMMIT}^{commit}" 2>/dev/null)" || \
-      die "MAKEFAST_BINARY_COMMIT ($MAKEFAST_BINARY_COMMIT) not found in MAKEFAST_BINARY_TREE ($BINARY_REPO_ROOT)"
+    resolved_override="$(git -C "$BINARY_REPO_ROOT" rev-parse --verify "${FORGEWAY_BINARY_COMMIT}^{commit}" 2>/dev/null)" || \
+      die "FORGEWAY_BINARY_COMMIT ($FORGEWAY_BINARY_COMMIT) not found in FORGEWAY_BINARY_TREE ($BINARY_REPO_ROOT)"
     if [ "$resolved_override" != "$BINARY_COMMIT" ]; then
-      die "MAKEFAST_BINARY_COMMIT ($MAKEFAST_BINARY_COMMIT) does not match MAKEFAST_BINARY_TREE HEAD ($BINARY_COMMIT)"
+      die "FORGEWAY_BINARY_COMMIT ($FORGEWAY_BINARY_COMMIT) does not match FORGEWAY_BINARY_TREE HEAD ($BINARY_COMMIT)"
     fi
   fi
 fi
@@ -292,38 +292,38 @@ else
 fi
 
 # Resolve pinned engines (OpenTofu + Terraform).
-if [ -z "${MAKEFAST_TEST_TOFU:-}" ] || [ ! -x "${MAKEFAST_TEST_TOFU:-}" ] || \
-   [ -z "${MAKEFAST_TEST_TERRAFORM:-}" ] || [ ! -x "${MAKEFAST_TEST_TERRAFORM:-}" ]; then
+if [ -z "${FORGEWAY_TEST_TOFU:-}" ] || [ ! -x "${FORGEWAY_TEST_TOFU:-}" ] || \
+   [ -z "${FORGEWAY_TEST_TERRAFORM:-}" ] || [ ! -x "${FORGEWAY_TEST_TERRAFORM:-}" ]; then
   [ -f "$REPO_ROOT/scripts/fetch-engines.sh" ] || die "missing engine fetcher: $REPO_ROOT/scripts/fetch-engines.sh"
   fetch_out="$(bash "$REPO_ROOT/scripts/fetch-engines.sh")"
   while IFS= read -r fline || [ -n "$fline" ]; do
     fline="${fline#export }"
     case "$fline" in
-      MAKEFAST_TEST_TOFU=*)
-        val="${fline#MAKEFAST_TEST_TOFU=}"
+      FORGEWAY_TEST_TOFU=*)
+        val="${fline#FORGEWAY_TEST_TOFU=}"
         val="${val%\"}"; val="${val#\"}"
         val="${val%\'}"; val="${val#\'}"
         val="${val//\'\\\'\'/\'}"
-        MAKEFAST_TEST_TOFU="$val"
+        FORGEWAY_TEST_TOFU="$val"
         ;;
-      MAKEFAST_TEST_TERRAFORM=*)
-        val="${fline#MAKEFAST_TEST_TERRAFORM=}"
+      FORGEWAY_TEST_TERRAFORM=*)
+        val="${fline#FORGEWAY_TEST_TERRAFORM=}"
         val="${val%\"}"; val="${val#\"}"
         val="${val%\'}"; val="${val#\'}"
         val="${val//\'\\\'\'/\'}"
-        MAKEFAST_TEST_TERRAFORM="$val"
+        FORGEWAY_TEST_TERRAFORM="$val"
         ;;
     esac
   done <<<"$fetch_out"
 fi
 
-[ -n "${MAKEFAST_TEST_TOFU:-}" ] && [ -f "$MAKEFAST_TEST_TOFU" ] && [ -x "$MAKEFAST_TEST_TOFU" ] || \
-  die "MAKEFAST_TEST_TOFU is missing or not executable: ${MAKEFAST_TEST_TOFU:-<unset>}"
-[ -n "${MAKEFAST_TEST_TERRAFORM:-}" ] && [ -f "$MAKEFAST_TEST_TERRAFORM" ] && [ -x "$MAKEFAST_TEST_TERRAFORM" ] || \
-  die "MAKEFAST_TEST_TERRAFORM is missing or not executable: ${MAKEFAST_TEST_TERRAFORM:-<unset>}"
+[ -n "${FORGEWAY_TEST_TOFU:-}" ] && [ -f "$FORGEWAY_TEST_TOFU" ] && [ -x "$FORGEWAY_TEST_TOFU" ] || \
+  die "FORGEWAY_TEST_TOFU is missing or not executable: ${FORGEWAY_TEST_TOFU:-<unset>}"
+[ -n "${FORGEWAY_TEST_TERRAFORM:-}" ] && [ -f "$FORGEWAY_TEST_TERRAFORM" ] && [ -x "$FORGEWAY_TEST_TERRAFORM" ] || \
+  die "FORGEWAY_TEST_TERRAFORM is missing or not executable: ${FORGEWAY_TEST_TERRAFORM:-<unset>}"
 
-TOFU_REAL="$(resolve_file_realpath "$MAKEFAST_TEST_TOFU")"
-TERRAFORM_REAL="$(resolve_file_realpath "$MAKEFAST_TEST_TERRAFORM")"
+TOFU_REAL="$(resolve_file_realpath "$FORGEWAY_TEST_TOFU")"
+TERRAFORM_REAL="$(resolve_file_realpath "$FORGEWAY_TEST_TERRAFORM")"
 
 # Validate sample fixture inputs before creating scratch directory.
 SAMPLE_REPO_SRC="$REPO_ROOT/harness/fixtures/sample-repo"
@@ -337,7 +337,7 @@ CALLER_USER="${USER:-${LOGNAME:-}}"
 CALLER_HOST="$(hostname 2>/dev/null || true)"
 CALLER_PATH="${PATH:-/usr/bin:/bin}"
 
-WORK="$(mktemp -d "${CALLER_TMPDIR%/}/makefast-harness.XXXXXX")"
+WORK="$(mktemp -d "${CALLER_TMPDIR%/}/forgeway-harness.XXXXXX")"
 RUNNER_PID=""
 
 kill_runner_session() {
@@ -455,7 +455,7 @@ ln -s "$TOFU_REAL" "$WORK/bins/both/tofu"
 ln -s "$TERRAFORM_REAL" "$WORK/bins/both/terraform"
 ln -s "$TOFU_REAL" "$WORK/bins/tofu-only/tofu"
 ln -s "$TERRAFORM_REAL" "$WORK/bins/terraform-only/terraform"
-ln -sf "$MAKEFAST_BIN" "$WORK/bins/sys/makefast"
+ln -sf "$FORGEWAY_BIN" "$WORK/bins/sys/forgeway"
 
 SYS_UTILS=(
   sh bash env git cp mv rm mkdir cat grep sed awk tr cut head tail wc sort uniq
@@ -557,7 +557,7 @@ ENV_ARGS=(
   PATH="$WORK/bins/both:$WORK/bins/sys"
   WORK="$WORK"
   HARNESS_ROOT="$HARNESS_ROOT"
-  MAKEFAST_BIN="$MAKEFAST_REAL"
+  FORGEWAY_BIN="$FORGEWAY_REAL"
   TOFU_BIN="$TOFU_REAL"
   TERRAFORM_BIN="$TERRAFORM_REAL"
   ENGINE_BOTH_DIR="$WORK/bins/both"
@@ -578,7 +578,7 @@ if [ "$HARNESS_VM" -eq 1 ]; then
     HARNESS_LIMA_VM="${HARNESS_LIMA_VM:-mf-slice-2-t1}"
     HARNESS_BINARY_COMMIT="$BINARY_COMMIT"
     HARNESS_BINARY_REPO_ROOT="$BINARY_REPO_ROOT"
-    MAKEFAST_LINUX_BIN="${MAKEFAST_LINUX_BIN:-}"
+    FORGEWAY_LINUX_BIN="${FORGEWAY_LINUX_BIN:-}"
     HARNESS_CHROME_BIN="${HARNESS_CHROME_BIN:-$DEFAULT_CHROME_BIN}"
   )
 fi
@@ -742,7 +742,7 @@ scrub_free_text() {
   REPO_ROOT="$repo_val" \
   HARNESS_REPO_ROOT="$repo_val" \
   HARNESS_BINARY_REPO_ROOT="$BINARY_REPO_ROOT" \
-  MAKEFAST_BIN="$MAKEFAST_REAL" \
+  FORGEWAY_BIN="$FORGEWAY_REAL" \
   TOFU_BIN="$TOFU_REAL" \
   TERRAFORM_BIN="$TERRAFORM_REAL" \
   scrub_record_text "$1"

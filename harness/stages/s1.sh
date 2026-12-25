@@ -1,37 +1,37 @@
 #!/usr/bin/env bash
-# Stage S1 — Foundation: `makefast init` and `makefast plan` with OpenTofu and Terraform.
+# Stage S1 — Foundation: `forgeway init` and `forgeway plan` with OpenTofu and Terraform.
 # Written from docs/plans/slice-1.md and docs/plans/product-plan.md §7 row 1 (commit 1b4eea2).
 #
-# CHECK: S1-01 baseline — init without --force refuses to overwrite an existing makefast.toml
-# CHECK: S1-02 new — bare --no-prompt init creates no .makefast/ state directory
+# CHECK: S1-01 baseline — init without --force refuses to overwrite an existing forgeway.toml
+# CHECK: S1-02 new — bare --no-prompt init creates no .forgeway/ state directory
 # CHECK: S1-03 new — bare --no-prompt init reports scan findings, sets mode="ask" and [iac] opentofu/infra, and writes no unconfirmed sections
 # CHECK: S1-04 new — opentofu init reports root module infra/, CI workflow, Dockerfile, and compose.yaml
 # CHECK: S1-05 new — opentofu init writes [project], [iac], [approval], and [app] with no unconfirmed sections or cloud
-# CHECK: S1-06 new — opentofu init creates no .makefast/ state directory
+# CHECK: S1-06 new — opentofu init creates no .forgeway/ state directory
 # CHECK: S1-07 new — opentofu bare plan exits 0, reads [iac], initializes infra/.terraform, and reports counts
 # CHECK: S1-08 new — opentofu bare plan renders + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed
 # CHECK: S1-09 new — opentofu bare plan reads non-default backend state so terraform_data.kept is a no-op
-# CHECK: S1-10 new — opentofu bare plan creates no .makefast/ state directory
+# CHECK: S1-10 new — opentofu bare plan creates no .forgeway/ state directory
 # CHECK: S1-11 new — opentofu plan on invalid HCL exits non-zero with the engine error for main.tf
 # CHECK: S1-12 new — opentofu plan with only terraform on PATH exits non-zero naming OpenTofu
 # CHECK: S1-13 new — opentofu plan with only terraform on PATH does not run terraform or create infra/.terraform
 # CHECK: S1-14 new — opentofu plan with only terraform on PATH never prints the terraform version
-# CHECK: S1-15 new — opentofu runs leave no makefast.tfplan in infra/
+# CHECK: S1-15 new — opentofu runs leave no forgeway.tfplan in infra/
 # CHECK: S1-16 new — terraform init reports root module infra/, CI workflow, Dockerfile, and compose.yaml
 # CHECK: S1-17 new — terraform init writes [project], [iac], [approval], and [app] with no unconfirmed sections or cloud
-# CHECK: S1-18 new — terraform init creates no .makefast/ state directory
+# CHECK: S1-18 new — terraform init creates no .forgeway/ state directory
 # CHECK: S1-19 new — terraform bare plan exits 0, reads [iac], initializes infra/.terraform, and reports counts
 # CHECK: S1-20 new — terraform bare plan renders + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed
 # CHECK: S1-21 new — terraform bare plan reads non-default backend state so terraform_data.kept is a no-op
-# CHECK: S1-22 new — terraform bare plan creates no .makefast/ state directory
+# CHECK: S1-22 new — terraform bare plan creates no .forgeway/ state directory
 # CHECK: S1-23 new — terraform plan on invalid HCL exits non-zero with the engine error for main.tf
 # CHECK: S1-24 new — terraform plan with only tofu on PATH exits non-zero naming Terraform
 # CHECK: S1-25 new — terraform plan with only tofu on PATH does not run tofu or create infra/.terraform
 # CHECK: S1-26 new — terraform plan with only tofu on PATH never prints the opentofu version
-# CHECK: S1-27 new — terraform runs leave no makefast.tfplan in infra/
-# CHECK: S1-28 new — $WORK/repo retains the Terraform makefast.toml with [iac] and [app] for S2
-# CHECK: S1-29 new — --json init writes makefast.toml, emits pure JSON matching it, and creates no .makefast/
-# CHECK: S1-30 new — dangling-symlink makefast.toml stops bare plan naming makefast.toml without initializing .terraform
+# CHECK: S1-27 new — terraform runs leave no forgeway.tfplan in infra/
+# CHECK: S1-28 new — $WORK/repo retains the Terraform forgeway.toml with [iac] and [app] for S2
+# CHECK: S1-29 new — --json init writes forgeway.toml, emits pure JSON matching it, and creates no .forgeway/
+# CHECK: S1-30 new — dangling-symlink forgeway.toml stops bare plan naming forgeway.toml without initializing .terraform
 # CHECK: S1-31 new — module-dir .terraform-version selects Terraform ignoring examples/, and conflicting version files fail
 # CHECK: S1-32 new — live plan hides refreshed prior_state output and sensitive root variable secrets in text and --json
 
@@ -242,8 +242,8 @@ s1_verify_toml() {
 # Build non-default local backend state (`infra/state/custom.tfstate`) with the real
 # engine against `infra/base/main.tf`, switch `infra/main.tf` to `infra/changed/main.tf`,
 # and remove `.terraform`, `.terraform.lock.hcl`, `infra/base`, and `infra/changed` so:
-# 1. `infra` is the sole root module in the repository when `makefast init` scans it;
-# 2. `makefast plan` must run `init -input=false` (with backend enabled) to initialize
+# 1. `infra` is the sole root module in the repository when `forgeway init` scans it;
+# 2. `forgeway plan` must run `init -input=false` (with backend enabled) to initialize
 #    `infra/.terraform` and locate `infra/state/custom.tfstate`.
 s1_prepare_engine_repo() {
   local repo="$1"
@@ -306,7 +306,7 @@ s1_check_bare_init() {
 
   local toml_err=""
   if ! toml_err="$(s1_verify_toml "$toml_path" "bare" "opentofu")"; then
-    fail_check "$id" "bare --no-prompt init wrote invalid makefast.toml: $toml_err"
+    fail_check "$id" "bare --no-prompt init wrote invalid forgeway.toml: $toml_err"
   else
     pass_check "$id" "bare --no-prompt init reported scan findings and wrote only [project], [iac] (opentofu, infra), and [approval] (ask)"
   fi
@@ -333,7 +333,7 @@ s1_check_init_report() {
   fi
 }
 
-# Verify `makefast.toml` written by `init --no-prompt --compose-file compose.yaml --engine <engine>`
+# Verify `forgeway.toml` written by `init --no-prompt --compose-file compose.yaml --engine <engine>`
 # contains strictly `{[project], [iac], [approval], [[app.services]], [[app.databases]]}` with the
 # expected per-section keys and no unconfirmed or legacy sections.
 s1_check_init_toml() {
@@ -342,19 +342,19 @@ s1_check_init_toml() {
   local engine_cfg="$3"
 
   if [ ! -f "$toml_path" ]; then
-    fail_check "$id" "makefast.toml ($engine_cfg) was not created at $toml_path"
+    fail_check "$id" "forgeway.toml ($engine_cfg) was not created at $toml_path"
     return 0
   fi
 
   local toml_err=""
   if ! toml_err="$(s1_verify_toml "$toml_path" "full" "$engine_cfg")"; then
-    fail_check "$id" "makefast.toml ($engine_cfg) failed validation: $toml_err"
+    fail_check "$id" "forgeway.toml ($engine_cfg) failed validation: $toml_err"
   else
-    pass_check "$id" "makefast.toml ($engine_cfg) has [project], [iac] ($engine_cfg, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only"
+    pass_check "$id" "forgeway.toml ($engine_cfg) has [project], [iac] ($engine_cfg, infra), [approval] (ask), [[app.services]] (app), and [[app.databases]] (postgres) only"
   fi
 }
 
-# Verify bare `makefast plan` exit code, engine header, count summary, and `.terraform/` creation.
+# Verify bare `forgeway plan` exit code, engine header, count summary, and `.terraform/` creation.
 s1_check_plan_summary() {
   local id="$1"
   local rc="$2"
@@ -363,12 +363,12 @@ s1_check_plan_summary() {
   local repo="$5"
 
   if [ "$rc" -ne 0 ]; then
-    fail_check "$id" "bare makefast plan ($engine_display) exited $rc instead of 0"
+    fail_check "$id" "bare forgeway plan ($engine_display) exited $rc instead of 0"
     return 0
   fi
 
   if [ ! -d "$repo/infra/.terraform" ]; then
-    fail_check "$id" "bare makefast plan ($engine_display) did not initialize infra/.terraform"
+    fail_check "$id" "bare forgeway plan ($engine_display) did not initialize infra/.terraform"
     return 0
   fi
 
@@ -386,13 +386,13 @@ s1_check_plan_summary() {
   done
 
   if [ -n "$missing" ]; then
-    fail_check "$id" "bare makefast plan ($engine_display) output missed: $missing"
+    fail_check "$id" "bare forgeway plan ($engine_display) output missed: $missing"
   else
-    pass_check "$id" "bare makefast plan ($engine_display) exited 0, initialized infra/.terraform, and reported expected counts"
+    pass_check "$id" "bare forgeway plan ($engine_display) exited 0, initialized infra/.terraform, and reported expected counts"
   fi
 }
 
-# Verify bare `makefast plan` succeeded and shows the created, updated, and deleted resource addresses.
+# Verify bare `forgeway plan` succeeded and shows the created, updated, and deleted resource addresses.
 s1_check_plan_resources() {
   local id="$1"
   local rc="$2"
@@ -400,7 +400,7 @@ s1_check_plan_resources() {
   local engine_display="$4"
 
   if [ "$rc" -ne 0 ]; then
-    fail_check "$id" "bare makefast plan ($engine_display) exited $rc instead of 0"
+    fail_check "$id" "bare forgeway plan ($engine_display) exited $rc instead of 0"
     return 0
   fi
 
@@ -418,13 +418,13 @@ s1_check_plan_resources() {
   done
 
   if [ -n "$missing" ]; then
-    fail_check "$id" "bare makefast plan ($engine_display) missed resource lines: $missing"
+    fail_check "$id" "bare forgeway plan ($engine_display) missed resource lines: $missing"
   else
-    pass_check "$id" "bare makefast plan ($engine_display) listed + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed"
+    pass_check "$id" "bare forgeway plan ($engine_display) listed + terraform_data.added, ~ terraform_data.updated, and - terraform_data.removed"
   fi
 }
 
-# Verify bare `makefast plan` succeeded and read `infra/state/custom.tfstate` so
+# Verify bare `forgeway plan` succeeded and read `infra/state/custom.tfstate` so
 # `terraform_data.kept` does not appear as any action while appearing in the no-state control.
 s1_check_plan_kept_noop() {
   local id="$1"
@@ -446,7 +446,7 @@ s1_check_plan_kept_noop() {
     "$engine_label bare plan read infra/state/custom.tfstate so terraform_data.kept is a no-op"
 }
 
-# Verify `makefast plan` on invalid HCL exits non-zero and surfaces the engine's `main.tf` error.
+# Verify `forgeway plan` on invalid HCL exits non-zero and surfaces the engine's `main.tf` error.
 s1_check_invalid_hcl() {
   local id="$1"
   local rc="$2"
@@ -468,7 +468,7 @@ s1_check_invalid_hcl() {
   esac
 }
 
-# Verify `makefast plan` when only the other engine is on PATH fails naming the chosen engine.
+# Verify `forgeway plan` when only the other engine is on PATH fails naming the chosen engine.
 s1_check_wrong_engine_msg() {
   local id="$1"
   local rc="$2"
@@ -492,7 +492,7 @@ s1_check_wrong_engine_msg() {
 }
 
 # Verify `#2` succeeded, initialized `infra/.terraform` as the real positive control,
-# and left no `infra/makefast.tfplan` behind after `#2`..`#4`.
+# and left no `infra/forgeway.tfplan` behind after `#2`..`#4`.
 s1_check_no_tfplan() {
   local id="$1"
   local plan_rc="$2"
@@ -500,15 +500,15 @@ s1_check_no_tfplan() {
   local engine_label="$4"
 
   if [ "$plan_rc" -ne 0 ]; then
-    fail_check "$id" "$engine_label bare plan exited $plan_rc instead of 0 before checking infra/makefast.tfplan"
+    fail_check "$id" "$engine_label bare plan exited $plan_rc instead of 0 before checking infra/forgeway.tfplan"
     return 0
   fi
 
   check_path_absent_with_control \
     "$id" \
-    "$repo/infra/makefast.tfplan" \
+    "$repo/infra/forgeway.tfplan" \
     "$repo/infra/.terraform" \
-    "$engine_label runs initialized infra/.terraform and left no makefast.tfplan in infra/"
+    "$engine_label runs initialized infra/.terraform and left no forgeway.tfplan in infra/"
 }
 
 # Strictly parse a JSON object `{ ... }` from stdin with POSIX `awk` (rejecting any leading
@@ -854,13 +854,13 @@ s1_verify_json() {
   '
 }
 
-# Verify `makefast --json init --compose-file compose.yaml --engine opentofu` (`S1-29`).
+# Verify `forgeway --json init --compose-file compose.yaml --engine opentofu` (`S1-29`).
 s1_check_json_init() {
   local id="$1"
   local rc="$2"
   local out="$3"
   local repo="$4"
-  local toml_path="$repo/makefast.toml"
+  local toml_path="$repo/forgeway.toml"
 
   if [ "$rc" -ne 0 ]; then
     fail_check "$id" "--json init exited $rc instead of 0"
@@ -880,18 +880,18 @@ s1_check_json_init() {
 
   local toml_err=""
   if ! toml_err="$(s1_verify_toml "$toml_path" "full" "opentofu")"; then
-    fail_check "$id" "--json init wrote invalid makefast.toml: $toml_err"
+    fail_check "$id" "--json init wrote invalid forgeway.toml: $toml_err"
     return 0
   fi
 
   check_path_absent_with_control \
     "$id" \
-    "$repo/.makefast" \
+    "$repo/.forgeway" \
     "$toml_path" \
-    "--json init emitted valid JSON with no banner, wrote matching makefast.toml, and created no .makefast/"
+    "--json init emitted valid JSON with no banner, wrote matching forgeway.toml, and created no .forgeway/"
 }
 
-# Verify dangling-symlink `makefast.toml` stops bare `makefast plan` before any engine runs (`S1-30`).
+# Verify dangling-symlink `forgeway.toml` stops bare `forgeway plan` before any engine runs (`S1-30`).
 s1_check_dangling_toml() {
   local id="$1"
   local rc="$2"
@@ -900,14 +900,14 @@ s1_check_dangling_toml() {
   local control_terraform_dir="$5"
 
   if [ "$rc" -eq 0 ]; then
-    fail_check "$id" "bare makefast plan with dangling-symlink makefast.toml unexpectedly exited 0"
+    fail_check "$id" "bare forgeway plan with dangling-symlink forgeway.toml unexpectedly exited 0"
     return 0
   fi
 
   case "$all_out" in
-    *"makefast.toml"*) ;;
+    *"forgeway.toml"*) ;;
     *)
-      fail_check "$id" "bare makefast plan with dangling-symlink makefast.toml exited $rc without naming makefast.toml: $all_out"
+      fail_check "$id" "bare forgeway plan with dangling-symlink forgeway.toml exited $rc without naming forgeway.toml: $all_out"
       return 0
       ;;
   esac
@@ -916,7 +916,7 @@ s1_check_dangling_toml() {
     "$id" \
     "$dangling_repo/infra/.terraform" \
     "$control_terraform_dir" \
-    "dangling-symlink makefast.toml stopped bare plan naming makefast.toml without initializing infra/.terraform"
+    "dangling-symlink forgeway.toml stopped bare plan naming forgeway.toml without initializing infra/.terraform"
 }
 
 # Verify module-directory engine selection from `infra/.terraform-version` (ignoring `examples/demo/`)
@@ -1123,51 +1123,51 @@ s1_prepare_engine_repo "$S1_TF_REPO" "$TERRAFORM_BIN"
 
 S1_OVR_REPO="$WORK/repo-overwrite"
 cp -R "$S1_TOFU_REPO" "$S1_OVR_REPO"
-cat > "$S1_OVR_REPO/makefast.toml" <<'EOF'
+cat > "$S1_OVR_REPO/forgeway.toml" <<'EOF'
 [project]
 name = "keep-existing-sentinel"
 EOF
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_OVR "$S1_OVR_REPO" makefast init --no-prompt
-S1_OVR_AFTER="$(cat "$S1_OVR_REPO/makefast.toml" 2>/dev/null || true)"
+s1_run_in_dir S1_OVR "$S1_OVR_REPO" forgeway init --no-prompt
+S1_OVR_AFTER="$(cat "$S1_OVR_REPO/forgeway.toml" 2>/dev/null || true)"
 if [ "$S1_OVR_RC" -ne 0 ] \
   && [[ "$S1_OVR_ALL" == *"already exists"* ]] \
   && [[ "$S1_OVR_ALL" == *"--force"* ]] \
   && [[ "$S1_OVR_AFTER" == *"keep-existing-sentinel"* ]]
 then
-  pass_check "S1-01" "init without --force refused to overwrite existing makefast.toml and preserved its contents"
+  pass_check "S1-01" "init without --force refused to overwrite existing forgeway.toml and preserved its contents"
 else
   fail_check "S1-01" "init without --force did not refuse cleanly (rc=$S1_OVR_RC, out=$S1_OVR_ALL)"
 fi
 
 S1_BARE_REPO="$WORK/repo-bare-init"
 cp -R "$S1_TOFU_REPO" "$S1_BARE_REPO"
-s1_run_in_dir S1_BARE "$S1_BARE_REPO" makefast init --no-prompt
+s1_run_in_dir S1_BARE "$S1_BARE_REPO" forgeway init --no-prompt
 
 check_path_absent_with_control \
   "S1-02" \
-  "$S1_BARE_REPO/.makefast" \
-  "$S1_BARE_REPO/makefast.toml" \
-  "bare --no-prompt init creates makefast.toml without creating .makefast/"
+  "$S1_BARE_REPO/.forgeway" \
+  "$S1_BARE_REPO/forgeway.toml" \
+  "bare --no-prompt init creates forgeway.toml without creating .forgeway/"
 
-s1_check_bare_init "S1-03" "$S1_BARE_RC" "$S1_BARE_OUT" "$S1_BARE_REPO/makefast.toml"
+s1_check_bare_init "S1-03" "$S1_BARE_RC" "$S1_BARE_OUT" "$S1_BARE_REPO/forgeway.toml"
 
 # ---------------------------------------------------------------------------
-# OpenTofu #1 (`makefast init --no-prompt --compose-file compose.yaml --engine opentofu`)
+# OpenTofu #1 (`forgeway init --no-prompt --compose-file compose.yaml --engine opentofu`)
 # ---------------------------------------------------------------------------
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
 s1_run_in_dir S1_INIT_TOFU "$S1_TOFU_REPO" \
-  makefast init --no-prompt --compose-file compose.yaml --engine opentofu
+  forgeway init --no-prompt --compose-file compose.yaml --engine opentofu
 
 s1_check_init_report "S1-04" "$S1_INIT_TOFU_RC" "$S1_INIT_TOFU_OUT" "opentofu"
-s1_check_init_toml "S1-05" "$S1_TOFU_REPO/makefast.toml" "opentofu"
+s1_check_init_toml "S1-05" "$S1_TOFU_REPO/forgeway.toml" "opentofu"
 check_path_absent_with_control \
   "S1-06" \
-  "$S1_TOFU_REPO/.makefast" \
-  "$S1_TOFU_REPO/makefast.toml" \
-  "opentofu init creates makefast.toml without creating .makefast/"
+  "$S1_TOFU_REPO/.forgeway" \
+  "$S1_TOFU_REPO/forgeway.toml" \
+  "opentofu init creates forgeway.toml without creating .forgeway/"
 
 # Prepare isolated copies before #2 creates `infra/.terraform` in `$S1_TOFU_REPO`.
 S1_NOSTATE_TOFU="$WORK/repo-nostate-opentofu"
@@ -1183,12 +1183,12 @@ EOF
 cp -R "$S1_TOFU_REPO" "$S1_WRONG_TOFU"
 
 # ---------------------------------------------------------------------------
-# OpenTofu #2 & #3 (bare `makefast plan` and invalid-HCL `makefast plan`)
+# OpenTofu #2 & #3 (bare `forgeway plan` and invalid-HCL `forgeway plan`)
 # ---------------------------------------------------------------------------
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_NOSTATE_PLAN_TOFU "$S1_NOSTATE_TOFU" makefast plan
-s1_run_in_dir S1_PLAN_TOFU "$S1_TOFU_REPO" makefast plan
+s1_run_in_dir S1_NOSTATE_PLAN_TOFU "$S1_NOSTATE_TOFU" forgeway plan
+s1_run_in_dir S1_PLAN_TOFU "$S1_TOFU_REPO" forgeway plan
 
 s1_check_plan_summary "S1-07" "$S1_PLAN_TOFU_RC" "$S1_PLAN_TOFU_OUT" "OpenTofu" "$S1_TOFU_REPO"
 s1_check_plan_resources "S1-08" "$S1_PLAN_TOFU_RC" "$S1_PLAN_TOFU_OUT" "OpenTofu"
@@ -1200,28 +1200,28 @@ s1_check_plan_kept_noop \
   "opentofu"
 check_path_absent_with_control \
   "S1-10" \
-  "$S1_TOFU_REPO/.makefast" \
+  "$S1_TOFU_REPO/.forgeway" \
   "$S1_TOFU_REPO/infra/.terraform" \
-  "opentofu bare plan creates no .makefast/ state directory"
+  "opentofu bare plan creates no .forgeway/ state directory"
 
-s1_run_in_dir S1_BAD_PLAN_TOFU "$S1_BAD_TOFU" makefast plan
+s1_run_in_dir S1_BAD_PLAN_TOFU "$S1_BAD_TOFU" forgeway plan
 s1_check_invalid_hcl "S1-11" "$S1_BAD_PLAN_TOFU_RC" "$S1_BAD_PLAN_TOFU_ALL" "OpenTofu"
 
 # ---------------------------------------------------------------------------
-# Terraform #1 (`makefast init --no-prompt --compose-file compose.yaml --engine terraform`)
+# Terraform #1 (`forgeway init --no-prompt --compose-file compose.yaml --engine terraform`)
 # ---------------------------------------------------------------------------
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
 s1_run_in_dir S1_INIT_TF "$S1_TF_REPO" \
-  makefast init --no-prompt --compose-file compose.yaml --engine terraform
+  forgeway init --no-prompt --compose-file compose.yaml --engine terraform
 
 s1_check_init_report "S1-16" "$S1_INIT_TF_RC" "$S1_INIT_TF_OUT" "terraform"
-s1_check_init_toml "S1-17" "$S1_TF_REPO/makefast.toml" "terraform"
+s1_check_init_toml "S1-17" "$S1_TF_REPO/forgeway.toml" "terraform"
 check_path_absent_with_control \
   "S1-18" \
-  "$S1_TF_REPO/.makefast" \
-  "$S1_TF_REPO/makefast.toml" \
-  "terraform init creates makefast.toml without creating .makefast/"
+  "$S1_TF_REPO/.forgeway" \
+  "$S1_TF_REPO/forgeway.toml" \
+  "terraform init creates forgeway.toml without creating .forgeway/"
 
 # Prepare isolated copies before #2 creates `infra/.terraform` in `$S1_TF_REPO`.
 S1_NOSTATE_TF="$WORK/repo-nostate-terraform"
@@ -1237,12 +1237,12 @@ EOF
 cp -R "$S1_TF_REPO" "$S1_WRONG_TF"
 
 # ---------------------------------------------------------------------------
-# Terraform #2 & #3 (bare `makefast plan` and invalid-HCL `makefast plan`)
+# Terraform #2 & #3 (bare `forgeway plan` and invalid-HCL `forgeway plan`)
 # ---------------------------------------------------------------------------
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_NOSTATE_PLAN_TF "$S1_NOSTATE_TF" makefast plan
-s1_run_in_dir S1_PLAN_TF "$S1_TF_REPO" makefast plan
+s1_run_in_dir S1_NOSTATE_PLAN_TF "$S1_NOSTATE_TF" forgeway plan
+s1_run_in_dir S1_PLAN_TF "$S1_TF_REPO" forgeway plan
 
 s1_check_plan_summary "S1-19" "$S1_PLAN_TF_RC" "$S1_PLAN_TF_OUT" "Terraform" "$S1_TF_REPO"
 s1_check_plan_resources "S1-20" "$S1_PLAN_TF_RC" "$S1_PLAN_TF_OUT" "Terraform"
@@ -1254,19 +1254,19 @@ s1_check_plan_kept_noop \
   "terraform"
 check_path_absent_with_control \
   "S1-22" \
-  "$S1_TF_REPO/.makefast" \
+  "$S1_TF_REPO/.forgeway" \
   "$S1_TF_REPO/infra/.terraform" \
-  "terraform bare plan creates no .makefast/ state directory"
+  "terraform bare plan creates no .forgeway/ state directory"
 
-s1_run_in_dir S1_BAD_PLAN_TF "$S1_BAD_TF" makefast plan
+s1_run_in_dir S1_BAD_PLAN_TF "$S1_BAD_TF" forgeway plan
 s1_check_invalid_hcl "S1-23" "$S1_BAD_PLAN_TF_RC" "$S1_BAD_PLAN_TF_ALL" "Terraform"
 
 # ---------------------------------------------------------------------------
-# OpenTofu #4 & #5 (wrong engine on PATH; no makefast.tfplan left behind)
+# OpenTofu #4 & #5 (wrong engine on PATH; no forgeway.tfplan left behind)
 # ---------------------------------------------------------------------------
 
 export PATH="$TERRAFORM_ONLY_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_WRONG_PLAN_TOFU "$S1_WRONG_TOFU" makefast plan
+s1_run_in_dir S1_WRONG_PLAN_TOFU "$S1_WRONG_TOFU" forgeway plan
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
 
 s1_check_wrong_engine_msg "S1-12" "$S1_WRONG_PLAN_TOFU_RC" "$S1_WRONG_PLAN_TOFU_ALL" "OpenTofu" "tofu"
@@ -1284,11 +1284,11 @@ check_not_contains_with_control \
 s1_check_no_tfplan "S1-15" "$S1_PLAN_TOFU_RC" "$S1_TOFU_REPO" "opentofu"
 
 # ---------------------------------------------------------------------------
-# Terraform #4 & #5 (wrong engine on PATH; no makefast.tfplan left behind; S2 handoff)
+# Terraform #4 & #5 (wrong engine on PATH; no forgeway.tfplan left behind; S2 handoff)
 # ---------------------------------------------------------------------------
 
 export PATH="$TOFU_ONLY_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_WRONG_PLAN_TF "$S1_WRONG_TF" makefast plan
+s1_run_in_dir S1_WRONG_PLAN_TF "$S1_WRONG_TF" forgeway plan
 export PATH="$S1_SAVED_PATH"
 
 s1_check_wrong_engine_msg "S1-24" "$S1_WRONG_PLAN_TF_RC" "$S1_WRONG_PLAN_TF_ALL" "Terraform" "terraform"
@@ -1305,39 +1305,39 @@ check_not_contains_with_control \
   "terraform plan with only tofu on PATH never printed opentofu version $S1_TOFU_VER"
 s1_check_no_tfplan "S1-27" "$S1_PLAN_TF_RC" "$S1_TF_REPO" "terraform"
 
-# Verify `$WORK/repo` holds the complete Terraform `makefast.toml` from #1 for S2.
-s1_check_init_toml "S1-28" "$S1_TF_REPO/makefast.toml" "terraform"
+# Verify `$WORK/repo` holds the complete Terraform `forgeway.toml` from #1 for S2.
+s1_check_init_toml "S1-28" "$S1_TF_REPO/forgeway.toml" "terraform"
 
 # ---------------------------------------------------------------------------
 # H2 ratcheted binary & cross-command checks (S1-29 to S1-32)
 # ---------------------------------------------------------------------------
 
-# S1-29: `makefast --json init --compose-file compose.yaml --engine opentofu`
+# S1-29: `forgeway --json init --compose-file compose.yaml --engine opentofu`
 S1_JSON_INIT_REPO="$WORK/repo-json-init"
 cp -R "$S1_TOFU_REPO" "$S1_JSON_INIT_REPO"
 rm -rf \
-  "$S1_JSON_INIT_REPO/makefast.toml" \
-  "$S1_JSON_INIT_REPO/.makefast" \
+  "$S1_JSON_INIT_REPO/forgeway.toml" \
+  "$S1_JSON_INIT_REPO/.forgeway" \
   "$S1_JSON_INIT_REPO/infra/.terraform" \
   "$S1_JSON_INIT_REPO/infra/.terraform.lock.hcl"
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
 s1_run_in_dir S1_JSON_INIT "$S1_JSON_INIT_REPO" \
-  makefast --json init --compose-file compose.yaml --engine opentofu
+  forgeway --json init --compose-file compose.yaml --engine opentofu
 s1_check_json_init "S1-29" "$S1_JSON_INIT_RC" "$S1_JSON_INIT_OUT" "$S1_JSON_INIT_REPO"
 
-# S1-30: Dangling-symlink `makefast.toml` stops bare `makefast plan` naming `makefast.toml`
+# S1-30: Dangling-symlink `forgeway.toml` stops bare `forgeway plan` naming `forgeway.toml`
 S1_DANGLING="$WORK/repo-dangling-toml"
 cp -R "$S1_TOFU_REPO" "$S1_DANGLING"
 rm -rf \
-  "$S1_DANGLING/makefast.toml" \
-  "$S1_DANGLING/.makefast" \
+  "$S1_DANGLING/forgeway.toml" \
+  "$S1_DANGLING/.forgeway" \
   "$S1_DANGLING/infra/.terraform" \
   "$S1_DANGLING/infra/.terraform.lock.hcl"
-ln -sf missing.toml "$S1_DANGLING/makefast.toml"
+ln -sf missing.toml "$S1_DANGLING/forgeway.toml"
 
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_DANGLING_PLAN "$S1_DANGLING" makefast plan
+s1_run_in_dir S1_DANGLING_PLAN "$S1_DANGLING" forgeway plan
 s1_check_dangling_toml \
   "S1-30" \
   "$S1_DANGLING_PLAN_RC" \
@@ -1349,11 +1349,11 @@ s1_check_dangling_toml \
 S1_MOD_EVID="$WORK/repo-mod-evidence"
 cp -R "$S1_TF_REPO" "$S1_MOD_EVID"
 rm -rf \
-  "$S1_MOD_EVID/makefast.toml" \
-  "$S1_MOD_EVID/.makefast" \
+  "$S1_MOD_EVID/forgeway.toml" \
+  "$S1_MOD_EVID/.forgeway" \
   "$S1_MOD_EVID/infra/.terraform" \
   "$S1_MOD_EVID/infra/.terraform.lock.hcl"
-cat > "$S1_MOD_EVID/makefast.toml" <<'EOF'
+cat > "$S1_MOD_EVID/forgeway.toml" <<'EOF'
 [project]
 name = "mod-evidence"
 
@@ -1371,7 +1371,7 @@ printf '1.13.11\n' > "$S1_MOD_EVID/infra/examples/demo/.opentofu-version"
 printf 'resource "terraform_data" "decoy_inner" {}\n' > "$S1_MOD_EVID/infra/examples/demo/main.tofu"
 
 export PATH="$TERRAFORM_ONLY_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_MOD_A "$S1_MOD_EVID" makefast plan
+s1_run_in_dir S1_MOD_A "$S1_MOD_EVID" forgeway plan
 S1_MOD_A_INIT_OK=0
 if [ -d "$S1_MOD_EVID/infra/.terraform" ]; then
   S1_MOD_A_INIT_OK=1
@@ -1380,7 +1380,7 @@ fi
 rm -rf "$S1_MOD_EVID/infra/.terraform" "$S1_MOD_EVID/infra/.terraform.lock.hcl"
 printf '1.13.11\n' > "$S1_MOD_EVID/infra/.opentofu-version"
 export PATH="$ENGINE_BOTH_DIR:$SYS_BIN_DIR"
-s1_run_in_dir S1_MOD_B "$S1_MOD_EVID" makefast plan
+s1_run_in_dir S1_MOD_B "$S1_MOD_EVID" forgeway plan
 
 s1_check_module_engine_evidence \
   "S1-31" \
@@ -1397,8 +1397,8 @@ s1_check_module_engine_evidence \
 S1_SEC_REPO="$WORK/repo-secret-plan"
 cp -R "$S1_TOFU_REPO" "$S1_SEC_REPO"
 rm -rf \
-  "$S1_SEC_REPO/makefast.toml" \
-  "$S1_SEC_REPO/.makefast" \
+  "$S1_SEC_REPO/forgeway.toml" \
+  "$S1_SEC_REPO/.forgeway" \
   "$S1_SEC_REPO/infra/.terraform" \
   "$S1_SEC_REPO/infra/.terraform.lock.hcl" \
   "$S1_SEC_REPO/infra/state"
@@ -1487,7 +1487,7 @@ resource "terraform_data" "keyed" {
 EOF
 
 rm -rf "$S1_SEC_REPO/infra/.terraform" "$S1_SEC_REPO/infra/.terraform.lock.hcl"
-cat > "$S1_SEC_REPO/makefast.toml" <<'EOF'
+cat > "$S1_SEC_REPO/forgeway.toml" <<'EOF'
 [project]
 name = "secret-plan"
 
@@ -1499,8 +1499,8 @@ dir = "infra"
 mode = "ask"
 EOF
 
-s1_run_in_dir S1_SEC_TEXT "$S1_SEC_REPO" makefast plan
-s1_run_in_dir S1_SEC_JSON "$S1_SEC_REPO" makefast --json plan
+s1_run_in_dir S1_SEC_TEXT "$S1_SEC_REPO" forgeway plan
+s1_run_in_dir S1_SEC_JSON "$S1_SEC_REPO" forgeway --json plan
 export PATH="$S1_SAVED_PATH"
 
 S1_SEC_POS_CTRL="$(cat "$S1_SEC_REPO/infra/state/custom.tfstate" "$S1_SEC_REPO/infra/main.tf")"

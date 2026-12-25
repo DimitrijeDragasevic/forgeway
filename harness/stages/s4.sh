@@ -2,8 +2,8 @@
 # Stage S4 — Record, Replay & Proof: live traffic recording, deterministic multi-run
 # replay, measured Tri-Fork before/after proof, Ed25519 receipt verification, and PR markdown.
 #
-# CHECK: S4-01 new — makefast record captures live scrubbed traffic and makefast replay verifies 3/3 identical runs
-# CHECK: S4-02 new — makefast prove measures Tri-Fork before/after latency & diffs, emits PR markdown, and signs a verifiable receipt
+# CHECK: S4-01 new — forgeway record captures live scrubbed traffic and forgeway replay verifies 3/3 identical runs
+# CHECK: S4-02 new — forgeway prove measures Tri-Fork before/after latency & diffs, emits PR markdown, and signs a verifiable receipt
 
 set -euo pipefail
 # shellcheck source=../lib.sh
@@ -31,7 +31,7 @@ def make_handler(is_cand):
             }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("x-mf-sql-queries", "2")
+            self.send_header("x-fw-sql-queries", "2")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -58,7 +58,7 @@ for _ in $(seq 1 30); do
   sleep 0.1
 done
 
-"$MAKEFAST_BIN" --root "$WORK/repo" record \
+"$FORGEWAY_BIN" --root "$WORK/repo" record \
   --upstream "http://127.0.0.1:${BASE_PORT}" \
   --bind "127.0.0.1:${REC_PORT}" \
   --corpus-out "$S4_DIR/corpus.json" \
@@ -76,7 +76,7 @@ curl -fsS "http://127.0.0.1:${REC_PORT}/api/health" >/dev/null 2>&1 || true
 wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
 
-run_cmd S4_REPLAY "$MAKEFAST_BIN" --root "$WORK/repo" --json replay \
+run_cmd S4_REPLAY "$FORGEWAY_BIN" --root "$WORK/repo" --json replay \
   --corpus "$S4_DIR/corpus.json" \
   --target "http://127.0.0.1:${BASE_PORT}" \
   --runs 3 \
@@ -89,7 +89,7 @@ else
   fail_check "S4-01" "record/replay failed (rc=$S4_REPLAY_RC out=${S4_REPLAY_OUT:0:200})"
 fi
 
-run_cmd S4_PROVE "$MAKEFAST_BIN" --root "$WORK/repo" --json prove \
+run_cmd S4_PROVE "$FORGEWAY_BIN" --root "$WORK/repo" --json prove \
   --corpus "$S4_DIR/corpus.json" \
   --base-a "http://127.0.0.1:${BASE_PORT}" \
   --base-b "http://127.0.0.1:${BASE_PORT}" \
@@ -98,7 +98,7 @@ run_cmd S4_PROVE "$MAKEFAST_BIN" --root "$WORK/repo" --json prove \
   --comment-out "$S4_DIR/pr-comment.md" \
   --receipt-out "$S4_DIR/receipt.json"
 
-run_cmd S4_VERIFY "$MAKEFAST_BIN" --root "$WORK/repo" --json receipt-verify "$S4_DIR/receipt.json"
+run_cmd S4_VERIFY "$FORGEWAY_BIN" --root "$WORK/repo" --json receipt-verify "$S4_DIR/receipt.json"
 
 if [ -s "$S4_DIR/pr-comment.md" ] && [ "$S4_VERIFY_RC" -eq 0 ] && \
    jq -e '.verified == true' <<<"$S4_VERIFY_OUT" >/dev/null 2>&1 && \

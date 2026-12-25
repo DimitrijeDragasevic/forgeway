@@ -313,11 +313,11 @@ export function subscribeLiveEvents(
     source.onerror = () => {
       onStateChange?.('reconnecting');
     };
-    source.addEventListener('makefast', handleEvent);
+    source.addEventListener('forgeway', handleEvent);
     source.onmessage = handleEvent;
 
     return () => {
-      source.removeEventListener('makefast', handleEvent);
+      source.removeEventListener('forgeway', handleEvent);
       source.onopen = null;
       source.onerror = null;
       source.onmessage = null;

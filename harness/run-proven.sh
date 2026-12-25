@@ -20,9 +20,9 @@ if [ "$proven" -eq 0 ]; then
   exit 0
 fi
 
-cargo build --release -p mf-cli
+cargo build --release -p fw-cli
 if [ "$proven" -ge 2 ]; then
-  bash harness/run.sh "$proven" --binary target/release/makefast --vm
+  bash harness/run.sh "$proven" --binary target/release/forgeway --vm
 else
-  bash harness/run.sh "$proven" --binary target/release/makefast
+  bash harness/run.sh "$proven" --binary target/release/forgeway
 fi

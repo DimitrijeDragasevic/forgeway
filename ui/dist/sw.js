@@ -1,6 +1,6 @@
 'use strict';
 
-// Network-only Service Worker for Makefast Console Web Push notifications.
+// Network-only Service Worker for Forgeway Console Web Push notifications.
 // Never cache HTML, JS/CSS bundles, or API responses so stopping the local
 // server immediately stops serving the console instead of booting a stale shell.
 
@@ -36,9 +36,9 @@ self.addEventListener('fetch', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'Makefast Alert',
-    body: 'Action required in Makefast Console',
-    tag: 'makefast-notification',
+    title: 'Forgeway Alert',
+    body: 'Action required in Forgeway Console',
+    tag: 'forgeway-notification',
     url: '/',
   };
   if (event.data) {

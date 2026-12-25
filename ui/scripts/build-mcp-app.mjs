@@ -30,9 +30,9 @@ const html = `<!doctype html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="makefast-surface" content="mcp-app" />
+    <meta name="forgeway-surface" content="mcp-app" />
     <meta name="theme-color" content="#050506" />
-    <title>Makefast</title>
+    <title>Forgeway</title>
     <style>${cssContent}</style>
   </head>
   <body>

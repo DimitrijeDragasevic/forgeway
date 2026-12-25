@@ -7,7 +7,7 @@ import type { ConsoleExtendedSnapshot } from '../types';
 function makeSnapshot(overrides?: Partial<ConsoleExtendedSnapshot>): ConsoleExtendedSnapshot {
   return {
     snapshot: {
-      project_name: 'makefast',
+      project_name: 'forgeway',
       approval_mode: 'ask',
       cloud: null,
       public_key_hex: 'aabbccddeeff001122334455',
@@ -15,8 +15,8 @@ function makeSnapshot(overrides?: Partial<ConsoleExtendedSnapshot>): ConsoleExte
         {
           fork_id: 'fork-pr-101',
           created_at_utc: '2026-12-17T12:00:00Z',
-          source_dir: '/repo/.makefast/golden',
-          fork_dir: '/repo/.makefast/forks/fork-pr-101',
+          source_dir: '/repo/.forgeway/golden',
+          fork_dir: '/repo/.forgeway/forks/fork-pr-101',
           backend_used: 'apfs_clone',
           duration_ms: 120,
           physical_delta_bytes: 4096,
@@ -311,7 +311,7 @@ describe('App (3-tab local console)', () => {
     globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       if (headers['Authorization'] === 'Bearer secret-token') sawAuth = true;
-      return new Response('event: makefast\ndata: {"event_type":"refresh"}\n\n', { status: 200 });
+      return new Response('event: forgeway\ndata: {"event_type":"refresh"}\n\n', { status: 200 });
     }) as typeof fetch;
 
     const onUpdate = vi.fn();

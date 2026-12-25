@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 function airGapBundleSanitizer(): Plugin {
   return {
-    name: 'makefast-air-gap-sanitizer',
+    name: 'forgeway-air-gap-sanitizer',
     renderChunk(code) {
       // Strip all external https:// URLs and non-W3C http:// URLs from compiled JS chunks
       // so both `ui/dist` and single-file `ui/dist-mcp/mcp-app.html` remain 100% air-gapped.
@@ -17,8 +17,8 @@ function airGapBundleSanitizer(): Plugin {
   };
 }
 
-const backendTarget = process.env.MAKEFAST_BACKEND_URL || 'http://127.0.0.1:8789';
-const vitePort = Number(process.env.MAKEFAST_VITE_PORT || 5173);
+const backendTarget = process.env.FORGEWAY_BACKEND_URL || 'http://127.0.0.1:8789';
+const vitePort = Number(process.env.FORGEWAY_VITE_PORT || 5173);
 
 export default defineConfig({
   plugins: [react(), airGapBundleSanitizer()],

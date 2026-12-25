@@ -116,8 +116,8 @@ function makeFork(id: string): ForkHandle {
   return {
     fork_id: id,
     created_at_utc: '2026-12-23T01:00:00Z',
-    source_dir: '/repo/.makefast/golden',
-    fork_dir: `/repo/.makefast/forks/${id}`,
+    source_dir: '/repo/.forgeway/golden',
+    fork_dir: `/repo/.forgeway/forks/${id}`,
     backend_used: 'apfs_clone',
     duration_ms: 14,
     physical_delta_bytes: 0,
@@ -245,7 +245,7 @@ class ReferenceConsoleBackend {
     if (req.target_dir && req.target_dir.includes('..')) {
       throw new Error('target_dir escapes workspace root');
     }
-    const dir = req.target_dir ?? 'tests/makefast';
+    const dir = req.target_dir ?? 'tests/forgeway';
     return {
       profile_id: req.profile_id,
       target_dir: dir,
@@ -399,8 +399,8 @@ describe('Dual-Transport Differential Equivalence & Algebraic Payload Laws', () 
   afterEach(() => {
     globalThis.fetch = originalFetch;
     vi.restoreAllMocks();
-    document.querySelectorAll('meta[name="makefast-surface"]').forEach((m) => m.remove());
-    delete (window as unknown as { __MAKEFAST_SURFACE__?: string }).__MAKEFAST_SURFACE__;
+    document.querySelectorAll('meta[name="forgeway-surface"]').forEach((m) => m.remove());
+    delete (window as unknown as { __FORGEWAY_SURFACE__?: string }).__FORGEWAY_SURFACE__;
     window.history.replaceState({}, '', '/');
   });
 
@@ -705,12 +705,12 @@ describe('Dual-Transport Differential Equivalence & Algebraic Payload Laws', () 
     expect(detectConsoleSurface()).toBe('mcp-app');
 
     window.history.replaceState({}, '', '/');
-    (window as unknown as { __MAKEFAST_SURFACE__?: string }).__MAKEFAST_SURFACE__ = 'mcp-app';
+    (window as unknown as { __FORGEWAY_SURFACE__?: string }).__FORGEWAY_SURFACE__ = 'mcp-app';
     expect(detectConsoleSurface()).toBe('mcp-app');
 
-    delete (window as unknown as { __MAKEFAST_SURFACE__?: string }).__MAKEFAST_SURFACE__;
+    delete (window as unknown as { __FORGEWAY_SURFACE__?: string }).__FORGEWAY_SURFACE__;
     const meta = document.createElement('meta');
-    meta.setAttribute('name', 'makefast-surface');
+    meta.setAttribute('name', 'forgeway-surface');
     meta.setAttribute('content', 'mcp-app');
     document.head.appendChild(meta);
     expect(detectConsoleSurface()).toBe('mcp-app');

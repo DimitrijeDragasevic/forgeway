@@ -6,7 +6,7 @@ import type { ConsoleExtendedSnapshot } from '../types';
 function makeCrossTabSnapshot(): ConsoleExtendedSnapshot {
   return {
     snapshot: {
-      project_name: 'makefast',
+      project_name: 'forgeway',
       approval_mode: 'ask',
       cloud: null,
       public_key_hex: 'aabbcc',
@@ -31,7 +31,7 @@ function makeCrossTabSnapshot(): ConsoleExtendedSnapshot {
         {
           run_id: 'run-101',
           created_at_utc: '2026-12-17T12:01:00Z',
-          repo: 'acme/makefast',
+          repo: 'acme/forgeway',
           pr_number: 101,
           candidate_commit: 'fe4eab812345',
           decision: {
@@ -59,7 +59,7 @@ function makeCrossTabSnapshot(): ConsoleExtendedSnapshot {
       {
         profile_id: 'prof-101',
         created_at_utc: '2026-12-17T12:02:00Z',
-        app_name: 'makefast',
+        app_name: 'forgeway',
         feature_name: 'PR #101 · Trace Waterfall',
         baseline_ref: 'main',
         candidate_ref: 'feat/waterfall@fe4eab8',
