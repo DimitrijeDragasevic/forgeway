@@ -402,7 +402,7 @@ fn block_on_ready_future<F: std::future::Future>(fut: F) -> F::Output {
 
     let waker = unsafe { Waker::from_raw(noop_raw_waker()) };
     let mut cx = Context::from_waker(&waker);
-    let mut pinned = Box::pin(fut);
+    let mut pinned = std::pin::pin!(fut);
     match pinned.as_mut().poll(&mut cx) {
         Poll::Ready(val) => val,
         Poll::Pending => panic!("expected immediate ready future"),

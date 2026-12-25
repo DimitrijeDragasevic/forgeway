@@ -118,6 +118,14 @@ impl AsRef<str> for PinnedImageDigest {
     }
 }
 
+impl std::str::FromStr for PinnedImageDigest {
+    type Err = RunnerError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse(value)
+    }
+}
+
 impl TryFrom<&str> for PinnedImageDigest {
     type Error = RunnerError;
 
