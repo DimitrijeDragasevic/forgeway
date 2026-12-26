@@ -1,7 +1,7 @@
 //! Production PromQL AST evaluator (`promql_parser` v0.11) over [`TelemetryStore`] metrics
 //! and synthesized OpenTelemetry span RED series (`http_requests_total`,
 //! `http_request_errors_total`, `http_request_duration_ms_bucket`, and
-//! `http_request_duration_seconds_bucket`) (`product-plan.md §8`).
+//! `http_request_duration_seconds_bucket`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};

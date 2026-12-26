@@ -268,7 +268,7 @@ impl CloudHypervisorDriver {
 // ---------------------------------------------------------------------------
 
 /// Injects `GODEBUG=multipathtcp=0` into `env` while preserving any unrelated `GODEBUG`
-/// flags (`product-plan.md §3.1`, `measurements/restore-network` MPTCP under CRIU).
+/// flags (`measurements/restore-network` MPTCP under CRIU).
 ///
 /// Go 1.24+ enables MPTCP (`IPPROTO_MPTCP = 262`) on TCP listeners by default, which
 /// causes `criu dump` to abort with `inet: Unsupported proto 262`. Setting

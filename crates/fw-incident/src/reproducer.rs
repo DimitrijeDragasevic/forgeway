@@ -32,6 +32,7 @@ pub struct IncidentReproRequest {
     pub candidate_fix_origin: Option<String>,
     pub candidate_fix_commit: Option<String>,
     pub repo: String,
+    #[serde(default)]
     pub fork_target_root: PathBuf,
     pub mask_salt: String,
     pub safety_margin_secs: i64,
@@ -135,7 +136,15 @@ pub async fn reproduce_and_prove_incident(
     };
 
     let (broken_responses, broken_sql) =
-        replay_corpus_against_target(&req.corpus, &req.broken_origin).await?;
+        match replay_corpus_against_target(&req.corpus, &req.broken_origin).await {
+            Ok(v) => v,
+            Err(err) => {
+                if let Some(ref fid) = repro_fork_id {
+                    let _ = fork_mgr.destroy_fork(fid);
+                }
+                return Err(err.into());
+            }
+        };
 
     let mut failing_exchange_ids = Vec::new();
     for (exchange, resp) in req.corpus.exchanges.iter().zip(broken_responses.iter()) {
@@ -187,7 +196,15 @@ pub async fn reproduce_and_prove_incident(
     };
 
     // Case 3: Candidate fix supplied -> replay corpus and verify 0 5xx + 0 regressions.
-    let (fix_responses, fix_sql) = replay_corpus_against_target(&req.corpus, fix_url).await?;
+    let (fix_responses, fix_sql) = match replay_corpus_against_target(&req.corpus, fix_url).await {
+        Ok(v) => v,
+        Err(err) => {
+            if let Some(ref fid) = repro_fork_id {
+                let _ = fork_mgr.destroy_fork(fid);
+            }
+            return Err(err.into());
+        }
+    };
 
     let after_5xx_count = fix_responses
         .iter()

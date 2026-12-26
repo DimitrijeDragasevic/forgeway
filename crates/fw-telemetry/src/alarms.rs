@@ -1,6 +1,6 @@
 //! Persistent SQLite WAL Alarms Engine (`AlarmStore` & `AlarmEngine`), on-call schedules,
 //! unacknowledged escalation, CLI warning banner formatting, and `fw_protocol::IncidentAlert`
-//! bridging (`product-plan.md §2, §3.8`).
+//! bridging.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -602,7 +602,7 @@ impl AlarmEngine {
 }
 
 /// Renders a multi-line CLI warning banner when one or more alarms in `alarms` are in
-/// [`AlarmState::Firing`] (`product-plan.md §2`: *"Shows a warning when an alarm is active"*).
+/// [`AlarmState::Firing`] (*"Shows a warning when an alarm is active"*).
 /// Returns `None` when zero alarms are currently `Firing`.
 pub fn format_cli_alarm_banner(alarms: &[ActiveAlarm]) -> Option<String> {
     let firing: Vec<&ActiveAlarm> = alarms

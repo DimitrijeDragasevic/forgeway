@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Live OCI Distribution Spec v1.1 Registry Client (`reqwest` + `rustls`) and
-//! Air-Gapped `.tar.gz` OCI Image Layout Bundle Exporter/Importer (`product-plan.md §3.6, §3.7`).
+//! Air-Gapped `.tar.gz` OCI Image Layout Bundle Exporter/Importer.
 
 use std::collections::BTreeMap;
 use std::fs;

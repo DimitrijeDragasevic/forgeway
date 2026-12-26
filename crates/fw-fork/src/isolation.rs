@@ -53,7 +53,7 @@ pub fn derive_isolation_names(fork_id: &str) -> (String, String) {
         .take(16)
         .collect();
     let netns = format!("fw-fork-{safe_prefix}-{short_hash}");
-    let nft_table = format!("mfguard_{short_hash}");
+    let nft_table = format!("fwguard_{short_hash}");
     (netns, nft_table)
 }
 
@@ -192,10 +192,20 @@ pub fn render_macos_seatbelt_profile_with_reads(
     // Explicit defense-in-depth denies for sensitive credentials and signing material.
     profile.push_str("(deny file-read* (regex #\"/\\.forgeway/signing\\.seed$\"))\n");
     profile.push_str("(deny file-write* (regex #\"/\\.forgeway/signing\\.seed$\"))\n");
-    profile.push_str("(deny file-read* (regex #\"/\\.ssh(/|$)\"))\n");
-    profile.push_str("(deny file-write* (regex #\"/\\.ssh(/|$)\"))\n");
-    profile.push_str("(deny file-read* (regex #\"/\\.aws(/|$)\"))\n");
-    profile.push_str("(deny file-write* (regex #\"/\\.aws(/|$)\"))\n");
+    for pat in [
+        "/\\.ssh(/|$)",
+        "/\\.aws(/|$)",
+        "/\\.kube(/|$)",
+        "/\\.gnupg(/|$)",
+        "/\\.docker(/|$)",
+        "/\\.netrc$",
+        "/\\.gitconfig$",
+        "/\\.cargo/credentials(\\.toml)?$",
+        "/Library/Keychains(/|$)",
+    ] {
+        profile.push_str(&format!("(deny file-read* (regex #\"{pat}\"))\n"));
+        profile.push_str(&format!("(deny file-write* (regex #\"{pat}\"))\n"));
+    }
 
     let mut ports: Vec<u16> = allowed_loopback_ports
         .iter()

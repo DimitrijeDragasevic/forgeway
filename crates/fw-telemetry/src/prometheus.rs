@@ -1,6 +1,5 @@
 //! Complete Prometheus text exposition format parser (`# HELP`, `# TYPE`, labeled metrics,
-//! optional timestamps, safe `NaN`/`+Inf`/`-Inf` handling) and async HTTP scraper
-//! (`product-plan.md §3.10`).
+//! optional timestamps, safe `NaN`/`+Inf`/`-Inf` handling) and async HTTP scraper.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

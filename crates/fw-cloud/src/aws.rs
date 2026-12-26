@@ -78,6 +78,36 @@ pub fn render_aws_aurora_iam_files_for_engine(
 /// Renders an add-on `infra/aws/aurora_iam.tf` policy attachment targeting the existing
 /// `aws_iam_role.fork_worker` and `aws_iam_role.github_oidc_planner` roles inside a ForkPool stack.
 pub fn render_fork_pool_aurora_addon_tf(source_cluster_id: &str) -> String {
+    render_fork_pool_aurora_addon_tf_with_kms(source_cluster_id, None)
+}
+
+pub fn render_fork_pool_aurora_addon_tf_with_kms(
+    source_cluster_id: &str,
+    kms_key_arn: Option<&str>,
+) -> String {
+    let kms_stmt = match kms_key_arn.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(arn) => format!(
+            r#",
+      {{
+        Sid    = "UseAuroraCloneKmsKey"
+        Effect = "Allow"
+        Action = [
+          "kms:Decrypt",
+          "kms:Encrypt",
+          "kms:GenerateDataKey",
+          "kms:DescribeKey",
+          "kms:CreateGrant"
+        ]
+        Resource = "{arn}"
+        Condition = {{
+          StringEquals = {{
+            "kms:ViaService" = "rds.${{var.aws_region}}.amazonaws.com"
+          }}
+        }}
+      }}"#
+        ),
+        None => String::new(),
+    };
     format!(
         r#"# Least-privilege AWS Aurora Copy-on-Write Fast-Clone IAM add-on for Forgeway Fork-Pool
 # Scoped strictly so DeleteDBCluster / DeleteDBInstance can ONLY delete `forgeway-fork-*` clones.
@@ -153,7 +183,7 @@ resource "aws_iam_role_policy" "fork_worker_aurora_fast_clone" {{
             "rds:cluster-tag/ManagedBy" = "forgeway-aurora-clone"
           }}
         }}
-      }}
+      }}{kms_stmt}
     ]
   }})
 }}
@@ -561,7 +591,7 @@ resource "aws_route_table_association" "fork_private" {
   route_table_id = aws_route_table.fork_private.id
 }
 
-# Strict outbound-only security group (product-plan.md 3.6):
+# Strict outbound-only security group (Forgeway BYOC Fork-Pool architecture):
 # Zero inbound rules exist; the Fork-Pool worker resolves VPC DNS (port 53) and dials out over TCP 443.
 resource "aws_security_group" "fork_pool_egress_only" {
   name        = "${var.project_name}-fork-egress-only"
@@ -2243,7 +2273,7 @@ variable "state_encryption_passphrase" {
         }
         IacEngineKind::Terraform => "",
     };
-    let kms_default = opts.kms_key_arn.as_deref().unwrap_or("");
+    let kms_default = opts.kms_key_arn.as_deref().map(str::trim).unwrap_or("");
     format!(
         r#"variable "project_name" {{
   description = "Forgeway project slug (DNS/HCL-safe)"

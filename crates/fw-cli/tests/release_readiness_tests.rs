@@ -301,8 +301,8 @@ if __name__ == "__main__":
         .env("INPUT_WARMUP", "0")
         .env("INPUT_CONCURRENCY", "1")
         .env("INPUT_EMULATE", "")
-        .env("INPUT_EXPORT_DIR", "")
-        .env("INPUT_OPTIMIZE_CI", "false")
+        .env("INPUT_EXPORT_DIR", "exported-action-tests")
+        .env("INPUT_OPTIMIZE_CI", "true")
         .env("INPUT_BIN", resolved_bin)
         .env("GITHUB_OUTPUT", &gh_out_2)
         .output()
@@ -315,9 +315,13 @@ if __name__ == "__main__":
     );
 
     let out2 = fs::read_to_string(&gh_out_2).expect("read gh_out_2");
+    let profile_id = out2
+        .lines()
+        .find_map(|l| l.strip_prefix("profile_id="))
+        .expect("missing profile_id in GITHUB_OUTPUT");
     assert!(
-        out2.lines().any(|l| l.starts_with("profile_id=prof-")),
-        "missing profile_id in GITHUB_OUTPUT:\n{out2}"
+        profile_id.starts_with("prof-"),
+        "unexpected profile_id `{profile_id}`"
     );
     assert!(
         out2.lines().any(|l| l == "receipt_verified=true"),
@@ -327,6 +331,38 @@ if __name__ == "__main__":
         out2.lines()
             .any(|l| l == "verdict=ship_ready" || l == "verdict=review_perf"),
         "unexpected verdict in GITHUB_OUTPUT:\n{out2}"
+    );
+
+    // Verify `action.yml`'s `export-tests-dir` actually invoked `forgeway profile export-tests`
+    // and wrote the generated replay corpus artifact into the repository-relative folder.
+    let exported_corpus = repo
+        .join("exported-action-tests")
+        .join(format!("auto-{profile_id}.json"));
+    assert!(
+        exported_corpus.is_file(),
+        "expected action.yml export-tests-dir to write {}",
+        exported_corpus.display()
+    );
+
+    // Also verify `forgeway --json profile export-tests` rejects path traversal (`../escape`).
+    let bad_export = Command::new(forgeway_bin())
+        .args([
+            "--root",
+            repo.to_str().unwrap(),
+            "--no-prompt",
+            "--json",
+            "profile",
+            "export-tests",
+            "--profile-id",
+            profile_id,
+            "--target-dir",
+            "../escape-dir",
+        ])
+        .output()
+        .expect("run profile export-tests traversal check");
+    assert!(
+        !bad_export.status.success(),
+        "profile export-tests must reject parent traversal"
     );
 }
 

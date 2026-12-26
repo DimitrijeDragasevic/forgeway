@@ -1,6 +1,5 @@
 //! ClickHouse-schema-compatible SQLite WAL store (`TelemetryStore`) for OTLP traces,
-//! metrics, and logs, SLO percentile aggregation, and production ClickHouse DDL export
-//! (`product-plan.md §3.8, §3.10`).
+//! metrics, and logs, SLO percentile aggregation, and production ClickHouse DDL export.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -992,9 +991,9 @@ impl TelemetryStore {
 }
 
 /// Emits the production ClickHouse `MergeTree` schema DDL SQL (`otel_spans`, `otel_metrics`,
-/// `otel_logs`) matching `product-plan.md §3.10`.
+/// `otel_logs`) for Forgeway unified telemetry storage.
 pub fn render_clickhouse_schema_sql() -> String {
-    r#"-- Forgeway Unified OpenTelemetry ClickHouse Schema (`product-plan.md §3.10`)
+    r#"-- Forgeway Unified OpenTelemetry ClickHouse Schema
 CREATE TABLE IF NOT EXISTS otel_spans (
     trace_id        String,
     span_id         String,

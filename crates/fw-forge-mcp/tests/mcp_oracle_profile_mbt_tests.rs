@@ -3,13 +3,13 @@
 //!
 //! Generates randomized action sequences across all three tool profiles against live
 //! `McpServer::serve_stdio` and live `McpServer::start_http_server` instances, verifying:
-//! 1. Exact tool catalog invariants per profile (6 core, 10 Verification Oracle, 23 full platform).
+//! 1. Exact tool catalog invariants per profile (6 core, 12 Verification Oracle, 25 full platform).
 //! 2. Fail-closed isolation: enterprise ops tools (`alarm_list`, `drift_detect`, `canary_eval`,
 //!    `policy_eval`, `stack_audit`, `ci_optimize_pipeline`) are rejected in `VerificationOracle` mode
 //!    and never appear in `tools/list`.
-//! 3. Live execution of the 5 Verification Oracle tools (`compare_branch`, `sql_prove`,
-//!    `replay_traffic`, `browser_prove`, `inspect_trace`) with exact stdio == HTTP parity
-//!    and identical `McpToolCallEvent` audit trails.
+//! 3. Live execution of Verification Oracle tools (`compare_branch`, `sql_prove`,
+//!    `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`)
+//!    with exact stdio == HTTP parity and identical `McpToolCallEvent` audit trails.
 
 use std::io::Cursor;
 use std::net::SocketAddr;
@@ -898,8 +898,8 @@ fn exhaustive_all_3x23_mcp_profile_tool_dispatch_matrix() {
         }
     }
 
-    // 2. Verify exact 1:1 parity between `tools/list` and `tools/call` across all 3 profiles x 23 tools.
-    let all_23: Vec<(&str, Value)> = vec![
+    // 2. Verify exact 1:1 parity between `tools/list` and `tools/call` across all 3 profiles x 25 tools.
+    let all_25: Vec<(&str, Value)> = vec![
         ("fork_list", json!({})),
         ("fork_destroy", json!({ "fork_id": "missing" })),
         ("plan_score", valid_plan_args),
@@ -958,7 +958,7 @@ fn exhaustive_all_3x23_mcp_profile_tool_dispatch_matrix() {
             .collect();
         assert_eq!(listed.len(), expected_count, "{label} tool count mismatch");
 
-        for (tool, args) in &all_23 {
+        for (tool, args) in &all_25 {
             let req = json!({
                 "jsonrpc": "2.0",
                 "id": 2,

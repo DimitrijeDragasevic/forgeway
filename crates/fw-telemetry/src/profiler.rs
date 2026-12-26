@@ -2001,6 +2001,16 @@ pub(crate) fn build_constrained_command_for_platform(
     env.insert("TOKIO_WORKER_THREADS".to_string(), threads.to_string());
 
     if let Some(vm) = lima_vm.map(str::trim).filter(|s| !s.is_empty()) {
+        if vm.len() > 64
+            || vm.starts_with('-')
+            || !vm
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(TelemetryError::InvalidInput(format!(
+                "invalid Lima VM name `{vm}`: expected [A-Za-z0-9._-] not starting with '-'"
+            )));
+        }
         let mut args = vec![
             "shell".to_string(),
             vm.to_string(),

@@ -322,7 +322,7 @@ resource "azurerm_subnet_nat_gateway_association" "fork_private" {
   nat_gateway_id = azurerm_nat_gateway.fork_outbound.id
 }
 
-# Strict outbound-only Network Security Group (product-plan.md 3.6):
+# Strict outbound-only Network Security Group (Forgeway BYOC Fork-Pool architecture):
 # Zero external/Internet inbound allow rules; intra-VNet and AzureLoadBalancer health probes
 # are preserved for AKS, while all other inbound and outbound traffic is explicitly denied at 4096.
 resource "azurerm_network_security_group" "fork_pool_egress_only" {

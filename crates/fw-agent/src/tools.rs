@@ -1,4 +1,4 @@
-//! Typed permissioned PR-only agent tool guard (`product-plan.md §1 Rule 2, §3.3`).
+//! Typed permissioned PR-only agent tool guard.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -325,7 +325,7 @@ fn strip_refs_heads(branch: &str) -> &str {
 }
 
 /// Stateful PR-only agent capability guard enforcing branch, path, symlink, and command
-/// write boundaries rooted at a repository's `default_branch` (`product-plan.md §1, §3.3`).
+/// write boundaries rooted at a repository's `default_branch`.
 #[derive(Debug, Clone)]
 pub struct AgentToolGuard {
     default_branch: String,

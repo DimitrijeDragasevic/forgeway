@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! `flagd`-Compatible Feature Flag Evaluator (JSONLogic + `fractional`, `sem_ver`,
 //! `starts_with`, `ends_with`) and OpenFeature Remote Evaluation Protocol (OFREP)
-//! HTTP Server (`product-plan.md §8`).
+//! HTTP Server.
 
 use std::collections::{BTreeMap, HashSet};
 use std::convert::Infallible;

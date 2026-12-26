@@ -21,8 +21,8 @@ use fw_gate::{evaluate_gate, score_plan_json, sign_receipt, ReceiptSigner};
 use fw_incident::{reproduce_and_prove_incident, IncidentReproRequest, IncidentStore};
 use fw_protocol::{
     now_utc_rfc3339, sha256_hex, ControlJob, ForgewayConfig, ForkHandle, ForkSpec,
-    IncidentReproStatus, JobKind, ProofBundleInput, ProofRunSummary, ReplayCorpus,
-    WorkerExecutionOutcome,
+    GoldenSnapshotEntry, IncidentReproStatus, JobKind, ProofBundleInput, ProofRunSummary,
+    ReplayCorpus, WorkerExecutionOutcome,
 };
 use fw_replay::run_trifork_proof_live;
 use serde::{Deserialize, Serialize};
@@ -163,6 +163,7 @@ pub struct ClusterAgentWorker {
     client: ControlPlaneClient,
     signer: ReceiptSigner,
     state_store: Arc<StateStore>,
+    incident_store: Arc<IncidentStore>,
     fork_manager: ForkManager,
     forks_root: PathBuf,
     allowed_golden_roots: Vec<PathBuf>,
@@ -205,6 +206,7 @@ impl ClusterAgentWorker {
         let forks_root = cfg.work_root.join("forks");
         fs::create_dir_all(&forks_root)?;
         let fork_manager = ForkManager::new(cfg.work_root.join("fork-meta"))?;
+        let incident_store = Arc::new(IncidentStore::open(cfg.work_root.join("incidents.db"))?);
 
         let mut allowed_golden_roots = vec![cfg.work_root.clone()];
         if let Some(ref configured_golden) = cfg.forgeway_config.fork.golden_parent_path {
@@ -218,12 +220,25 @@ impl ClusterAgentWorker {
             client,
             signer,
             state_store,
+            incident_store,
             fork_manager,
             forks_root,
             allowed_golden_roots,
             allowed_replay_hosts: Vec::new(),
             executed_leases: Mutex::new(ExecutedLeaseTracker::default()),
         })
+    }
+
+    /// Replaces the worker's persistent [`IncidentStore`] (for example, to share the
+    /// repository's `.forgeway/incidents.db` golden snapshot catalog).
+    pub fn with_incident_store(mut self, store: Arc<IncidentStore>) -> Self {
+        self.incident_store = store;
+        self
+    }
+
+    /// Returns a reference to the worker's persistent [`IncidentStore`].
+    pub fn incident_store(&self) -> &IncidentStore {
+        &self.incident_store
     }
 
     /// Adds an allowlisted directory root from which job `golden_source_dir` paths may be forked.
@@ -673,7 +688,7 @@ impl ClusterAgentWorker {
         job: &ControlJob,
         raw_value: Value,
     ) -> Result<Option<WorkerExecutionOutcome>, WorkerError> {
-        let mut req: IncidentReproRequest = serde_json::from_value(raw_value)?;
+        let mut req: IncidentReproRequest = serde_json::from_value(raw_value.clone())?;
         self.validate_replay_origin(&req.broken_origin)?;
         if let Some(ref fix_origin) = req.candidate_fix_origin {
             self.validate_replay_origin(fix_origin)?;
@@ -683,10 +698,25 @@ impl ClusterAgentWorker {
             req.repo = job.repo.clone();
         }
 
-        let incident_store = IncidentStore::open_in_memory()?;
+        // Validate ALL pre-incident snapshots supplied inside the signed job envelope before
+        // registering any of them, so a rejected payload never mutates `incident_store` partially.
+        if let Some(snaps_val) = raw_value.get("snapshots").filter(|v| !v.is_null()) {
+            let supplied_snapshots: Vec<GoldenSnapshotEntry> =
+                serde_json::from_value(snaps_val.clone())?;
+            let mut validated_snapshots = Vec::with_capacity(supplied_snapshots.len());
+            for mut snap in supplied_snapshots {
+                let confined = self.validate_golden_source_dir(&snap.path)?;
+                snap.path = confined.to_string_lossy().into_owned();
+                validated_snapshots.push(snap);
+            }
+            for snap in &validated_snapshots {
+                self.incident_store.register_snapshot(snap)?;
+            }
+        }
+
         let (report, maybe_receipt) = reproduce_and_prove_incident(
             &self.fork_manager,
-            &incident_store,
+            &self.incident_store,
             &self.signer,
             &self.cfg.forgeway_config,
             req,

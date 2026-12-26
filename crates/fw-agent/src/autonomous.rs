@@ -1,4 +1,4 @@
-//! Autonomous Fork-Fix-Prove-PR remediation agent loop (`product-plan.md §1, §3.3, §3.4`),
+//! Autonomous Fork-Fix-Prove-PR remediation agent loop,
 //! supporting both single-turn structured remediation (`run_autonomous_remediation`) and
 //! multi-turn tool-calling sandboxed self-correction (`run_multiturn_autonomous_agent`).
 

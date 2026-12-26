@@ -1,6 +1,6 @@
 //! Unified BYOK Model Gateway over HTTPS/HTTP (`reqwest` + `rustls`), AWS Bedrock
 //! SigV4 (`AWS4-HMAC-SHA256`) request signing, multi-turn tool-calling wire codecs,
-//! and OpenTelemetry GenAI (`gen_ai.*`) telemetry (`product-plan.md §1 Rule 5, §3.3`).
+//! and OpenTelemetry GenAI (`gen_ai.*`) telemetry.
 
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};

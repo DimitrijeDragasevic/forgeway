@@ -328,7 +328,7 @@ async fn prepared_netns_pool_sub_ms_claim_release_and_criu_and_lima_drivers() {
     let mock_limactl = tmp.path().join("limactl");
     let lima_script = r#"#!/bin/sh
 if [ "$1" = "list" ] && [ "$2" = "--json" ]; then
-  printf '%s\n' '{"name":"mf-restore-network","status":"Running","arch":"aarch64","cpus":4,"memory":4294967296,"dir":"/tmp/lima/mf"}'
+  printf '%s\n' '{"name":"fw-restore-network","status":"Running","arch":"aarch64","cpus":4,"memory":4294967296,"dir":"/tmp/lima/fw"}'
   printf '%s\n' '{"name":"fw-stopped","status":"Stopped","arch":"aarch64","cpus":2,"memory":2147483648,"dir":"/tmp/lima/s"}'
   exit 0
 fi
@@ -346,18 +346,18 @@ exit 1
     let lima = LimaVmDriver::new(&mock_limactl).expect("init LimaVmDriver");
     let vms = lima.list_vms().await.expect("list_vms NDJSON");
     assert_eq!(vms.len(), 2);
-    assert_eq!(vms[0].name, "mf-restore-network");
+    assert_eq!(vms[0].name, "fw-restore-network");
     assert_eq!(vms[0].status, "Running");
     assert_eq!(vms[0].cpus, 4);
 
     let exec_out = lima
-        .exec_in_vm("mf-restore-network", ["uname", "-s"])
+        .exec_in_vm("fw-restore-network", ["uname", "-s"])
         .await
         .expect("exec_in_vm succeeds");
     assert_eq!(exec_out.exit_code, 0);
     assert_eq!(
         exec_out.stdout.trim(),
-        "lima-exec:mf-restore-network:uname -s"
+        "lima-exec:fw-restore-network:uname -s"
     );
 
     // Reject option-injection VM names.

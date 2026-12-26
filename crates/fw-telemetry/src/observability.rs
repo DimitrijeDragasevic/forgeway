@@ -1,5 +1,5 @@
 //! Zero-hand-written-config Perses dashboard (`PersesDashboardSpec`) and SLO alert rule
-//! (`SloAlertRule`) generator for Forgeway services (`product-plan.md §3.8, §3.10`).
+//! (`SloAlertRule`) generator for Forgeway services.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

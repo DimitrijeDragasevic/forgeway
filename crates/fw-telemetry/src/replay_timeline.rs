@@ -1,4 +1,4 @@
-//! Replay Data-Flow Timeline Session Builders (`product-plan.md §3.3, §3.8`).
+//! Replay Data-Flow Timeline Session Builders.
 //!
 //! Converts recorded L7 traffic corpora ([`fw_protocol::ReplayCorpus`]) and persisted
 //! OpenTelemetry trace/workload spans ([`crate::TelemetryStore`]) into deterministic,

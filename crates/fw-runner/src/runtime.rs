@@ -1,5 +1,5 @@
 //! Recorded workflow bundle, isolation runtime driver, secret-reference redactor,
-//! and local/cloud deterministic replay verifier (`product-plan.md §3.5, §7 Slice 3`).
+//! and local/cloud deterministic replay verifier.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -73,7 +73,7 @@ const SECRET_ENV_SUBSTRINGS: &[&str] = &[
 ];
 
 /// Validated `sha256:<64hex>` OCI/VM machine image digest used identically across
-/// laptop, customer cluster, and cloud runners (`product-plan.md §3.5`).
+/// laptop, customer cluster, and cloud runners.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PinnedImageDigest(String);
 
@@ -216,6 +216,16 @@ impl IsolationRuntimeSpec {
     }
 }
 
+/// Validates a Lima VM name to prevent `limactl shell` option injection (`--...`) or invalid characters.
+pub fn validate_lima_vm_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Detects a running Lima VM via `limactl list --format '{{.Name}}\t{{.Status}}'` on macOS.
 pub fn detect_running_lima_vm() -> Option<String> {
     if !cfg!(target_os = "macos") || !binary_exists_in_path("limactl") {
@@ -237,7 +247,7 @@ pub fn detect_running_lima_vm() -> Option<String> {
         let Some(status) = parts.next() else {
             continue;
         };
-        if status.eq_ignore_ascii_case("Running") {
+        if status.eq_ignore_ascii_case("Running") && validate_lima_vm_name(name) {
             return Some(name.to_string());
         }
     }
@@ -328,7 +338,7 @@ impl SecretReference {
     }
 }
 
-/// Portable, secret-free recording of a workflow job run (`product-plan.md §3.5`).
+/// Portable, secret-free recording of a workflow job run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordedWorkflowBundle {
     pub recording_id: String,
@@ -337,6 +347,10 @@ pub struct RecordedWorkflowBundle {
     pub job_id: String,
     pub commit_sha: String,
     pub runtime: IsolationRuntimeSpec,
+    /// Actual host runtime executed during recording (may differ from `runtime.kind` when
+    /// recording a cloud/VM spec on a local host fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executed_runtime: Option<IsolationRuntimeKind>,
     #[serde(default)]
     pub inputs: BTreeMap<String, String>,
     #[serde(default)]
@@ -662,6 +676,7 @@ pub async fn record_workflow_job_run(
         job_id: req.job_id.clone(),
         commit_sha,
         runtime: req.runtime.clone(),
+        executed_runtime: Some(exec_runtime.kind),
         inputs: req.inputs.clone(),
         safe_env,
         secret_refs,

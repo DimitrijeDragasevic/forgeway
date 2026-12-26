@@ -1,5 +1,5 @@
 //! Network-denied OS sandbox command builder (`Seatbelt`, `bubblewrap`, `microVM`)
-//! and credential environment scrubber (`product-plan.md §3.3`).
+//! and credential environment scrubber.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -87,7 +87,7 @@ const SAFE_EXACT_ENV_VARS: &[&str] = &[
 ];
 
 /// Hard-denied credential, cloud, cluster, SSH, git-host, and LLM environment
-/// variable prefixes (`product-plan.md §3.3`).
+/// variable prefixes.
 const DENIED_ENV_PREFIXES: &[&str] = &[
     "AWS_",
     "GOOGLE_",

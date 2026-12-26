@@ -1,6 +1,6 @@
 //! OIDC JWT verification/minting (`RS256`, `ES256`, `EdDSA`, & `HS256`), live OIDC
 //! Discovery + RFC 7517 JWKS rotation/caching (`OidcJwksVerifier`), OpenAPI `3.1.0`
-//! specification builder, and Ed25519-signed SQLite WAL `ActionAuditStore` (`product-plan.md §3.6`).
+//! specification builder, and Ed25519-signed SQLite WAL `ActionAuditStore`.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;

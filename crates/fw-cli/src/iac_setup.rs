@@ -50,7 +50,7 @@ pub fn mode_name(mode: ApprovalMode) -> &'static str {
     }
 }
 
-/// What a mode does, as product-plan §3.4 defines it. Used by the prompt and the written file.
+/// What a mode does (documented in `docs/init.md`). Used by the prompt and the written file.
 pub fn mode_description(mode: ApprovalMode) -> &'static str {
     match mode {
         ApprovalMode::Auto => "opens the pull request and merges it itself once the checks pass",
@@ -93,7 +93,7 @@ pub fn render_forgeway_toml(choices: &InitChoices) -> anyhow::Result<String> {
         out.push_str("# The root module `forgeway plan` plans, relative to this file.\n");
         out.push_str(&format!("dir = {}\n", toml_string(&iac.dir)));
         out.push_str(&format!(
-            "# binary = \"/path/to/{}\"  # default: found on PATH\n",
+            "# binary = \"{}\"  # bare engine name on PATH; pass --iac-binary for custom paths\n",
             iac.engine.binary_name()
         ));
     }

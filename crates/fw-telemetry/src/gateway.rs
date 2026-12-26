@@ -1,7 +1,7 @@
 //! Async Hyper HTTP/1.1 & HTTP/2 (h2c) OTLP Telemetry Gateway (`TelemetryGatewayServer`) ingesting
 //! `/v1/traces`, `/v1/metrics`, `/v1/logs`, gRPC `/opentelemetry.proto.collector.*Service/Export`,
 //! `/v1/prometheus/ingest`, and answering `/api/v1/query` for Perses dashboards, Argo Rollouts
-//! web metrics, and KEDA scalers (`product-plan.md §3.8, §3.10, §8`).
+//! web metrics, and KEDA scalers.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;

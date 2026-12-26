@@ -1,4 +1,4 @@
-//! Multi-role AI Review Council (`product-plan.md §3.4`).
+//! Multi-role AI Review Council.
 //!
 //! Evaluates pull requests—both Forgeway's own proposals and human PRs—across
 //! three specialist reviewer roles (`Security`, `ReliabilityAndData`, and

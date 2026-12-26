@@ -49,9 +49,6 @@ pub const STATEFUL_RESOURCE_TYPES: &[&str] = &[
 #[derive(Debug, Deserialize)]
 struct RawPlan {
     #[serde(default)]
-    #[allow(dead_code)]
-    format_version: Option<String>,
-    #[serde(default)]
     terraform_version: Option<String>,
     #[serde(default)]
     resource_changes: Option<Vec<RawResourceChange>>,

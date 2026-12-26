@@ -33,7 +33,7 @@ use fw_cli::init::{InitFlags, InquirePrompter, Prompter};
 use fw_cli::ForgewayEngine;
 use fw_cloud::{
     format_engine_timeout, generate_aws_aurora_iam_plan_for_engine, generate_cloud_plan_for_engine,
-    generate_cloud_plan_with_aurora_addon, locate_engine_binary, parse_engine_timeout,
+    generate_cloud_plan_with_aurora_addon_with_kms, locate_engine_binary, parse_engine_timeout,
     read_plan_json, render_node_autoscaling_manifest, resolve_module_dir, write_cloud_plan,
     AwsAuroraIamOptions, CloudUpOptions, IacEngineKind, IacWorkspaceDriver, NodeAutoscalingSpec,
     DEFAULT_ENGINE_TIMEOUT,
@@ -64,7 +64,7 @@ use fw_protocol::{
     now_utc_rfc3339, AgentSandboxBackend, AlertSource, ApprovalMode, CanaryDecisionKind,
     CloudProvider, DbLockProof, ExternalCheckSignal, ForgewayConfig, ForgewayOperations,
     GateAction, GoldenSnapshotEntry, IacConfig, IncidentReproStatus, ProofBundleInput,
-    SignedAuditReceipt, StorageBackendPreference,
+    SignedAuditReceipt,
 };
 use fw_replay::{
     load_corpus, render_measured_proof_markdown, replay_corpus_repeatedly,
@@ -274,58 +274,14 @@ enum Commands {
 
     /// Preview OpenTofu or Terraform infrastructure changes.
     #[command(hide = true)]
-    Plan {
-        /// Root module to plan, relative to `--root` (default: `[iac].dir`). It must be
-        /// inside the repository.
-        #[arg(long)]
-        dir: Option<String>,
-        /// Engine to run (default: `[iac].engine`, else what the directory points to, else OpenTofu).
-        #[arg(long, value_enum)]
-        engine: Option<EngineArg>,
-        /// Path to the engine binary (default: `[iac].binary`, else found on PATH).
-        #[arg(long)]
-        iac_binary: Option<PathBuf>,
-        /// Variable file for the plan; repeat for more. Added after `[iac].var_files`, so its
-        /// values win.
-        #[arg(long = "var-file", value_name = "PATH")]
-        var_files: Vec<PathBuf>,
-        /// Backend setting for `init`, `key=value` or a file; repeat for more. Added after
-        /// `[iac].backend_config`.
-        #[arg(long = "backend-config", value_name = "KEY=VALUE|PATH")]
-        backend_config: Vec<String>,
-        /// Limit for each engine command, such as `45m` or `2h` (default: `[iac].timeout`,
-        /// else 30m).
-        #[arg(long)]
-        timeout: Option<String>,
-        /// Read a saved `show -json` plan instead of running the engine.
-        #[arg(long)]
-        from_json: Option<PathBuf>,
-        /// Post or update the plan as a comment on this GitHub pull request. The token is read
-        /// from the `GITHUB_TOKEN` environment variable.
-        #[arg(long)]
-        github_pr: Option<u64>,
-        /// `owner/name` of the repository (default: `GITHUB_REPOSITORY`).
-        #[arg(long)]
-        github_repo: Option<String>,
-        /// GitHub API base URL (default: `GITHUB_API_URL`, else https://api.github.com).
-        #[arg(long)]
-        github_api_url: Option<String>,
-    },
+    Plan(Box<PlanArgs>),
 
     /// Check PostgreSQL migrations for locking hazards.
     SqlLint { path: PathBuf },
 
     /// Evaluate expand-contract migration governance and synthesize `pgroll` / `gh-ost` plans.
     #[command(hide = true)]
-    MigrationGov {
-        path: PathBuf,
-        #[arg(long)]
-        pgroll_out: Option<PathBuf>,
-        #[arg(long)]
-        ghost_table: Option<String>,
-        #[arg(long)]
-        ghost_alter: Option<String>,
-    },
+    MigrationGov(MigrationGovArgs),
 
     /// Compare base vs. change and check for regressions.
     Prove(Box<ProveArgs>),
@@ -340,18 +296,7 @@ enum Commands {
 
     /// Emit stock `chrome-headless-shell` deterministic flags or JS preload script.
     #[command(hide = true)]
-    BrowserConfig {
-        #[arg(long, default_value_t = 1280)]
-        width: u32,
-        #[arg(long, default_value_t = 720)]
-        height: u32,
-        #[arg(long, default_value_t = 9222)]
-        port: u16,
-        #[arg(long, default_value_t = 1_764_250_000_000)]
-        epoch_ms: i64,
-        #[arg(long)]
-        preload_js: bool,
-    },
+    BrowserConfig(BrowserConfigArgs),
 
     /// Spawn a supervised headless Chrome/Chromium instance and run Twin-Fork pixel proof.
     #[command(hide = true)]
@@ -370,23 +315,11 @@ enum Commands {
 
     /// Export a `RecordedBrowserSession` JSON file into a runnable `@playwright/test` `.spec.ts` file.
     #[command(hide = true)]
-    BrowserExportPlaywright {
-        session_path: PathBuf,
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    BrowserExportPlaywright(BrowserExportPlaywrightArgs),
 
     /// Replay a recorded browser user session N times against headless Chrome to prove determinism.
     #[command(hide = true)]
-    BrowserReplaySession {
-        session_path: PathBuf,
-        #[arg(long)]
-        origin: String,
-        #[arg(long, default_value_t = 3)]
-        runs: usize,
-        #[arg(long, env = "FORGEWAY_BROWSER_BINARY")]
-        binary: Option<String>,
-    },
+    BrowserReplaySession(BrowserReplaySessionArgs),
 
     /// Record HTTP traffic into a replay file.
     Record {
@@ -460,28 +393,11 @@ enum Commands {
 
     /// Deterministically replay a recorded cloud/CI workflow bundle on any machine.
     #[command(hide = true)]
-    ReplayWorkflow {
-        bundle_path: PathBuf,
-        #[arg(long)]
-        workspace: Option<PathBuf>,
-        #[arg(long)]
-        snapshot_root: Option<PathBuf>,
-        #[arg(long)]
-        resume_step: Option<usize>,
-    },
+    ReplayWorkflow(ReplayWorkflowArgs),
 
     /// Start the Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache server.
     #[command(hide = true)]
-    ReapiCache {
-        #[arg(long, default_value = "127.0.0.1:8980")]
-        bind: SocketAddr,
-        #[arg(long)]
-        storage_dir: Option<PathBuf>,
-        #[arg(long)]
-        read_only_untrusted: bool,
-        #[arg(long, env = "FORGEWAY_REAPI_WRITE_TOKEN")]
-        write_token: Option<String>,
-    },
+    ReapiCache(ReapiCacheArgs),
 
     /// Build network-denied agent sandboxes and quarantine untrusted inputs (`GitInject` defense).
     #[command(hide = true)]
@@ -496,19 +412,11 @@ enum Commands {
 
     /// Inspect and license-audit the digest-pinned Forgeway Stack Catalogue.
     #[command(hide = true)]
-    Stack {
-        #[arg(long)]
-        audit: bool,
-    },
+    Stack(StackArgs),
 
     /// Evaluate CEL-subset declarative policy rules against JSON documents or proof bundles.
     #[command(hide = true)]
-    Policy {
-        #[arg(long)]
-        rules: PathBuf,
-        #[arg(long)]
-        input: PathBuf,
-    },
+    Policy(PolicyArgs),
 
     /// Execute or package fuel-metered pure-Rust WebAssembly 1.0 policy check extensions.
     #[command(hide = true)]
@@ -536,16 +444,7 @@ enum Commands {
 
     /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
     #[command(hide = true)]
-    Tui {
-        #[arg(long)]
-        once: bool,
-        #[arg(long, value_enum, default_value_t = TabArg::Overview)]
-        tab: TabArg,
-        #[arg(long, default_value_t = 120)]
-        width: u16,
-        #[arg(long, default_value_t = 30)]
-        height: u16,
-    },
+    Tui(TuiArgs),
 
     /// Generate cloud infrastructure manifests (AWS, GCP, Azure).
     #[command(hide = true)]
@@ -553,26 +452,7 @@ enum Commands {
 
     /// Render cross-cloud Kubernetes node autoscaling manifests (AWS Karpenter, GCP NAP, Azure Karpenter/NAP).
     #[command(hide = true)]
-    Autoscale {
-        #[arg(long, value_enum)]
-        cloud: CloudArg,
-        #[arg(long, default_value = "fork-pool")]
-        pool_name: String,
-        #[arg(long, default_value_t = 4)]
-        min_vcpus: u32,
-        #[arg(long, default_value_t = 64)]
-        max_vcpus: u32,
-        #[arg(long, value_delimiter = ',', default_value = "amd64,arm64")]
-        arch: Vec<String>,
-        #[arg(long)]
-        no_spot: bool,
-        #[arg(long)]
-        no_nvme: bool,
-        #[arg(long, default_value_t = 30)]
-        consolidate_secs: u64,
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    Autoscale(AutoscaleArgs),
 
     /// Start the Verification Oracle MCP server for AI coding agents.
     Mcp {
@@ -631,17 +511,7 @@ enum Commands {
 
     /// Verify a Slack `v0` HMAC interactive callback and record PR human approval/rejection.
     #[command(hide = true)]
-    SlackApprove {
-        payload_path: PathBuf,
-        #[arg(long, env = "FORGEWAY_SLACK_SECRET")]
-        secret: String,
-        #[arg(long)]
-        timestamp: String,
-        #[arg(long)]
-        signature: String,
-        #[arg(long, default_value_t = 300)]
-        max_skew_secs: i64,
-    },
+    SlackApprove(SlackApproveArgs),
 
     /// Inspect or verify tamper-evident Ed25519-signed operator, webhook, console, and MCP audit log entries.
     #[command(hide = true)]
@@ -676,16 +546,196 @@ enum Commands {
     },
 }
 
+#[derive(Debug, Args)]
+struct PlanArgs {
+    /// Root module to plan, relative to `--root` (default: `[iac].dir`). It must be
+    /// inside the repository.
+    #[arg(long)]
+    dir: Option<String>,
+    /// Engine to run (default: `[iac].engine`, else what the directory points to, else OpenTofu).
+    #[arg(long, value_enum)]
+    engine: Option<EngineArg>,
+    /// Explicit path to the engine binary (overrides bare `[iac].binary` / PATH lookup).
+    #[arg(long)]
+    iac_binary: Option<PathBuf>,
+    /// Variable file for the plan; repeat for more. Added after `[iac].var_files`, so its
+    /// values win.
+    #[arg(long = "var-file", value_name = "PATH")]
+    var_files: Vec<PathBuf>,
+    /// Backend setting for `init`, `key=value` or a file; repeat for more. Added after
+    /// `[iac].backend_config`.
+    #[arg(long = "backend-config", value_name = "KEY=VALUE|PATH")]
+    backend_config: Vec<String>,
+    /// Limit for each engine command, such as `45m` or `2h` (default: `[iac].timeout`,
+    /// else 30m).
+    #[arg(long)]
+    timeout: Option<String>,
+    /// Read a saved `show -json` plan instead of running the engine.
+    #[arg(long)]
+    from_json: Option<PathBuf>,
+    /// Post or update the plan as a comment on this GitHub pull request. The token is read
+    /// from the `GITHUB_TOKEN` environment variable.
+    #[arg(long)]
+    github_pr: Option<u64>,
+    /// `owner/name` of the repository (default: `GITHUB_REPOSITORY`).
+    #[arg(long)]
+    github_repo: Option<String>,
+    /// GitHub API base URL (default: `GITHUB_API_URL`, else https://api.github.com).
+    #[arg(long)]
+    github_api_url: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct MigrationGovArgs {
+    path: PathBuf,
+    #[arg(long)]
+    pgroll_out: Option<PathBuf>,
+    #[arg(long)]
+    ghost_table: Option<String>,
+    #[arg(long)]
+    ghost_alter: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct BrowserConfigArgs {
+    #[arg(long, default_value_t = 1280)]
+    width: u32,
+    #[arg(long, default_value_t = 720)]
+    height: u32,
+    #[arg(long, default_value_t = 9222)]
+    port: u16,
+    #[arg(long, default_value_t = 1_764_250_000_000)]
+    epoch_ms: i64,
+    #[arg(long)]
+    preload_js: bool,
+}
+
+#[derive(Debug, Args)]
+struct BrowserExportPlaywrightArgs {
+    session_path: PathBuf,
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct BrowserReplaySessionArgs {
+    session_path: PathBuf,
+    #[arg(long)]
+    origin: String,
+    #[arg(long, default_value_t = 3)]
+    runs: usize,
+    #[arg(long, env = "FORGEWAY_BROWSER_BINARY")]
+    binary: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct ReplayWorkflowArgs {
+    bundle_path: PathBuf,
+    #[arg(long)]
+    workspace: Option<PathBuf>,
+    #[arg(long)]
+    snapshot_root: Option<PathBuf>,
+    #[arg(long)]
+    resume_step: Option<usize>,
+}
+
+#[derive(Debug, Args)]
+struct ReapiCacheArgs {
+    #[arg(long, default_value = "127.0.0.1:8980")]
+    bind: SocketAddr,
+    #[arg(long)]
+    storage_dir: Option<PathBuf>,
+    #[arg(long)]
+    read_only_untrusted: bool,
+    #[arg(long, env = "FORGEWAY_REAPI_WRITE_TOKEN")]
+    write_token: Option<String>,
+}
+
+#[derive(Debug, Args)]
+struct StackArgs {
+    #[arg(long)]
+    audit: bool,
+}
+
+#[derive(Debug, Args)]
+struct PolicyArgs {
+    #[arg(long)]
+    rules: PathBuf,
+    #[arg(long)]
+    input: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct TuiArgs {
+    #[arg(long)]
+    once: bool,
+    #[arg(long, value_enum, default_value_t = TabArg::Overview)]
+    tab: TabArg,
+    #[arg(long, default_value_t = 120)]
+    width: u16,
+    #[arg(long, default_value_t = 30)]
+    height: u16,
+}
+
+#[derive(Debug, Args)]
+struct AutoscaleArgs {
+    #[arg(long, value_enum)]
+    cloud: CloudArg,
+    #[arg(long, default_value = "fork-pool")]
+    pool_name: String,
+    #[arg(long, default_value_t = 4)]
+    min_vcpus: u32,
+    #[arg(long, default_value_t = 64)]
+    max_vcpus: u32,
+    #[arg(long, value_delimiter = ',', default_value = "amd64,arm64")]
+    arch: Vec<String>,
+    #[arg(long)]
+    no_spot: bool,
+    #[arg(long)]
+    no_nvme: bool,
+    #[arg(long, default_value_t = 30)]
+    consolidate_secs: u64,
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct SlackApproveArgs {
+    payload_path: PathBuf,
+    #[arg(long, env = "FORGEWAY_SLACK_SECRET")]
+    secret: String,
+    #[arg(long)]
+    timestamp: String,
+    #[arg(long)]
+    signature: String,
+    #[arg(long, default_value_t = 300)]
+    max_skew_secs: i64,
+}
+
 #[derive(Debug, Subcommand)]
 enum PlatformCommands {
+    /// Preview OpenTofu or Terraform infrastructure changes (secret-redacted).
+    Plan(Box<PlanArgs>),
     /// Generate cloud infrastructure manifests (AWS, GCP, Azure).
     Up(Box<UpArgs>),
+    /// Render cross-cloud Kubernetes node autoscaling manifests (AWS Karpenter, GCP NAP, Azure Karpenter/NAP).
+    Autoscale(AutoscaleArgs),
     /// Run the outbound-only VPC Cluster Agent worker verifying Ed25519 job envelopes.
     Worker(Box<WorkerArgs>),
     /// Execute a GitHub Actions workflow locally with CoW step snapshots and SLSA v1.0 provenance.
     RunWorkflow(Box<RunWorkflowArgs>),
+    /// Deterministically replay a recorded cloud/CI workflow bundle on any machine.
+    ReplayWorkflow(ReplayWorkflowArgs),
+    /// Start the Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache server.
+    ReapiCache(ReapiCacheArgs),
     /// Detect brownfield cloud drift and emit `0-diff` OpenTofu `import` + `resource` HCL.
     Drift(Box<DriftArgs>),
+    /// Inspect and license-audit the digest-pinned Forgeway Stack Catalogue.
+    Stack(StackArgs),
+    /// Evaluate CEL-subset declarative policy rules against JSON documents or proof bundles.
+    Policy(PolicyArgs),
+    /// Evaluate expand-contract migration governance and synthesize `pgroll` / `gh-ost` plans.
+    MigrationGov(MigrationGovArgs),
     /// Reproduce production alerts on pre-incident CoW snapshots and prove candidate fixes.
     Incident {
         #[command(subcommand)]
@@ -721,6 +771,8 @@ enum PlatformCommands {
         #[command(subcommand)]
         action: Box<ChangelogCommands>,
     },
+    /// Verify a Slack `v0` HMAC interactive callback and record PR human approval/rejection.
+    SlackApprove(SlackApproveArgs),
     /// Inspect or verify tamper-evident Ed25519-signed operator, webhook, console, and MCP audit logs.
     Audit {
         #[command(subcommand)]
@@ -767,12 +819,16 @@ enum PlatformCommands {
         #[arg(long)]
         oidc_ca_cert: Option<PathBuf>,
     },
+    /// Launch the interactive `ratatui` Terminal UI (or render one frame with `--once`).
+    Tui(TuiArgs),
     /// Verify a signed Ed25519 DSSE (`in-toto` v1) audit receipt.
     ReceiptVerify {
         receipt_path: PathBuf,
         #[arg(long)]
         pubkey: Option<String>,
     },
+    /// Emit stock `chrome-headless-shell` deterministic flags or JS preload script.
+    BrowserConfig(BrowserConfigArgs),
     /// Spawn a supervised headless Chrome instance and run Twin-Fork pixel proof.
     BrowserProve {
         #[arg(long)]
@@ -786,15 +842,26 @@ enum PlatformCommands {
         #[arg(long, default_value_t = 1_764_250_000_000)]
         epoch_ms: i64,
     },
+    /// Export a `RecordedBrowserSession` JSON file into a runnable `@playwright/test` `.spec.ts` file.
+    BrowserExportPlaywright(BrowserExportPlaywrightArgs),
+    /// Replay a recorded browser user session N times against headless Chrome to prove determinism.
+    BrowserReplaySession(BrowserReplaySessionArgs),
 }
 
 fn unwrap_platform_command(cmd: Commands) -> Commands {
     match cmd {
         Commands::Platform { action } => match *action {
+            PlatformCommands::Plan(args) => Commands::Plan(args),
             PlatformCommands::Up(args) => Commands::Up(args),
+            PlatformCommands::Autoscale(args) => Commands::Autoscale(args),
             PlatformCommands::Worker(args) => Commands::Worker(args),
             PlatformCommands::RunWorkflow(args) => Commands::RunWorkflow(args),
+            PlatformCommands::ReplayWorkflow(args) => Commands::ReplayWorkflow(args),
+            PlatformCommands::ReapiCache(args) => Commands::ReapiCache(args),
             PlatformCommands::Drift(args) => Commands::Drift(args),
+            PlatformCommands::Stack(args) => Commands::Stack(args),
+            PlatformCommands::Policy(args) => Commands::Policy(args),
+            PlatformCommands::MigrationGov(args) => Commands::MigrationGov(args),
             PlatformCommands::Incident { action } => Commands::Incident { action },
             PlatformCommands::Agent { action } => Commands::Agent { action },
             PlatformCommands::WasmCheck { action } => Commands::WasmCheck { action },
@@ -802,6 +869,7 @@ fn unwrap_platform_command(cmd: Commands) -> Commands {
             PlatformCommands::Telemetry { action } => Commands::Telemetry { action },
             PlatformCommands::Alarm { action } => Commands::Alarm { action },
             PlatformCommands::Changelog { action } => Commands::Changelog { action },
+            PlatformCommands::SlackApprove(args) => Commands::SlackApprove(args),
             PlatformCommands::Audit { action } => Commands::Audit { action },
             PlatformCommands::Ci { action } => Commands::Ci { action: *action },
             PlatformCommands::AwsEmulator {
@@ -840,6 +908,7 @@ fn unwrap_platform_command(cmd: Commands) -> Commands {
                 oidc_jwks_discovery,
                 oidc_ca_cert,
             },
+            PlatformCommands::Tui(args) => Commands::Tui(args),
             PlatformCommands::ReceiptVerify {
                 receipt_path,
                 pubkey,
@@ -847,6 +916,7 @@ fn unwrap_platform_command(cmd: Commands) -> Commands {
                 receipt_path,
                 pubkey,
             },
+            PlatformCommands::BrowserConfig(args) => Commands::BrowserConfig(args),
             PlatformCommands::BrowserProve {
                 base,
                 candidate,
@@ -860,6 +930,10 @@ fn unwrap_platform_command(cmd: Commands) -> Commands {
                 binary,
                 epoch_ms,
             },
+            PlatformCommands::BrowserExportPlaywright(args) => {
+                Commands::BrowserExportPlaywright(args)
+            }
+            PlatformCommands::BrowserReplaySession(args) => Commands::BrowserReplaySession(args),
         },
         other => other,
     }
@@ -1548,18 +1622,19 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             fork_cmd::handle_fork_command(&cli.root, cli.json, action).await
         }
 
-        Commands::Plan {
-            dir,
-            engine,
-            iac_binary,
-            var_files,
-            backend_config,
-            timeout,
-            from_json,
-            github_pr,
-            github_repo,
-            github_api_url,
-        } => {
+        Commands::Plan(plan_args) => {
+            let PlanArgs {
+                dir,
+                engine,
+                iac_binary,
+                var_files,
+                backend_config,
+                timeout,
+                from_json,
+                github_pr,
+                github_repo,
+                github_api_url,
+            } = *plan_args;
             let config = match fw_cli::read_forgeway_toml_raw(&cli.root)? {
                 Some((cfg_path, raw)) => {
                     IacConfig::check_keys(&raw)
@@ -1885,12 +1960,12 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::MigrationGov {
+        Commands::MigrationGov(MigrationGovArgs {
             path,
             pgroll_out,
             ghost_table,
             ghost_alter,
-        } => {
+        }) => {
             let files = load_sql_files(&path)?;
             let gov = evaluate_migration_governance(&files);
             if let Some(out_path) = pgroll_out {
@@ -2235,13 +2310,13 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::BrowserConfig {
+        Commands::BrowserConfig(BrowserConfigArgs {
             width,
             height,
             port,
             epoch_ms,
             preload_js,
-        } => {
+        }) => {
             let engine = ForgewayEngine::open_or_default(&cli.root)?;
             if preload_js {
                 println!(
@@ -2272,7 +2347,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 pol.routes = routes;
             }
             pol.binary_path =
-                resolve_safe_browser_binary(binary, pol.binary_path.as_deref(), &cli.root)?;
+                fw_cli::resolve_safe_browser_binary(binary, pol.binary_path.as_deref(), &cli.root)?;
             let report =
                 prove_routes_with_live_browser(&pol, &base, &candidate, BTreeMap::new(), epoch_ms)
                     .await?;
@@ -2295,7 +2370,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::BrowserExportPlaywright { session_path, out } => {
+        Commands::BrowserExportPlaywright(BrowserExportPlaywrightArgs { session_path, out }) => {
             let raw = fs::read_to_string(session_path)?;
             let session: RecordedBrowserSession = serde_json::from_str(&raw)?;
             let ts_code = export_playwright_test_ts(&session);
@@ -2304,7 +2379,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 if !cli.json {
                     println!("Wrote Playwright test to {}", out_path.display());
                 }
-            } else {
+            } else if !cli.json {
                 print!("{ts_code}");
             }
             if cli.json {
@@ -2319,18 +2394,18 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::BrowserReplaySession {
+        Commands::BrowserReplaySession(BrowserReplaySessionArgs {
             session_path,
             origin,
             runs,
             binary,
-        } => {
+        }) => {
             let engine = ForgewayEngine::open_or_default(&cli.root)?;
             let raw = fs::read_to_string(session_path)?;
             let session: RecordedBrowserSession = serde_json::from_str(&raw)?;
             let mut pol = engine.config().browser.clone();
             pol.binary_path =
-                resolve_safe_browser_binary(binary, pol.binary_path.as_deref(), &cli.root)?;
+                fw_cli::resolve_safe_browser_binary(binary, pol.binary_path.as_deref(), &cli.root)?;
             let report = prove_session_determinism(&session, &origin, runs, &pol).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
@@ -2680,8 +2755,10 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                     engine.signer().clone(),
                     engine.store_arc(),
                 )?
+                .with_incident_store(Arc::clone(engine.incident_store()))
             } else {
                 ClusterAgentWorker::new(w_cfg, engine.signer().clone(), engine.store_arc())?
+                    .with_incident_store(Arc::clone(engine.incident_store()))
             };
 
             if once {
@@ -2777,6 +2854,11 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             };
 
             let report = if let Some(bundle_out) = record_bundle {
+                if resume_step.is_some() {
+                    return Err(anyhow::anyhow!(
+                        "--resume-step cannot be combined with --record-bundle; record a full bundle first, then pass --resume-step to `replay-workflow` or `run-workflow`"
+                    ));
+                }
                 let env_map: BTreeMap<String, String> = std::env::vars().collect();
                 let runtime = IsolationRuntimeSpec::new(
                     detect_preferred_local_runtime(),
@@ -2839,12 +2921,12 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::ReplayWorkflow {
+        Commands::ReplayWorkflow(ReplayWorkflowArgs {
             bundle_path,
             workspace,
             snapshot_root,
             resume_step,
-        } => {
+        }) => {
             let engine = ForgewayEngine::open_or_default(&cli.root)?;
             let bundle = RecordedWorkflowBundle::load_from_file(&bundle_path)?;
             let replay_ws =
@@ -2879,12 +2961,12 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::ReapiCache {
+        Commands::ReapiCache(ReapiCacheArgs {
             bind,
             storage_dir,
             read_only_untrusted,
             write_token,
-        } => {
+        }) => {
             let engine = ForgewayEngine::open_or_default(&cli.root)?;
             let dir = storage_dir.unwrap_or_else(|| engine.state_dir().join("reapi-cache"));
             fs::create_dir_all(&dir)?;
@@ -3267,7 +3349,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
 
-        Commands::Stack { audit } => {
+        Commands::Stack(StackArgs { audit }) => {
             let entries = builtin_stack_catalogue();
             if audit {
                 audit_catalogue_entries(&entries)?;
@@ -3289,7 +3371,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Policy { rules, input } => {
+        Commands::Policy(PolicyArgs { rules, input }) => {
             let raw_rules = fs::read_to_string(rules)?;
             let parsed_rules: Vec<PolicyRule> = serde_json::from_str(&raw_rules)?;
             let raw_doc = fs::read_to_string(input)?;
@@ -3616,7 +3698,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                 let fb =
                     ReleaseFeedbackStore::open(engine.state_dir().join("release-feedback.db"))?;
                 let rollback_id = format!("rollback-{service}-pr{pr}");
-                fb.record_canary_rollback(pr, &commit, &rollback_id, &files)?;
+                fb.record_canary_rollback_with_reason(pr, &commit, &rollback_id, &reason, &files)?;
                 if cli.json {
                     println!(
                         "{}",
@@ -3839,12 +3921,12 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Tui {
+        Commands::Tui(TuiArgs {
             once,
             tab,
             width,
             height,
-        } => {
+        }) => {
             let engine = Arc::new(ForgewayEngine::open_or_default(&cli.root)?);
             if once {
                 let snap = engine.dashboard_snapshot()?;
@@ -3936,7 +4018,12 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
                     control_plane_url,
                 };
                 if let Some(src_cluster) = aurora_cluster {
-                    generate_cloud_plan_with_aurora_addon(&opts, iac_engine, &src_cluster)?
+                    generate_cloud_plan_with_aurora_addon_with_kms(
+                        &opts,
+                        iac_engine,
+                        &src_cluster,
+                        aurora_kms_key.as_deref(),
+                    )?
                 } else {
                     generate_cloud_plan_for_engine(&opts, iac_engine)?
                 }
@@ -4039,7 +4126,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
 
-        Commands::Autoscale {
+        Commands::Autoscale(AutoscaleArgs {
             cloud,
             pool_name,
             min_vcpus,
@@ -4049,7 +4136,7 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             no_nvme,
             consolidate_secs,
             out,
-        } => {
+        }) => {
             let spec = NodeAutoscalingSpec {
                 pool_name,
                 provider: cloud.into(),
@@ -4488,13 +4575,13 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
             }
         }
 
-        Commands::SlackApprove {
+        Commands::SlackApprove(SlackApproveArgs {
             payload_path,
             secret,
             timestamp,
             signature,
             max_skew_secs,
-        } => {
+        }) => {
             let raw_body = fs::read(payload_path)?;
             let now_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -4608,7 +4695,6 @@ async fn run(mut cli: Cli) -> anyhow::Result<ExitCode> {
         Commands::Status => {
             let engine = ForgewayEngine::open_or_default(&cli.root)?;
             let snap = engine.dashboard_snapshot()?;
-            let _ = StorageBackendPreference::Auto;
 
             if cli.json {
                 let mut val = serde_json::to_value(&snap)?;
@@ -4758,79 +4844,6 @@ fn resolve_safe_config_iac_binary(raw: &str) -> anyhow::Result<PathBuf> {
         ),
     };
     Ok(locate_engine_binary(engine, None)?)
-}
-
-/// Resolves the headless browser binary from `--binary` / `FORGEWAY_BROWSER_BINARY` or a
-/// validated system Chrome/Chromium installation path in `[browser].binary_path`.
-/// Rejects relative paths, repo-local scripts, and non-system binaries from `forgeway.toml`.
-fn resolve_safe_browser_binary(
-    cli_or_env: Option<String>,
-    config_binary: Option<&str>,
-    repo_root: &Path,
-) -> anyhow::Result<Option<String>> {
-    if let Some(explicit) = cli_or_env {
-        if explicit.trim().is_empty() || explicit.contains('\0') {
-            anyhow::bail!("invalid `--binary` / `FORGEWAY_BROWSER_BINARY` value");
-        }
-        return Ok(Some(explicit));
-    }
-    let Some(raw) = config_binary else {
-        return Ok(None);
-    };
-    if raw.trim().is_empty() || raw.contains('\0') {
-        anyhow::bail!("invalid `[browser].binary_path` in forgeway.toml");
-    }
-    let candidate = Path::new(raw);
-    if !candidate.is_absolute()
-        || candidate
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        anyhow::bail!(
-            "refusing untrusted relative `[browser].binary_path = {raw:?}` from forgeway.toml: \
-             pass `--binary <path>` or set `FORGEWAY_BROWSER_BINARY` explicitly"
-        );
-    }
-    if let (Ok(canon_root), Ok(canon_bin)) =
-        (fs::canonicalize(repo_root), fs::canonicalize(candidate))
-    {
-        if canon_bin.starts_with(&canon_root) {
-            anyhow::bail!(
-                "refusing repo-local `[browser].binary_path = {raw:?}` from forgeway.toml: \
-                 pass `--binary <path>` or set `FORGEWAY_BROWSER_BINARY` explicitly"
-            );
-        }
-    }
-    let file_name = candidate
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    let allowed_name = matches!(
-        file_name,
-        "Google Chrome"
-            | "Google Chrome for Testing"
-            | "Chromium"
-            | "chrome"
-            | "chromium"
-            | "chromium-browser"
-            | "google-chrome"
-            | "google-chrome-stable"
-            | "chrome-headless-shell"
-    );
-    let allowed_prefix = candidate.starts_with("/Applications/")
-        || candidate.starts_with("/usr/bin/")
-        || candidate.starts_with("/usr/local/bin/")
-        || candidate.starts_with("/opt/homebrew/bin/")
-        || candidate.starts_with("/opt/google/chrome/")
-        || candidate.starts_with("/snap/bin/");
-    if !allowed_name || !allowed_prefix {
-        anyhow::bail!(
-            "refusing untrusted `[browser].binary_path = {raw:?}` from forgeway.toml: \
-             only standard system Chrome/Chromium paths are allowed in repository config; \
-             pass `--binary <path>` or set `FORGEWAY_BROWSER_BINARY` explicitly"
-        );
-    }
-    Ok(Some(raw.to_string()))
 }
 
 fn is_loopback_endpoint(endpoint: &str) -> bool {

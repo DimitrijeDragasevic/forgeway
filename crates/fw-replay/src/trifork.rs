@@ -19,6 +19,15 @@ const SQL_QUERIES_HEADER: &str = "x-fw-sql-queries";
 const REPLAY_MARKER_HEADER: &str = "x-forgeway-replay";
 const FIXED_CLOCK_HEADER: &str = "x-forgeway-fixed-clock";
 const CRITICAL_RESPONSE_HEADERS: &[&str] = &["content-type", "location"];
+const TRANSPORT_RESPONSE_HEADERS: &[&str] = &[
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    SQL_QUERIES_HEADER,
+    REPLAY_MARKER_HEADER,
+    FIXED_CLOCK_HEADER,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NoisePathInfo {
@@ -106,6 +115,13 @@ pub fn evaluate_trifork_responses(
     let mut candidate_5xx_count = 0usize;
     let mut base_sql_queries = 0u64;
     let mut candidate_sql_queries = 0u64;
+
+    let ignored_headers: BTreeSet<String> = policy
+        .ignore_headers
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+        .collect();
 
     for (idx, exchange) in corpus.exchanges.iter().enumerate() {
         let method = exchange.inbound_request.method.as_deref().unwrap_or("GET");
@@ -198,18 +214,41 @@ pub fn evaluate_trifork_responses(
             ));
         }
 
-        // 1b. Critical Response Header Comparison (`content-type`, `location`)
-        for hdr_name in CRITICAL_RESPONSE_HEADERS {
-            let ha = normalized_response_header(msg_a, hdr_name);
-            let hb = normalized_response_header(msg_b, hdr_name);
-            let hc = normalized_response_header(msg_cand, hdr_name);
+        // 1b. Response Header Comparison (respecting `[replay].ignore_headers`).
+        // Critical headers (`content-type`, `location`) are breaking unless ignored;
+        // other non-transport semantic headers are recorded as non-breaking diffs unless ignored.
+        let mut header_names: BTreeSet<String> = CRITICAL_RESPONSE_HEADERS
+            .iter()
+            .map(|h| (*h).to_string())
+            .collect();
+        for msg in [msg_a, msg_b, msg_cand] {
+            for k in msg.headers.keys() {
+                let lower = k.trim().to_ascii_lowercase();
+                if lower.is_empty()
+                    || TRANSPORT_RESPONSE_HEADERS.contains(&lower.as_str())
+                    || lower.starts_with("x-fw-")
+                    || lower.starts_with("x-forgeway-")
+                {
+                    continue;
+                }
+                header_names.insert(lower);
+            }
+        }
+        for hdr_name in header_names {
+            if ignored_headers.contains(&hdr_name) {
+                continue;
+            }
+            let ha = normalized_response_header(msg_a, &hdr_name);
+            let hb = normalized_response_header(msg_b, &hdr_name);
+            let hc = normalized_response_header(msg_cand, &hdr_name);
             if ha == hb && hc != ha {
+                let is_critical = CRITICAL_RESPONSE_HEADERS.contains(&hdr_name.as_str());
                 deltas.push(meta.make_delta(
                     BehavioralDiffKind::BodyTextChanged,
                     format!("$header.{hdr_name}"),
                     ha.unwrap_or_else(|| "<absent>".to_string()),
                     hc.unwrap_or_else(|| "<absent>".to_string()),
-                    true,
+                    is_critical,
                 ));
             }
         }
@@ -247,7 +286,16 @@ pub fn evaluate_trifork_responses(
             let parsed_cand = parse_non_empty_json(&msg_cand.body_utf8);
 
             match (parsed_a, parsed_b, parsed_cand) {
-                (Some(val_a), Some(val_b), Some(val_cand)) => {
+                (Some(raw_a), Some(raw_b), Some(raw_cand)) => {
+                    let (val_a, val_b, val_cand) = if policy.canonical_json_matching {
+                        (
+                            crate::stub_server::canonicalize_json_value(raw_a),
+                            crate::stub_server::canonicalize_json_value(raw_b),
+                            crate::stub_server::canonicalize_json_value(raw_cand),
+                        )
+                    } else {
+                        (raw_a, raw_b, raw_cand)
+                    };
                     let mut exchange_noise: BTreeMap<String, NoisePathInfo> = BTreeMap::new();
                     collect_json_noise_paths(&val_a, &val_b, "$", &mut exchange_noise);
                     for (noise_path, info) in &exchange_noise {
@@ -1175,5 +1223,186 @@ fn truncate_summary(s: &str) -> String {
     } else {
         let prefix: String = s.chars().take(MAX_CHARS).collect();
         format!("{prefix}...")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fw_protocol::RecordedExchange;
+
+    fn sample_corpus() -> ReplayCorpus {
+        ReplayCorpus {
+            corpus_id: "hdr-test".to_string(),
+            created_at_utc: "2026-12-26T00:00:00Z".to_string(),
+            pii_scrubbed: true,
+            exchanges: vec![RecordedExchange {
+                exchange_id: "ex-1".to_string(),
+                recorded_at_utc: "2026-12-26T00:00:00Z".to_string(),
+                inbound_request: HttpMessage {
+                    method: Some("GET".to_string()),
+                    path: Some("/api/test".to_string()),
+                    status: None,
+                    headers: BTreeMap::new(),
+                    body_utf8: String::new(),
+                },
+                recorded_response: HttpMessage {
+                    method: None,
+                    path: None,
+                    status: Some(200),
+                    headers: BTreeMap::new(),
+                    body_utf8: r#"{"ok":true}"#.to_string(),
+                },
+                outbound_calls: Vec::new(),
+                sql_query_count: None,
+            }],
+        }
+    }
+
+    fn resp_with_headers(headers: &[(&str, &str)]) -> HttpMessage {
+        HttpMessage {
+            method: None,
+            path: None,
+            status: Some(200),
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            body_utf8: r#"{"ok":true}"#.to_string(),
+        }
+    }
+
+    #[test]
+    fn evaluate_trifork_responses_honors_ignore_headers_for_semantic_and_critical_headers() {
+        let corpus = sample_corpus();
+        let base_a = vec![resp_with_headers(&[
+            ("Content-Type", "application/json"),
+            ("Date", "Sat, 26 Dec 2026 00:00:01 GMT"),
+            ("X-Api-Version", "v1"),
+        ])];
+        let base_b = base_a.clone();
+        let cand = vec![resp_with_headers(&[
+            ("Content-Type", "application/json"),
+            ("Date", "Sat, 26 Dec 2026 00:00:02 GMT"),
+            ("X-Api-Version", "v2"),
+        ])];
+
+        // Default policy ignores `date` & `x-request-id`, so `x-api-version` diff is surfaced
+        // (non-breaking) while `date` is ignored.
+        let default_policy = ReplayPolicyConfig::default();
+        let report = evaluate_trifork_responses(
+            &corpus,
+            &base_a,
+            &base_b,
+            &cand,
+            &[None],
+            &[None],
+            &default_policy,
+            None,
+        );
+        assert!(report.passed);
+        assert_eq!(report.deltas.len(), 1);
+        assert_eq!(report.deltas[0].json_path, "$header.x-api-version");
+        assert!(!report.deltas[0].is_breaking);
+
+        // Adding `X-Api-Version` (mixed case) to `ignore_headers` suppresses the header delta completely.
+        let mut custom_policy = ReplayPolicyConfig::default();
+        custom_policy
+            .ignore_headers
+            .push("X-Api-Version".to_string());
+        let ignored_report = evaluate_trifork_responses(
+            &corpus,
+            &base_a,
+            &base_b,
+            &cand,
+            &[None],
+            &[None],
+            &custom_policy,
+            None,
+        );
+        assert!(ignored_report.passed);
+        assert!(ignored_report.deltas.is_empty());
+        assert_eq!(ignored_report.identical_count, 1);
+
+        // Ignoring `content-type` suppresses even critical header diffs.
+        let cand_ct = vec![resp_with_headers(&[
+            ("Content-Type", "text/plain"),
+            ("X-Api-Version", "v1"),
+        ])];
+        let strict = evaluate_trifork_responses(
+            &corpus,
+            &base_a,
+            &base_b,
+            &cand_ct,
+            &[None],
+            &[None],
+            &default_policy,
+            None,
+        );
+        assert!(!strict.passed);
+        assert_eq!(strict.breaking_deltas, 1);
+
+        let mut ignore_ct = ReplayPolicyConfig::default();
+        ignore_ct.ignore_headers.push("content-type".to_string());
+        let suppressed_ct = evaluate_trifork_responses(
+            &corpus,
+            &base_a,
+            &base_b,
+            &cand_ct,
+            &[None],
+            &[None],
+            &ignore_ct,
+            None,
+        );
+        assert!(suppressed_ct.passed);
+        assert!(suppressed_ct.deltas.is_empty());
+    }
+
+    #[test]
+    fn canonical_json_matching_ignores_volatile_keys_when_enabled() {
+        let corpus = sample_corpus();
+        let resp = |body: &str| HttpMessage {
+            method: None,
+            path: None,
+            status: Some(200),
+            headers: BTreeMap::new(),
+            body_utf8: body.to_string(),
+        };
+        let base_a = vec![resp(
+            r#"{"ok":true,"timestamp":"2026-01-01T00:00:00Z","request_id":"fixed-base"}"#,
+        )];
+        let base_b = base_a.clone();
+        let cand = vec![resp(
+            r#"{"ok":true,"timestamp":"2026-12-26T04:00:00Z","request_id":"different-cand"}"#,
+        )];
+
+        let strict = evaluate_trifork_responses(
+            &corpus,
+            &base_a,
+            &base_b,
+            &cand,
+            &[None],
+            &[None],
+            &ReplayPolicyConfig::default(),
+            None,
+        );
+        assert!(!strict.deltas.is_empty());
+
+        let canonical_policy = ReplayPolicyConfig {
+            canonical_json_matching: true,
+            ..ReplayPolicyConfig::default()
+        };
+        let canon = evaluate_trifork_responses(
+            &corpus,
+            &base_a,
+            &base_b,
+            &cand,
+            &[None],
+            &[None],
+            &canonical_policy,
+            None,
+        );
+        assert!(canon.passed);
+        assert!(canon.deltas.is_empty());
     }
 }

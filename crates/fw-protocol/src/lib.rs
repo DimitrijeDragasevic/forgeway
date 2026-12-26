@@ -208,7 +208,7 @@ pub struct VerifyPolicyConfig {
     pub max_mutants: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_mutation_score_pct: Option<f64>,
-    #[serde(default)]
+    #[serde(default, alias = "browser_fuzz")]
     pub browser_boundary_fuzz: bool,
     #[serde(default = "default_sprt_confidence")]
     pub sprt_confidence: f64,
@@ -341,7 +341,7 @@ pub struct ProjectConfig {
     pub name: String,
     #[serde(default = "default_branch_name")]
     pub default_branch: String,
-    /// The cloud the user named. Never inferred from file contents (slice 1, Decision 1).
+    /// The cloud the user named. Never inferred from file contents (see `docs/init.md`).
     #[serde(default)]
     pub cloud: Option<CloudProvider>,
 }
@@ -361,7 +361,7 @@ fn default_branch_name() -> String {
     "main".to_string()
 }
 
-/// Infrastructure-as-code engine Forgeway drives (`product-plan.md §3.2`). OpenTofu is
+/// Infrastructure-as-code engine Forgeway drives (see `docs/plan.md`). OpenTofu is
 /// the default; Terraform is always the customer's own binary and is never shipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -410,8 +410,8 @@ pub struct IacConfig {
     /// Root module directory, relative to `forgeway.toml`.
     #[serde(default = "default_iac_dir")]
     pub dir: String,
-    /// Path to the engine binary, relative to `forgeway.toml`. When absent, the binary is
-    /// looked up on `PATH`.
+    /// Bare engine binary name (`tofu` or `terraform`) resolved via `PATH`. Explicit paths
+    /// must be passed on the CLI via `--iac-binary`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
     /// Variable files passed to `plan` with `-var-file`, in order, relative to
@@ -520,7 +520,7 @@ impl Default for IacConfig {
     }
 }
 
-/// `[approval]` section of `forgeway.toml` (`product-plan.md §3.4`).
+/// `[approval]` section of `forgeway.toml` (see `docs/e2e-platform-status.md`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalConfig {
     /// Default mode for every change: `auto`, `ask` (the default) or `propose`.
@@ -711,7 +711,7 @@ pub struct ReplayPolicyConfig {
     pub fail_on_5xx_increase: bool,
     #[serde(default = "default_true")]
     pub fail_on_schema_break: bool,
-    #[serde(default)]
+    #[serde(default = "default_ignore_headers")]
     pub ignore_headers: Vec<String>,
     /// Match recorded JSON POST cassettes after stripping volatile keys (`timestamp`, `request_id`, etc.).
     #[serde(default)]
@@ -724,10 +724,14 @@ impl Default for ReplayPolicyConfig {
             max_added_queries_per_req: default_max_added_queries(),
             fail_on_5xx_increase: true,
             fail_on_schema_break: true,
-            ignore_headers: vec!["date".to_string(), "x-request-id".to_string()],
+            ignore_headers: default_ignore_headers(),
             canonical_json_matching: false,
         }
     }
+}
+
+fn default_ignore_headers() -> Vec<String> {
+    vec!["date".to_string(), "x-request-id".to_string()]
 }
 
 fn default_max_added_queries() -> i64 {
@@ -746,7 +750,7 @@ pub struct BrowserPolicyConfig {
     pub seed: u64,
     #[serde(default)]
     pub max_pixel_diff: u64,
-    #[serde(default)]
+    #[serde(default = "default_browser_routes")]
     pub routes: Vec<String>,
 }
 
@@ -758,9 +762,13 @@ impl Default for BrowserPolicyConfig {
             viewport_height: default_viewport_h(),
             seed: default_seed(),
             max_pixel_diff: 0,
-            routes: vec!["/".to_string()],
+            routes: default_browser_routes(),
         }
     }
+}
+
+fn default_browser_routes() -> Vec<String> {
+    vec!["/".to_string()]
 }
 
 fn default_viewport_w() -> u32 {
@@ -3470,6 +3478,46 @@ pub fn now_utc_rfc3339() -> String {
     Utc::now().to_rfc3339()
 }
 
+/// Returns `true` iff an HTTP `Origin` header (`http://host[:port]` or `https://host[:port]`)
+/// matches the request's `Host` header (normalizing explicit default ports `:80`/`:443` and
+/// rejecting paths, queries, fragments, userinfo, and whitespace).
+pub fn is_same_origin_for_host(origin: &str, host_header: Option<&str>) -> bool {
+    let Some(host_raw) = host_header.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let trimmed = origin.trim().to_ascii_lowercase();
+    let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (80u16, r)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        (443u16, r)
+    } else {
+        return false;
+    };
+    let (origin_hp, trail) = rest.split_once('/').unwrap_or((rest, ""));
+    if !trail.is_empty()
+        || origin_hp.is_empty()
+        || origin_hp.contains('?')
+        || origin_hp.contains('#')
+        || origin_hp.contains('@')
+        || origin_hp.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let host_lower = host_raw.to_ascii_lowercase();
+    if host_lower.chars().any(char::is_whitespace) {
+        return false;
+    }
+    if origin_hp == host_lower {
+        return true;
+    }
+    let default_suffix = format!(":{default_port}");
+    let origin_norm = origin_hp.strip_suffix(&default_suffix).unwrap_or(origin_hp);
+    let host_norm = host_lower
+        .strip_suffix(&default_suffix)
+        .unwrap_or(&host_lower);
+    origin_norm == host_norm
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3735,5 +3783,15 @@ name = "empty"
 name = "no-predicate"
 "#;
         assert!(ForgewayConfig::from_toml_str(empty_pred).is_err());
+    }
+
+    #[test]
+    fn browser_section_without_routes_defaults_to_root_route() {
+        let cfg = ForgewayConfig::from_toml_str(
+            "[project]\nname = \"web\"\n[browser]\nviewport_width = 1440\n",
+        )
+        .expect("valid browser config");
+        assert_eq!(cfg.browser.viewport_width, 1440);
+        assert_eq!(cfg.browser.routes, vec!["/".to_string()]);
     }
 }

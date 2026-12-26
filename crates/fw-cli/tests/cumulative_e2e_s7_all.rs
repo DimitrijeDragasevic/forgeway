@@ -403,7 +403,7 @@ async fn cumulative_s1_to_s7_all_subsystems_azure_wasm_autoscaling_flaky_tia_dog
     assert_eq!(wasm_fail_out.status.code(), Some(2));
 
     // =========================================================================
-    // 4. S7 CLI: Flaky-Test Quarantine Store + Cross-Language TIA + Tri-Cloud FOCUS 1.2
+    // 4. S7 CLI: Flaky-Test Quarantine Store + Cross-Language TIA
     // =========================================================================
     for passed_flag in [true, false] {
         let mut args = vec![

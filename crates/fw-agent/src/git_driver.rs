@@ -1,6 +1,6 @@
 //! Sandboxed `git` branch/commit/diff/push driver (`GitBranchDriver`) and HTTPS
 //! GitHub REST v3 `ForgeAdapter` (`HttpsGitHubForgeAdapter`) for production
-//! Fork-Fix-Prove-PR remediation (`product-plan.md §1 Rule 2, §3.3, §3.4`).
+//! Fork-Fix-Prove-PR remediation.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

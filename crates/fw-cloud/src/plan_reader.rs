@@ -1,5 +1,5 @@
 //! Plan reader: turns the JSON plan from `tofu show -json` / `terraform show -json` (the
-//! engine interface of `product-plan.md §3.2`) into a per-resource summary, rendered as
+//! engine interface) into a per-resource summary, rendered as
 //! terminal text or as GitHub Markdown.
 //!
 //! A value is never rendered when it is marked sensitive on either side of its change, at

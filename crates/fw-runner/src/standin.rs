@@ -1,4 +1,4 @@
-//! Local GitHub Actions runtime stand-in server (`product-plan.md §3.5`) providing
+//! Local GitHub Actions runtime stand-in server providing
 //! Ed25519 (`EdDSA`) JIT OIDC federation tokens, RFC 8037 `OKP` JWKS discovery,
 //! and bounded local build-cache blob storage.
 

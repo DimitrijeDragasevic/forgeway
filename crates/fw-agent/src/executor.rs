@@ -1,4 +1,4 @@
-//! Live OS-sandboxed process executor (`product-plan.md §3.3`) spawning
+//! Live OS-sandboxed process executor spawning
 //! network-denied `SandboxCommandPlan` processes with scrubbed environments,
 //! strict Seatbelt S-expression & bubblewrap argument validation, per-execution
 //! private temp directories, `kill_on_drop(true)`, 4 MiB bounded output capture,

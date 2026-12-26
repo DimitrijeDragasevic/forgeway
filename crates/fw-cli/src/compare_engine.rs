@@ -307,6 +307,12 @@ impl ForgewayEngine {
         req: &BrowserProveRequest,
     ) -> Result<BrowserProofReport, ProtocolError> {
         let mut policy: BrowserPolicyConfig = self.config().browser.clone();
+        let env_browser = std::env::var("FORGEWAY_BROWSER_BINARY").ok();
+        policy.binary_path = crate::resolve_safe_browser_binary(
+            env_browser,
+            policy.binary_path.as_deref(),
+            self.root_dir(),
+        )?;
         if !req.routes.is_empty() {
             policy.routes = req.routes.clone();
         } else if policy.routes.is_empty() {
@@ -765,14 +771,19 @@ impl ForgewayEngine {
                                     .to_string()
                             }
                         });
-                let clean_backup = live_db_resolved.as_ref().and_then(|db| {
+                let clean_backup_guard = TempFileGuard(live_db_resolved.as_ref().and_then(|db| {
                     if !is_postgres_dsn(db) && Path::new(db).is_file() {
-                        let tmp = self.state_dir().join("plane1-clean-backup.sqlite");
+                        let tmp = self.state_dir().join(format!(
+                            "plane1-clean-backup-{}-{}.sqlite",
+                            std::process::id(),
+                            &fw_protocol::sha256_hex(now_utc_rfc3339().as_bytes())[..8]
+                        ));
                         fs::copy(Path::new(db), &tmp).ok().map(|_| tmp)
                     } else {
                         None
                     }
-                });
+                }));
+                let clean_backup = clean_backup_guard.0.clone();
 
                 if do_explore {
                     let started = Instant::now();
@@ -872,9 +883,7 @@ impl ForgewayEngine {
                     profile.race_proof = Some(r_rep);
                 }
 
-                if let Some(tmp) = clean_backup {
-                    let _ = fs::remove_file(tmp);
-                }
+                drop(clean_backup_guard);
             } else if let Some(start_tpl) = req
                 .start_cmd
                 .clone()
@@ -889,6 +898,7 @@ impl ForgewayEngine {
                     &profile.profile_id[..profile.profile_id.len().min(10)]
                 );
                 let scratch_base = std::env::temp_dir().join(format!("forgeway-{fork_id}"));
+                let _scratch_guard = TempDirGuard(scratch_base.clone());
                 let scratch_root = scratch_base.join("forks");
                 let _ = fs::create_dir_all(&scratch_root);
                 let ephemeral_fm = ForkManager::new(scratch_base.join("fork-meta"))
@@ -939,14 +949,15 @@ impl ForgewayEngine {
                                 }
                             })
                             .or_else(|| discover_single_workspace_sqlite_db(&fork_dir));
-                        let clean_backup = fork_db.as_ref().and_then(|db| {
+                        let clean_backup_guard = TempFileGuard(fork_db.as_ref().and_then(|db| {
                             if !is_postgres_dsn(db) && Path::new(db).is_file() {
                                 let tmp = scratch_base.join(format!("{fork_id}-clean.sqlite"));
                                 fs::copy(Path::new(db), &tmp).ok().map(|_| tmp)
                             } else {
                                 None
                             }
-                        });
+                        }));
+                        let clean_backup = clean_backup_guard.0.clone();
 
                         let pg_proxy = maybe_start_fork_pg_proxy(
                             &fork_dir,
@@ -966,6 +977,7 @@ impl ForgewayEngine {
                             })
                             .unwrap_or_else(|| "/".to_string());
 
+                        let mut fork_run_err: Option<ProtocolError> = None;
                         match spawn_ephemeral_fork_server(
                             &fork_dir,
                             &start_tpl,
@@ -981,7 +993,7 @@ impl ForgewayEngine {
                                 let srv_url = srv.base_url();
                                 if do_explore {
                                     let started = Instant::now();
-                                    let p_rep = explore_api_properties_async(
+                                    match explore_api_properties_async(
                                         &srv_url,
                                         None,
                                         &explore_routes,
@@ -997,48 +1009,51 @@ impl ForgewayEngine {
                                         },
                                     )
                                     .await
-                                    .map_err(|e| {
-                                        srv.stop();
-                                        ProtocolError::Operation(format!(
-                                            "property exploration failed: {e}"
-                                        ))
-                                    })?;
-                                    let ms = started.elapsed().as_millis() as u64;
-                                    profile.ci_steps.push(CiStepReport {
-                                        name: "property-exploration".to_string(),
-                                        status: if p_rep.passed {
-                                            "passed".to_string()
-                                        } else {
-                                            "failed".to_string()
-                                        },
-                                        duration_ms: ms,
-                                        detail: Some(p_rep.summary.clone()),
-                                    });
-                                    if !p_rep.passed {
-                                        for cex in &p_rep.counterexamples {
-                                            plane1_failures.push(format!(
-                                                "Property `{}` failed (shrunk {} -> {} step(s)): {}",
-                                                cex.property,
-                                                cex.original_steps,
-                                                cex.shrunk_steps,
-                                                cex.explanation
-                                            ));
+                                    {
+                                        Ok(p_rep) => {
+                                            let ms = started.elapsed().as_millis() as u64;
+                                            profile.ci_steps.push(CiStepReport {
+                                                name: "property-exploration".to_string(),
+                                                status: if p_rep.passed {
+                                                    "passed".to_string()
+                                                } else {
+                                                    "failed".to_string()
+                                                },
+                                                duration_ms: ms,
+                                                detail: Some(p_rep.summary.clone()),
+                                            });
+                                            if !p_rep.passed {
+                                                for cex in &p_rep.counterexamples {
+                                                    plane1_failures.push(format!(
+                                                        "Property `{}` failed (shrunk {} -> {} step(s)): {}",
+                                                        cex.property,
+                                                        cex.original_steps,
+                                                        cex.shrunk_steps,
+                                                        cex.explanation
+                                                    ));
+                                                }
+                                            }
+                                            pbt_signal = Some(ExternalCheckSignal {
+                                                source: "property-exploration".to_string(),
+                                                passed: p_rep.passed,
+                                                raised_risk: if p_rep.passed {
+                                                    None
+                                                } else {
+                                                    Some(RiskLevel::High)
+                                                },
+                                                summary: p_rep.summary.clone(),
+                                            });
+                                            profile.property_exploration = Some(p_rep);
+                                        }
+                                        Err(e) => {
+                                            fork_run_err = Some(ProtocolError::Operation(format!(
+                                                "property exploration failed: {e}"
+                                            )));
                                         }
                                     }
-                                    pbt_signal = Some(ExternalCheckSignal {
-                                        source: "property-exploration".to_string(),
-                                        passed: p_rep.passed,
-                                        raised_risk: if p_rep.passed {
-                                            None
-                                        } else {
-                                            Some(RiskLevel::High)
-                                        },
-                                        summary: p_rep.summary.clone(),
-                                    });
-                                    profile.property_exploration = Some(p_rep);
                                 }
 
-                                if do_races {
+                                if fork_run_err.is_none() && do_races {
                                     if let Some((ref proxy_handle, _)) = pg_proxy {
                                         proxy_handle.enable_select_before_write_barrier(
                                             race_concurrency,
@@ -1046,7 +1061,7 @@ impl ForgewayEngine {
                                         );
                                     }
                                     let started = Instant::now();
-                                    let r_rep = prove_endpoint_concurrency_races_async(
+                                    match prove_endpoint_concurrency_races_async(
                                         &srv_url,
                                         &explore_routes,
                                         &RaceProverConfig {
@@ -1059,39 +1074,42 @@ impl ForgewayEngine {
                                         },
                                     )
                                     .await
-                                    .map_err(|e| {
-                                        srv.stop();
-                                        ProtocolError::Operation(format!(
-                                            "concurrency race proof failed: {e}"
-                                        ))
-                                    })?;
-                                    let ms = started.elapsed().as_millis() as u64;
-                                    profile.ci_steps.push(CiStepReport {
-                                        name: "concurrency-race-proof".to_string(),
-                                        status: if r_rep.passed {
-                                            "passed".to_string()
-                                        } else {
-                                            "failed".to_string()
-                                        },
-                                        duration_ms: ms,
-                                        detail: Some(r_rep.summary.clone()),
-                                    });
-                                    if !r_rep.passed {
-                                        for anom in &r_rep.anomalies {
-                                            plane1_failures.push(anom.explanation.clone());
+                                    {
+                                        Ok(r_rep) => {
+                                            let ms = started.elapsed().as_millis() as u64;
+                                            profile.ci_steps.push(CiStepReport {
+                                                name: "concurrency-race-proof".to_string(),
+                                                status: if r_rep.passed {
+                                                    "passed".to_string()
+                                                } else {
+                                                    "failed".to_string()
+                                                },
+                                                duration_ms: ms,
+                                                detail: Some(r_rep.summary.clone()),
+                                            });
+                                            if !r_rep.passed {
+                                                for anom in &r_rep.anomalies {
+                                                    plane1_failures.push(anom.explanation.clone());
+                                                }
+                                            }
+                                            race_signal = Some(ExternalCheckSignal {
+                                                source: "concurrency-race-proof".to_string(),
+                                                passed: r_rep.passed,
+                                                raised_risk: if r_rep.passed {
+                                                    None
+                                                } else {
+                                                    Some(RiskLevel::High)
+                                                },
+                                                summary: r_rep.summary.clone(),
+                                            });
+                                            profile.race_proof = Some(r_rep);
+                                        }
+                                        Err(e) => {
+                                            fork_run_err = Some(ProtocolError::Operation(format!(
+                                                "concurrency race proof failed: {e}"
+                                            )));
                                         }
                                     }
-                                    race_signal = Some(ExternalCheckSignal {
-                                        source: "concurrency-race-proof".to_string(),
-                                        passed: r_rep.passed,
-                                        raised_risk: if r_rep.passed {
-                                            None
-                                        } else {
-                                            Some(RiskLevel::High)
-                                        },
-                                        summary: r_rep.summary.clone(),
-                                    });
-                                    profile.race_proof = Some(r_rep);
                                     if let Some((ref proxy_handle, _)) = pg_proxy {
                                         proxy_handle.disable_select_before_write_barrier();
                                     }
@@ -1107,10 +1125,11 @@ impl ForgewayEngine {
                         if let Some((proxy_handle, _)) = pg_proxy {
                             proxy_handle.shutdown().await;
                         }
-                        if let Some(tmp) = clean_backup {
-                            let _ = fs::remove_file(tmp);
-                        }
+                        drop(clean_backup_guard);
                         let _ = ephemeral_fm.destroy_fork(&fork_handle.fork_id);
+                        if let Some(err) = fork_run_err {
+                            return Err(err);
+                        }
                     }
                     Err(e) => {
                         let _ = fs::remove_dir_all(&scratch_base);
@@ -1135,6 +1154,12 @@ impl ForgewayEngine {
                 .or(req.candidate_url.as_ref())
             {
                 let mut policy = self.config().browser.clone();
+                let env_browser = std::env::var("FORGEWAY_BROWSER_BINARY").ok();
+                policy.binary_path = crate::resolve_safe_browser_binary(
+                    env_browser,
+                    policy.binary_path.as_deref(),
+                    self.root_dir(),
+                )?;
                 if !req.browser_routes.is_empty() {
                     policy.routes = req.browser_routes.clone();
                 }
@@ -1257,6 +1282,7 @@ impl ForgewayEngine {
                 std::process::id(),
                 &fw_protocol::sha256_hex(now_utc_rfc3339().as_bytes())[..10]
             ));
+            let _prover_scratch_guard = TempDirGuard(scratch_base.clone());
             let _ = fs::create_dir_all(&scratch_base);
             let prover_fm = ForkManager::new(scratch_base.join("fm"))
                 .map(|fm| fm.with_allow_unsealed(true))
@@ -1436,6 +1462,15 @@ impl ForgewayEngine {
                 duration_ms: 0,
                 detail: Some(detail.clone()),
             });
+            if !genai_ok {
+                for reason in &genai_fails {
+                    if !profile.delta.failure_reasons.contains(reason)
+                        && !plane1_failures.contains(reason)
+                    {
+                        plane1_failures.push(reason.clone());
+                    }
+                }
+            }
             genai_external_signal = Some(ExternalCheckSignal {
                 source: "ai-check".to_string(),
                 passed: genai_ok,
@@ -1709,14 +1744,19 @@ impl ForgewayEngine {
             })
             .collect();
 
-        let clean_backup = resolved_cand_db.as_ref().and_then(|db| {
+        let clean_backup_guard = TempFileGuard(resolved_cand_db.as_ref().and_then(|db| {
             if !is_postgres_dsn(db) && Path::new(db).is_file() {
-                let tmp = self.state_dir().join("verify-props-clean.sqlite");
+                let tmp = self.state_dir().join(format!(
+                    "verify-props-clean-{}-{}.sqlite",
+                    std::process::id(),
+                    &fw_protocol::sha256_hex(now_utc_rfc3339().as_bytes())[..8]
+                ));
                 fs::copy(Path::new(db), &tmp).ok().map(|_| tmp)
             } else {
                 None
             }
-        });
+        }));
+        let clean_backup = clean_backup_guard.0.clone();
         let replays_dir = self.state_dir().join("replays");
 
         let mut property_exploration = None;
@@ -1778,9 +1818,7 @@ impl ForgewayEngine {
             }
         }
 
-        if let Some(tmp) = clean_backup {
-            let _ = fs::remove_file(tmp);
-        }
+        drop(clean_backup_guard);
 
         // 3. Evaluate `[[invariants]]` configured in `forgeway.toml` (fail-closed on vacuity!)
         let invariants = if !self.config().invariants.is_empty() {
@@ -1957,4 +1995,22 @@ fn discover_single_workspace_sqlite_db(root_dir: &Path) -> Option<String> {
     }
     matches.sort();
     matches.into_iter().next().map(|p| p.display().to_string())
+}
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }

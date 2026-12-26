@@ -1554,7 +1554,7 @@ async fn e2e_4_telemetry_alarms_incident_repro_and_aws_emulator_persistence() {
 //        + run-workflow -> replay-workflow offline parity + browser replay/export
 // =============================================================================
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn e2e_5_rollout_merge_queue_tia_flaky_flagd_focus_migration_workflow_and_browser() {
+async fn e2e_5_rollout_merge_queue_tia_flaky_flagd_migration_workflow_and_browser() {
     let temp = tempfile::tempdir().expect("tempdir");
     let repo = temp.path().join("rollout-e2e");
     fs::create_dir_all(&repo).expect("mkdir repo");

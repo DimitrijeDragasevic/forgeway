@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Live Read-Only Multi-Cloud (AWS SigV4, GCP Cloud Asset/Compute, Azure Resource Graph)
-//! and Kubernetes Discovery Clients (`product-plan.md §3.4, §5`).
+//! and Kubernetes Discovery Clients.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;

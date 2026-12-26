@@ -1,8 +1,7 @@
 //! Slack ChatOps notifications over HTTPS/TLS 1.3 (`rustls`), `v0` HMAC-SHA256 request
-//! signature verification, Block Kit builders, and interactive approval callback decoding
-//! (`product-plan.md §2`).
+//! signature verification, Block Kit builders, and interactive approval callback decoding.
 //!
-//! Per `product-plan.md §2`: *"Approval of an agent's change happens in the pull request.
+//! Design contract: *"Approval of an agent's change happens in the pull request.
 //! The console, chat and PWA link to it and can record a decision, but the pull request
 //! holds the record."*
 

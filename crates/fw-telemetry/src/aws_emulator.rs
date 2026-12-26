@@ -1,7 +1,6 @@
 //! Local in-memory and CoW directory-persisted 9-service AWS Emulator (`AwsEmulatorServer`)
 //! standing in for S3, SQS, DynamoDB, STS, KMS (real AES-256-GCM), Secrets Manager,
-//! SSM Parameter Store, IAM, and EventBridge over HTTP/1.1 with zero cloud account required
-//! (`product-plan.md §3.8 & §7 Slice 9`).
+//! SSM Parameter Store, IAM, and EventBridge over HTTP/1.1 with zero cloud account required.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::convert::Infallible;

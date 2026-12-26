@@ -417,7 +417,7 @@ const VOLATILE_JSON_KEYS: &[&str] = &[
     "x_request_id",
 ];
 
-fn canonicalize_json_value(val: serde_json::Value) -> serde_json::Value {
+pub(crate) fn canonicalize_json_value(val: serde_json::Value) -> serde_json::Value {
     match val {
         serde_json::Value::Object(map) => {
             let mut sorted: BTreeMap<String, serde_json::Value> = BTreeMap::new();

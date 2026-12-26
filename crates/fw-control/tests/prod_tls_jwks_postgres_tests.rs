@@ -1811,14 +1811,14 @@ async fn postgres_tls13_sslrequest_wire_protocol_and_cleartext_downgrade_guard()
 
     // 1. Remote non-loopback `connect_notls` & `sslmode=disable` without opt-in must be rejected
     assert!(
-        PostgresControlStore::connect_notls("postgres://mf:secret@db.prod.internal:5432/forgeway")
+        PostgresControlStore::connect_notls("postgres://fw:secret@db.prod.internal:5432/forgeway")
             .await
             .is_err(),
         "connect_notls must refuse non-loopback PostgreSQL hosts"
     );
     assert!(
         PostgresControlStore::connect(
-            "postgres://mf:secret@db.prod.internal:5432/forgeway?sslmode=disable",
+            "postgres://fw:secret@db.prod.internal:5432/forgeway?sslmode=disable",
             None,
             false
         )

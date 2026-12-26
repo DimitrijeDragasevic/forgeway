@@ -31,6 +31,29 @@ use fw_protocol::{
 };
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum BackendArg {
+    Auto,
+    Apfs,
+    Btrfs,
+    Zfs,
+    Xfs,
+    Copy,
+}
+
+impl From<BackendArg> for StorageBackendPreference {
+    fn from(value: BackendArg) -> Self {
+        match value {
+            BackendArg::Auto => StorageBackendPreference::Auto,
+            BackendArg::Apfs => StorageBackendPreference::Apfs,
+            BackendArg::Btrfs => StorageBackendPreference::Btrfs,
+            BackendArg::Zfs => StorageBackendPreference::Zfs,
+            BackendArg::Xfs => StorageBackendPreference::XfsReflink,
+            BackendArg::Copy => StorageBackendPreference::Copy,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum ComputeArg {
     Auto,
     Process,
@@ -67,9 +90,12 @@ pub struct ForkCreateArgs {
     /// Explicit path to `pg_ctl` (auto-discovered otherwise).
     #[arg(long)]
     pub pg_ctl: Option<PathBuf>,
-    /// Compute strategy for forked services (`auto`, `process`, `criu`, `firecracker`).
-    #[arg(long, value_enum, default_value_t = ComputeArg::Auto)]
-    pub compute: ComputeArg,
+    /// Copy-on-Write storage backend (`auto`, `apfs`, `btrfs`, `zfs`, `xfs`, `copy`). Defaults to `[fork].backend`.
+    #[arg(long, value_enum)]
+    pub backend: Option<BackendArg>,
+    /// Compute strategy for forked services (`auto`, `process`, `criu`, `firecracker`). Defaults to `[fork].compute`.
+    #[arg(long, value_enum)]
+    pub compute: Option<ComputeArg>,
     /// Live service PID to checkpoint and restore when using `--compute criu`.
     #[arg(long)]
     pub source_pid: Option<u32>,
@@ -98,7 +124,7 @@ pub struct ForkCreateArgs {
     /// JSON file containing custom `ForkStandinRule` entries.
     #[arg(long)]
     pub standin_rules: Option<PathBuf>,
-    /// Return HTTP 599 for unmatched outbound calls instead of Slice 2 default stand-in JSON.
+    /// Return HTTP 599 for unmatched outbound calls instead of default stand-in JSON.
     #[arg(long)]
     pub strict_egress: bool,
     /// Also start a fork-scoped local 9-service AWS emulator and inject `AWS_ENDPOINT_URL`.
@@ -682,6 +708,7 @@ pub async fn handle_fork_command(
                 db_port,
                 source_db_url,
                 pg_ctl,
+                backend,
                 compute,
                 source_pid,
                 service_cmd,
@@ -746,7 +773,8 @@ pub async fn handle_fork_command(
                     db_port,
                     source_db_url,
                     pg_ctl,
-                    compute: compute.into(),
+                    backend: backend.map(Into::into),
+                    compute: compute.map(Into::into),
                     source_pid,
                     service_cmd,
                     service_port,
@@ -899,7 +927,8 @@ struct LaptopForkArgs {
     db_port: Option<u16>,
     source_db_url: Option<String>,
     pg_ctl: Option<PathBuf>,
-    compute: ForkComputeMode,
+    backend: Option<StorageBackendPreference>,
+    compute: Option<ForkComputeMode>,
     source_pid: Option<u32>,
     service_cmd: Option<String>,
     service_port: Option<u16>,
@@ -964,7 +993,8 @@ async fn create_laptop_fork(
     fs::create_dir_all(&run_dir)?;
 
     let app_runtime = resolve_app_runtime(repo_root, cfg);
-    let backend_pref = cfg.fork.backend;
+    let backend_pref = args.backend.unwrap_or(cfg.fork.backend);
+    let compute_mode = args.compute.unwrap_or(cfg.fork.compute);
 
     // 1. Optional PostgreSQL backup barrier for non-atomic reflink/APFS copies under load.
     let src_fs = detect_filesystem_type(&source_path).unwrap_or_default();
@@ -1050,7 +1080,9 @@ async fn create_laptop_fork(
         };
 
         // 3. Fail-closed kernel network sealing (`ip netns + nftables` on Linux; Seatbelt on macOS).
-        let sealed = create_and_verify_sealed_network(&args.fork_id, &run_dir)?;
+        // Pass `fork_dir` (NOT host `run_dir`) so macOS Seatbelt grants write access only to the
+        // cloned fork directory and never lets the sandboxed app tamper with host logs/rules.
+        let sealed = create_and_verify_sealed_network(&args.fork_id, &fork_dir)?;
         runtime.network_sealed = sealed.verified;
         runtime.isolation_kind = sealed.isolation_kind.clone();
         runtime.netns_name = sealed.netns_name.clone();
@@ -1068,6 +1100,18 @@ async fn create_laptop_fork(
         let standin_endpoint = if let Some(ext) = args.egress_stub {
             ext
         } else {
+            let effective_standin_rules = if let Some(path) = args.standin_rules {
+                Some(path)
+            } else if !cfg.fork.standin_rules.is_empty() {
+                let cfg_rules_path = run_dir.join("config-standin-rules.json");
+                fs::write(
+                    &cfg_rules_path,
+                    serde_json::to_string_pretty(&cfg.fork.standin_rules)?,
+                )?;
+                Some(cfg_rules_path)
+            } else {
+                None
+            };
             let standin_port = allocate_free_loopback_port()?;
             let standin_bind = format!("127.0.0.1:{standin_port}");
             let standin_pid = spawn_standin_helper(
@@ -1075,7 +1119,7 @@ async fn create_laptop_fork(
                 &standin_bind,
                 &standin_log,
                 &standin_ca,
-                args.standin_rules.as_deref(),
+                effective_standin_rules.as_deref(),
                 args.strict_egress,
                 runtime.netns_name.as_deref(),
                 &run_dir.join("standin.log"),
@@ -1100,11 +1144,21 @@ async fn create_laptop_fork(
         let want_aws = args.with_aws_emulator || cfg.project.cloud == Some(CloudProvider::Aws);
         let mut extra_aws_env: BTreeMap<String, String> = BTreeMap::new();
         if want_aws {
+            let aws_region = cfg
+                .aws
+                .region
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("us-east-1")
+                .to_string();
             let aws_port = allocate_free_loopback_port()?;
             let aws_bind = format!("127.0.0.1:{aws_port}");
             let aws_pid = spawn_aws_emulator_helper(
                 &self_exe,
+                repo_root,
                 &aws_bind,
+                &aws_region,
                 runtime.netns_name.as_deref(),
                 &run_dir.join("aws-emulator.log"),
             )?;
@@ -1120,8 +1174,8 @@ async fn create_laptop_fork(
                 "AWS_SECRET_ACCESS_KEY".to_string(),
                 "forgeway-local-secret-access-key".to_string(),
             );
-            extra_aws_env.insert("AWS_DEFAULT_REGION".to_string(), "us-east-1".to_string());
-            extra_aws_env.insert("AWS_REGION".to_string(), "us-east-1".to_string());
+            extra_aws_env.insert("AWS_DEFAULT_REGION".to_string(), aws_region.clone());
+            extra_aws_env.insert("AWS_REGION".to_string(), aws_region);
             extra_aws_env.insert("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string());
         }
 
@@ -1265,8 +1319,8 @@ async fn create_laptop_fork(
                 }
                 fw_fork::update_macos_seatbelt_profile(
                     Path::new(sb_path_str),
-                    &run_dir,
-                    &[repo_root.to_path_buf()],
+                    &fork_dir,
+                    &[repo_root.to_path_buf(), run_dir.clone()],
                     &allowed_ports,
                 )?;
             }
@@ -1291,6 +1345,12 @@ async fn create_laptop_fork(
             for (k, v) in extra_aws_env {
                 svc_env.insert(k, v);
             }
+            if args.virtual_time_offset_sec != 0 {
+                svc_env.insert(
+                    "FORGEWAY_VIRTUAL_TIME_OFFSET_SEC".to_string(),
+                    args.virtual_time_offset_sec.to_string(),
+                );
+            }
             for kv in &args.env_vars {
                 if let Some((k, v)) = kv.split_once('=') {
                     svc_env.insert(k.to_string(), v.to_string());
@@ -1300,7 +1360,7 @@ async fn create_laptop_fork(
             let launched = launch_fork_service(&ComputeLaunchSpec {
                 fork_id: args.fork_id.clone(),
                 service_name: app_runtime.service_name.clone(),
-                compute_mode: args.compute,
+                compute_mode,
                 command: cmd_str,
                 working_dir: repo_root.to_path_buf(),
                 port: svc_port,
@@ -1500,7 +1560,9 @@ fn spawn_standin_helper(
 
 fn spawn_aws_emulator_helper(
     self_exe: &Path,
+    repo_root: &Path,
     bind: &str,
+    region: &str,
     netns_name: Option<&str>,
     stderr_log: &Path,
 ) -> Result<u32> {
@@ -1524,7 +1586,16 @@ fn spawn_aws_emulator_helper(
         Command::new(self_exe)
     };
 
-    cmd.args(["aws-emulator", "--bind", bind])
+    cmd.arg("--root")
+        .arg(repo_root)
+        .args([
+            "platform",
+            "aws-emulator",
+            "--bind",
+            bind,
+            "--region",
+            region,
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::from(out_file))
         .stderr(Stdio::from(err_file));

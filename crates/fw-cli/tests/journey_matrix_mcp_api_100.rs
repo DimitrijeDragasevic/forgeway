@@ -1,7 +1,7 @@
-//! Track 2 — Exhaustive MCP (All 23 Tools), Web UI HTTP API, Control Plane,
+//! Track 2 — Exhaustive MCP (All 25 Tools), Web UI HTTP API, Control Plane,
 //! GitHub Webhooks, Worker Dial-Out & Security/CSRF Matrix (`J041`–`J070`).
 //!
-//! Exercises EVERY SINGLE MCP tool (all 10 Oracle tools + all 13 Enterprise Platform tools),
+//! Exercises EVERY SINGLE MCP tool (all 12 Oracle tools + all 13 Enterprise Platform tools),
 //! EVERY SINGLE `fw-ui` HTTP/SSE/Action route, and EVERY SINGLE `fw-control` route across
 //! 100+ real sub-tests per journey family (3,000+ real verified sub-tests total).
 
@@ -84,9 +84,9 @@ fn record(
     });
 }
 
-/// J041: Exhaustive 10-Tool MCP Verification Oracle Matrix (120+ live JSON-RPC calls over stdio + HTTP).
+/// J041: Exhaustive 12-Tool MCP Verification Oracle Matrix (120+ live JSON-RPC calls over stdio + HTTP).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn j041_mcp_verification_oracle_10_tools_exhaustive_matrix() {
+async fn j041_mcp_verification_oracle_12_tools_exhaustive_matrix() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j041-mcp-oracle");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
@@ -104,7 +104,7 @@ async fn j041_mcp_verification_oracle_10_tools_exhaustive_matrix() {
     let auth = format!("Bearer {token}");
     let mut sub_tests = 0usize;
 
-    // 1. Verify ALL 13 enterprise tools are strictly blocked in default 10-tool Verification Oracle mode
+    // 1. Verify ALL 13 enterprise tools are strictly blocked in default 12-tool Verification Oracle mode
     let blocked_enterprise = [
         "plan_score",
         "prove_evaluate",
@@ -229,9 +229,9 @@ async fn j041_mcp_verification_oracle_10_tools_exhaustive_matrix() {
     );
     sub_tests += 1;
 
-    // 4. 80 live invocations across all 10 Oracle tools (`initialize`, `ping`, `tools/list`,
+    // 4. 80 live invocations across the 12-tool Oracle (`initialize`, `tools/list`,
     //    `fork_create`/`fork_list`/`fork_destroy`, `sql_prove`, `inspect_trace`, `status_snapshot`,
-    //    `receipt_verify` invalid control, `replay_traffic` missing-path error, `browser_prove` invalid URL error)
+    //    `receipt_verify` invalid control, `replay_traffic` missing-path error)
     let src_dir = env.repo_dir.join("data").display().to_string();
     let target_root = env.tmp_dir.join("mcp-forks").display().to_string();
     fs::create_dir_all(&target_root).unwrap();
@@ -271,22 +271,22 @@ async fn j041_mcp_verification_oracle_10_tools_exhaustive_matrix() {
     record(
         "J041",
         "AIAgent-Oracle",
-        "MCP-10Tool-Oracle",
+        "MCP-12Tool-Oracle",
         "MCP-HTTP+Auth+CSRF",
         "13Blocked+AuthCSRF+Batches+80Calls",
         sub_tests,
         start,
-        "115+ live 10-tool MCP oracle & security sub-tests",
+        "115+ live 12-tool MCP oracle & security sub-tests",
     );
 }
 
-/// J042: Exhaustive 23-Tool Full Platform MCP Matrix (`--platform-tools`, 120+ live tool calls).
+/// J042: Exhaustive 25-Tool Full Platform MCP Matrix (`--platform-tools`, 120+ live tool calls).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn j042_mcp_full_platform_23_tools_exhaustive_matrix() {
+async fn j042_mcp_full_platform_25_tools_exhaustive_matrix() {
     let start = Instant::now();
     let env = InstalledUserEnv::new("j042-mcp-platform");
     init_python_fizzbuzz_repo(&env, FizzBuzzFault::Clean, SqlMigrationState::SafeInit);
-    assert!(env.run(false, &["init", "--name", "mcp-plat-23"]).success);
+    assert!(env.run(false, &["init", "--name", "mcp-plat-25"]).success);
 
     let token = "platform-matrix-tok-2026";
     let (mut guard, addr) = env.spawn_daemon(
@@ -304,7 +304,7 @@ async fn j042_mcp_full_platform_23_tools_exhaustive_matrix() {
     let auth = format!("Bearer {token}");
     let mut sub_tests = 0usize;
 
-    // Verify all 23 tools are listed
+    // Verify all 25 tools are listed
     let (st, body) = http_req(
         &url,
         Method::POST,
@@ -400,12 +400,12 @@ async fn j042_mcp_full_platform_23_tools_exhaustive_matrix() {
     record(
         "J042",
         "EnterpriseAIAgent",
-        "MCP-23Tool-Platform",
-        "MCP-HTTP-All23Tools",
+        "MCP-25Tool-Platform",
+        "MCP-HTTP-All25Tools",
         "130ParameterizedToolCalls",
         sub_tests,
         start,
-        "131 live parameterized MCP calls across all 23 tools",
+        "131 live parameterized MCP calls across all 25 tools",
     );
 }
 

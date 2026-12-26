@@ -757,9 +757,17 @@ async fn handle_http_request(
                 .ok()
                 .and_then(|g| *g)
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
-            let origin_ok = origin_val
-                .to_str()
-                .is_ok_and(|o| is_allowed_loopback_origin(o, bound));
+            let host_header = req
+                .headers()
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok());
+            let origin_ok = origin_val.to_str().is_ok_and(|o| {
+                if bound.ip().is_loopback() {
+                    is_allowed_loopback_origin(o, bound)
+                } else {
+                    is_same_origin_for_host(o, host_header)
+                }
+            });
             if !origin_ok {
                 return error_response(
                     StatusCode::FORBIDDEN,
@@ -2558,6 +2566,8 @@ async fn handle_get_telemetry_summary(server: Arc<ControlPlaneServer>) -> Respon
     }
 }
 
+use fw_protocol::is_same_origin_for_host;
+
 fn is_allowed_loopback_origin(origin: &str, bound_addr: SocketAddr) -> bool {
     let trimmed = origin.trim().to_ascii_lowercase();
     let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
@@ -2656,8 +2666,18 @@ async fn handle_post_console_action(
 ) -> Response<ControlBody> {
     if let Some(origin_val) = req.headers().get(header::ORIGIN) {
         let bound_opt = server.bound_addr.lock().ok().and_then(|g| *g);
+        let host_header = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok());
         let origin_ok = match (origin_val.to_str().ok(), bound_opt) {
-            (Some(orig), Some(addr)) => is_allowed_loopback_origin(orig, addr),
+            (Some(orig), Some(addr)) => {
+                if addr.ip().is_loopback() {
+                    is_allowed_loopback_origin(orig, addr)
+                } else {
+                    is_same_origin_for_host(orig, host_header)
+                }
+            }
             _ => false,
         };
         if !origin_ok {

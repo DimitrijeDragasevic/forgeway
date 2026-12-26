@@ -1,7 +1,7 @@
 //! Async PostgreSQL control-plane job queue (`FOR UPDATE SKIP LOCKED`), Ed25519-signed
-//! action audit log, DSSE audit receipt store, and PR approval store (`product-plan.md §3, §3.6`).
+//! action audit log, DSSE audit receipt store, and PR approval store.
 //!
-//! Per `product-plan.md §3`: *"Durable jobs run on a Postgres-backed queue, so a self-hosted
+//! Design contract: *"Durable jobs run on a Postgres-backed queue, so a self-hosted
 //! install needs only the binary and Postgres."*
 
 use std::future::Future;

@@ -1,4 +1,4 @@
-//! Ed25519-signed outbound cluster-agent job envelopes (`product-plan.md §3.6`).
+//! Ed25519-signed outbound cluster-agent job envelopes.
 //!
 //! Dial-out VPC cluster runners hold no inbound ports and trust no unsigned work items:
 //! every claimed [`ControlJob`] is cryptographically bound to all job fields, `issued_at_utc`,

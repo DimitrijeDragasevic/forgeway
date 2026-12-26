@@ -1,4 +1,4 @@
-//! Outbound-only HTTPS/HTTP control-plane client (`product-plan.md §3.6`).
+//! Outbound-only HTTPS/HTTP control-plane client.
 //!
 //! VPC cluster runners open **zero** inbound ports: all job claiming and lease
 //! completion calls dial outbound via `reqwest::Client` (`rustls-tls`, supporting

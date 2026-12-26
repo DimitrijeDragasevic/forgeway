@@ -73,6 +73,64 @@ pub fn validate_region(region: &str) -> Result<(), CloudError> {
     Ok(())
 }
 
+/// Validates an AWS KMS key or alias ARN (`arn:aws(-cn|-us-gov)?:kms:<region>:<12-digit-account>:(key|alias)/<id>`)
+/// strictly rejecting wildcards (`*`), HCL template interpolations (`${`, `%{`), quotes, backslashes, and whitespace.
+pub fn validate_aws_kms_arn(arn: &str) -> Result<(), CloudError> {
+    let trimmed = arn.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(CloudError::InvalidInput {
+            field: "kms_key_arn",
+            reason: "invalid AWS KMS key ARN: must be between 1 and 256 characters".to_string(),
+        });
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'/' | b'_' | b'-'))
+    {
+        return Err(CloudError::InvalidInput {
+            field: "kms_key_arn",
+            reason: format!(
+                "invalid AWS KMS key ARN `{trimmed}`: contains disallowed characters (expected [A-Za-z0-9:/_-] only)"
+            ),
+        });
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    if parts.len() != 6 || parts[0] != "arn" || parts[2] != "kms" {
+        return Err(CloudError::InvalidInput {
+            field: "kms_key_arn",
+            reason: format!(
+                "invalid AWS KMS key ARN `{trimmed}`: expected arn:aws:kms:<region>:<account>:(key|alias)/<id>"
+            ),
+        });
+    }
+    let partition = parts[1];
+    let region = parts[3];
+    let account = parts[4];
+    let resource = parts[5];
+    let partition_ok = matches!(partition, "aws" | "aws-cn" | "aws-us-gov");
+    let region_ok = !region.is_empty()
+        && region.len() <= 48
+        && !region.starts_with('-')
+        && !region.ends_with('-')
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let account_ok = account.len() == 12 && account.bytes().all(|b| b.is_ascii_digit());
+    let resource_ok = resource
+        .strip_prefix("key/")
+        .or_else(|| resource.strip_prefix("alias/"))
+        .is_some_and(|suffix| !suffix.is_empty() && !suffix.starts_with('/'));
+    if !partition_ok || !region_ok || !account_ok || !resource_ok {
+        return Err(CloudError::InvalidInput {
+            field: "kms_key_arn",
+            reason: format!(
+                "invalid AWS KMS key ARN `{trimmed}`: expected arn:aws:kms:<region>:<12-digit-account>:(key|alias)/<id>"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Validates an optional machine/instance SKU (e.g. `i4i.xlarge`, `c3-standard-4-lssd`,
 /// or `Standard_L8s_v3`).
 pub fn validate_instance_type(instance_type: &str) -> Result<(), CloudError> {

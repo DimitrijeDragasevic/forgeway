@@ -1,4 +1,4 @@
-//! OpenTofu and customer-Terraform CLI driver (`product-plan.md §3.2`) plus the
+//! OpenTofu and customer-Terraform CLI driver plus the
 //! `.terraform.lock.hcl` parser and `zh:` SHA-256 / gzip-bomb / tar-traversal provider
 //! archive verifier.
 
@@ -338,7 +338,7 @@ pub use fw_protocol::IacEngineKind;
 /// Finds the binary for `engine`. The other engine is never substituted: a customer who
 /// chose Terraform gets a Terraform plan or a clear error, never an OpenTofu plan.
 ///
-/// - `explicit_path` (from `[iac].binary` or `--iac-binary`) must be an executable file. A
+/// - `explicit_path` (from `--iac-binary`) must be an executable file. A
 ///   relative path is taken from the current directory and returned absolute, because the
 ///   engine runs in the module directory, where a relative path would mean something else.
 /// - Otherwise each `PATH` entry is searched for `tofu` or `terraform`.
@@ -376,7 +376,7 @@ pub fn locate_engine_binary(
     Err(CloudError::IacBinaryNotFound {
         reason: format!(
             "{engine} was chosen but `{bin_name}` was not found on PATH. Install {engine}, \
-             or set `binary` under [iac] in forgeway.toml to its path"
+             or pass `--iac-binary <path>`"
         ),
     })
 }

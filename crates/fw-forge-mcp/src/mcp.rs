@@ -88,7 +88,7 @@ pub type McpAsyncBearerValidator =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// RFC 9728 OAuth 2.0 Protected Resource Metadata served at
-/// `GET /.well-known/oauth-protected-resource` (`product-plan.md §2`).
+/// `GET /.well-known/oauth-protected-resource`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthProtectedResourceMetadata {
     pub resource: String,
@@ -379,7 +379,7 @@ impl<O: ForgewayOperations> McpServer<O> {
     }
 
     /// Configures RFC 9728 OAuth 2.0 Protected Resource Metadata served at
-    /// `GET /.well-known/oauth-protected-resource` (`product-plan.md §2`).
+    /// `GET /.well-known/oauth-protected-resource`.
     pub fn with_oauth_resource_metadata(
         mut self,
         issuer_url: impl Into<String>,
@@ -1190,7 +1190,9 @@ impl<O: ForgewayOperations + 'static> McpServer<O> {
                             let svc = service_fn(move |req: Request<Incoming>| {
                                 let server = Arc::clone(&server);
                                 async move {
-                                    Ok::<_, Infallible>(handle_http_request(server, req).await)
+                                    Ok::<_, Infallible>(
+                                        handle_http_request(server, local_addr, req).await,
+                                    )
                                 }
                             });
 
@@ -1273,6 +1275,8 @@ impl Drop for McpHttpHandle {
         }
     }
 }
+
+use fw_protocol::is_same_origin_for_host;
 
 fn is_allowed_loopback_origin(origin: &str) -> bool {
     let trimmed = origin.trim().to_ascii_lowercase();
@@ -1412,6 +1416,7 @@ fn build_www_authenticate_challenge(
 
 async fn handle_http_request<O: ForgewayOperations + 'static>(
     server: Arc<McpServer<O>>,
+    local_addr: SocketAddr,
     req: Request<Incoming>,
 ) -> Response<Full<Bytes>> {
     let method = req.method().clone();
@@ -1470,7 +1475,14 @@ async fn handle_http_request<O: ForgewayOperations + 'static>(
         ),
         (Method::POST, "/mcp") => {
             if let Some(origin_val) = req.headers().get("origin") {
-                let origin_ok = origin_val.to_str().is_ok_and(is_allowed_loopback_origin);
+                let host_header = req.headers().get("host").and_then(|v| v.to_str().ok());
+                let origin_ok = origin_val.to_str().is_ok_and(|o| {
+                    if local_addr.ip().is_loopback() {
+                        is_allowed_loopback_origin(o)
+                    } else {
+                        is_same_origin_for_host(o, host_header)
+                    }
+                });
                 if !origin_ok {
                     let payload = jsonrpc_error(
                         Value::Null,
@@ -2178,7 +2190,7 @@ fn verification_oracle_extra_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "migrations_dir": { "type": "string", "description": "Workspace-relative or absolute path to SQL migrations directory or file" },
+                    "migrations_dir": { "type": "string", "description": "Workspace-relative path to SQL migrations directory or file" },
                     "live_db": { "type": ["string", "null"], "description": "Optional SQLite path or postgres:// / postgresql:// DSN" },
                     "workload_queries": { "type": "array", "items": { "type": "string" } },
                     "max_allowed_lock_ms": { "type": ["integer", "null"], "minimum": 1 }

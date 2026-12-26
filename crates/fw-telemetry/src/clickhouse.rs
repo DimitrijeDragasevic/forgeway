@@ -1,6 +1,6 @@
 //! Async ClickHouse HTTP/TLS client (`ClickHouseClient` & `ClickHouseConfig`) backed by
 //! `reqwest` + `rustls`, executing DDL schema bootstrapping, `JSONEachRow` batch ingestion,
-//! and `quantileTDigest` SLO percentile queries (`product-plan.md §3.8, §3.10`).
+//! and `quantileTDigest` SLO percentile queries.
 
 use std::net::IpAddr;
 use std::time::Duration;

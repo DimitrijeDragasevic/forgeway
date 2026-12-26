@@ -1,4 +1,4 @@
-//! Flaky-Test Quarantine Store (`product-plan.md §3.8`).
+//! Flaky-Test Quarantine Store.
 //!
 //! SQLite WAL-backed engine tracking per-test pass/fail outcomes across base commits.
 //! Automatically quarantines non-deterministic tests when the **identical `commit_sha`**

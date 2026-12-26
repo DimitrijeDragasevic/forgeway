@@ -1117,12 +1117,19 @@ fn j019_agent_quarantine_tui_browser_config_and_alias_parity_matrix() {
         }
     }
 
-    // 5. 20 `forgeway platform <subcmd> --help` vs legacy top-level alias `--help` parity checks
+    // 5. All `forgeway platform <subcmd> --help` vs legacy top-level alias `--help` parity checks
     for cmd in [
+        "plan",
         "up",
+        "autoscale",
         "worker",
         "run-workflow",
+        "replay-workflow",
+        "reapi-cache",
         "drift",
+        "stack",
+        "policy",
+        "migration-gov",
         "incident",
         "agent",
         "wasm-check",
@@ -1130,29 +1137,38 @@ fn j019_agent_quarantine_tui_browser_config_and_alias_parity_matrix() {
         "telemetry",
         "alarm",
         "changelog",
+        "slack-approve",
         "audit",
         "ci",
         "aws-emulator",
         "serve",
+        "tui",
         "receipt-verify",
+        "browser-config",
         "browser-prove",
+        "browser-export-playwright",
+        "browser-replay-session",
     ] {
         let p_help = env.run_raw(&env.home_dir, &["platform", cmd, "--help"]);
         let l_help = env.run_raw(&env.home_dir, &[cmd, "--help"]);
         assert!(p_help.success && l_help.success, "help failed for `{cmd}`");
         sub_tests += 1;
     }
-    // Plus 3 top-level core alias & error-UX checks
+    // Plus core subcommand aliases & error-UX checks
     assert!(env.run_raw(&env.home_dir, &["check", "--help"]).success);
     assert!(
         env.run_raw(&env.home_dir, &["profile", "auto-measure", "--help"])
             .success
     );
     assert!(
+        env.run_raw(&env.home_dir, &["profile", "export-tests", "--help"])
+            .success
+    );
+    assert!(
         !env.run_raw(&env.home_dir, &["nonexistent-subcommand"])
             .success
     );
-    sub_tests += 3;
+    sub_tests += 4;
 
     record(
         "J019",

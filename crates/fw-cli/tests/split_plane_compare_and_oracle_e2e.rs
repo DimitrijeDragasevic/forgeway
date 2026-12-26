@@ -2,10 +2,11 @@
 //! 1. Move 2: Unified Split-Plane `forgeway compare` running Plane 1 (sandboxed tests + SQL lint +
 //!    live SQLite migration lock proof) and Plane 2 (dual-fork A/B profiling) into ONE verdict,
 //!    ONE `Why This PR Failed` report, and ONE verified Ed25519 DSSE receipt (persisted in SQLite).
-//! 2. Move 3: `forgeway mcp` defaults to the 10-tool Verification Oracle (`compare_branch`,
-//!    `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, etc.), executes `sql_prove`
-//!    and `inspect_trace` live over stdio JSON-RPC 2.0, blocks enterprise ops tools unless
-//!    `--platform-tools` is passed, and supports all 23 tools with `--platform-tools`.
+//! 2. Move 3: `forgeway mcp` defaults to the 12-tool Verification Oracle (`compare_branch`,
+//!    `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`,
+//!    `verify_diff_mutations`, etc.), executes `sql_prove` and `inspect_trace` live over stdio
+//!    JSON-RPC 2.0, blocks enterprise ops tools unless `--platform-tools` is passed, and supports
+//!    all 25 tools with `--platform-tools`.
 //! 3. Move 4: Clean top-level `forgeway --help` with enterprise ops quarantined under
 //!    `forgeway platform <subcommand>` (`forgeway platform --help` & `forgeway platform audit list`).
 
@@ -174,7 +175,7 @@ fn mcp_verification_oracle_default_and_platform_namespace_work_end_to_end() {
     )
     .unwrap();
 
-    // 1. Default `forgeway mcp` exposes ONLY the 10 Verification Oracle tools and executes `sql_prove` & `inspect_trace`
+    // 1. Default `forgeway mcp` exposes ONLY the 12 Verification Oracle tools and executes `sql_prove` & `inspect_trace`
     let mut child = Command::new(BIN)
         .arg("--root")
         .arg(repo)

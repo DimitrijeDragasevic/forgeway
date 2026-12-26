@@ -1,4 +1,4 @@
-//! Cross-Cloud Node Autoscaling Adapter (`product-plan.md §3.8`).
+//! Cross-Cloud Node Autoscaling Adapter.
 //!
 //! Translates a single declarative [`NodeAutoscalingSpec`] into validated,
 //! cloud-native autoscaling manifests across AWS (Karpenter `NodePool` + `EC2NodeClass`),

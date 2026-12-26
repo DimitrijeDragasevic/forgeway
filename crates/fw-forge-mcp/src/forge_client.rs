@@ -1,6 +1,5 @@
 //! Live Forge REST Adapter interface, HTTPS/TLS 1.3 (`rustls`) clients for GitHub REST v3
-//! and GitLab REST v4, and GitHub App RS256 JWT installation token authentication
-//! (`product-plan.md §2, §3.4, §7 Slice 1 & 6`).
+//! and GitLab REST v4, and GitHub App RS256 JWT installation token authentication.
 
 use std::future::Future;
 use std::pin::Pin;

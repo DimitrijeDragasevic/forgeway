@@ -1,4 +1,4 @@
-//! Slice 2 Fork runtime contracts: compute modes, live endpoint status,
+//! Fork runtime contracts: compute modes, live endpoint status,
 //! outbound stand-in rules, kernel isolation probe reports, and cluster fork records.
 
 use std::collections::BTreeMap;

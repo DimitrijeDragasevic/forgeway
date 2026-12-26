@@ -16,14 +16,16 @@ pub mod validator;
 pub use autoscaling::{render_node_autoscaling_manifest, NodeAutoscalingSpec};
 pub use aws::{
     render_aws_aurora_iam_files_for_engine, render_aws_serverless_files,
-    render_aws_serverless_files_for_engine, render_fork_pool_aurora_addon_tf, AwsArchitecture,
-    AwsAuroraIamOptions, DEFAULT_AWS_FORK_INSTANCE_TYPE, DEFAULT_AWS_SERVERLESS_SKU,
+    render_aws_serverless_files_for_engine, render_fork_pool_aurora_addon_tf,
+    render_fork_pool_aurora_addon_tf_with_kms, AwsArchitecture, AwsAuroraIamOptions,
+    DEFAULT_AWS_FORK_INSTANCE_TYPE, DEFAULT_AWS_SERVERLESS_SKU,
 };
 pub use generator::{
     generate_aws_aurora_iam_plan, generate_aws_aurora_iam_plan_for_engine,
     generate_aws_serverless_stack, generate_aws_serverless_stack_for_engine, generate_cloud_plan,
     generate_cloud_plan_for_architecture, generate_cloud_plan_for_engine,
-    generate_cloud_plan_with_aurora_addon, write_cloud_plan, CloudUpOptions,
+    generate_cloud_plan_with_aurora_addon, generate_cloud_plan_with_aurora_addon_with_kms,
+    write_cloud_plan, CloudUpOptions,
 };
 pub use iac_driver::*;
 pub use plan_reader::*;

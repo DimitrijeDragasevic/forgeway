@@ -1,4 +1,4 @@
-//! Slice 3 Runner Integration & Parity Proof Tests (`product-plan.md §3.5, §7 Slice 3`):
+//! Slice 3 Runner Integration & Parity Proof Tests:
 //! 1. Records a multi-step workflow using `ActionsStandinHandle` (`ACTIONS_ID_TOKEN_REQUEST_URL`,
 //!    `ACTIONS_CACHE_URL`, `FORGEWAY_STANDIN_URL`), `RecordingHttpProxy` (`HTTP_PROXY` /
 //!    `http_proxy`), and built-in `uses:` actions (`actions/checkout`, `actions/upload-artifact`,
@@ -636,5 +636,49 @@ jobs:
         assert_eq!(resolved.kind, IsolationRuntimeKind::AppleVzLima);
     } else {
         assert_eq!(resolved.kind, detect_preferred_local_runtime());
+        // Recording a workflow requesting `AppleVzLima` without a running Lima VM must resolve
+        // to the real host runtime (`detect_preferred_local_runtime`) rather than falsely
+        // claiming `AppleVzLima` in the recorded bundle.
+        let lima_yaml = r#"
+name: lima-honest-runtime
+on: [push]
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - name: probe
+        run: echo honest-runtime-check
+"#;
+        let lima_ws = temp.path().join("lima-fail-closed-ws");
+        let lima_snaps = temp.path().join("lima-fail-closed-snaps");
+        fs::create_dir_all(&lima_ws).unwrap();
+        let (rep, bundle) = record_workflow_job_run(
+            &WorkflowRecordRequest {
+                workflow_yaml: lima_yaml.to_string(),
+                job_id: "check".to_string(),
+                commit_sha: "abc1234".to_string(),
+                runtime: lima_spec,
+                inputs: BTreeMap::new(),
+                env: BTreeMap::new(),
+                secrets: BTreeMap::new(),
+                cache_entries: BTreeMap::new(),
+                workspace_dir: lima_ws,
+                snapshot_root: lima_snaps,
+            },
+            None,
+        )
+        .await
+        .expect("record with resolved runtime");
+        assert!(rep.passed);
+        assert_eq!(
+            bundle.runtime.kind,
+            IsolationRuntimeKind::AppleVzLima,
+            "requested runtime spec is preserved in bundle.runtime"
+        );
+        assert_eq!(
+            bundle.executed_runtime,
+            Some(detect_preferred_local_runtime()),
+            "recorded bundle must attest the actual host runtime executed rather than claiming AppleVzLima"
+        );
     }
 }

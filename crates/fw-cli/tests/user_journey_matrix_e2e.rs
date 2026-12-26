@@ -513,7 +513,7 @@ async fn j03_ai_agent_mcp_oracle_stdio_and_http_auth_journey() {
     env.git(&["add", "."]);
     env.git(&["commit", "-m", "agent-pr: broken fizzbuzz + unsafe index"]);
 
-    // 1. Default 10-tool Verification Oracle over stdio JSON-RPC 2.0
+    // 1. Default 12-tool Verification Oracle over stdio JSON-RPC 2.0
     let mut child = env
         .clean_command()
         .arg("--root")
@@ -534,7 +534,7 @@ async fn j03_ai_agent_mcp_oracle_stdio_and_http_auth_journey() {
             json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"compare_branch","arguments":{"baseline_ref":"HEAD~1","candidate_ref":"HEAD","rounds":1,"warmup_rounds":0,"migrations_dir":"migrations"}}}),
             json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"inspect_trace","arguments":{"limit":5}}}),
             json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"status_snapshot","arguments":{}}}),
-            // Negative control: enterprise ops tool blocked in default 10-tool mode
+            // Negative control: enterprise ops tool blocked in default 12-tool mode
             json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"alarm_list","arguments":{}}}),
         ];
         for r in reqs {
@@ -644,9 +644,10 @@ async fn j03_ai_agent_mcp_oracle_stdio_and_http_auth_journey() {
     assert_eq!(s_ok, 200, "valid Bearer token failed: {body_ok}");
     let parsed_ok: Value = serde_json::from_str(&body_ok).unwrap();
     let plat_tools = parsed_ok["result"]["tools"].as_array().unwrap();
-    assert!(
-        plat_tools.len() >= 20,
-        "expected full platform tools (>=20), got {}",
+    assert_eq!(
+        plat_tools.len(),
+        25,
+        "expected full platform tools (25), got {}",
         plat_tools.len()
     );
 
@@ -663,7 +664,7 @@ async fn j03_ai_agent_mcp_oracle_stdio_and_http_auth_journey() {
         opt_verified: true,
         passed: true,
         duration_ms: start.elapsed().as_millis() as u64,
-        notes: "10-tool oracle stdio + 23-tool HTTP Bearer auth 401/200 controls".into(),
+        notes: "12-tool oracle stdio + 25-tool HTTP Bearer auth 401/200 controls".into(),
     });
 }
 

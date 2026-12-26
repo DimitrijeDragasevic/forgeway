@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::aws::{
     render_aws_aurora_iam_files_for_engine, render_aws_files_for_engine,
-    render_aws_serverless_files_for_engine, render_fork_pool_aurora_addon_tf, AwsArchitecture,
-    AwsAuroraIamOptions, DEFAULT_AWS_FORK_INSTANCE_TYPE,
+    render_aws_serverless_files_for_engine, AwsArchitecture, AwsAuroraIamOptions,
+    DEFAULT_AWS_FORK_INSTANCE_TYPE,
 };
 use crate::azure::{render_azure_files_for_engine, DEFAULT_AZURE_FORK_INSTANCE_TYPE};
 use crate::flux::{render_base_stack_manifest, render_flux_oci_sync};
 use crate::gcp::{render_gcp_files_for_engine, DEFAULT_GCP_FORK_INSTANCE_TYPE};
 use crate::validator::{
-    is_cloudformation_template, validate_cloudformation_yaml_with_context,
+    is_cloudformation_template, validate_aws_kms_arn, validate_cloudformation_yaml_with_context,
     validate_control_plane_url, validate_hcl_with_context, validate_instance_type,
     validate_project_name, validate_region, validate_yaml_with_context,
 };
@@ -80,7 +80,7 @@ pub fn generate_cloud_plan(opts: &CloudUpOptions) -> Result<CloudGenerationPlan,
 ///
 /// When `engine == IacEngineKind::Terraform`, OpenTofu-only `encryption { ... }` blocks
 /// are omitted from `versions.tf` so generated root modules stay inside the HCL subset
-/// accepted cleanly by both OpenTofu and Terraform (`product-plan.md §3.2`).
+/// accepted cleanly by both OpenTofu and Terraform.
 /// When both `include_managed_k8s` and `include_flux_gitops` are enabled, the pinned
 /// base platform stack (`gitops/base-stack.yaml`) is included alongside Flux OCI sync.
 pub fn generate_cloud_plan_for_engine(
@@ -224,11 +224,8 @@ pub fn generate_aws_aurora_iam_plan_for_engine(
     validate_aurora_cluster_id(&opts.source_cluster_id)?;
     if let Some(ref kms) = opts.kms_key_arn {
         let k = kms.trim();
-        if !k.is_empty() && !k.starts_with("arn:aws:kms:") {
-            return Err(CloudError::InvalidInput {
-                field: "kms_key_arn",
-                reason: format!("expected arn:aws:kms:... ARN, got `{k}`"),
-            });
+        if !k.is_empty() {
+            validate_aws_kms_arn(k)?;
         }
     }
 
@@ -266,6 +263,17 @@ pub fn generate_cloud_plan_with_aurora_addon(
     engine: IacEngineKind,
     aurora_source_cluster_id: &str,
 ) -> Result<CloudGenerationPlan, CloudError> {
+    generate_cloud_plan_with_aurora_addon_with_kms(opts, engine, aurora_source_cluster_id, None)
+}
+
+/// Same as [`generate_cloud_plan_with_aurora_addon`], optionally scoping a KMS key ARN
+/// for encrypted Aurora cluster clones.
+pub fn generate_cloud_plan_with_aurora_addon_with_kms(
+    opts: &CloudUpOptions,
+    engine: IacEngineKind,
+    aurora_source_cluster_id: &str,
+    kms_key_arn: Option<&str>,
+) -> Result<CloudGenerationPlan, CloudError> {
     if opts.provider != CloudProvider::Aws {
         return Err(CloudError::InvalidInput {
             field: "provider",
@@ -273,9 +281,15 @@ pub fn generate_cloud_plan_with_aurora_addon(
         });
     }
     validate_aurora_cluster_id(aurora_source_cluster_id)?;
+    if let Some(arn) = kms_key_arn.map(str::trim).filter(|s| !s.is_empty()) {
+        validate_aws_kms_arn(arn)?;
+    }
     let mut plan = generate_cloud_plan_for_engine(opts, engine)?;
     let relative_path = "infra/aws/aurora_iam.tf".to_string();
-    let content = render_fork_pool_aurora_addon_tf(aurora_source_cluster_id.trim());
+    let content = crate::aws::render_fork_pool_aurora_addon_tf_with_kms(
+        aurora_source_cluster_id.trim(),
+        kms_key_arn,
+    );
     validate_relative_path(&relative_path)?;
     validate_hcl_with_context(&content, &relative_path)?;
     let sha256 = sha256_hex(content.as_bytes());
@@ -586,5 +600,52 @@ mod tests {
             fs::read_dir(&existing_child).unwrap().next().is_none(),
             "outside directory must remain untouched"
         );
+    }
+
+    #[test]
+    fn aurora_addon_with_kms_emits_kms_policy_and_rejects_invalid_arn() {
+        let opts = CloudUpOptions {
+            provider: CloudProvider::Aws,
+            project_name: "kmstest".to_string(),
+            region: "us-east-1".to_string(),
+            fork_instance_type: None,
+            include_managed_k8s: false,
+            include_flux_gitops: false,
+            control_plane_url: "https://control.forgeway.io".to_string(),
+        };
+        let kms_arn = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        let plan = generate_cloud_plan_with_aurora_addon_with_kms(
+            &opts,
+            IacEngineKind::OpenTofu,
+            "prod-orders",
+            Some(kms_arn),
+        )
+        .unwrap();
+        let addon = plan
+            .files
+            .iter()
+            .find(|f| f.relative_path == "infra/aws/aurora_iam.tf")
+            .expect("aurora_iam.tf generated");
+        assert!(addon.content.contains("UseAuroraCloneKmsKey"));
+        assert!(addon.content.contains(kms_arn));
+        assert!(addon.content.contains("kms:ViaService"));
+
+        for bad_arn in [
+            "not-an-arn\"; resource \"evil\" {}",
+            "arn:aws:kms:us-east-1:123456789012:key/${file(\"/etc/passwd\")}",
+            "arn:aws:kms:*",
+        ] {
+            let err = generate_cloud_plan_with_aurora_addon_with_kms(
+                &opts,
+                IacEngineKind::OpenTofu,
+                "prod-orders",
+                Some(bad_arn),
+            )
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("invalid AWS KMS key ARN"),
+                "bad ARN `{bad_arn}` produced unexpected error: {err}"
+            );
+        }
     }
 }

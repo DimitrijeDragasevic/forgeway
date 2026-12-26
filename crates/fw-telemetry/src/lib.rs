@@ -1,6 +1,6 @@
 //! Subsystem 1 (`fw-telemetry`): OTLP Telemetry Gateway, Prometheus Text Scraper,
 //! Generated Perses Observability, Alarms Engine with Escalation Schedules, and
-//! Local AWS Emulator (`product-plan.md §2, §3.8, §3.10, §7 Slices 8 & 9`).
+//! Local AWS Emulator.
 
 pub mod alarms;
 pub mod aws_emulator;

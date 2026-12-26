@@ -1,5 +1,5 @@
 //! Bazel Remote Execution API (REAPI v2) Content-Addressable Build Cache Server
-//! and deterministic HTTP recording/replay proxy (`product-plan.md §3.5, §8`).
+//! and deterministic HTTP recording/replay proxy.
 //!
 //! Security properties:
 //! - Content-addressed storage (`blobs/sha256/<hex>`) with strict SHA-256 + byte-length
@@ -1033,7 +1033,7 @@ async fn write_cas_blob_atomic(blobs_dir: &Path, hash: &str, data: &[u8]) -> std
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic Recording / Offline-Replay HTTP Proxy (`product-plan.md §3.5`)
+// Deterministic Recording / Offline-Replay HTTP Proxy
 // ---------------------------------------------------------------------------
 
 /// Recorded outbound HTTP response stored by [`RecordingHttpProxy`].

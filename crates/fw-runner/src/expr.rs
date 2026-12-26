@@ -1,5 +1,5 @@
 //! Complete GitHub Actions `${{ ... }}` expression lexer, recursive-descent parser,
-//! and evaluator (`product-plan.md §5`).
+//! and evaluator.
 
 use std::collections::BTreeMap;
 use std::fs;

@@ -6,10 +6,10 @@ use crate::DriftError;
 use fw_protocol::{sha256_hex, StackComponentEntry};
 
 /// Source-available / copyleft-trap licenses explicitly prohibited in shipped or
-/// embedded Forgeway stack components (`product-plan.md §4, §6`).
+/// embedded Forgeway stack components.
 pub const FORBIDDEN_LICENSES: &[&str] = &["BUSL-1.1", "SSPL-1.0", "BSL-1.1"];
 
-/// Relicensed HashiCorp tools that Forgeway never ships or hosts (`product-plan.md §6`).
+/// Relicensed HashiCorp tools that Forgeway never ships or hosts.
 pub const FORBIDDEN_SHIPPED_TOOLS: &[&str] = &["terraform", "vault", "packer"];
 
 /// Provenance record describing the canonical upstream OCI repository and

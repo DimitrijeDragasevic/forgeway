@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Strict allowlist of safe, read-only capabilities permitted in sandboxed
-/// Forgeway WebAssembly extensions (`product-plan.md §3.3, §3.7`).
+/// Forgeway WebAssembly extensions.
 /// Any capability outside this allowlist is rejected fail-closed.
 pub const ALLOWED_WASM_CAPABILITIES: &[&str] = &[
     "read_proof_bundle",

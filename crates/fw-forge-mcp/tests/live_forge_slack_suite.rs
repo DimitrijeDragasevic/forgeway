@@ -298,7 +298,7 @@ async fn live_github_rest_adapter_single_comment_upsert_checks_prs_and_merge_gat
     let opened = gh
         .open_pull_request(
             "acme/checkout",
-            "mf/fix-latency",
+            "fw/fix-latency",
             "main",
             "fix(checkout): optimize query plan",
             "Automated Forgeway proof PR",
@@ -499,7 +499,7 @@ async fn live_gitlab_rest_adapter_single_note_upsert_commit_status_mr_and_merge_
     let mr = adapter
         .open_pull_request(
             "acme/platform/checkout",
-            "mf/repro-fix",
+            "fw/repro-fix",
             "main",
             "fix: guard null currency",
             "Proven against incident replay",

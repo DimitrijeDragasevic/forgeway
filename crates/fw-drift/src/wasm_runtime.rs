@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! Fuel-metered, memory-capped `wasmtime` 49 + `wasmtime-wasi` Preview 1 check runtime
-//! and OCI Image Layout v1.0 extension packager/loader (`product-plan.md §3.7`).
+//! and OCI Image Layout v1.0 extension packager/loader.
 //!
 //! Guarantees 100% hermetic execution:
 //! - `#![forbid(unsafe_code)]` across the entire runtime and binary section verifier,

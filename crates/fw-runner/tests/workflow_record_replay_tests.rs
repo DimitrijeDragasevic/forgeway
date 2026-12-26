@@ -1,5 +1,5 @@
 //! Integration verification suite for `fw-runner` Recorded Workflow Replay & Isolation
-//! Runtime Driver (`Subsystem 5`, `product-plan.md §3.5 & §7 Slice 3`):
+//! Runtime Driver (`Subsystem 5`):
 //! 1. `PinnedImageDigest` (`sha256:<64hex>`) and `IsolationRuntimeSpec` validation.
 //! 2. Recording a multi-step cloud workflow run (`CloudHypervisor`) with `inputs`, `safe_env`,
 //!    `SecretReference`s, and `cache_entries`, verifying **zero** raw secret plaintext is written

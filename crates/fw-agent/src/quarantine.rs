@@ -1,5 +1,4 @@
-//! Base-branch policy pinning and untrusted input quarantine (`GitInject` defense,
-//! `product-plan.md §3.3`).
+//! Base-branch policy pinning and untrusted input quarantine (`GitInject` defense).
 
 use std::sync::LazyLock;
 

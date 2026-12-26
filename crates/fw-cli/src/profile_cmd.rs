@@ -1,7 +1,7 @@
-//! `forgeway profile` CLI subcommands (`hardware`, `compare`, `list`, `sandbox-run`) for
-//! hardware-aware build/workload profiling, target-machine sandbox emulation,
-//! traffic-tier machine-capacity sizing recommendations, and Ed25519 DSSE-signed
-//! A/B feature comparison receipts.
+//! `forgeway profile` CLI subcommands (`hardware`, `auto`, `compare`, `list`, `aggregate`,
+//! `export-tests`, `probe-aws-edge`, `sandbox-run`) for hardware-aware build/workload profiling,
+//! target-machine sandbox emulation, traffic-tier machine-capacity sizing recommendations,
+//! synthesized test export, and Ed25519 DSSE-signed A/B feature comparison receipts.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,10 +11,11 @@ use std::process::{Command, ExitCode};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use fw_cli::ForgewayEngine;
-use fw_gate::{sign_receipt, verify_receipt};
+use fw_gate::{evaluate_gate_with_primary_proof, sign_receipt, verify_receipt};
 use fw_protocol::{
-    AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport, CiStepReport, ExternalCheckSignal,
-    GateAction, GateDecision, HostHardwareProfile, ProofBundleInput, RiskLevel, WorkloadProfile,
+    AutoMeasureRequest, AutoMeasureResponse, BuildTimingReport, CiStepReport,
+    ExportProfileTestsRequest, ExternalCheckSignal, HostHardwareProfile, ProofBundleInput,
+    RiskLevel, WorkloadProfile,
 };
 use fw_replay::load_corpus;
 use fw_telemetry::{
@@ -64,6 +65,16 @@ pub enum ProfileCommands {
         rounds: usize,
         #[arg(long, default_value_t = 2)]
         concurrency: usize,
+    },
+
+    /// Export archived sandbox-verified tests and replay corpus from a completed profile into a repository-relative directory.
+    ExportTests {
+        /// Profile ID to export archived tests from (e.g. `prof-...`).
+        #[arg(long)]
+        profile_id: String,
+        /// Repository-relative output directory (defaults to `tests/forgeway`).
+        #[arg(long)]
+        target_dir: Option<String>,
     },
 
     /// Execute or benchmark a command inside a resource-constrained target sandbox.
@@ -445,6 +456,35 @@ pub async fn run_profile_command(
         }
         ProfileCommands::Auto(args) => run_auto(engine, *args, json_mode).await,
         ProfileCommands::Compare(args) => run_compare(engine, *args, json_mode).await,
+        ProfileCommands::ExportTests {
+            profile_id,
+            target_dir,
+        } => {
+            let resp = engine.export_profile_tests(&ExportProfileTestsRequest {
+                profile_id,
+                target_dir,
+            })?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                let mut items = resp.exported_files.clone();
+                if let Some(ref corpus) = resp.exported_corpus_path {
+                    items.push(corpus.clone());
+                }
+                println!(
+                    "Exported {} artifact(s) for profile `{}` to `{}`{}",
+                    items.len(),
+                    resp.profile_id,
+                    resp.target_dir,
+                    if items.is_empty() {
+                        String::new()
+                    } else {
+                        format!(": {}", items.join(", "))
+                    }
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         ProfileCommands::SandboxRun(args) => run_sandbox(engine, args, json_mode),
     }
 }
@@ -795,10 +835,10 @@ async fn run_compare(
         profile.emulated_target = Some(emulated);
     }
 
-    let (risk, checks_passed, action) = match profile.delta.verdict.as_str() {
-        "blocked_regression" => (RiskLevel::High, false, GateAction::BlockedFailedChecks),
-        "review_perf" => (RiskLevel::Medium, true, GateAction::AwaitHumanApproval),
-        _ => (RiskLevel::Low, true, GateAction::AutoMergeAllowed),
+    let (risk, checks_passed) = match profile.delta.verdict.as_str() {
+        "blocked_regression" => (RiskLevel::High, false),
+        "review_perf" => (RiskLevel::Medium, true),
+        _ => (RiskLevel::Low, true),
     };
 
     let proof_bundle = ProofBundleInput {
@@ -821,14 +861,13 @@ async fn run_compare(
             summary: profile.delta.summary.clone(),
         }],
     };
-    let decision = GateDecision {
-        effective_mode: engine.config().approval.mode,
-        computed_risk: risk,
+    let decision = evaluate_gate_with_primary_proof(
+        engine.config(),
+        &proof_bundle,
         checks_passed,
-        distinct_approver_satisfied: true,
-        action,
-        reasons: vec![profile.delta.summary.clone()],
-    };
+        risk,
+        vec![profile.delta.summary.clone()],
+    );
 
     let receipt = sign_receipt(engine.signer(), &proof_bundle, decision)?;
     let verified = verify_receipt(&receipt, &engine.public_key_hex())?;

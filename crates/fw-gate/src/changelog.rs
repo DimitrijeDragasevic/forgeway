@@ -1,4 +1,4 @@
-//! Ed25519-signed Change Log entries (`product-plan.md §3.4 & §5`).
+//! Ed25519-signed Change Log entries.
 //!
 //! Every change Forgeway evaluates or applies is recorded with what changed, why,
 //! the checks that ran, whether the AI Review Council passed, and who or what

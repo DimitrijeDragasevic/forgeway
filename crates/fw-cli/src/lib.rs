@@ -1594,9 +1594,107 @@ pub fn persist_replay_corpus_in_state_dir(
     Ok(target_path)
 }
 
+/// Resolves the headless browser binary from `--binary` / `FORGEWAY_BROWSER_BINARY` or a
+/// validated system Chrome/Chromium installation path in `[browser].binary_path`.
+/// Rejects relative paths, repo-local scripts, and non-system binaries from `forgeway.toml`.
+pub fn resolve_safe_browser_binary(
+    cli_or_env: Option<String>,
+    config_binary: Option<&str>,
+    repo_root: &Path,
+) -> Result<Option<String>, ProtocolError> {
+    if let Some(explicit) = cli_or_env {
+        if explicit.trim().is_empty() || explicit.contains('\0') {
+            return Err(ProtocolError::InvalidConfig(
+                "invalid `--binary` / `FORGEWAY_BROWSER_BINARY` value".to_string(),
+            ));
+        }
+        return Ok(Some(explicit));
+    }
+    let Some(raw) = config_binary else {
+        return Ok(None);
+    };
+    if raw.trim().is_empty() || raw.contains('\0') {
+        return Err(ProtocolError::InvalidConfig(
+            "invalid `[browser].binary_path` in forgeway.toml".to_string(),
+        ));
+    }
+    let candidate = Path::new(raw);
+    if !candidate.is_absolute()
+        || candidate
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(ProtocolError::InvalidConfig(format!(
+            "refusing untrusted relative `[browser].binary_path = {raw:?}` from forgeway.toml: \
+             pass `--binary <path>` or set `FORGEWAY_BROWSER_BINARY` explicitly"
+        )));
+    }
+    if let (Ok(canon_root), Ok(canon_bin)) =
+        (fs::canonicalize(repo_root), fs::canonicalize(candidate))
+    {
+        if canon_bin.starts_with(&canon_root) {
+            return Err(ProtocolError::InvalidConfig(format!(
+                "refusing repo-local `[browser].binary_path = {raw:?}` from forgeway.toml: \
+                 pass `--binary <path>` or set `FORGEWAY_BROWSER_BINARY` explicitly"
+            )));
+        }
+    }
+    let file_name = candidate
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let allowed_name = matches!(
+        file_name,
+        "Google Chrome"
+            | "Google Chrome for Testing"
+            | "Chromium"
+            | "chrome"
+            | "chromium"
+            | "chromium-browser"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "chrome-headless-shell"
+    );
+    let allowed_prefix = candidate.starts_with("/Applications/")
+        || candidate.starts_with("/usr/bin/")
+        || candidate.starts_with("/usr/local/bin/")
+        || candidate.starts_with("/opt/homebrew/bin/")
+        || candidate.starts_with("/opt/google/chrome/")
+        || candidate.starts_with("/snap/bin/");
+    if !allowed_name || !allowed_prefix {
+        return Err(ProtocolError::InvalidConfig(format!(
+            "refusing untrusted `[browser].binary_path = {raw:?}` from forgeway.toml: \
+             only standard system Chrome/Chromium paths are allowed in repository config; \
+             pass `--binary <path>` or set `FORGEWAY_BROWSER_BINARY` explicitly"
+        )));
+    }
+    Ok(Some(raw.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_safe_browser_binary_rejects_untrusted_repo_config_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err_rel = resolve_safe_browser_binary(None, Some("./evil.sh"), tmp.path()).unwrap_err();
+        assert!(err_rel.to_string().contains("refusing untrusted relative"));
+        let err_sys = resolve_safe_browser_binary(None, Some("/bin/sh"), tmp.path()).unwrap_err();
+        assert!(err_sys
+            .to_string()
+            .contains("only standard system Chrome/Chromium"));
+        let ok_chrome = resolve_safe_browser_binary(
+            None,
+            Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            tmp.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            ok_chrome.as_deref(),
+            Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        );
+    }
 
     #[cfg(unix)]
     #[test]

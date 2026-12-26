@@ -30,8 +30,9 @@ use fw_control::{
 use fw_forge_mcp::StateStore;
 use fw_gate::{verify_receipt, ReceiptSigner};
 use fw_protocol::{
-    now_utc_rfc3339, ControlJob, ForgewayConfig, GateAction, HttpMessage, JobKind, JobStatus,
-    ProtocolError, RecordedExchange, ReplayCorpus, RiskLevel,
+    now_utc_rfc3339, AlertSource, ControlJob, ForgewayConfig, GateAction, GoldenSnapshotEntry,
+    HttpMessage, IncidentAlert, IncidentReproStatus, JobKind, JobStatus, ProtocolError,
+    RecordedExchange, ReplayCorpus, RiskLevel,
 };
 use fw_worker::{
     ClusterAgentWorker, ControlPlaneClient, ExecutableJobPayload, ManagedServiceProcess,
@@ -956,4 +957,209 @@ async fn tampered_envelope_payload_and_process_guard_failure_modes_are_handled_s
         timeout_err,
         WorkerError::HealthCheckTimeout { .. }
     ));
+}
+
+#[tokio::test]
+async fn worker_incident_repro_loads_pre_incident_snapshot_creates_cow_fork_and_proves_fix() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let work_root = tmp.path().join("worker-incident-root");
+    let snap_dir = work_root.join("golden-snap-pre-incident");
+    fs::create_dir_all(&snap_dir).expect("mkdir snap_dir");
+    fs::write(
+        snap_dir.join("seed.json"),
+        r#"{"email":"incident-user@acme.io","status":"healthy"}"#,
+    )
+    .expect("write seed.json");
+
+    let forks_dir_for_probe = work_root.join("forks");
+    let observed_repro_forks = Arc::new(AtomicUsize::new(0));
+    let probe_forks = forks_dir_for_probe.clone();
+    let probe_counter = Arc::clone(&observed_repro_forks);
+
+    let broken_srv = spawn_app_fixture(move |_req, _hit| {
+        if let Ok(entries) = fs::read_dir(&probe_forks) {
+            let count = entries
+                .flatten()
+                .filter(|e| e.path().is_dir() && e.path().join("seed.json").is_file())
+                .count();
+            probe_counter.store(count, Ordering::SeqCst);
+        }
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"error":"null_currency_crash"}"#.to_string(),
+        )
+    })
+    .await;
+
+    let fixed_srv = spawn_app_fixture(|_req, _hit| {
+        (
+            StatusCode::OK,
+            r#"{"ok":true,"currency":"USD"}"#.to_string(),
+        )
+    })
+    .await;
+
+    let queue = Arc::new(JobQueue::open_in_memory().expect("job queue"));
+    let control_state = Arc::new(StateStore::open_in_memory().expect("control state"));
+    let control_signer = Arc::new(ClusterJobSigner::from_seed_bytes([0x33; 32]));
+    let agent_token = "fw-incident-worker-token-777";
+
+    let control_server = Arc::new(ControlPlaneServer::new(
+        Arc::clone(&queue),
+        Arc::clone(&control_state),
+        Arc::clone(&control_signer),
+        ControlPlaneConfig {
+            webhook_secret: Some(b"wh-sec".to_vec()),
+            agent_bearer_token: Some(agent_token.to_string()),
+        },
+    ));
+    let control_handle = Arc::clone(&control_server)
+        .start_http_server("127.0.0.1:0".parse().unwrap())
+        .await
+        .expect("start control plane");
+
+    let payload = json!({
+        "alert": IncidentAlert {
+            incident_id: "inc-worker-fork-1".to_string(),
+            source: AlertSource::PagerDuty,
+            service: "checkout".to_string(),
+            title: "500 on /api/checkout".to_string(),
+            triggered_at_utc: "2026-12-26T00:10:00Z".to_string(),
+            failing_route: Some("/api/checkout".to_string()),
+            error_rate_pct: Some(42.0),
+            metadata: BTreeMap::new(),
+        },
+        "corpus": ReplayCorpus {
+            corpus_id: "inc-corpus-1".to_string(),
+            created_at_utc: "2026-12-26T00:09:00Z".to_string(),
+            pii_scrubbed: true,
+            exchanges: vec![RecordedExchange {
+                exchange_id: "ex-inc-1".to_string(),
+                recorded_at_utc: "2026-12-26T00:09:00Z".to_string(),
+                inbound_request: HttpMessage {
+                    method: Some("POST".to_string()),
+                    path: Some("/api/checkout".to_string()),
+                    status: None,
+                    headers: BTreeMap::new(),
+                    body_utf8: r#"{"amount":100}"#.to_string(),
+                },
+                recorded_response: HttpMessage {
+                    method: None,
+                    path: None,
+                    status: Some(200),
+                    headers: BTreeMap::new(),
+                    body_utf8: r#"{"ok":true}"#.to_string(),
+                },
+                outbound_calls: Vec::new(),
+                sql_query_count: None,
+            }],
+        },
+        "broken_origin": broken_srv.origin(),
+        "candidate_fix_origin": fixed_srv.origin(),
+        "candidate_fix_commit": "fixsha999",
+        "repo": "acme/checkout",
+        "fork_target_root": work_root.join("forks"),
+        "mask_salt": "salt-worker-inc",
+        "safety_margin_secs": 30,
+        "snapshots": [
+            GoldenSnapshotEntry {
+                snapshot_id: "snap-pre-inc-01".to_string(),
+                created_at_utc: "2026-12-26T00:05:00Z".to_string(),
+                path: snap_dir.to_string_lossy().into_owned(),
+                commit_sha: "basesha123".to_string(),
+            }
+        ],
+    });
+
+    let enqueued = queue
+        .enqueue(
+            JobKind::IncidentRepro,
+            "acme/checkout",
+            Some(91),
+            "fixsha999",
+            &payload.to_string(),
+        )
+        .expect("enqueue IncidentRepro job");
+    let job_id = enqueued.job_id;
+
+    let worker_state = Arc::new(StateStore::open_in_memory().expect("worker state"));
+    let worker_signer = ReceiptSigner::from_seed_bytes([0x44; 32]);
+    let worker = ClusterAgentWorker::new(
+        WorkerConfig {
+            worker_id: "w-inc-1".to_string(),
+            control_plane_origin: format!("http://{}", control_handle.local_addr()),
+            agent_bearer_token: agent_token.to_string(),
+            pinned_control_plane_pubkey_hex: control_signer.public_key_hex(),
+            work_root: work_root.clone(),
+            forgeway_config: sample_forgeway_config("ask"),
+        },
+        worker_signer,
+        Arc::clone(&worker_state),
+    )
+    .expect("init incident worker");
+
+    let outcome = worker
+        .poll_and_execute_once()
+        .await
+        .expect("execute incident job")
+        .expect("claimed incident job");
+    assert!(outcome.envelope_verified);
+    assert!(outcome.succeeded, "incident job failed: {}", outcome.detail);
+    assert!(
+        observed_repro_forks.load(Ordering::SeqCst) >= 1,
+        "worker must create a real pre-incident CoW fork before replaying incident traffic"
+    );
+
+    let saved_incident = worker
+        .incident_store()
+        .get_incident("inc-worker-fork-1")
+        .expect("read incident")
+        .expect("persisted incident report");
+    assert_eq!(saved_incident.status, IncidentReproStatus::FixProven);
+    assert_eq!(
+        saved_incident.selected_snapshot_id.as_deref(),
+        Some("snap-pre-inc-01")
+    );
+    assert!(
+        saved_incident.repro_fork_id.is_some(),
+        "incident report must record the created repro_fork_id"
+    );
+    // Ephemeral repro fork must be torn down cleanly after job completion.
+    let leftover_forks = fs::read_dir(&forks_dir_for_probe)
+        .expect("read forks dir")
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .count();
+    assert_eq!(leftover_forks, 0, "repro fork should be cleaned up");
+
+    let finished_job = queue.get_job(&job_id).unwrap().unwrap();
+    assert_eq!(finished_job.status, JobStatus::Succeeded);
+
+    // Also verify snapshot path confinement: an out-of-root snapshot in the payload must be rejected.
+    let outside_dir = tempfile::tempdir().expect("outside dir");
+    let mut bad_payload = payload.clone();
+    bad_payload["snapshots"][0]["path"] = json!(outside_dir.path().to_string_lossy().into_owned());
+    let _bad_enqueued = queue
+        .enqueue(
+            JobKind::IncidentRepro,
+            "acme/checkout",
+            Some(92),
+            "fixsha999",
+            &bad_payload.to_string(),
+        )
+        .expect("enqueue traversal job");
+    let bad_err = worker
+        .poll_and_execute_once()
+        .await
+        .expect_err("snapshot path outside allowed roots must be rejected");
+    assert!(
+        bad_err
+            .to_string()
+            .contains("outside worker allowlisted roots"),
+        "expected path confinement rejection, got: {bad_err}"
+    );
+
+    control_handle.shutdown().await;
+    drop(broken_srv);
+    drop(fixed_srv);
 }

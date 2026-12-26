@@ -793,7 +793,11 @@ impl TriForkOracle {
                     true,
                 ));
             }
-            if sc.break_content_type_header {
+            let ignore_content_type = policy
+                .ignore_headers
+                .iter()
+                .any(|h| h.trim().eq_ignore_ascii_case("content-type"));
+            if sc.break_content_type_header && !ignore_content_type {
                 expected_deltas.insert((
                     ex_id.clone(),
                     format!("{:?}", BehavioralDiffKind::BodyTextChanged),
@@ -1035,18 +1039,29 @@ fn mbt_trifork_multi_exchange_differential_oracle() {
         0i64..=3i64,
         any::<bool>(),
         any::<bool>(),
+        any::<bool>(),
     );
 
     runner
         .run(
             &strat,
-            |(scenarios, max_added_queries_per_req, fail_on_5xx_increase, fail_on_schema_break)| {
+            |(
+                scenarios,
+                max_added_queries_per_req,
+                fail_on_5xx_increase,
+                fail_on_schema_break,
+                ignore_content_type,
+            )| {
                 rt.block_on(async {
+                    let mut ignore_headers = vec!["date".to_string(), "x-request-id".to_string()];
+                    if ignore_content_type {
+                        ignore_headers.push("Content-Type".to_string());
+                    }
                     let policy = ReplayPolicyConfig {
                         max_added_queries_per_req,
                         fail_on_5xx_increase,
                         fail_on_schema_break,
-                        ignore_headers: Vec::new(),
+                        ignore_headers,
                         canonical_json_matching: false,
                     };
 

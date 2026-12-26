@@ -1,4 +1,4 @@
-//! Step-snapshotting GitHub Actions job executor (`product-plan.md §3.5`) with
+//! Step-snapshotting GitHub Actions job executor with
 //! host secret scrubbing, instant CoW mid-job resume, and SLSA v1.0 provenance signing.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +19,7 @@ use tokio::process::Command;
 use crate::expr::{
     evaluate_if_condition, expression_mentions_status_fn, interpolate_string, EvalContext,
 };
-use crate::runtime::{IsolationRuntimeKind, IsolationRuntimeSpec};
+use crate::runtime::{detect_running_lima_vm, IsolationRuntimeKind, IsolationRuntimeSpec};
 use crate::slsa::{compute_directory_manifest_sha256, sign_slsa_provenance, SlsaProvenanceInput};
 use crate::workflow::WorkflowSpec;
 use crate::RunnerError;
@@ -517,6 +517,9 @@ pub fn build_macos_seatbelt_profile(
         for rel in [".ssh", ".aws", ".kube", ".gnupg"] {
             sensitive_read_denies.push_str(&format!("\n  (subpath \"{home}/{rel}\")"));
         }
+        for rel in [".cargo/credentials", ".cargo/credentials.toml"] {
+            sensitive_read_denies.push_str(&format!("\n  (literal \"{home}/{rel}\")"));
+        }
     }
 
     Ok(format!(
@@ -559,7 +562,16 @@ pub fn build_macos_seatbelt_profile(
            (subpath \"{ws_str}\")\n\
            (subpath \"{tmp_str}\"){cache_clause})\n\
          (deny file-read*{sensitive_read_denies}\n\
-           (regex #\"/\\.forgeway/signing\\.seed$\"))\n\
+           (regex #\"/\\.forgeway/signing\\.seed$\")\n\
+           (regex #\"/\\.ssh(/|$)\")\n\
+           (regex #\"/\\.aws(/|$)\")\n\
+           (regex #\"/\\.kube(/|$)\")\n\
+           (regex #\"/\\.gnupg(/|$)\")\n\
+           (regex #\"/\\.docker(/|$)\")\n\
+           (regex #\"/\\.netrc$\")\n\
+           (regex #\"/\\.gitconfig$\")\n\
+           (regex #\"/\\.cargo/credentials(\\.toml)?$\")\n\
+           (regex #\"/Library/Keychains(/|$)\"))\n\
          (allow file-write*\n\
            (subpath \"{ws_str}\")\n\
            (subpath \"{tmp_str}\"){cache_clause}\n\
@@ -669,6 +681,7 @@ async fn run_scrubbed_shell_step(
     let mut _private_tempdir_guard: Option<tempfile::TempDir> = None;
     let mut override_tmpdir: Option<PathBuf> = None;
     let mut ensure_linux_sys_path = false;
+    let mut apple_vz_lima_vm: Option<(String, bool)> = None;
 
     let mut cmd = match runtime {
         Some(rt) => match rt.kind {
@@ -678,7 +691,31 @@ async fn run_scrubbed_shell_step(
                     rt.kind
                 )));
             }
-            IsolationRuntimeKind::MacosSeatbelt | IsolationRuntimeKind::AppleVzLima => {
+            IsolationRuntimeKind::AppleVzLima => {
+                if !cfg!(target_os = "macos") {
+                    return Err(RunnerError::InvalidRuntimeSpec(
+                        "isolation runtime `AppleVzLima` is only supported on macOS; refusing unsandboxed fallback".to_string(),
+                    ));
+                }
+                let limactl_bin = find_binary_in_path("limactl").ok_or_else(|| {
+                    RunnerError::InvalidRuntimeSpec(
+                        "isolation runtime `AppleVzLima` requires `limactl` in PATH; refusing unsandboxed fallback".to_string(),
+                    )
+                })?;
+                let vm_name = detect_running_lima_vm().ok_or_else(|| {
+                    RunnerError::InvalidRuntimeSpec(
+                        "isolation runtime `AppleVzLima` requires a running Lima VM; refusing host Seatbelt or unsandboxed fallback".to_string(),
+                    )
+                })?;
+                override_tmpdir = Some(PathBuf::from("/tmp"));
+                ensure_linux_sys_path = true;
+                apple_vz_lima_vm = Some((
+                    vm_name,
+                    rt.network_sealed && trusted_loopback_urls.is_empty(),
+                ));
+                Command::new(limactl_bin)
+            }
+            IsolationRuntimeKind::MacosSeatbelt => {
                 if !cfg!(target_os = "macos") || !Path::new("/usr/bin/sandbox-exec").exists() {
                     return Err(RunnerError::InvalidRuntimeSpec(format!(
                         "isolation runtime `{:?}` requires macOS `/usr/bin/sandbox-exec`; refusing unsandboxed fallback",
@@ -800,11 +837,6 @@ async fn run_scrubbed_shell_step(
         }
     };
 
-    cmd.current_dir(&canonical_ws)
-        .stdin(std::process::Stdio::null())
-        .env_clear()
-        .kill_on_drop(true);
-
     let mut merged_env: BTreeMap<String, String> = BTreeMap::new();
     for (k, v) in scrubbed_host_env {
         if override_tmpdir.is_some() && k == "TMPDIR" {
@@ -829,7 +861,12 @@ async fn run_scrubbed_shell_step(
     );
 
     for (k, v) in step_env {
-        if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+        if k.is_empty()
+            || k.starts_with('-')
+            || k.contains('=')
+            || k.contains('\0')
+            || v.contains('\0')
+        {
             return Err(RunnerError::WorkflowParse(format!(
                 "invalid environment variable entry for key `{k}`"
             )));
@@ -858,7 +895,64 @@ async fn run_scrubbed_shell_step(
         merged_env.insert("PATH".to_string(), entries.join(":"));
     }
 
-    cmd.envs(&merged_env);
+    if let Some((vm_name, seal_guest_net)) = apple_vz_lima_vm {
+        if !crate::runtime::validate_lima_vm_name(&vm_name) {
+            return Err(RunnerError::InvalidRuntimeSpec(format!(
+                "invalid Lima VM name `{vm_name}`"
+            )));
+        }
+        // `limactl` runs on the macOS host (so it needs host HOME/PATH to locate the VM socket),
+        // while the guest step runs inside `bwrap` with an explicit system-dir allowlist
+        // (matching `build_linux_bwrap_args` so Lima's mounted macOS `/Users` home is NEVER
+        // exposed inside the sandbox) plus PID/IPC/UTS namespace isolation and optional `--unshare-net`.
+        cmd.arg("shell")
+            .arg("--workdir")
+            .arg(&canonical_ws)
+            .arg(&vm_name)
+            .arg("--");
+        cmd.arg("bwrap")
+            .arg("--new-session")
+            .arg("--die-with-parent")
+            .arg("--unshare-user")
+            .arg("--unshare-ipc")
+            .arg("--unshare-pid")
+            .arg("--unshare-uts");
+        if seal_guest_net {
+            cmd.arg("--unshare-net");
+        }
+        for sys_dir in ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"] {
+            cmd.arg("--ro-bind-try").arg(sys_dir).arg(sys_dir);
+        }
+        cmd.arg("--bind").arg(&canonical_ws).arg(&canonical_ws);
+        if let Some(ref cdir) = canonical_cache {
+            cmd.arg("--bind").arg(cdir).arg(cdir);
+        }
+        cmd.arg("--tmpfs")
+            .arg("/tmp")
+            .arg("--dev")
+            .arg("/dev")
+            .arg("--proc")
+            .arg("/proc")
+            .arg("--chdir")
+            .arg(&canonical_ws)
+            .arg("--");
+        cmd.arg("env").arg("-i");
+        for (k, v) in &merged_env {
+            if !k.starts_with('-') {
+                cmd.arg(format!("{k}={v}"));
+            }
+        }
+        cmd.arg("/bin/sh").arg("-e").arg("-c").arg(script);
+        cmd.current_dir(&canonical_ws)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true);
+    } else {
+        cmd.current_dir(&canonical_ws)
+            .stdin(std::process::Stdio::null())
+            .env_clear()
+            .kill_on_drop(true);
+        cmd.envs(&merged_env);
+    }
 
     let status = cmd.status().await?;
     Ok(status.code().unwrap_or(1))
@@ -1780,5 +1874,41 @@ jobs:
         assert!(validate_trusted_loopback_cache_url("http://10.0.0.1:8080/cache").is_err());
         assert!(validate_trusted_loopback_cache_url("https://127.0.0.1:8080/cache").is_err());
         assert!(validate_trusted_loopback_cache_url("http://user:pass@127.0.0.1:8080").is_err());
+    }
+
+    #[tokio::test]
+    async fn apple_vz_lima_fails_closed_without_running_lima_vm() {
+        if crate::runtime::detect_running_lima_vm().is_some() {
+            // Host has an active Lima VM running; skip negative no-VM assertion.
+            return;
+        }
+        let temp = tempfile::tempdir().expect("tempdir");
+        let ws = temp.path().join("ws");
+        fs::create_dir_all(&ws).expect("mkdir ws");
+        let digest =
+            crate::runtime::PinnedImageDigest::parse(&format!("sha256:{}", "a".repeat(64)))
+                .expect("digest");
+        let lima_spec =
+            IsolationRuntimeSpec::new(IsolationRuntimeKind::AppleVzLima, digest, 2, 1024, true)
+                .expect("lima spec");
+        let empty = BTreeMap::new();
+        let err = run_scrubbed_shell_step(
+            "echo should-never-run",
+            &ws,
+            "deadbeef",
+            "test-wf",
+            "job-1",
+            &empty,
+            &empty,
+            Some(&lima_spec),
+            None,
+            &[],
+        )
+        .await
+        .expect_err("AppleVzLima must fail closed when no Lima VM is running");
+        assert!(
+            err.to_string().contains("AppleVzLima"),
+            "unexpected error for AppleVzLima without VM: {err}"
+        );
     }
 }

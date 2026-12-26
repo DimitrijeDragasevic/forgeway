@@ -3,7 +3,7 @@
 //!
 //! [`decide`] holds every rule; the questions go through the [`Prompter`] trait, so the rules
 //! run the same with a terminal ([`InquirePrompter`]), without one (`None`), and in tests
-//! (a scripted prompter). The rules, from `docs/plans/slice-1.md` Decisions 1–3:
+//! (a scripted prompter). The rules (documented in `docs/init.md`):
 //!
 //! - The cloud is recorded only when given with `--cloud` or chosen at the prompt. What the
 //!   configuration names may preselect the prompt; it is never written on its own.
