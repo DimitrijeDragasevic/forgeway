@@ -2683,6 +2683,113 @@ pub fn compute_feature_comparison_and_recommendations(
     (delta, recommendations)
 }
 
+/// Reconciles a latency-only `blocked_regression` verdict with paired `A-B-B-A` statistical
+/// confidence (`StatisticalComparisonReport`).
+///
+/// When every correctness check passed (build succeeded, all CI steps passed, no error-rate
+/// jump, and zero HTTP 5xx/error endpoint regressions) AND at least 2 paired `A-B-B-A`
+/// quartets prove the raw p99 shift falls within host noise (`sprt_decision != "reject_regression"`,
+/// zero statistically regressed or N+1 endpoints, both p50 & p95 confidence intervals span zero,
+/// and Mann–Whitney `p > 0.05`), downgrades the false-positive latency block to `ship_ready`
+/// (on `accept_clean`) or non-blocking `review_perf` so noisy CI runners do not falsely block
+/// clean PRs while real regressions remain blocked.
+pub fn reconcile_verdict_with_statistical_confidence(profile: &mut FeatureComparisonProfile) {
+    if profile.delta.verdict != "blocked_regression" {
+        return;
+    }
+    let Some(stats) = profile.statistical_comparison.as_ref() else {
+        return;
+    };
+    if stats.abba_quartets_completed < 2 {
+        return;
+    }
+
+    let build_failed = profile
+        .candidate_build
+        .as_ref()
+        .is_some_and(|b| !b.succeeded);
+    let ci_failed = profile
+        .ci_steps
+        .iter()
+        .any(|s| s.status.eq_ignore_ascii_case("failed"));
+    if build_failed || ci_failed || profile.delta.error_rate_delta > 0.02 {
+        return;
+    }
+
+    let base_eps: BTreeMap<(&str, &str), &EndpointLatencyStats> = profile
+        .baseline_workload
+        .endpoints
+        .iter()
+        .map(|ep| ((ep.method.as_str(), ep.path.as_str()), ep))
+        .collect();
+    let mut non_latency_ep_regressions = 0u32;
+    for ep in &profile.candidate_workload.endpoints {
+        match base_eps.get(&(ep.method.as_str(), ep.path.as_str())) {
+            None => {
+                if ep.errors > 0 {
+                    non_latency_ep_regressions = non_latency_ep_regressions.saturating_add(1);
+                }
+            }
+            Some(base_ep) => {
+                let status_regressed = matches!(
+                    (ep.baseline_status, ep.candidate_status),
+                    (Some(b), Some(c)) if b < 500 && c >= 500
+                );
+                let error_regressed = ep.errors > base_ep.errors
+                    && ep.requests > 0
+                    && ((ep.errors as f64) / (ep.requests as f64)) > 0.02;
+                if status_regressed || error_regressed {
+                    non_latency_ep_regressions = non_latency_ep_regressions.saturating_add(1);
+                }
+            }
+        }
+    }
+    if non_latency_ep_regressions > 0 {
+        return;
+    }
+
+    let within_noise_floor = stats.sprt_decision != "reject_regression"
+        && stats.n_plus_one_endpoints.is_empty()
+        && !stats
+            .endpoints
+            .iter()
+            .any(|e| e.statistically_regressed || e.n_plus_one_detected)
+        && stats.p50_ci_low_ms <= 0.0
+        && stats.p95_ci_low_ms <= 0.0
+        && stats.mann_whitney_p_value > 0.05;
+    if !within_noise_floor {
+        return;
+    }
+
+    let new_verdict = if stats.sprt_decision == "accept_clean"
+        && profile.delta.peak_rss_delta_mb <= 64.0
+        && profile.delta.error_rate_delta <= 0.001
+        && !(profile.delta.build_duration_delta_pct > 25.0
+            && profile.delta.build_duration_delta_ms > 500)
+    {
+        "ship_ready"
+    } else {
+        "review_perf"
+    };
+
+    profile.delta.verdict = new_verdict.to_string();
+    profile.delta.endpoints_regressed = 0;
+    profile.delta.failure_reasons.retain(|r| {
+        !r.starts_with("p99 latency regressed by ")
+            && !r.ends_with("HTTP route(s) regressed in status, errors, or latency")
+    });
+    profile.delta.summary = profile.delta.summary.replace(
+        "Verdict `blocked_regression`:",
+        &format!("Verdict `{new_verdict}`:"),
+    );
+    if !profile.delta.summary.contains("host noise floor") {
+        profile.delta.summary.push_str(&format!(
+            " Raw p99 shift fell within paired A-B-B-A host noise floor (p={:.4}).",
+            stats.mann_whitney_p_value
+        ));
+    }
+}
+
 /// Enriches `profile.delta.failure_reasons` and `profile.delta.summary` with detailed
 /// provenance for any failed AI-written tests (why AI wrote the test, what it measured,
 /// exit code, timing, and failure output excerpt) as well as failed workspace tests.
@@ -4280,5 +4387,167 @@ core id\t\t: 1
         };
         assert!(!is_aws_cloud_edge(&local_edge));
         assert!(is_aws_cloud_edge(&aws_edge));
+    }
+
+    #[test]
+    fn statistical_noise_floor_downgrades_raw_p99_jitter_false_positive_and_keeps_real_blocks() {
+        let hw = HostHardwareProfile {
+            hostname: "ci-runner".to_string(),
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            cpu_model: "AMD EPYC".to_string(),
+            physical_cores: 2,
+            logical_cores: 4,
+            total_ram_gib: 16.0,
+            available_ram_gib: 12.0,
+            disk_total_gib: 100.0,
+            disk_free_gib: 50.0,
+            load_avg_1m: 1.0,
+            load_avg_5m: 1.0,
+            load_avg_15m: 1.0,
+            compute_power_index: 0.6,
+            machine_tier: "ci-runner".to_string(),
+        };
+        let make_wl = |label: &str, p99_ms: f64, cand_status: u16| WorkloadProfile {
+            label: label.to_string(),
+            origin: "http://127.0.0.1:8080".to_string(),
+            total_requests: 12,
+            total_errors: if cand_status >= 500 { 12 } else { 0 },
+            error_rate: if cand_status >= 500 { 1.0 } else { 0.0 },
+            p50_ms: 40.0,
+            p95_ms: p99_ms,
+            p99_ms,
+            max_ms: p99_ms,
+            throughput_rps: 20.0,
+            peak_rss_mb: 2.3,
+            estimated_cpu_cores_used: 0.2,
+            sql_queries_total: 0,
+            endpoints: vec![EndpointLatencyStats {
+                method: "GET".to_string(),
+                path: "/fizzbuzz".to_string(),
+                requests: 12,
+                errors: if cand_status >= 500 { 12 } else { 0 },
+                status_codes: BTreeMap::from([(cand_status, 12)]),
+                min_ms: 10.0,
+                p50_ms: 40.0,
+                p90_ms: p99_ms,
+                p95_ms: p99_ms,
+                p99_ms,
+                max_ms: p99_ms,
+                rps: 20.0,
+                avg_bytes: 64,
+                baseline_status: Some(200),
+                candidate_status: Some(cand_status),
+                body_changed: false,
+                json_diff_summary: None,
+            }],
+            cpu_profile: None,
+            aws_edge_metrics: None,
+        };
+
+        // 1. Raw p99 jitter within paired A-B-B-A noise floor -> downgraded to non-blocking review_perf.
+        let mut noisy = build_feature_comparison_profile(
+            "fizzbuzz-node",
+            "fix-restore-node-fizzbuzz",
+            "HEAD~2",
+            "HEAD",
+            Some(33),
+            hw.clone(),
+            None,
+            None,
+            make_wl("base", 170.0, 200),
+            make_wl("cand", 257.5, 200),
+            vec![],
+            None,
+            true,
+        );
+        assert_eq!(noisy.delta.verdict, "blocked_regression");
+        noisy.statistical_comparison = Some(fw_protocol::StatisticalComparisonReport {
+            schedule: "paired_abba_sprt".to_string(),
+            confidence_level: 0.99,
+            abba_quartets_completed: 3,
+            baseline_samples: 12,
+            candidate_samples: 12,
+            hodges_lehmann_p50_shift_ms: 15.0,
+            p50_ci_low_ms: -49.0,
+            p50_ci_high_ms: 137.0,
+            p95_shift_ms: 81.6,
+            p95_ci_low_ms: -48.8,
+            p95_ci_high_ms: 129.44,
+            mann_whitney_u: 64.0,
+            mann_whitney_p_value: 0.6625,
+            cliffs_delta: 0.11,
+            sprt_log_likelihood_ratio: 0.2,
+            sprt_decision: "inconclusive".to_string(),
+            early_stopped: false,
+            n_plus_one_endpoints: vec![],
+            endpoints: vec![],
+            summary: "Within host noise floor".to_string(),
+        });
+        reconcile_verdict_with_statistical_confidence(&mut noisy);
+        assert_eq!(noisy.delta.verdict, "review_perf");
+        assert_eq!(noisy.delta.endpoints_regressed, 0);
+        assert!(noisy.delta.failure_reasons.is_empty());
+
+        // 2. Real statistically significant regression stays blocked_regression.
+        let mut real_reg = build_feature_comparison_profile(
+            "fizzbuzz-node",
+            "slow-regression",
+            "HEAD~1",
+            "HEAD",
+            Some(33),
+            hw.clone(),
+            None,
+            None,
+            make_wl("base", 100.0, 200),
+            make_wl("cand", 260.0, 200),
+            vec![],
+            None,
+            true,
+        );
+        real_reg.statistical_comparison = Some(fw_protocol::StatisticalComparisonReport {
+            schedule: "paired_abba_sprt".to_string(),
+            confidence_level: 0.99,
+            abba_quartets_completed: 3,
+            baseline_samples: 12,
+            candidate_samples: 12,
+            hodges_lehmann_p50_shift_ms: 140.0,
+            p50_ci_low_ms: 110.0,
+            p50_ci_high_ms: 170.0,
+            p95_shift_ms: 155.0,
+            p95_ci_low_ms: 125.0,
+            p95_ci_high_ms: 185.0,
+            mann_whitney_u: 0.0,
+            mann_whitney_p_value: 0.0001,
+            cliffs_delta: 1.0,
+            sprt_log_likelihood_ratio: 12.0,
+            sprt_decision: "reject_regression".to_string(),
+            early_stopped: true,
+            n_plus_one_endpoints: vec![],
+            endpoints: vec![],
+            summary: "Confirmed latency regression".to_string(),
+        });
+        reconcile_verdict_with_statistical_confidence(&mut real_reg);
+        assert_eq!(real_reg.delta.verdict, "blocked_regression");
+
+        // 3. HTTP 5xx regression stays blocked_regression even if latency stats are inconclusive.
+        let mut http_err = build_feature_comparison_profile(
+            "fizzbuzz-node",
+            "http-500",
+            "HEAD~1",
+            "HEAD",
+            Some(33),
+            hw,
+            None,
+            None,
+            make_wl("base", 100.0, 200),
+            make_wl("cand", 260.0, 500),
+            vec![],
+            None,
+            true,
+        );
+        http_err.statistical_comparison = noisy.statistical_comparison.clone();
+        reconcile_verdict_with_statistical_confidence(&mut http_err);
+        assert_eq!(http_err.delta.verdict, "blocked_regression");
     }
 }

@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Copy-on-Write filesystem/database forks, PK/FK-preserving PII masking, Aurora fast clones, and 1% subsetting for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

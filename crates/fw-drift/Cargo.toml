@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Cloud drift detection, Wasm policy checks, and digest-pinned open-source stack catalogue for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

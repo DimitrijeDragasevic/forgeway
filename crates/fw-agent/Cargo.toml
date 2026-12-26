@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Sandboxed agent executor, auto-measure diff engine, and GitInject quarantine for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

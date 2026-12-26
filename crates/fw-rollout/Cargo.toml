@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Canary SLO analysis, speculative merge queue, test impact analysis, and flaky quarantine for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

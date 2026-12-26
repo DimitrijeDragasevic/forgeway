@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Deterministic headless Chrome CDP controller, PNG pixel differ, and flaky test deflaker for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

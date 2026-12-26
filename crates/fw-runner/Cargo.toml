@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Local GitHub Actions workflow runner, CoW step snapshots, CI optimizer, and SLSA provenance for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-agent.workspace = true

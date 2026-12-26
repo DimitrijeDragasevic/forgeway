@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "SQL migration lock linter, proof gate verdict engine, and Ed25519 DSSE receipt signer for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

@@ -52,9 +52,9 @@ use fw_telemetry::{
     build_feature_comparison_profile, compute_latency_percentiles, compute_statistical_comparison,
     detect_host_hardware_profile, enrich_profile_failure_reasons, generate_service_observability,
     ingest_workload_telemetry, measure_paired_abba_http_workloads, parse_emulated_target_preset,
-    parse_latest_v8_cpuprofile_in_dir, refresh_statistical_sql_counts, sample_process_rss_mb,
-    AlarmEngine, EndpointResponseSample, HttpBenchmarkTarget, PgWireProxyHandle,
-    TelemetryGatewayServer, TelemetryStore,
+    parse_latest_v8_cpuprofile_in_dir, reconcile_verdict_with_statistical_confidence,
+    refresh_statistical_sql_counts, sample_process_rss_mb, AlarmEngine, EndpointResponseSample,
+    HttpBenchmarkTarget, PgWireProxyHandle, TelemetryGatewayServer, TelemetryStore,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -968,6 +968,7 @@ pub async fn run_auto_measure_pipeline(
 
     profile.discovery = Some(discovery.clone());
     profile.statistical_comparison = captured_stats_report;
+    reconcile_verdict_with_statistical_confidence(&mut profile);
     if let Some(db_diff) = captured_db_diff {
         if !db_diff.passed {
             profile.delta.failure_reasons.push(db_diff.summary.clone());

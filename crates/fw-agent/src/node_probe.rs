@@ -112,9 +112,32 @@ function buildOtlpPayload(spans) {
 }
 
 let inFlightFlushes = 0;
+const flushWaiters = [];
+
+function notifyFlushWaitersIfDrained() {
+  if (inFlightFlushes === 0 && pendingSpans.length === 0 && flushWaiters.length > 0) {
+    const waiters = flushWaiters.splice(0, flushWaiters.length);
+    for (const fn of waiters) {
+      try {
+        fn();
+      } catch {
+        // ignore waiter callback errors during shutdown
+      }
+    }
+  }
+}
+
 function flushSpansAsync(onDone) {
-  if (!OTLP_ENDPOINT || pendingSpans.length === 0) {
-    if (onDone) onDone();
+  if (typeof onDone === 'function') {
+    flushWaiters.push(onDone);
+  }
+  if (!OTLP_ENDPOINT) {
+    pendingSpans.length = 0;
+    notifyFlushWaitersIfDrained();
+    return;
+  }
+  if (pendingSpans.length === 0) {
+    notifyFlushWaitersIfDrained();
     return;
   }
   const batch = pendingSpans.splice(0, pendingSpans.length);
@@ -123,10 +146,22 @@ function flushSpansAsync(onDone) {
   try {
     parsed = new URL(OTLP_ENDPOINT + '/v1/traces');
   } catch {
-    if (onDone) onDone();
+    notifyFlushWaitersIfDrained();
     return;
   }
   inFlightFlushes += 1;
+  let settled = false;
+  let gotResponse = false;
+  const settle = () => {
+    if (settled) return;
+    settled = true;
+    inFlightFlushes = Math.max(0, inFlightFlushes - 1);
+    if (pendingSpans.length > 0) {
+      flushSpansAsync();
+    } else {
+      notifyFlushWaitersIfDrained();
+    }
+  };
   const req = origHttpRequest(
     {
       protocol: parsed.protocol,
@@ -137,23 +172,23 @@ function flushSpansAsync(onDone) {
       headers: {
         'content-type': 'application/json',
         'content-length': body.length,
+        connection: 'close',
       },
       timeout: 1500,
     },
     (res) => {
+      gotResponse = true;
       res.resume();
-      res.on('end', () => {
-        inFlightFlushes = Math.max(0, inFlightFlushes - 1);
-        if (onDone) onDone();
-      });
+      res.once('end', settle);
+      res.once('close', settle);
     }
   );
-  req.on('error', () => {
-    inFlightFlushes = Math.max(0, inFlightFlushes - 1);
-    if (onDone) onDone();
+  req.once('error', settle);
+  req.once('close', () => {
+    if (!gotResponse) settle();
   });
-  req.on('timeout', () => {
-    req.destroy();
+  req.once('timeout', () => {
+    req.destroy(new Error('otlp flush timeout'));
   });
   req.end(body);
 }
@@ -556,10 +591,24 @@ function flushAndExit(exitCode) {
   clearInterval(flushTimer);
 
   const finish = () => {
-    flushSpansAsync(() => {
+    let exited = false;
+    const doExit = () => {
+      if (exited) return;
+      exited = true;
       if (typeof exitCode === 'number') {
         process.exit(exitCode);
       }
+    };
+    const safetyTimer =
+      typeof exitCode === 'number' ? setTimeout(doExit, 2000) : null;
+    if (safetyTimer && typeof safetyTimer.unref === 'function') {
+      safetyTimer.unref();
+    }
+    setImmediate(() => {
+      flushSpansAsync(() => {
+        if (safetyTimer) clearTimeout(safetyTimer);
+        doExit();
+      });
     });
   };
 
@@ -921,6 +970,170 @@ srv.listen({port_a}, '127.0.0.1');
                 .iter()
                 .map(|f| (&f.symbol, f.self_ms))
                 .collect::<Vec<_>>()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_probe_drains_in_flight_periodic_flush_before_sigterm_exit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+
+        // Start a deliberately slow OTLP receiver that delays HTTP responses by 250ms so
+        // the 100ms periodic flushTimer is guaranteed to have an in-flight POST when SIGTERM arrives.
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind otlp");
+        let otlp_addr = listener.local_addr().unwrap();
+        let (in_flight_tx, in_flight_rx) = tokio::sync::oneshot::channel::<()>();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let server_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut expected_len: Option<usize> = None;
+                let mut header_end: Option<usize> = None;
+                while let Ok(n) = stream.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let headers = String::from_utf8_lossy(&buf[..pos]);
+                            for line in headers.lines() {
+                                if let Some(v) =
+                                    line.to_ascii_lowercase().strip_prefix("content-length:")
+                                {
+                                    expected_len = v.trim().parse::<usize>().ok();
+                                }
+                            }
+                        }
+                    }
+                    if let (Some(h_end), Some(c_len)) = (header_end, expected_len) {
+                        if buf.len() >= h_end + c_len {
+                            break;
+                        }
+                    }
+                }
+                // Signal the test that the periodic OTLP POST is actively in flight, then hold
+                // the response open while SIGTERM lands on the Node process.
+                let _ = in_flight_tx.send(());
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+                let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            }
+        });
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let app_js = root.join("svc.js");
+        fs::write(
+            &app_js,
+            format!(
+                r#"const http = require('node:http');
+const srv = http.createServer((req, res) => {{
+  res.writeHead(200, {{ 'content-type': 'application/json' }});
+  res.end('{{"ok":true}}');
+}});
+srv.listen({port}, '127.0.0.1');
+"#
+            ),
+        )
+        .unwrap();
+
+        let mut env = BTreeMap::new();
+        let _prof = prepare_node_probe_for_host(
+            root,
+            &format!("http://{otlp_addr}"),
+            "drain-test-svc",
+            "candidate",
+            &mut env,
+        )
+        .unwrap();
+
+        let mut child = Command::new("node")
+            .arg(&app_js)
+            .envs(&env)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn svc");
+
+        let mut ready = false;
+        for _ in 0..40 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(ready, "svc did not listen");
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .get(format!("http://127.0.0.1:{port}/drain-check"))
+            .send()
+            .await
+            .expect("call svc");
+        assert_eq!(resp.status(), 200);
+
+        // Wait until the 100ms flushTimer has definitively started the OTLP POST (so pendingSpans
+        // is empty while inFlightFlushes == 1), then send SIGTERM immediately.
+        tokio::time::timeout(Duration::from_secs(2), in_flight_rx)
+            .await
+            .expect("periodic OTLP flush should start")
+            .expect("in_flight signal");
+        let started_sigterm = std::time::Instant::now();
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut status = None;
+        while std::time::Instant::now() < deadline {
+            if let Ok(Some(st)) = child.try_wait() {
+                status = Some(st);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let elapsed_ms = started_sigterm.elapsed().as_millis();
+        if status.is_none() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        let status = status.expect("child should exit cleanly after draining in-flight flush");
+        assert!(
+            status.success(),
+            "expected clean exit code 0 after SIGTERM flush drain, got {status:?}"
+        );
+        // Must have waited for the slow 250ms OTLP response instead of exiting immediately!
+        assert!(
+            elapsed_ms >= 150,
+            "node probe exited too fast ({elapsed_ms}ms) without waiting for in-flight periodic OTLP flush"
+        );
+
+        let received = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("otlp server should finish")
+            .expect("otlp payload received");
+        server_task.await.unwrap();
+        assert!(
+            received.contains("drain-test-svc") && received.contains("/drain-check"),
+            "expected drained OTLP payload with service & route, got: {received}"
         );
     }
 }

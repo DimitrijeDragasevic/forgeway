@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Embedded offline React/Vite Web Console server, SSE event bus, and terminal UI for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [features]
 test-utils = []

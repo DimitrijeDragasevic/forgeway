@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Control-plane HTTP/SSE server, OIDC JWT/JWKS auth, webhook verification, and signed audit store for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-agent.workspace = true

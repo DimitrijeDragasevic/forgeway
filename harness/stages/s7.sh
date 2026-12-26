@@ -50,7 +50,7 @@ wait "$CP_PID" 2>/dev/null || true
 if [[ "$SPA_HTML" == *"<!doctype html>"* || "$SPA_HTML" == *"<!DOCTYPE html>"* ]] && \
    jq -e '.name != null' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
    jq -e '.project_name == "s7-control"' <<<"$SNAP_JSON" >/dev/null 2>&1 && \
-   jq -e '.project_name == "s7-control"' <<<"$STATE_JSON" >/dev/null 2>&1 && \
+   jq -e '(.active_forks | type) == "array" and (.proof_runs | type) == "array" and (.audit_receipts | type) == "array" and (.completed_job_results | type) == "array"' <<<"$STATE_JSON" >/dev/null 2>&1 && \
    jq -e '.openapi == "3.1.0"' <<<"$OPENAPI_JSON" >/dev/null 2>&1; then
   pass_check "S7-01" "forgeway serve exposed unified embedded React console, PWA manifest, OpenAPI 3.1, /api/snapshot, and /api/v1/state"
 else

@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Production incident snapshot registration, pre-incident replay, and fix verification for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

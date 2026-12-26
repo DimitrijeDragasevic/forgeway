@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Outbound-TLS private network worker verifying Ed25519-signed Forgeway job envelopes."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-protocol.workspace = true

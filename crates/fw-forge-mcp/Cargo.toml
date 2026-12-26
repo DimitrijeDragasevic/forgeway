@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Verification Oracle MCP server and GitHub/Slack forge adapters for Forgeway."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 [dependencies]
 fw-drift.workspace = true

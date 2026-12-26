@@ -6,7 +6,6 @@ license.workspace = true
 rust-version.workspace = true
 description = "Forgeway CLI: Copy-on-Write app and database branching, deterministic replay, SQL lock proving, and PR proof gating."
 repository.workspace = true
-homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 keywords.workspace = true
