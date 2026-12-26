@@ -27,7 +27,7 @@ WITH_EMULATOR=0
 FORCE_BUILD=0
 
 usage() {
-  sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -169,7 +169,7 @@ cleanup_on_failure() {
 # 1. Optional local AWS 9-service emulator
 if [ "$WITH_EMULATOR" -eq 1 ]; then
   : > "$DEV_DIR/emulator.log"
-  nohup "$FORGEWAY_BIN" --root "$TARGET_ROOT" aws-emulator --bind "127.0.0.1:${EMULATOR_PORT}" \
+  nohup "$FORGEWAY_BIN" --root "$TARGET_ROOT" platform aws-emulator --bind "127.0.0.1:${EMULATOR_PORT}" \
     >"$DEV_DIR/emulator.log" 2>&1 </dev/null &
   EMU_PID=$!
   echo "$EMU_PID" > "$DEV_DIR/emulator.pid"

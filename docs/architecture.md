@@ -31,7 +31,7 @@ So Forgeway runs two separate checks on identical copies of your app:
 
 ## Two Ways to Run It
 
-- **On your laptop or in CI (default):** Run the single `forgeway` binary (`forgeway compare`, `forgeway fork`, `forgeway prove`). Everything saves locally in SQLite, with a **12-tool Verification Oracle & native single-file MCP App UI** (`ui://forgeway/console.html` via `forgeway mcp --ui-apps` and the portable [`plugin/`](../plugin/README.md) bundle for Antigravity, Claude App, and Codex; pass `--platform-tools` for all 25 enterprise tools), plus an offline HTTP fallback (`forgeway ui`) and terminal view (`forgeway tui`).
+- **On your laptop or in CI (default):** Run the single `forgeway` binary (`forgeway compare`, `forgeway fork`, `forgeway prove`). Everything saves locally in SQLite, with a **12-tool Verification Oracle & native single-file MCP App UI** (`ui://forgeway/console.html` via `forgeway mcp --ui-apps` and the portable [`plugin/`](../plugin/README.md) bundle for Antigravity, Claude App, and Codex; pass `--platform-tools` for all 25 enterprise tools), plus an offline HTTP fallback (`forgeway ui`) and terminal view (`forgeway platform tui`).
 - **For a larger team or private cloud:** Use `forgeway platform serve` (central server using PostgreSQL) and `forgeway platform worker` on your cloud machines. Workers connect *out* to the server, so you never have to open inbound firewall ports into your network.
 
 ---
@@ -40,7 +40,7 @@ So Forgeway runs two separate checks on identical copies of your app:
 
 Forgeway tests itself against real software instead of faking it:
 - A **12-stage end-to-end test suite** (`bash harness/run-proven.sh`) runs the real binary against a sample repo inside a VM.
-- **26 Model-Based and Property-Based Test (MBT/PBT) suites** across Rust crates and `ui/` exercise randomized state machines and choice-sequence shrinkers against real git repos, SQLite WAL stores, MCP stdio/HTTP servers, OS sandboxes, and PR failure reports.
+- **30+ Model-Based, Property-Based, Differential, and Geometric Proof suites** across Rust crates and `ui/` exercise randomized state machines and choice-sequence shrinkers against real git repos, SQLite WAL stores, MCP stdio/HTTP servers, OS sandboxes, and PR failure reports.
 - Integration tests run real **PostgreSQL 17** (including live `pg_locks` migration proving), real **headless Chrome**, real **OpenTofu / Terraform**, and real **OS sandboxes**.
 
 ---

@@ -78,7 +78,7 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 PY
 GH_PID=$!
-trap 'kill "$GH_PID" 2>/dev/null || true; wait "$GH_PID" 2>/dev/null || true' EXIT
+trap '[ -n "${GH_PID:-}" ] && { kill "$GH_PID" 2>/dev/null || true; wait "$GH_PID" 2>/dev/null || true; }' EXIT
 sleep 0.2
 
 run_cmd S5_GCP_PR env GITHUB_TOKEN="ghp_harness_test_token" \

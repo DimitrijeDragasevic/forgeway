@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The harness job of the local CI run (.github/workflows/ci.yml): runs the lib.sh self-tests,
+# The harness job of the local CI run (.github/workflows/harness.yml): runs the lib.sh self-tests,
 # builds the release binary, and runs stages 1..proven against it. Stages from 2 on need a VM,
 # so --vm is passed once proven reaches 2. run.sh fetches the pinned engines itself.
 set -euo pipefail

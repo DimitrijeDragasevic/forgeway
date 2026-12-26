@@ -199,6 +199,11 @@ runs:
           cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
         fi
 
+        if ! command -v jq >/dev/null 2>&1; then
+          echo "::error::jq is required on PATH to parse forgeway compare JSON output"
+          exit 1
+        fi
+
         if [ ! -s "$OUT_JSON" ]; then
           echo "::error::forgeway compare exited with code $COMPARE_RC and produced no JSON output"
           exit 1
@@ -219,11 +224,13 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
         if [ -n "${INPUT_EXPORT_DIR:-}" ] && [ -n "$PROFILE_ID" ] && [ "$PROFILE_ID" != "null" ]; then
-          "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt profile export-tests --profile-id "$PROFILE_ID" --target-dir "$INPUT_EXPORT_DIR" || true
+          "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt profile export-tests \
+            --profile-id "$PROFILE_ID" \
+            --target-dir "$INPUT_EXPORT_DIR"
         fi
 
         if [ "${INPUT_OPTIMIZE_CI:-false}" = "true" ]; then
-          "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt ci optimize || true
+          "$INPUT_BIN" --root "$INPUT_ROOT" --no-prompt platform ci optimize
         fi
 
         if [ "$COMPARE_RC" -ne 0 ] || [ "$PASSED" != "true" ] || [ "$VERDICT" = "blocked_regression" ] || [ "$VERIFIED" != "true" ]; then

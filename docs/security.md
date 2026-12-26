@@ -13,9 +13,9 @@ If a required token, sandbox, or test check is missing, Forgeway stops instead o
 No. Forgeway refuses to start an open network server unless you explicitly configure a password/token or opt into local-only mode:
 
 - **Web Dashboard (`forgeway ui`):** Needs `--token <secret>` unless you explicitly add `--insecure-no-auth` for local `127.0.0.1` use. Requires zero third-party LLM API keys.
-- **Team Server (`forgeway platform serve`):** Needs both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set), checks tokens on every route, and blocks requests coming from other websites.
+- **Team Server (`forgeway platform serve`):** Needs both `--webhook-secret` and `--agent-token` (unless `--insecure-no-auth` is set), checks Bearer/OIDC tokens on every API, mutation, and worker route (with HMAC `X-Hub-Signature-256` on GitHub webhooks, and public metadata endpoints `/healthz`, `/readyz`, `/openapi.json`, `/api/push/vapid-public-key`), and blocks cross-origin browser requests.
 - **Verification Oracle MCP Server (`forgeway mcp`):** By default runs locally over stdio with no open network port, confines target paths to the repository workspace, and exposes only the **12 deterministic verification tools** (`fork_create`, `fork_list`, `fork_destroy`, `compare_branch`, `sql_prove`, `replay_traffic`, `browser_prove`, `inspect_trace`, `verify_properties`, `verify_diff_mutations`, `receipt_verify`, `status_snapshot`)—rejecting enterprise ops tools (`alarm_*`, `drift_detect`, `canary_eval`, `policy_eval`, etc.) unless `--platform-tools` is explicitly passed (25 tools total). HTTP mode (`--http`) refuses to start without `--token` or an HTTPS OAuth login provider.
-- **Shared Build Cache (`forgeway reapi-cache`):** Supports `--write-token` and `--read-only-untrusted` so untrusted PRs can read from the cache without overwriting files used by `main`.
+- **Shared Build Cache (`forgeway platform reapi-cache`):** Supports `--write-token` and `--read-only-untrusted` so untrusted PRs can read from the cache without overwriting files used by `main`.
 - **Private Cloud Workers (`forgeway platform worker`):** Connect *out* to the team server over TLS and verify signed job instructions before running—no inbound firewall ports needed.
 
 ---

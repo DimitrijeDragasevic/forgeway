@@ -108,7 +108,7 @@ routes = ["/"]
 post_state_db_diff = true        # Compare actual DB rows & foreign keys after requests
 explore_properties = false       # Set true (or pass --explore) to auto-probe edge cases & shrink bugs
 prove_races = false              # Set true (or pass --prove-races) to test parallel double-spend races
-browser_fuzz = false             # Set true (or pass --browser-fuzz) to probe UI routes with null/[]/0/UTF-8
+browser_boundary_fuzz = false    # Set true (or pass --browser-fuzz) to probe UI routes with null/[]/0/UTF-8
 mutate_diff = false              # Set true (or pass --mutate) to mutation-test changed lines in parallel
 sprt_confidence = 0.99           # Paired A-B-B-A confidence level for latency comparisons
 
@@ -181,7 +181,7 @@ This starts Forgeway's **Verification Oracle** with **12 focused model tools** (
 
 ## 5. Optional: Standalone Web or Terminal Console (Team Server, SSH & Headless CLIs)
 
-When working in a terminal-only environment without MCP Apps UI rendering (such as SSH or headless CLI sessions), use `forgeway tui` or open the embedded HTTP fallback console:
+When working in a terminal-only environment without MCP Apps UI rendering (such as SSH or headless CLI sessions), use `forgeway platform tui` or open the embedded HTTP fallback console:
 
 ```bash
 # Local-only HTTP fallback at http://127.0.0.1:8789
@@ -198,7 +198,7 @@ Both the native MCP App and the HTTP console share the exact same **3 focused ta
 - **Sandboxes** — Inspect the live topology of active app/database copies, copy `psql` commands, or tear down sandboxes.
 - **Traces** — Scrub through Chrome DevTools-style request timelines, nested SQL queries, and hot CPU functions to pinpoint regressions.
 
-Prefer staying in the terminal? Run `forgeway --root ./my-service tui` *(legacy terminal dashboard alias)*.
+Prefer staying in the terminal? Run `forgeway --root ./my-service platform tui`.
 
 ---
 

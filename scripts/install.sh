@@ -10,6 +10,7 @@
 #   FORGEWAY_REPO               GitHub "owner/repo" (default: DimitrijeDragasevic/forgeway)
 #   FORGEWAY_DOWNLOAD_BASE_URL  Override download base URL (for mirrors or offline testing)
 #   FORGEWAY_PRINT_TARGET       When set to "1", print the detected target triple and exit 0
+#   GH_TOKEN                    Optional GitHub token (used with curl for higher API/release limits)
 
 set -eu
 
@@ -63,7 +64,9 @@ download_file() {
       curl -fsSL "$url" -o "$dest"
     fi
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" "$url"
+    # Note: GNU wget forwards custom --header values across cross-host redirects (which
+    # breaks presigned CDN URLs and leaks tokens), so GH_TOKEN auth is only sent via curl.
+    wget --no-verbose -O "$dest" "$url"
   else
     printf 'forgeway install: curl or wget is required\n' >&2
     exit 1

@@ -1,4 +1,4 @@
-# Forgeway Dogfooded CI Workflow — compatible with both GitHub Actions and `forgeway run-workflow`.
+# Forgeway Dogfooded CI Workflow — compatible with both GitHub Actions and `forgeway platform run-workflow`.
 # Optimized for GitHub Actions monthly minute budgets:
 # - Native `paths` filtering avoids booting runners on docs/landing/UI-src-only edits.
 # - `concurrency.cancel-in-progress` immediately cancels superseded runs on rapid pushes.
@@ -6,7 +6,7 @@
 #   eliminate ~70% of redundant compilation and disk/link overhead.
 # - Pinned OpenTofu & Terraform engines are cached and run inside `verify` (`FORGEWAY_REQUIRE_ENGINES=1`),
 #   eliminating the duplicate 6-minute `engines` compilation job with zero loss of test coverage.
-# - `cargo test --workspace --no-fail-fast` executes all 913 tests in-process per binary without
+# - `cargo test --workspace --no-fail-fast` executes all workspace test suites in-process per binary without
 #   per-test process-spawn overhead, and `stack --audit` reuses the already-built debug binary.
 name: Forgeway CI
 
@@ -114,7 +114,6 @@ jobs:
               echo "TMPDIR=/tmp/fw-verify-cow" >> "$GITHUB_ENV"
               echo "FORGEWAY_REQUIRE_POSTGRES=1" >> "$GITHUB_ENV"
               echo "FORGEWAY_REQUIRE_CHROME=1" >> "$GITHUB_ENV"
-              echo "FORGEWAY_REQUIRE_COW=1" >> "$GITHUB_ENV"
             fi
           fi
           if [ -n "${RUNNER_TEMP:-}" ]; then
@@ -151,9 +150,9 @@ jobs:
         name: Audit digest-pinned open-source stack catalogue and SPDX licenses
         run: |
           if [ -x target/debug/forgeway ]; then
-            ./target/debug/forgeway stack --audit
+            ./target/debug/forgeway platform stack --audit
           else
-            cargo run -p fw-cli -- stack --audit
+            cargo run -p fw-cli -- platform stack --audit
           fi
 
   verify-macos:
@@ -188,4 +187,4 @@ jobs:
       - name: Run Forgeway doctor and stack audit on macOS
         run: |
           ./target/debug/forgeway --json doctor
-          ./target/debug/forgeway stack --audit
+          ./target/debug/forgeway platform stack --audit

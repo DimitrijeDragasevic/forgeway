@@ -41,6 +41,7 @@ if [ -n "$JS_HREF" ]; then
   SPA_JS="$(curl -fsS "http://127.0.0.1:${CP_PORT}${JS_HREF}" 2>/dev/null || true)"
 fi
 SNAP_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/api/snapshot" 2>/dev/null || true)"
+STATE_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/api/v1/state" 2>/dev/null || true)"
 OPENAPI_JSON="$(curl -fsS "http://127.0.0.1:${CP_PORT}/openapi.json" 2>/dev/null || true)"
 
 kill "$CP_PID" 2>/dev/null || true
@@ -49,8 +50,9 @@ wait "$CP_PID" 2>/dev/null || true
 if [[ "$SPA_HTML" == *"<!doctype html>"* || "$SPA_HTML" == *"<!DOCTYPE html>"* ]] && \
    jq -e '.name != null' <<<"$MANIFEST_JSON" >/dev/null 2>&1 && \
    jq -e '.project_name == "s7-control"' <<<"$SNAP_JSON" >/dev/null 2>&1 && \
+   jq -e '.project_name == "s7-control"' <<<"$STATE_JSON" >/dev/null 2>&1 && \
    jq -e '.openapi == "3.1.0"' <<<"$OPENAPI_JSON" >/dev/null 2>&1; then
-  pass_check "S7-01" "forgeway serve exposed unified embedded React console, PWA manifest, OpenAPI 3.1, and live /api/snapshot"
+  pass_check "S7-01" "forgeway serve exposed unified embedded React console, PWA manifest, OpenAPI 3.1, /api/snapshot, and /api/v1/state"
 else
   fail_check "S7-01" "unified control plane check failed"
 fi
@@ -86,7 +88,7 @@ JSON
 MCP_OUT="$(printf '%s\n' "$MCP_REQ" | "$FORGEWAY_BIN" --root "$S7_DIR/repo" mcp 2>/dev/null || true)"
 MCP_PLAT_OUT="$(printf '%s\n' "$MCP_REQ" | "$FORGEWAY_BIN" --root "$S7_DIR/repo" mcp --platform-tools 2>/dev/null || true)"
 run_cmd S7_AUDIT_LIST "$FORGEWAY_BIN" --root "$S7_DIR/repo" --json audit list --limit 5
-jq '.[0]' <<<"$S7_AUDIT_LIST_OUT" > "$S7_DIR/audit0.json"
+jq '.[0]' <<<"$S7_AUDIT_LIST_OUT" > "$S7_DIR/audit0.json" 2>/dev/null || printf '{}' > "$S7_DIR/audit0.json"
 run_cmd S7_AUDIT "$FORGEWAY_BIN" --root "$S7_DIR/repo" --json audit verify "$S7_DIR/audit0.json"
 
 ORACLE_TOOL_COUNT="$(printf '%s\n' "$MCP_OUT" | sed -n '2p' | jq -r '.result.tools | length' 2>/dev/null || echo 0)"

@@ -1,6 +1,6 @@
 # Measurements
 
-Results of Makefast's empirical fork, replay, and browser determinism measurement slices (summarized in [docs/benchmarks.md](../docs/benchmarks.md)). Each slice has its own README with the method and every figure; this page gives the question, the headline and the limits of each. All runs are on one Apple M4 Max, in a Lima virtual machine. Figures are medians (minimum to maximum) unless stated, and each is copied from the `results/` file named beside it. Timings are for this host under the conditions listed, not constants.
+Results of Forgeway's empirical fork, replay, and browser determinism measurement slices (summarized in [docs/benchmarks.md](../docs/benchmarks.md)). Each slice has its own README with the method and every figure; this page gives the question, the headline and the limits of each. All runs are on one Apple M4 Max, in a Lima virtual machine. Figures are medians (minimum to maximum) unless stated, and each is copied from the `results/` file named beside it. Timings are for this host under the conditions listed, not constants.
 
 | Slice | Status |
 |---|---|

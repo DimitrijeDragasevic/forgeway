@@ -57,8 +57,9 @@ jobs:
       - name: Verify embedded ui/dist and ui/dist-mcp are up to date
         working-directory: .
         run: |
-          if ! git diff --exit-code -- ui/dist ui/dist-mcp; then
+          if [ -n "$(git status --porcelain -- ui/dist ui/dist-mcp)" ]; then
             echo "::error::ui/dist or ui/dist-mcp is out of sync with ui/src. Run 'cd ui && npm run build' and commit ui/dist and ui/dist-mcp."
+            git status --short -- ui/dist ui/dist-mcp
             exit 1
           fi
 

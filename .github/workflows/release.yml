@@ -84,7 +84,7 @@ jobs:
           set -euo pipefail
           BIN="target/${{ matrix.target }}/release/forgeway"
           "$BIN" --version
-          "$BIN" stack --audit
+          "$BIN" platform stack --audit
           DOCTOR_JSON="$("$BIN" --json doctor || true)"
           printf '%s\n' "$DOCTOR_JSON" | jq -e '.version != null and (.checks | length >= 7)' >/dev/null
 
@@ -130,8 +130,15 @@ jobs:
           merge-multiple: true
 
       - name: Combine SHA256SUMS & verify scripts/install.sh
+        env:
+          RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.tag }}
         run: |
           set -euo pipefail
+          if [ -n "${RELEASE_TAG}" ] && ! printf '%s\n' "${RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release tag format: ${RELEASE_TAG}"
+            exit 1
+          fi
+          echo "Assembling verified release artifacts for ${RELEASE_TAG:-dry-run}..."
           cd artifacts
           cat *.sha256 | sort -k2 > SHA256SUMS
           rm -f *.sha256
@@ -145,12 +152,37 @@ jobs:
           "${TEST_DIR}/forgeway" --version
           rm -rf "$TEST_DIR"
 
-      - name: Publish GitHub Release
+      - name: Upload combined dry-run release bundle
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: forgeway-dry-run-${{ inputs.tag || 'snapshot' }}
+          path: artifacts/
+
+      - name: Publish GitHub Release & update floating major tag
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          gh release create "$TAG" artifacts/* \
-            --title "Forgeway ${TAG}" \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            PRERELEASE_FLAG=""
+            case "$TAG" in
+              *-*) PRERELEASE_FLAG="--prerelease" ;;
+            esac
+            # shellcheck disable=SC2086
+            gh release create "$TAG" artifacts/* \
+              --title "Forgeway ${TAG}" \
+              --generate-notes \
+              $PRERELEASE_FLAG
+          fi
+          # Keep the floating major tag (e.g. `v1`) pointed at the latest stable `v1.x.y` release
+          # so GitHub Action consumers using `uses: DimitrijeDragasevic/forgeway@v1` stay current.
+          if printf '%s\n' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            MAJOR_TAG="$(printf '%s\n' "$TAG" | cut -d. -f1)"
+            git tag -f "$MAJOR_TAG" "${GITHUB_SHA}"
+            git push origin "refs/tags/${MAJOR_TAG}" --force
+          fi

@@ -77,7 +77,7 @@ run_cmd S8_QUERY "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json telemetry query --
 run_cmd S8_PROMQL "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json telemetry promql 'forgeway_http_requests_total'
 run_cmd S8_EVAL "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json alarm eval --slo 0.99 --p99-ms 250
 run_cmd S8_LIST "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json alarm list
-ALARM_ID="$(jq -r '.[0].alarm_id // empty' <<<"$S8_LIST_OUT")"
+ALARM_ID="$(jq -r '.[0].alarm_id // empty' <<<"$S8_LIST_OUT" 2>/dev/null || true)"
 if [ -n "$ALARM_ID" ]; then
   run_cmd S8_ACK "$FORGEWAY_BIN" --root "$S8_DIR/repo" --json alarm ack "$ALARM_ID" --by oncall-eng
 else

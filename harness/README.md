@@ -70,10 +70,10 @@ harness/
 
 Write slice `K`'s stage at slice start, after the baseline check and owner decisions are settled and before slice implementation begins.
 
-1. **Map the plan to `stages/s<K>.coverage.md`.** Split the slice plan and its §7 row into individual testable clauses (`Done when` items, decisions, work-item guarantees, and every `only`, `never`, or `must`) with `file:line` references. Record the plan commit at the top of `s<K>.coverage.md` and classify every clause as one of:
+1. **Map the stage scope to `stages/s<K>.coverage.md`.** Split the stage scope into individual testable clauses (`Done when` items, decisions, work-item guarantees, and every `only`, `never`, or `must`) with `file:line` references. Classify every clause as one of:
    - `harness` — requires the built binary on the sample repository or crosses slices (cite `S<K>-<NN>` check IDs);
    - `crate test` — proven at crate level (cite existing `file:line` or the test the slice will add);
-   - `out of slice` — belongs to a named later §7 row;
+   - `out of slice` — belongs to a named later stage (`stages/s<M>.coverage.md`);
    - `not testable as written` — lists the exact question to settle before locking the stage.
 
 2. **Declare checks at the top of `stages/s<K>.sh`.** List every check in header comments before any commands run:

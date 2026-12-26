@@ -573,9 +573,16 @@ if [ "$HARNESS_VM" -eq 1 ]; then
   if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
     DEFAULT_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   fi
+  DEFAULT_LIMA_VM="fw-slice-2-t1"
+  if [ -z "${HARNESS_LIMA_VM:-}" ] && command -v limactl >/dev/null 2>&1; then
+    if ! HOME="$CALLER_HOME" limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$DEFAULT_LIMA_VM" && \
+       HOME="$CALLER_HOME" limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "mf-slice-2-t1"; then
+      DEFAULT_LIMA_VM="mf-slice-2-t1"
+    fi
+  fi
   ENV_ARGS+=(
     HARNESS_LIMA_HOME="$CALLER_HOME"
-    HARNESS_LIMA_VM="${HARNESS_LIMA_VM:-mf-slice-2-t1}"
+    HARNESS_LIMA_VM="${HARNESS_LIMA_VM:-$DEFAULT_LIMA_VM}"
     HARNESS_BINARY_COMMIT="$BINARY_COMMIT"
     HARNESS_BINARY_REPO_ROOT="$BINARY_REPO_ROOT"
     FORGEWAY_LINUX_BIN="${FORGEWAY_LINUX_BIN:-}"

@@ -15,6 +15,8 @@ on:
       - harness/**
       - plugin/**
       - scripts/**
+      - action.yml
+      - measurements/real-app/sample/**
       - ui/dist/**
       - ui/dist-mcp/**
       - .github/workflows/harness.yml
@@ -28,6 +30,8 @@ on:
       - harness/**
       - plugin/**
       - scripts/**
+      - action.yml
+      - measurements/real-app/sample/**
       - ui/dist/**
       - ui/dist-mcp/**
       - .github/workflows/harness.yml
@@ -94,6 +98,10 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
               lld btrfs-progs xfsprogs zfsutils-linux bubblewrap nftables iproute2 \
               postgresql postgresql-contrib jq curl unzip ca-certificates
+            if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium-browser || \
+                sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends chromium || true
+            fi
             sudo systemctl stop postgresql || true
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
             sudo modprobe zfs || true

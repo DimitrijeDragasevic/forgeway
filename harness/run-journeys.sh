@@ -4,7 +4,7 @@
 # Modes:
 #   --quick   Core Real-Install Matrix (J01..J10) + Fuzzing/FizzBuzz (FUZZ01..FUZZ04)
 #   --matrix  Exhaustive Combinatorial Matrix (adds 100+ sub-tests per journey across CLI/Platform,
-#             all 23 MCP tools, all fw-ui & fw-control HTTP/CSRF/auth routes, 4-viewport real Chrome
+#             all 25 MCP tools, all fw-ui & fw-control HTTP/CSRF/auth routes, 4-viewport real Chrome
 #             CDP, UI Vitest Exhaustive Matrix, and 1,000+ FizzBuzz/grammar/stateful fuzz sub-tests)
 #   --full    Everything in --matrix PLUS Split-Plane E2E/MBT, Live Chrome Console E2E, and all UI tests
 #
@@ -23,10 +23,14 @@ while [ $# -gt 0 ]; do
     --quick) MODE="quick"; shift ;;
     --matrix) MODE="matrix"; shift ;;
     --full) MODE="full"; shift ;;
-    --baseline) BASELINE_JSON="${2:-}"; shift 2 ;;
-    --out-dir) OUT_DIR="${2:-}"; shift 2 ;;
+    --baseline)
+      [ "$#" -ge 2 ] || { echo "Option --baseline requires a value" >&2; exit 2; }
+      BASELINE_JSON="$2"; shift 2 ;;
+    --out-dir)
+      [ "$#" -ge 2 ] || { echo "Option --out-dir requires a value" >&2; exit 2; }
+      OUT_DIR="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,14p' "$0"
+      sed -n '2,12p' "$0"
       exit 0
       ;;
     *)
@@ -77,7 +81,7 @@ if ! bash "$ROOT/scripts/cargo-safe.sh" test -p fw-cli \
 fi
 
 if [ "$MODE" = "matrix" ] || [ "$MODE" = "full" ]; then
-  echo "==> [3/5] Running Exhaustive Combinatorial Matrix (CLI/Platform, 23 MCP Tools, HTTP/CSRF, 4-Viewport Chrome, 1000+ Fuzz/FizzBuzz)..."
+  echo "==> [3/5] Running Exhaustive Combinatorial Matrix (CLI/Platform, 25 MCP Tools, HTTP/CSRF, 4-Viewport Chrome, 1000+ Fuzz/FizzBuzz)..."
   if ! bash "$ROOT/scripts/cargo-safe.sh" test -p fw-cli \
     --test journey_matrix_cli_platform_100 \
     --test journey_matrix_mcp_api_100 \

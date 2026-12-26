@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stage S3 — Runner: local/cloud parity, recording, and deterministic offline replay.
 #
-# CHECK: S3-01 new — run-workflow records OIDC, cache, and HTTP proxy exchanges and replays identically offline after upstream stops
+# CHECK: S3-01 new — run-workflow records OIDC and HTTP proxy exchanges and replays identically offline after upstream stops
 # CHECK: S3-02 new — failing cloud workflow bundle reproduces the exact failing step and exit code locally on replay
 
 set -euo pipefail

@@ -1,9 +1,11 @@
 # `forgeway init`
 
 `forgeway init` reads the repository, asks about what it cannot read there, and writes a
-minimal `forgeway.toml` at `--root`. It creates no other file: no `.forgeway/` directory, no
-generated Dockerfiles, compose files or infrastructure. `--root` must be an existing
-directory; init does not create it.
+minimal `forgeway.toml` at `--root`. By default it creates no other file: no `.forgeway/`
+directory, no generated Dockerfiles, compose files, or infrastructure (passing `--ci`
+additionally initializes `.forgeway/` and writes a GitHub Actions workflow under
+`.github/workflows/forgeway.yml`). `--root` must be an existing directory; init does not
+create it.
 
 It refuses to replace an existing `forgeway.toml` unless given `--force`, and refuses a
 `forgeway.toml` that is a symlink, live or dangling, even with `--force`, since writing would

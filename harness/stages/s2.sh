@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Stage S2 — Fork: CoW database + live service fork, write isolation, stand-in egress,
 # kernel firewall drop counters, non-CoW refusal, concurrent forks, clean destroy, and
-# Kubernetes cluster fork.
-# Written from docs/plans/slice-2-tasks.md, docs/plans/slice-2-design.md, and
-# docs/plans/product-plan.md §7 row 2 (commit 685af8c).
+# Kubernetes cluster fork (see docs/e2e-platform-status.md and crates/fw-fork/).
 #
 # CHECK: S2-01 new — fork create reads S1 forgeway.toml and clones live PostgreSQL on Btrfs under pgbench load with shared storage
 # CHECK: S2-02 new — forked PostgreSQL boots cleanly without recovery errors and retains seeded application and pgbench rows
@@ -660,7 +658,7 @@ fi
 # 15. S2-14: Real ZFS CoW dataset fork, write isolation, and clean destroy
 if command -v zpool >/dev/null 2>&1 && command -v zfs >/dev/null 2>&1; then
   ZFS_IMG="$RUN_DIR/zfs-pool.img"
-  ZFS_POOL="mfzpool$$"
+  ZFS_POOL="fwzpool$$"
   ZFS_REPO="$RUN_DIR/zfs-repo"
   ZFS_SRC_MNT="$RUN_DIR/zfs-src"
   ZFS_FORK_ROOT="$RUN_DIR/zfs-forks"
@@ -805,8 +803,17 @@ if [ "$(uname -s)" = "Linux" ]; then
 fi
 
 # macOS host path: delegate Linux fork execution into Lima VM with exact BINARY_COMMIT Linux build.
-LIMA_VM="${HARNESS_LIMA_VM:-mf-slice-2-t1}"
 LIMA_HOME="${HARNESS_LIMA_HOME:-$HOME}"
+LIMA_VM="${HARNESS_LIMA_VM:-}"
+if [ -z "$LIMA_VM" ]; then
+  if HOME="$LIMA_HOME" limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "fw-slice-2-t1"; then
+    LIMA_VM="fw-slice-2-t1"
+  elif HOME="$LIMA_HOME" limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "mf-slice-2-t1"; then
+    LIMA_VM="mf-slice-2-t1"
+  else
+    LIMA_VM="fw-slice-2-t1"
+  fi
+fi
 
 if ! HOME="$LIMA_HOME" limactl list --format '{{.Name}}' 2>/dev/null | grep -qx "$LIMA_VM"; then
   record_all_fail "Lima VM '${LIMA_VM}' not found"

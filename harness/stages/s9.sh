@@ -84,7 +84,7 @@ elif [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
 fi
 
 run_cmd S9_BROWSER "$FORGEWAY_BIN" --root "$S9_DIR/repo" --json browser-replay-session \
-  "$S9_DIR/session.json" --origin "http://127.0.0.1:${WEB_PORT}" --runs 3 "${CHROME_ARGS[@]}"
+  "$S9_DIR/session.json" --origin "http://127.0.0.1:${WEB_PORT}" --runs 3 ${CHROME_ARGS[@]+"${CHROME_ARGS[@]}"}
 
 run_cmd S9_PW "$FORGEWAY_BIN" --root "$S9_DIR/repo" browser-export-playwright \
   "$S9_DIR/session.json" --out "$S9_DIR/session.spec.ts"
@@ -129,7 +129,7 @@ KMS_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: T
 SEC_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: secretsmanager.CreateSecret' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Name":"s9/app-secret","SecretString":"s9-value"}' 2>/dev/null || true)"
 SSM_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AmazonSSM.PutParameter' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Name":"/s9/env","Value":"prod","Type":"String"}' 2>/dev/null || true)"
 IAM_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -d 'Action=CreateRole&RoleName=s9-lambda-exec&AssumeRolePolicyDocument=%7B%7D' 2>/dev/null || true)"
-EVB_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AWSEvents.PutEvents' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Entries":[{"Source":"reassistant.s9","DetailType":"TestEvent","Detail":"{}"}]}' 2>/dev/null || true)"
+EVB_OUT="$(curl -fsS -X POST "http://127.0.0.1:${AWS_PORT}/" -H 'X-Amz-Target: AWSEvents.PutEvents' -H 'Content-Type: application/x-amz-json-1.1' -d '{"Entries":[{"Source":"forgeway.s9","DetailType":"TestEvent","Detail":"{}"}]}' 2>/dev/null || true)"
 EMU_STATUS="$(curl -fsS "http://127.0.0.1:${AWS_PORT}/_forgeway/status" 2>/dev/null || true)"
 
 kill "$AWS_PID" 2>/dev/null || true

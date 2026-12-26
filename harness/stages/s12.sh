@@ -10,7 +10,7 @@
 # CHECK: S12-06 new — POST /api/v1/tests/replay executes real unit test inside OS-sandboxed CoW fork (live_fork_test_execution, exit 0) and POST /api/v1/profiles/export-tests exports verified artifacts while rejecting path traversal
 # CHECK: S12-07 new — forgeway ci init --write bootstraps .github/workflows/forgeway.yml and forgeway ci optimize --verify empirically measures Baseline vs Optimized CI DAG across Dual CoW Forks with hardware context, runner sizing, and zero dropped tests
 # CHECK: S12-08 new — forgeway compare captures live OTLP gen_ai.* spans across forked baseline vs candidate servers, populates profile.genai, enforces [genai] budgets, and signs a verified Ed25519 receipt
-# CHECK: S12-09 new — forgeway doctor reports real host readiness without mutating .forgeway/, ci init emits canonical --baseline-ref, and action.yml executes dual-fork auto-measure with verified receipt outputs
+# CHECK: S12-09 new — forgeway doctor reports real host readiness without mutating .forgeway/, ci init emits canonical --baseline-ref, and action.yml executes dual-fork compare, profile export-tests, and platform ci optimize with verified receipt outputs
 # CHECK: S12-10 new — forgeway compare catches silent post-state SQLite corruption and declarative SQL/CEL [[invariants]] violations behind HTTP 200 OK with paired A-B-B-A SPRT statistical confidence
 # CHECK: S12-11 new — forgeway compare --explore --prove-races catches live TOCTOU voucher double-claim concurrency race and signs verified DSSE receipt
 # CHECK: S12-12 new — forgeway compare --mutate blocks surviving diff-scoped mutants under weak tests and 12-tool forgeway mcp verifies 100% killed mutants once strengthened
@@ -652,21 +652,27 @@ INPUT_ROUNDS="2" \
 INPUT_WARMUP="0" \
 INPUT_CONCURRENCY="1" \
 INPUT_EMULATE="" \
-INPUT_EXPORT_DIR="" \
-INPUT_OPTIMIZE_CI="false" \
+INPUT_EXPORT_DIR="exported-action-tests" \
+INPUT_OPTIMIZE_CI="true" \
 INPUT_BIN="$FORGEWAY_BIN" \
 GITHUB_OUTPUT="$ACTION_GH_OUT" \
   bash -c "$ACTION_SCRIPT" >"$S12_DIR/action.log" 2>&1 || action_rc=$?
 
+action_prof_id="$(awk -F= '$1=="profile_id"{print $2; exit}' "$ACTION_GH_OUT")"
+action_export_ok=0
+if [ -n "$action_prof_id" ] && [ -f "$AUTO_REPO/exported-action-tests/auto-${action_prof_id}.json" ]; then
+  action_export_ok=1
+fi
+
 if [ "$S12_DOC_RC" -eq 0 ] && [ "$doctor_clean" -eq 1 ] && [ "$ci_flags_ok" -eq 1 ] && \
-   [ "$action_rc" -eq 0 ] && \
+   [ "$action_rc" -eq 0 ] && [ "$action_export_ok" -eq 1 ] && \
    jq -e '.ready == true and (.checks | length >= 7)' <<<"$S12_DOC_OUT" >/dev/null 2>&1 && \
    grep -q '^profile_id=prof-' "$ACTION_GH_OUT" && \
    grep -q '^receipt_verified=true$' "$ACTION_GH_OUT" && \
    grep -Eq '^verdict=(ship_ready|review_perf)$' "$ACTION_GH_OUT"; then
-  pass_check "S12-09" "forgeway doctor passed read-only, ci init emitted canonical --baseline-ref, and action.yml executed dual-fork proof gate with verified receipt"
+  pass_check "S12-09" "forgeway doctor passed read-only, ci init emitted canonical --baseline-ref, and action.yml executed dual-fork compare, profile export-tests, and platform ci optimize with verified receipt"
 else
-  fail_check "S12-09" "release readiness check failed (doc_rc=$S12_DOC_RC clean=$doctor_clean ci_flags=$ci_flags_ok action_rc=$action_rc gh_out=$(tr '\n' ';' <"$ACTION_GH_OUT"))"
+  fail_check "S12-09" "release readiness check failed (doc_rc=$S12_DOC_RC clean=$doctor_clean ci_flags=$ci_flags_ok action_rc=$action_rc export_ok=$action_export_ok gh_out=$(tr '\n' ';' <"$ACTION_GH_OUT"))"
 fi
 
 # ---------------------------------------------------------------------------

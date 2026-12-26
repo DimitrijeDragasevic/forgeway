@@ -67,12 +67,12 @@ done
 REC_PID=$!
 
 for _ in $(seq 1 30); do
-  if curl -fsS "http://127.0.0.1:${REC_PORT}/api/items" >/dev/null 2>&1; then
+  if curl -fsS -H 'Authorization: Bearer s4-live-secret-token' -H 'Cookie: session=s4-secret-cookie' "http://127.0.0.1:${REC_PORT}/api/items" >/dev/null 2>&1; then
     break
   fi
   sleep 0.1
 done
-curl -fsS "http://127.0.0.1:${REC_PORT}/api/health" >/dev/null 2>&1 || true
+curl -fsS -H 'Authorization: Bearer s4-live-secret-token' "http://127.0.0.1:${REC_PORT}/api/health" >/dev/null 2>&1 || true
 wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
 
@@ -82,7 +82,13 @@ run_cmd S4_REPLAY "$FORGEWAY_BIN" --root "$WORK/repo" --json replay \
   --runs 3 \
   --fixed-clock "2026-12-04T12:00:00Z"
 
-if [ "$S4_REPLAY_RC" -eq 0 ] && [ -s "$S4_DIR/corpus.json" ] && \
+s4_scrubbed=0
+if ! grep -q 's4-live-secret-token' "$S4_DIR/corpus.json" && \
+   ! grep -q 's4-secret-cookie' "$S4_DIR/corpus.json"; then
+  s4_scrubbed=1
+fi
+
+if [ "$S4_REPLAY_RC" -eq 0 ] && [ -s "$S4_DIR/corpus.json" ] && [ "$s4_scrubbed" -eq 1 ] && \
    jq -e '.runs == 3 and .identical_runs == 3 and .all_identical == true' <<<"$S4_REPLAY_OUT" >/dev/null 2>&1; then
   pass_check "S4-01" "recorded 2 live HTTP exchanges and replayed 3/3 identical runs against base"
 else

@@ -59,7 +59,7 @@ else
 fi
 
 run_cmd S6_CL_LIST "$FORGEWAY_BIN" --root "$S6_DIR/repo" --json changelog list --limit 10
-jq '.[0]' <<<"$S6_CL_LIST_OUT" > "$S6_DIR/entry0.json"
+jq '.[0]' <<<"$S6_CL_LIST_OUT" > "$S6_DIR/entry0.json" 2>/dev/null || printf '{}' > "$S6_DIR/entry0.json"
 run_cmd S6_CL_VER "$FORGEWAY_BIN" --root "$S6_DIR/repo" --json changelog verify "$S6_DIR/entry0.json"
 
 if jq -e '(.ai_council.role_verdicts | length) == 3' <<<"$S6_AUTO_OUT" >/dev/null 2>&1 && \

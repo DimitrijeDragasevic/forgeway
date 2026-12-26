@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stage S1 — Foundation: `forgeway init` and `forgeway plan` with OpenTofu and Terraform.
-# Written from docs/plans/slice-1.md and docs/plans/product-plan.md §7 row 1 (commit 1b4eea2).
+# Stage S1 foundation checks (see docs/init.md, docs/plan.md, and docs/e2e-platform-status.md).
 #
 # CHECK: S1-01 baseline — init without --force refuses to overwrite an existing forgeway.toml
 # CHECK: S1-02 new — bare --no-prompt init creates no .forgeway/ state directory
