@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface CopyButtonProps {
   text: string;
@@ -14,6 +14,15 @@ export function CopyButton({
   className = 'btn btn-ghost btn-sm',
 }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopy = async () => {
     try {
@@ -22,7 +31,13 @@ export function CopyButton({
       // Clipboard API may be unavailable in non-HTTPS or test environments.
     }
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1800);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1800);
   };
 
   return (

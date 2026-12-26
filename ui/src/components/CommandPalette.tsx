@@ -49,6 +49,8 @@ export function CommandPalette({
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -61,7 +63,7 @@ export function CommandPalette({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onGlobalKey, true);
@@ -70,7 +72,7 @@ export function CommandPalette({
       window.removeEventListener('keydown', onGlobalKey, true);
       triggerRef.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const items = useMemo<CommandItem[]>(() => {
     const entityItems: CommandItem[] = [];

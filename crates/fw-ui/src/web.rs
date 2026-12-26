@@ -348,105 +348,15 @@ pub const CONTENT_SECURITY_POLICY: &str =
     "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 /// Self-contained SVG application icon served at `/icon.svg` for browser tabs and PWA installation.
-pub const ICON_SVG: &str = r##"<svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Forgeway">
-  <rect x="4" y="4" width="56" height="56" rx="14" fill="#050506" stroke="#f5c518" stroke-width="3"/>
-  <path d="M16 44V20h7l9 13 9-13h7v24h-7V31l-9 12-9-12v13z" fill="#fafafa"/>
-  <circle cx="49" cy="15" r="4" fill="#f5c518"/>
-</svg>
-"##;
+pub const ICON_SVG: &str = include_str!("../../../ui/public/icon.svg");
 
 /// Self-contained Web App Manifest served at `/manifest.webmanifest`.
-pub const MANIFEST_JSON: &str = r##"{
-  "name": "Forgeway Fleet & Proof Console",
-  "short_name": "Forgeway",
-  "description": "Air-gapped CoW system fork, deterministic replay, PR proof gate, active alarms, and signed DSSE audit console.",
-  "start_url": "/",
-  "scope": "/",
-  "display": "standalone",
-  "background_color": "#050506",
-  "theme_color": "#050506",
-  "icons": [
-    {
-      "src": "/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
-  ]
-}
-"##;
+pub const MANIFEST_JSON: &str = include_str!("../../../ui/public/manifest.webmanifest");
 
 /// Network-only Service Worker for PWA Web Push notifications served at `/sw.js`.
 /// Never caches HTML, JS/CSS assets, or `/api/*` responses so stopping the server
 /// never leaves a stale cached shell running in the browser.
-pub const SERVICE_WORKER_JS: &str = r##"'use strict';
-
-self.addEventListener('install', () => {
-  self.skipWaiting();
-});
-
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
-      .then(() => self.clients.claim())
-  );
-});
-
-self.addEventListener('fetch', (event) => {
-  const req = event.request;
-  if (req.method !== 'GET') {
-    return;
-  }
-  const url = new URL(req.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
-    return;
-  }
-  // Strictly network-only: never respond from Cache Storage.
-});
-
-self.addEventListener('push', (event) => {
-  let payload = {
-    title: 'Forgeway Alert',
-    body: 'Action required in Forgeway Console',
-    tag: 'forgeway-notification'
-  };
-  if (event.data) {
-    try {
-      const parsed = event.data.json();
-      if (parsed && typeof parsed === 'object') {
-        payload = {
-          title: String(parsed.title || payload.title),
-          body: String(parsed.body || payload.body),
-          tag: String(parsed.tag || payload.tag)
-        };
-      }
-    } catch (_err) {
-      payload.body = event.data.text();
-    }
-  }
-  event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: '/icon.svg',
-      tag: payload.tag
-    })
-  );
-});
-
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      if (windowClients.length > 0) {
-        return windowClients[0].focus();
-      }
-      return self.clients.openWindow('/');
-    })
-  );
-});
-"##;
+pub const SERVICE_WORKER_JS: &str = include_str!("../../../ui/public/sw.js");
 
 /// Self-contained single-binary HTML/CSS/JS Web Console served at `/`.
 ///
@@ -794,9 +704,15 @@ pub const INDEX_HTML: &str = r##"<!DOCTYPE html>
 <body>
   <header class="topbar">
     <div class="brand">
-      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-        <rect x="2" y="2" width="28" height="28" rx="7" fill="#050506" stroke="#f5c518" stroke-width="2"/>
-        <path d="M8 22V10h3.5l4.5 6.5L20.5 10H24v12h-3.5v-6.5L16 21.5l-4.5-6V22z" fill="#fafafa"/>
+      <svg viewBox="0 0 64 64" width="28" height="28" aria-hidden="true">
+        <rect x="4" y="4" width="56" height="56" rx="14" fill="#050506" stroke="rgba(255,255,255,0.18)" stroke-width="2"/>
+        <path d="M18 46V35.5L32 28M32 28V16M46 46V35.5L32 28" fill="none" stroke="#f5f5f7" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"/>
+        <path d="M32 28L46 19" fill="none" stroke="#64d2ff" stroke-width="3.2" stroke-linecap="round"/>
+        <circle cx="32" cy="16" r="2.8" fill="#f5f5f7"/>
+        <circle cx="18" cy="46" r="2.8" fill="#f5f5f7" opacity="0.85"/>
+        <circle cx="46" cy="46" r="2.8" fill="#f5f5f7" opacity="0.85"/>
+        <circle cx="46" cy="19" r="3.2" fill="#64d2ff"/>
+        <circle cx="32" cy="28" r="4.6" fill="#f5c518" stroke="#050506" stroke-width="1.4"/>
       </svg>
       <div>
         <div class="brand-title" id="hdr-project">Forgeway Console</div>
@@ -1907,18 +1823,20 @@ async fn handle_interactive_ui_request(
                 ));
             }
         }
-        if method != Method::GET && method != Method::HEAD {
-            if let Some(sfs) = req
-                .headers()
-                .get("sec-fetch-site")
-                .and_then(|v| v.to_str().ok())
-            {
-                if sfs.eq_ignore_ascii_case("cross-site") {
-                    return full_to_ui_body(json_error_response(
-                        StatusCode::FORBIDDEN,
-                        "forbidden cross-site console mutation",
-                    ));
-                }
+    }
+
+    // Reject cross-site state-changing API mutations on both loopback and non-loopback binds.
+    if path.starts_with("/api/") && method != Method::GET && method != Method::HEAD {
+        if let Some(sfs) = req
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+        {
+            if sfs.eq_ignore_ascii_case("cross-site") {
+                return full_to_ui_body(json_error_response(
+                    StatusCode::FORBIDDEN,
+                    "forbidden cross-site console mutation",
+                ));
             }
         }
     }
@@ -2297,9 +2215,17 @@ async fn handle_interactive_ui_request(
             | "/api/v1/ci/optimize",
         ) => {
             if let Some(origin_val) = req.headers().get(header::ORIGIN) {
-                let origin_ok = origin_val
-                    .to_str()
-                    .is_ok_and(|o| is_allowed_loopback_origin(o, bound_addr));
+                let host_header = req
+                    .headers()
+                    .get(header::HOST)
+                    .and_then(|v| v.to_str().ok());
+                let origin_ok = origin_val.to_str().is_ok_and(|o| {
+                    if bound_addr.ip().is_loopback() {
+                        is_allowed_loopback_origin(o, bound_addr)
+                    } else {
+                        is_same_origin_for_host(o, host_header)
+                    }
+                });
                 if !origin_ok {
                     return full_to_ui_body(json_error_response(
                         StatusCode::FORBIDDEN,
@@ -3070,6 +2996,8 @@ fn is_allowed_loopback_host(host_header: &str, bound_addr: SocketAddr) -> bool {
     }
 }
 
+use fw_protocol::is_same_origin_for_host;
+
 fn is_allowed_loopback_origin(origin: &str, bound_addr: SocketAddr) -> bool {
     let trimmed = origin.trim().to_ascii_lowercase();
     let (default_port, rest) = if let Some(r) = trimmed.strip_prefix("http://") {
@@ -3299,5 +3227,33 @@ mod design_system_tests {
             saw_css,
             "embedded ConsoleDistAssets must contain a compiled CSS bundle"
         );
+    }
+
+    #[test]
+    fn same_origin_guard_allows_non_loopback_host_and_rejects_cross_origin() {
+        assert!(is_same_origin_for_host(
+            "https://forgeway.corp.internal:8789",
+            Some("forgeway.corp.internal:8789")
+        ));
+        assert!(is_same_origin_for_host(
+            "https://forgeway.corp.internal",
+            Some("forgeway.corp.internal")
+        ));
+        assert!(is_same_origin_for_host(
+            "http://127.0.0.1:8789",
+            Some("127.0.0.1:8789")
+        ));
+        assert!(!is_same_origin_for_host(
+            "https://evil.example.com",
+            Some("forgeway.corp.internal:8789")
+        ));
+        assert!(!is_same_origin_for_host(
+            "https://forgeway.corp.internal:9999",
+            Some("forgeway.corp.internal:8789")
+        ));
+        assert!(!is_same_origin_for_host(
+            "https://evil.example.com",
+            Some("127.0.0.1:8789")
+        ));
     }
 }

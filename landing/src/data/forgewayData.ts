@@ -234,7 +234,7 @@ export const PR_SCENARIOS: PrScenario[] = [
     failureReasons: [
       'SQL migration acquires ACCESS EXCLUSIVE lock on public.orders for 1,420 ms (exceeds max_lock_ms = 250)',
       'Concurrent checkout writes stalled for 1.42 s during fork replay stress check',
-      'Auto-generated zero-downtime expand/contract plan available via forgeway migration-gov',
+      'Auto-generated zero-downtime expand/contract plan available via forgeway platform migration-gov',
     ],
     spans: [
       {
@@ -439,7 +439,7 @@ export const STORAGE_BACKENDS: StorageBackendSpec[] = [
     id: 'btrfs',
     name: 'Btrfs Snapshot',
     platform: 'Linux (measured)',
-    baseCopyMsAt10Gb: 33,
+    baseCopyMsAt10Gb: 33.1,
     extraDiskMb: 0.4,
     writePenaltyNote: 'Measured 33 ms at 10 GB (41 ms / 0.6 MB at 1 GB; 22–32% CoW write split cancels in A/B).',
     cliCommand: (dbGb) => `forgeway fork create pr-42 --backend btrfs # ${dbGb} GB shared blocks`,
@@ -847,20 +847,25 @@ jobs:
   },
   {
     id: 'mcp',
-    label: 'Claude Code / Cursor MCP',
-    description: '10 focused Verification Oracle tools by default (pass --platform-tools for all 23 ops tools).',
-    code: `{
+    label: 'Antigravity / Claude / Codex MCP',
+    description:
+      '12 focused Verification Oracle tools + native MCP App UI by default (pass --platform-tools for all 25 ops tools).',
+    code: `# Option 1 — Portable multi-host plugin (Antigravity, Claude App/Code, Codex):
+ln -sfn "$(pwd)/plugin" ~/.gemini/config/plugins/forgeway
+
+# Option 2 — Direct stdio MCP server config (Cursor, Claude Code, Codex):
+{
   "mcpServers": {
     "forgeway": {
       "command": "/usr/local/bin/forgeway",
-      "args": ["--root", "/path/to/your-repo", "mcp"]
+      "args": ["--root", "/path/to/your-repo", "mcp", "--ui-apps"]
     }
   }
 }
 
-# Default 10 Verification Oracle tools (zero API keys in Forgeway):
-# fork_create · fork_list · fork_destroy · compare_branch · sql_prove
-# replay_traffic · browser_prove · inspect_trace · receipt_verify · status_snapshot`,
+# Default 12 Verification Oracle tools (zero API keys in Forgeway):
+# fork_create · fork_list · fork_destroy · compare_branch · sql_prove · replay_traffic
+# browser_prove · inspect_trace · verify_properties · verify_diff_mutations · receipt_verify · status_snapshot`,
   },
   {
     id: 'aurora',

@@ -184,13 +184,14 @@ async fn console_dist_assets_serves_compiled_vite_react_bundle_air_gapped_and_va
             );
         }
 
-        if !rel_path.ends_with(".js") || rel_path == "sw.js" {
+        if (!rel_path.ends_with(".js") && !rel_path.ends_with(".svg")) || rel_path == "sw.js" {
             assert!(
                 !text.contains("http://"),
                 "embedded asset `{rel_path}` must not contain any http:// URL"
             );
         } else {
-            // Inside compiled React DOM JS chunks, any `http://` occurrence must strictly be a W3C XML namespace URI.
+            // Inside compiled React DOM JS chunks and standalone SVG icons, any `http://`
+            // occurrence must strictly be a W3C XML namespace URI (`http://www.w3.org/`).
             for (idx, _) in text.match_indices("http://") {
                 let snippet = &text[idx..(idx + 28).min(text.len())];
                 assert!(

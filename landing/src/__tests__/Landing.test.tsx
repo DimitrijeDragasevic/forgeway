@@ -30,9 +30,20 @@ describe('Forgeway Landing Page & Interactive Demos', () => {
   it('switches to Demo 2 (Fork Race Simulator) and updates metrics on DB size and backend changes', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('tab', { name: /33 ms CoW Fork Race/i }));
-    expect(screen.getByTestId('demo-fork-race')).toBeInTheDocument();
+    const raceDemo = screen.getByTestId('demo-fork-race');
+    expect(raceDemo).toBeInTheDocument();
+
+    // Default 10 GB (measured) must match the empirical 60.7 s / 33 ms / 1,832× benchmark
+    expect(within(raceDemo).getByText(/10 GB \(measured\)/i)).toBeInTheDocument();
+    expect(within(raceDemo).getAllByText(/60\.7 s/i).length).toBeGreaterThanOrEqual(2);
+    expect(within(raceDemo).getAllByText(/33 ms/i).length).toBeGreaterThanOrEqual(2);
+    expect(within(raceDemo).getByText(/1,832×/i)).toBeInTheDocument();
 
     const dbSlider = screen.getByLabelText(/PostgreSQL Database Size/i);
+    // Regression guard: 89 GB (539,785 ms) must carry cleanly to "9m" instead of "8m 60s"
+    fireEvent.change(dbSlider, { target: { value: '89' } });
+    expect(within(raceDemo).queryByText(/60s/i)).not.toBeInTheDocument();
+
     fireEvent.change(dbSlider, { target: { value: '100' } });
     expect(screen.getByText(/100 GB copied/i)).toBeInTheDocument();
 
@@ -53,7 +64,12 @@ describe('Forgeway Landing Page & Interactive Demos', () => {
   it('switches to Demo 4 (AI MCP Agent Loop) and switches agent workflows', () => {
     render(<App />);
     fireEvent.click(screen.getByRole('tab', { name: /AI Agent MCP Self-Fix Loop/i }));
-    expect(screen.getByTestId('demo-ai-mcp')).toBeInTheDocument();
+    const mcpDemo = screen.getByTestId('demo-ai-mcp');
+    expect(mcpDemo).toBeInTheDocument();
+    expect(mcpDemo).toHaveTextContent(/12 Verification Oracle/i);
+    expect(mcpDemo).toHaveTextContent(/25 with/i);
+    expect(mcpDemo).toHaveTextContent(/--ui-apps/i);
+    expect(mcpDemo).not.toHaveTextContent(/10 Oracle Tools/i);
 
     fireEvent.click(screen.getByRole('button', { name: /Zero-Downtime Postgres Migration/i }));
     expect(screen.getByText(/ACCESS EXCLUSIVE lock held 1,420 ms/i)).toBeInTheDocument();
@@ -68,6 +84,11 @@ describe('Forgeway Landing Page & Interactive Demos', () => {
     fireEvent.click(screen.getByRole('tab', { name: /GitHub Actions/i }));
     expect(screen.getByText(/Forgeway Dual-Fork Proof & A\/B Profile/i)).toBeInTheDocument();
     expect(screen.getByText(/DimitrijeDragasevic\/forgeway@v1/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Antigravity \/ Claude \/ Codex MCP/i }));
+    expect(screen.getByText(/verify_properties/i)).toBeInTheDocument();
+    expect(screen.getByText(/verify_diff_mutations/i)).toBeInTheDocument();
+    expect(screen.getByText(/12 focused Verification Oracle tools/i)).toBeInTheDocument();
   });
 
   it('exposes real external links to GitHub, docs, releases, and Apache-2.0 license', () => {

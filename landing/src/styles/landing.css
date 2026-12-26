@@ -158,10 +158,6 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-.tabular {
-  font-variant-numeric: tabular-nums;
-}
-
 .container {
   width: 100%;
   max-width: 1200px;

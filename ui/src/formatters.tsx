@@ -13,8 +13,9 @@ export function formatDurationMs(ms: number): string {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
   const val = ms === 0 ? 0 : ms;
   if (val >= 60_000) {
-    const mins = Math.floor(val / 60_000);
-    const secs = ((val % 60_000) / 1000).toFixed(1);
+    const totalTenths = Math.round(val / 100);
+    const mins = Math.floor(totalTenths / 600);
+    const secs = ((totalTenths % 600) / 10).toFixed(1);
     return `${mins}m ${secs}s`;
   }
   if (val >= 1000) {
@@ -67,13 +68,6 @@ export function formatBackend(backend: string): string {
     hardlink_copy: 'Copy',
   };
   return map[backend] ?? backend;
-}
-
-export function riskTone(risk: string): BadgeTone {
-  const normalized = risk.toLowerCase();
-  if (normalized === 'low') return 'ok';
-  if (normalized === 'medium') return 'warn';
-  return 'err';
 }
 
 export function gateActionTone(action: string): BadgeTone {

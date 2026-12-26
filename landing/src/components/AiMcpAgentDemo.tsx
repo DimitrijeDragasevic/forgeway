@@ -6,7 +6,7 @@ const MCP_SNIPPET = `{
   "mcpServers": {
     "forgeway": {
       "command": "/usr/local/bin/forgeway",
-      "args": ["--root", "/path/to/your-repo", "mcp"]
+      "args": ["--root", "/path/to/your-repo", "mcp", "--ui-apps"]
     }
   }
 }`;
@@ -46,8 +46,9 @@ export function AiMcpAgentDemo() {
       <div className="demo-topbar">
         <div>
           <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 6 }}>
-            Native MCP Server (<span className="mono">forgeway mcp</span> · 10 Verification Oracle tools, 23 with{' '}
-            <span className="mono">--platform-tools</span>) · Zero network egress &amp; protected branches locked
+            Native MCP Server &amp; App UI (<span className="mono">forgeway mcp --ui-apps</span> · 12 Verification Oracle
+            tools, 25 with <span className="mono">--platform-tools</span>) · Zero network egress &amp; protected branches
+            locked
           </div>
           <div className="scenario-pills">
             {AGENT_TASK_DEMOS.map((item) => (
@@ -136,13 +137,14 @@ export function AiMcpAgentDemo() {
           <div className="inspector-panel">
             <div className="panel-heading">
               <span>Wire Into Your AI Editor (30 sec)</span>
-              <span className="pill pill-violet">10 Oracle Tools</span>
+              <span className="pill pill-violet">12 Oracle Tools</span>
             </div>
             <p style={{ margin: '0 0 10px', fontSize: 13, color: 'var(--text-secondary)' }}>
-              Works with <strong>Claude Code</strong>, <strong>Cursor</strong>, and <strong>Codex</strong> over stdio
-              (no open network port by default). Every agent action runs inside macOS Seatbelt or Linux{' '}
-              <span className="mono">bubblewrap</span> with host credentials and <span className="mono">main</span>{' '}
-              pushes hard-blocked.
+              Works with <strong>Antigravity</strong>, <strong>Claude App / Claude Code</strong>,{' '}
+              <strong>Codex</strong>, and <strong>Cursor</strong> over stdio (no open network port by default) with the
+              interactive 3-tab MCP App UI (<span className="mono">ui://forgeway/console.html</span>). Every agent
+              action runs inside macOS Seatbelt or Linux <span className="mono">bubblewrap</span> with host credentials
+              and <span className="mono">main</span> pushes hard-blocked.
             </p>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>

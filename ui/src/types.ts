@@ -30,7 +30,6 @@ export type AlarmState = 'firing' | 'acknowledged' | 'resolved';
 
 export type SseConnectionState = 'connecting' | 'live' | 'reconnecting' | 'unavailable';
 export type ConsoleTheme = 'dark' | 'light';
-export type ConsoleAccent = 'gold' | 'mono' | 'ember' | 'crimson';
 
 export interface MaskingReport {
   files_scanned: number;
@@ -345,40 +344,6 @@ export interface AwsLiveDeploymentOverview {
   edge_telemetry?: AwsEdgeTelemetry | null;
 }
 
-export interface PromqlVectorSample {
-  metric: Record<string, string>;
-  value: [number, string];
-}
-
-export interface PromqlInstantResponse {
-  status: string;
-  data: {
-    resultType: 'vector' | string;
-    result: PromqlVectorSample[];
-  };
-  error?: string;
-}
-
-export interface PromqlMatrixSeries {
-  metric: Record<string, string>;
-  values: [number, string][];
-}
-
-export interface PromqlRangeResponse {
-  status: string;
-  data: {
-    resultType: 'matrix' | string;
-    result: PromqlMatrixSeries[];
-  };
-  error?: string;
-}
-
-export interface PromqlLabelsResponse {
-  status: string;
-  data: string[];
-  error?: string;
-}
-
 export interface FunctionSample {
   symbol: string;
   module?: string | null;
@@ -591,83 +556,6 @@ export interface ExportProfileTestsResponse {
   target_dir: string;
   exported_files: string[];
   exported_corpus_path?: string | null;
-}
-
-export type CiProviderKind = 'github_actions' | 'gitlab_ci';
-export type CiApplyMode = 'preview' | 'write_file' | 'create_branch';
-
-export interface CiInitRequest {
-  provider?: CiProviderKind | null;
-  workflow_path?: string | null;
-  write?: boolean;
-  overwrite?: boolean;
-}
-
-export interface CiInitResponse {
-  provider: CiProviderKind;
-  workflow_path: string;
-  detected_language: string;
-  detected_build_cmd?: string | null;
-  detected_test_cmd: string;
-  cache_strategy: string;
-  workflow_yaml: string;
-  action_yml_present: boolean;
-  written: boolean;
-}
-
-export interface CiBottleneckFinding {
-  id: string;
-  kind:
-    | 'serial_critical_path'
-    | 'missing_cache'
-    | 'unscoped_test_suite'
-    | 'duplicate_compile'
-    | 'runner_sizing_mismatch'
-    | string;
-  job_id: string;
-  step_name?: string | null;
-  estimated_savings_ms: number;
-  recommendation: string;
-}
-
-export interface CiRunnerSizingAdvice {
-  current_runs_on: string;
-  recommended_tier: string;
-  recommended_vcpus: number;
-  recommended_ram_gb: number;
-  measured_peak_rss_mb: number;
-  measured_cpu_saturation_cores: number;
-  rationale: string;
-}
-
-export interface CiOptimizationRequest {
-  workflow_path?: string | null;
-  verify_in_forks?: boolean;
-  apply_mode?: CiApplyMode | null;
-  target_branch?: string | null;
-  output_path?: string | null;
-}
-
-export interface CiOptimizationReport {
-  report_id: string;
-  generated_at_utc: string;
-  source_workflow_path: string;
-  hardware_profile: HostHardwareProfile;
-  findings: CiBottleneckFinding[];
-  baseline_critical_path_ms: number;
-  optimized_critical_path_ms: number;
-  speedup_factor: number;
-  savings_pct: number;
-  baseline_steps: CiStepReport[];
-  optimized_steps: CiStepReport[];
-  verified_empirically: boolean;
-  preserved_test_count: number;
-  runner_sizing: CiRunnerSizingAdvice[];
-  original_yaml: string;
-  optimized_yaml: string;
-  unified_diff: string;
-  written_path?: string | null;
-  proposed_branch?: string | null;
 }
 
 export interface DbTableStateDelta {
@@ -1199,34 +1087,6 @@ export interface ConsoleExtendedSnapshot {
   replay_sessions?: ReplayTimelineSession[];
 }
 
-export interface AckAlarmRequest {
-  alarm_id: string;
-  actor: string;
-}
-
-export interface AckAlarmResponse {
-  acknowledged: boolean;
-  alarm: ActiveAlarm;
-}
-
-export interface ApprovePrRequest {
-  repo: string;
-  pr_number: number;
-  commit_sha: string;
-  actor: string;
-  approved: boolean;
-}
-
-export interface ApprovePrResponse {
-  recorded: boolean;
-  repo: string;
-  pr_number: number;
-  commit_sha: string;
-  actor: string;
-  approved: boolean;
-  detail: unknown;
-}
-
 export interface DestroyForkRequest {
   fork_id: string;
 }
@@ -1234,21 +1094,6 @@ export interface DestroyForkRequest {
 export interface DestroyForkResponse {
   fork_id: string;
   removed: boolean;
-}
-
-export interface VapidPublicKeyResponse {
-  public_key: string;
-}
-
-export interface PushSubscriptionRequest {
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-}
-
-export interface PushSubscribeResponse {
-  subscribed: boolean;
-  push_subscriptions_count: number;
 }
 
 export type ConsoleTabId = 'profiles' | 'forks' | 'runs';

@@ -42,7 +42,7 @@ async function parseJsonOrError<T>(res: Response): Promise<T> {
   return payload as T;
 }
 
-export async function fetchSnapshot(token?: string): Promise<DashboardSnapshot> {
+async function fetchSnapshot(token?: string): Promise<DashboardSnapshot> {
   const res = await fetch('/api/snapshot', {
     method: 'GET',
     cache: 'no-store',
@@ -307,11 +307,19 @@ export function subscribeLiveEvents(
       handleSsePayload(typeof ev.data === 'string' ? ev.data : '', onUpdate, onStateChange);
     };
 
+    let consecutiveErrors = 0;
     source.onopen = () => {
+      consecutiveErrors = 0;
       onStateChange?.('live');
     };
     source.onerror = () => {
-      onStateChange?.('reconnecting');
+      consecutiveErrors += 1;
+      if (source.readyState === EventSource.CLOSED || consecutiveErrors >= 3) {
+        source.close();
+        onStateChange?.('unavailable');
+      } else {
+        onStateChange?.('reconnecting');
+      }
     };
     source.addEventListener('forgeway', handleEvent);
     source.onmessage = handleEvent;

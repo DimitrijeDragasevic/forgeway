@@ -3,7 +3,11 @@
     "forgeway": {
       "command": "bash",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT:-.}/bin/forgeway-mcp"
+        "-c",
+        "for d in \"$1\" \"$2\" \"${CLAUDE_PLUGIN_ROOT:-}\" \"${PLUGIN_ROOT:-}\" \".\"; do [ -n \"$d\" ] && [ -x \"$d/bin/forgeway-mcp\" ] && exec \"$d/bin/forgeway-mcp\"; done; echo 'forgeway-mcp: launcher not found in plugin root' >&2; exit 1",
+        "--",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "${PLUGIN_ROOT}"
       ]
     }
   }

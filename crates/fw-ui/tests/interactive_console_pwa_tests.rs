@@ -231,7 +231,17 @@ async fn interactive_console_csp_air_gap_csrf_bearer_actions_and_pwa_push() {
         ("SERVICE_WORKER_JS", SERVICE_WORKER_JS),
         ("ICON_SVG", ICON_SVG),
     ] {
-        assert!(!asset.contains("http://"), "{name} contains http://");
+        if name == "ICON_SVG" {
+            for (idx, _) in asset.match_indices("http://") {
+                let snippet = &asset[idx..(idx + 28).min(asset.len())];
+                assert!(
+                    snippet.starts_with("http://www.w3.org/"),
+                    "{name} contains non-W3C http:// URL: {snippet}"
+                );
+            }
+        } else {
+            assert!(!asset.contains("http://"), "{name} contains http://");
+        }
         assert!(!asset.contains("https://"), "{name} contains https://");
     }
     assert!(!INDEX_HTML.contains("innerHTML"));

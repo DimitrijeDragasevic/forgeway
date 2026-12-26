@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FeatureProfileView } from '../components/FeatureProfileView';
+import { buildCopyCommand } from '../components/ProofRunsView';
 import type { FeatureComparisonProfile } from '../types';
 
 function makeProfile(overrides?: Partial<FeatureComparisonProfile>): FeatureComparisonProfile {
@@ -555,5 +556,73 @@ describe('FeatureProfileView (Changes tab)', () => {
     expect(statsCard).toHaveTextContent('Speed Confidence');
     expect(statsCard).toHaveTextContent('6 paired rounds');
     expect(statsCard).toHaveTextContent('Median (p50) shift');
+  });
+
+  it('surfaces an inline error alert when Export Tests fails', async () => {
+    const failingProfile = makeProfile({
+      discovery: {
+        mode: 'deterministic',
+        baseline_ref: 'main',
+        candidate_ref: 'HEAD',
+        changed_files: [],
+        discovered_routes: [],
+        measured_test_targets: [],
+        coverage_notes: [],
+        agent: {
+          invoked: false,
+          provider: null,
+          model: null,
+          turns_used: 0,
+          synthesized_endpoints: 0,
+          synthesized_tests: 0,
+          synthesized_files: [],
+          rationale: '',
+        },
+      },
+    });
+    const fakeTransport = {
+      surface: 'web' as const,
+      fetchExtendedSnapshot: vi.fn(),
+      destroyFork: vi.fn(),
+      fetchTestSource: vi.fn(),
+      replayTestOnFork: vi.fn(),
+      runAutoMeasure: vi.fn(),
+      exportProfileTests: vi.fn().mockRejectedValue(new Error('no synthesized tests found for profile')),
+      subscribeLiveEvents: () => () => {},
+    };
+
+    render(<FeatureProfileView profiles={[failingProfile]} transport={fakeTransport} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Export Tests' }));
+
+    const alert = await screen.findByTestId('export-tests-error');
+    expect(alert).toHaveAttribute('role', 'alert');
+    expect(alert).toHaveTextContent('no synthesized tests found for profile');
+  });
+
+  it('shell-escapes single quotes in Copy cURL trace commands', () => {
+    const cmd = buildCopyCommand({
+      hop_id: 'hop-1',
+      seq: 1,
+      offset_ms: 0,
+      duration_ms: 12,
+      recorded_at_utc: '2026-12-23T01:00:00Z',
+      from_node: 'client',
+      to_node: 'api',
+      protocol: 'HTTP',
+      method: 'POST',
+      route: "/api/orders?q=o'reilly",
+      status: 200,
+      sql_queries: 0,
+      request_headers: {
+        host: '127.0.0.1:8789',
+        'x-note': "it's safe",
+      },
+      request_preview: '{"name":"O\'Brien"}',
+      response_preview: '{"ok":true}',
+    });
+    expect(cmd.label).toBe('Copy cURL');
+    expect(cmd.text).toContain("-H 'x-note: it'\\''s safe'");
+    expect(cmd.text).toContain("'http://127.0.0.1:8789/api/orders?q=o'\\''reilly'");
+    expect(cmd.text).toContain("-d '{\"name\":\"O'\\''Brien\"}'");
   });
 });

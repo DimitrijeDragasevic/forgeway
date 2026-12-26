@@ -312,5 +312,110 @@ describe('MCP App Native Transport (Antigravity, Claude App & Codex)', () => {
     await waitFor(() => {
       expect(screen.getByText('No active sandboxes.')).toBeInTheDocument();
     });
+
+    // Opening a workspace file with a line number forwards both `#L<line>` URI fragment and `line` param
+    expect(transport.openWorkspaceFile).toBeDefined();
+    const opened = await transport.openWorkspaceFile?.('/repo/src/checkout.rs', 42);
+    expect(opened).toBe(true);
+    expect(host.auxPaneRequests).toHaveLength(1);
+    expect(host.auxPaneRequests[0]).toEqual({
+      method: 'com.google.antigravity/toggle-aux-pane',
+      params: {
+        tabType: 'fileView',
+        uri: 'file:///repo/src/checkout.rs#L42',
+        line: 42,
+      },
+    });
+  });
+
+  it('recovers from a transient connectMcpHost() failure on retry and forwards emulate_target in compare_branch fallback', async () => {
+    let connectAttempts = 0;
+    const toolCalls: Array<{ name: string; arguments?: Record<string, unknown> }> = [];
+    const baseHost = createFakeMcpHost();
+    const flakySdk: McpSdkLike = {
+      ...baseHost.sdk,
+      async connect() {
+        connectAttempts += 1;
+        if (connectAttempts === 1) {
+          throw new Error('transient host bridge timeout');
+        }
+      },
+      async callServerTool(params) {
+        toolCalls.push(params);
+        if (params.name === 'ui_auto_measure') {
+          throw new Error('Unknown tool ui_auto_measure');
+        }
+        return {
+          structuredContent: {
+            profile: makeSampleProfile('ship_ready'),
+            discovery: makeSampleProfile('ship_ready').discovery,
+          },
+        };
+      },
+    };
+
+    const transport = createMcpAppTransport(flakySdk);
+    const noopHandlers = {
+      onToolPush: () => {},
+      onThemeChange: () => {},
+      onHostStatusChange: () => {},
+    };
+    await expect(transport.connectMcpHost?.(noopHandlers)).rejects.toThrow(
+      'transient host bridge timeout'
+    );
+    await expect(transport.connectMcpHost?.(noopHandlers)).resolves.toBeUndefined();
+    expect(connectAttempts).toBe(2);
+
+    const res = await transport.runAutoMeasure({
+      baseline_ref: 'main',
+      candidate_ref: 'feat/perf',
+      app_name: 'checkout-api',
+      rounds: 5,
+      warmup_rounds: 2,
+      concurrency: 4,
+      emulate_target: 'aws-t4g-micro',
+      build_cmd: 'cargo build',
+      start_cmd: './target/debug/api',
+      health_path: '/healthz',
+      extra_endpoints: ['/api/cart', '/api/checkout'],
+    });
+    expect(res.profile.app_name).toBe('payments-api');
+
+    const fallbackCall = toolCalls.find((c) => c.name === 'compare_branch');
+    expect(fallbackCall).toBeDefined();
+    expect(fallbackCall?.arguments).toMatchObject({
+      baseline_ref: 'main',
+      candidate_ref: 'feat/perf',
+      app_name: 'checkout-api',
+      rounds: 5,
+      warmup_rounds: 2,
+      concurrency: 4,
+      emulate_target: 'aws-t4g-micro',
+      build_cmd: 'cargo build',
+      start_cmd: './target/debug/api',
+      health_path: '/healthz',
+      extra_endpoints: ['/api/cart', '/api/checkout'],
+    });
+
+    // Real domain errors from `ui_auto_measure` must propagate without falling back to `compare_branch`
+    let domainCalls = 0;
+    const domainErrSdk: McpSdkLike = {
+      ...baseHost.sdk,
+      async callServerTool(params) {
+        domainCalls += 1;
+        if (params.name === 'ui_auto_measure') {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: 'invalid baseline ref `nonexistent-branch`' }],
+          };
+        }
+        throw new Error(`unexpected fallback call to ${params.name}`);
+      },
+    };
+    const domainTransport = createMcpAppTransport(domainErrSdk);
+    await expect(
+      domainTransport.runAutoMeasure({ baseline_ref: 'nonexistent-branch', candidate_ref: 'HEAD' })
+    ).rejects.toThrow('invalid baseline ref `nonexistent-branch`');
+    expect(domainCalls).toBe(1);
   });
 });

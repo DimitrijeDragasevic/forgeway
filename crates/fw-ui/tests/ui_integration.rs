@@ -240,10 +240,20 @@ fn static_embedded_assets_are_strictly_air_gapped_and_xss_safe() {
         ("SERVICE_WORKER_JS", SERVICE_WORKER_JS),
         ("ICON_SVG", ICON_SVG),
     ] {
-        assert!(
-            !asset.contains("http://"),
-            "{name} must not contain external http:// URLs"
-        );
+        if name == "ICON_SVG" {
+            for (idx, _) in asset.match_indices("http://") {
+                let snippet = &asset[idx..(idx + 28).min(asset.len())];
+                assert!(
+                    snippet.starts_with("http://www.w3.org/"),
+                    "{name} must not contain non-W3C http:// URLs: {snippet}"
+                );
+            }
+        } else {
+            assert!(
+                !asset.contains("http://"),
+                "{name} must not contain external http:// URLs"
+            );
+        }
         assert!(
             !asset.contains("https://"),
             "{name} must not contain external https:// URLs"
@@ -359,7 +369,14 @@ async fn web_console_server_serves_pwa_assets_strict_csp_and_live_snapshot_json(
         .unwrap_or_default()
         .starts_with("image/svg+xml"));
     assert!(icon_body.contains("<svg"));
-    assert!(!icon_body.contains("http://") && !icon_body.contains("https://"));
+    assert!(!icon_body.contains("https://"));
+    for (idx, _) in icon_body.match_indices("http://") {
+        let snippet = &icon_body[idx..(idx + 28).min(icon_body.len())];
+        assert!(
+            snippet.starts_with("http://www.w3.org/"),
+            "/icon.svg contains non-W3C http:// URL: {snippet}"
+        );
+    }
 
     // 5. GET /healthz
     let (status, _headers, health_body) = http_request(addr, Method::GET, "/healthz").await;

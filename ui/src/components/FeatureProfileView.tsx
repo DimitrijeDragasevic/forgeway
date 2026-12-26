@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Badge,
   formatDeltaMs,
@@ -506,16 +506,41 @@ function TestCodeReplayWorkbench({
   const [loadingSource, setLoadingSource] = useState(false);
   const [selectedForkId, setSelectedForkId] = useState<string>(activeForks[0]?.fork_id ?? '');
   const [selectedSessionId, setSelectedSessionId] = useState<string>(sessions[0]?.session_id ?? '');
+
+  useEffect(() => {
+    setSelectedForkId((prev) =>
+      prev && activeForks.some((f) => f.fork_id === prev) ? prev : (activeForks[0]?.fork_id ?? '')
+    );
+  }, [activeForks]);
+
+  useEffect(() => {
+    setSelectedSessionId((prev) =>
+      prev && sessions.some((s) => s.session_id === prev) ? prev : (sessions[0]?.session_id ?? '')
+    );
+  }, [sessions]);
   const [replaying, setReplaying] = useState(false);
   const [replayResult, setReplayResult] = useState<TestReplayResult | null>(null);
   const [replayError, setReplayError] = useState<string | null>(null);
+  const replaySeqRef = useRef(0);
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const profileId = profile?.profile_id ?? null;
+
+  useEffect(() => {
+    // Invalidate any in-flight replay when switching cards or unmounting.
+    replaySeqRef.current += 1;
+    setReplaying(false);
+    setReplayResult(null);
+    setReplayError(null);
+    return () => {
+      replaySeqRef.current += 1;
+    };
+  }, [card.id, card.name]);
 
   useEffect(() => {
     let cancelled = false;
     setLoadingSource(true);
-    setReplayResult(null);
-    setReplayError(null);
-    setSource(buildFallbackTestSource(card, profile));
+    setSource(buildFallbackTestSource(card, profileRef.current));
 
     void transport
       .fetchTestSource({ testId: card.id, testName: card.name }, bearerToken)
@@ -532,10 +557,11 @@ function TestCodeReplayWorkbench({
     return () => {
       cancelled = true;
     };
-  }, [card.id, card.name, profile, bearerToken, transport]);
+  }, [card.id, card.name, profileId, bearerToken, transport]);
 
   const handleRunReplay = async () => {
     if (replaying) return;
+    const seq = ++replaySeqRef.current;
     setReplaying(true);
     setReplayError(null);
     try {
@@ -548,11 +574,15 @@ function TestCodeReplayWorkbench({
         },
         bearerToken
       );
+      if (seq !== replaySeqRef.current) return;
       setReplayResult(res);
     } catch (err) {
+      if (seq !== replaySeqRef.current) return;
       setReplayError(err instanceof Error ? err.message : String(err));
     } finally {
-      setReplaying(false);
+      if (seq === replaySeqRef.current) {
+        setReplaying(false);
+      }
     }
   };
 
@@ -783,7 +813,7 @@ function RunCheckPanel({
             >
               <option value="">Host</option>
               <option value="aws-fargate-nano">0.5 vCPU · 512 MB</option>
-              <option value="aws-t4g-micro">2 vCPU · 1 GB</option>
+              <option value="aws-t4g-micro">1 vCPU · 1 GB</option>
               <option value="aws-t4g-small">2 vCPU · 2 GB</option>
             </select>
           </label>
@@ -850,6 +880,8 @@ export function FeatureProfileView({
   const [measureOpen, setMeasureOpen] = useState(false);
   const [exportingTests, setExportingTests] = useState(false);
   const [exportResult, setExportResult] = useState<ExportProfileTestsResponse | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const exportSeqRef = useRef(0);
 
   const effectiveSelectedId = selectedProfileId ?? internalSelectedId;
   const profile = useMemo(() => {
@@ -860,11 +892,24 @@ export function FeatureProfileView({
     return profiles[0] ?? null;
   }, [profiles, effectiveSelectedId]);
 
+  const activeProfileId = profile?.profile_id ?? null;
+  useEffect(() => {
+    exportSeqRef.current += 1;
+    setSelectedTestCard(null);
+    setExportingTests(false);
+    setExportResult(null);
+    setExportError(null);
+    return () => {
+      exportSeqRef.current += 1;
+    };
+  }, [activeProfileId]);
+
   const handleSelectProfile = (id: string) => {
     setInternalSelectedId(id);
     onSelectProfile?.(id);
     setSelectedTestCard(null);
     setExportResult(null);
+    setExportError(null);
   };
 
   useEffect(() => {
@@ -1012,12 +1057,21 @@ export function FeatureProfileView({
 
   const handleExportTests = async () => {
     if (exportingTests) return;
+    const seq = ++exportSeqRef.current;
     setExportingTests(true);
+    setExportError(null);
     try {
       const res = await transport.exportProfileTests({ profile_id: profile.profile_id }, bearerToken);
+      if (seq !== exportSeqRef.current) return;
       setExportResult(res);
+    } catch (err) {
+      if (seq !== exportSeqRef.current) return;
+      setExportResult(null);
+      setExportError(err instanceof Error ? err.message : String(err));
     } finally {
-      setExportingTests(false);
+      if (seq === exportSeqRef.current) {
+        setExportingTests(false);
+      }
     }
   };
 
@@ -1385,6 +1439,11 @@ export function FeatureProfileView({
                 {exportResult && (
                   <div className="inline-callout mono">
                     {`Exported to ${exportResult.target_dir}`}
+                  </div>
+                )}
+                {exportError && (
+                  <div className="inline-callout inline-callout-err" role="alert" data-testid="export-tests-error">
+                    {exportError}
                   </div>
                 )}
 

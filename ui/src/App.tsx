@@ -465,9 +465,13 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
 
   useEffect(() => {
     if (!isMcpApp || !transport.connectMcpHost) return;
+    let cancelled = false;
     void transport
       .connectMcpHost({
         onToolPush: (ev) => {
+          if (cancelled) return;
+          // Invalidate any in-flight `refresh()` so stale RPC responses cannot overwrite pushed results.
+          fetchSeqRef.current += 1;
           setData((prev) => ({
             ...prev,
             ...ev.snapshotPatch,
@@ -486,13 +490,24 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
           }
         },
         onThemeChange: (hostTheme) => {
-          setTheme(hostTheme);
+          if (!cancelled) setTheme(hostTheme);
         },
         onHostStatusChange: (status) => {
-          setMcpHostStatus(status);
+          if (!cancelled) setMcpHostStatus(status);
         },
       })
-      .then(() => refresh());
+      .then(() => {
+        if (!cancelled) return refresh();
+        return undefined;
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setStatusMessage(`MCP host connection failed: ${msg}`);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [isMcpApp, navigateWithIntent, refresh, transport]);
 
   useEffect(() => {
@@ -575,11 +590,14 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
           ? 'Reconnecting'
           : 'Offline';
 
+  const handleCloseCommandPalette = useCallback(() => {
+    setCommandOpen(false);
+  }, []);
+
   return (
     <div
       className="console-shell"
       data-theme={theme}
-      data-accent="gold"
       data-surface={transport.surface}
     >
       <header className="topbar topbar-centered">
@@ -816,7 +834,7 @@ export function App({ transport: injectedTransport }: AppProps = {}) {
 
       <CommandPalette
         open={commandOpen}
-        onClose={() => setCommandOpen(false)}
+        onClose={handleCloseCommandPalette}
         tabs={TABS}
         profiles={sortedProfiles}
         forks={snapshot.active_forks}

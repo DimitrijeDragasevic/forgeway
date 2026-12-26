@@ -467,12 +467,18 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
       return;
     }
 
-    connectPromise = app.connect().then(() => {
-      connected = true;
-      const ctx = app.getHostContext();
-      applyHostThemeAndVars(ctx, activeHandlers?.onThemeChange);
-      activeHandlers?.onHostStatusChange(buildHostStatus());
-    });
+    connectPromise = app
+      .connect()
+      .then(() => {
+        connected = true;
+        const ctx = app.getHostContext();
+        applyHostThemeAndVars(ctx, activeHandlers?.onThemeChange);
+        activeHandlers?.onHostStatusChange(buildHostStatus());
+      })
+      .catch((err) => {
+        connectPromise = null;
+        throw err;
+      });
 
     return connectPromise;
   };
@@ -573,12 +579,29 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
         return await extractStructured<AutoMeasureResponse>('ui_auto_measure', {
           ...req,
         });
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isUnknownTool =
+          /unknown tool|tool\b[^\n]*\bnot found|method not found|not supported|-32601/i.test(msg) &&
+          !/invalid params/i.test(msg);
+        if (!isUnknownTool) {
+          throw err;
+        }
         const cmp = await extractStructured<CompareBranchToolPayload>('compare_branch', {
+          ...(req.app_name ? { app_name: req.app_name } : {}),
           ...(req.feature_name ? { feature_name: req.feature_name } : {}),
           ...(req.baseline_ref ? { baseline_ref: req.baseline_ref } : {}),
           ...(req.candidate_ref ? { candidate_ref: req.candidate_ref } : {}),
           ...(req.rounds ? { rounds: req.rounds } : {}),
+          ...(req.warmup_rounds !== undefined ? { warmup_rounds: req.warmup_rounds } : {}),
+          ...(req.concurrency ? { concurrency: req.concurrency } : {}),
+          ...(req.emulate_target ? { emulate_target: req.emulate_target } : {}),
+          ...(req.build_cmd ? { build_cmd: req.build_cmd } : {}),
+          ...(req.start_cmd ? { start_cmd: req.start_cmd } : {}),
+          ...(req.health_path ? { health_path: req.health_path } : {}),
+          ...(req.extra_endpoints && req.extra_endpoints.length > 0
+            ? { extra_endpoints: req.extra_endpoints }
+            : {}),
         });
         return {
           profile: cmp.profile,
@@ -628,7 +651,7 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
       return Boolean(contextMarkdown && caps?.updateModelContext);
     },
 
-    async openWorkspaceFile(filePath: string) {
+    async openWorkspaceFile(filePath: string, line?: number) {
       await ensureConnected();
       if (!app.request) return false;
       const cleanPath = filePath.replace(/^file:\/\//, '');
@@ -638,6 +661,8 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
           ? `${workspaceRoot.replace(/\/+$/, '')}/${cleanPath}`
           : null;
       if (!absPath) return false;
+      const validLine = typeof line === 'number' && Number.isFinite(line) && line > 0 ? Math.floor(line) : undefined;
+      const fileUri = validLine ? `file://${absPath}#L${validLine}` : `file://${absPath}`;
       try {
         const passThroughSchema = {
           '~standard': {
@@ -653,7 +678,8 @@ export function createMcpAppTransport(customApp?: McpSdkLike): ConsoleTransport 
             method: 'com.google.antigravity/toggle-aux-pane',
             params: {
               tabType: 'fileView',
-              uri: `file://${absPath}`,
+              uri: fileUri,
+              ...(validLine ? { line: validLine } : {}),
             },
           },
           passThroughSchema

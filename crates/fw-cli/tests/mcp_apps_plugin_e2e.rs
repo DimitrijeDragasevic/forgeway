@@ -131,10 +131,115 @@ fn multi_host_plugin_manifests_and_skill_satisfy_schema_and_oracle_bijection() {
     let dot_mcp_cfg: Value =
         serde_json::from_str(&fs::read_to_string(plugin_dir.join(".mcp.json")).unwrap()).unwrap();
     assert_eq!(dot_mcp_cfg["mcpServers"]["forgeway"]["command"], "bash");
-    assert_eq!(
-        dot_mcp_cfg["mcpServers"]["forgeway"]["args"][0],
-        "${CLAUDE_PLUGIN_ROOT:-.}/bin/forgeway-mcp"
+    assert_eq!(dot_mcp_cfg["mcpServers"]["forgeway"]["args"][0], "-c");
+    let dot_mcp_script = dot_mcp_cfg["mcpServers"]["forgeway"]["args"][1]
+        .as_str()
+        .expect(".mcp.json bash -c script");
+    assert!(
+        dot_mcp_script.contains("CLAUDE_PLUGIN_ROOT")
+            && dot_mcp_script.contains("PLUGIN_ROOT")
+            && dot_mcp_script.contains("/bin/forgeway-mcp"),
+        "expected portable root fallback in .mcp.json script, got: {dot_mcp_script}"
     );
+    assert_eq!(dot_mcp_cfg["mcpServers"]["forgeway"]["args"][2], "--");
+    assert_eq!(
+        dot_mcp_cfg["mcpServers"]["forgeway"]["args"][3],
+        "${CLAUDE_PLUGIN_ROOT}"
+    );
+    assert_eq!(
+        dot_mcp_cfg["mcpServers"]["forgeway"]["args"][4],
+        "${PLUGIN_ROOT}"
+    );
+
+    // Verify `.mcp.json` actually launches under BOTH Claude Code (CLAUDE_PLUGIN_ROOT env or
+    // literal `${CLAUDE_PLUGIN_ROOT}` host replacement, even with spaces/$ / quotes in the path)
+    // and Codex (cwd = plugin_dir, no env vars).
+    #[cfg(unix)]
+    {
+        let dot_args: Vec<&str> = dot_mcp_cfg["mcpServers"]["forgeway"]["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let probe_tmp = TempDir::new().unwrap();
+        let probe_req = [json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})];
+        // 1. Codex-style invocation: cwd = plugin_dir, neither CLAUDE_PLUGIN_ROOT nor PLUGIN_ROOT set
+        let (rc_codex, rep_codex, err_codex) = run_stdio_jsonrpc(
+            Path::new("bash"),
+            &dot_args,
+            &plugin_dir,
+            &[
+                ("FORGEWAY_BIN", BIN),
+                ("FORGEWAY_ROOT", probe_tmp.path().to_str().unwrap()),
+            ],
+            &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"],
+            &probe_req,
+        );
+        assert_eq!(rc_codex, 0, "Codex-style .mcp.json failed: {err_codex}");
+        assert_eq!(
+            rep_codex[0]["result"]["tools"].as_array().unwrap().len(),
+            17
+        );
+
+        // 2. Claude Code env-var invocation from arbitrary cwd
+        let (rc_claude_env, rep_claude_env, err_claude_env) = run_stdio_jsonrpc(
+            Path::new("bash"),
+            &dot_args,
+            probe_tmp.path(),
+            &[
+                ("CLAUDE_PLUGIN_ROOT", plugin_dir.to_str().unwrap()),
+                ("FORGEWAY_BIN", BIN),
+                ("FORGEWAY_ROOT", probe_tmp.path().to_str().unwrap()),
+            ],
+            &["PLUGIN_ROOT"],
+            &probe_req,
+        );
+        assert_eq!(
+            rc_claude_env, 0,
+            "Claude env-var .mcp.json failed: {err_claude_env}"
+        );
+        assert_eq!(
+            rep_claude_env[0]["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            17
+        );
+
+        // 3. Host literal `${CLAUDE_PLUGIN_ROOT}` string substitution across args, using a
+        //    symlink path containing spaces, `$`, and quotes to prove shell-injection safety.
+        let weird_link = probe_tmp.path().join("plugin $root \"quoted\"");
+        std::os::unix::fs::symlink(&plugin_dir, &weird_link).unwrap();
+        let weird_root = weird_link.to_str().unwrap();
+        let substituted_owned: Vec<String> = dot_args
+            .iter()
+            .map(|a| a.replace("${CLAUDE_PLUGIN_ROOT}", weird_root))
+            .collect();
+        let sub_args: Vec<&str> = substituted_owned.iter().map(|s| s.as_str()).collect();
+        let (rc_claude_sub, rep_claude_sub, err_claude_sub) = run_stdio_jsonrpc(
+            Path::new("bash"),
+            &sub_args,
+            probe_tmp.path(),
+            &[
+                ("FORGEWAY_BIN", BIN),
+                ("FORGEWAY_ROOT", probe_tmp.path().to_str().unwrap()),
+            ],
+            &["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"],
+            &probe_req,
+        );
+        assert_eq!(
+            rc_claude_sub, 0,
+            "Claude literal-substitution .mcp.json failed: {err_claude_sub}"
+        );
+        assert_eq!(
+            rep_claude_sub[0]["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            17
+        );
+    }
 
     let codex_mcp_rel = codex_manifest["mcpServers"].as_str().unwrap();
     assert!(plugin_dir.join(codex_mcp_rel).is_file());

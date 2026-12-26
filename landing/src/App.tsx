@@ -12,7 +12,7 @@ const DEMO_TABS: Array<{ id: DemoTabId; num: string; label: string; badge: strin
   { id: 'pr-gate', num: '01', label: 'PR Gate & Trace Waterfall', badge: 'N+1 · DDL Lock · Ed25519' },
   { id: 'fork-race', num: '02', label: '33 ms CoW Fork Race & ROI', badge: '1,832× Faster' },
   { id: 'subset-pii', num: '03', label: '1% FK Subsetter & PII Scrubber', badge: 'AWS Aurora · 0 Orphans' },
-  { id: 'ai-mcp', num: '04', label: 'AI Agent MCP Self-Fix Loop', badge: '10 Oracle Tools (+13 Ops)' },
+  { id: 'ai-mcp', num: '04', label: 'AI Agent MCP Self-Fix Loop', badge: '12 Oracle Tools (+13 Ops)' },
 ];
 
 const HERO_INSTALL_CMD = 'forgeway init && forgeway compare';
@@ -242,10 +242,10 @@ export function App() {
             </div>
             <div className="stat-card">
               <div className="stat-big mono" style={{ color: 'var(--violet)' }}>
-                10 Tools
+                12 Tools
               </div>
               <div className="stat-title">Verification Oracle MCP (+13 ops)</div>
-              <div className="stat-caption">Claude Code, Cursor &amp; Codex prove PRs before review</div>
+              <div className="stat-caption">Antigravity, Claude, Codex &amp; Cursor prove PRs before review</div>
             </div>
           </div>
         </section>
@@ -367,7 +367,7 @@ export function App() {
                     <span>
                       <strong>Cloud Machine-Sizing Recommendations:</strong> Emulates{' '}
                       <span className="mono">aws-fargate-nano</span>, <span className="mono">aws-t4g-small</span>, or{' '}
-                      <span className="mono">vercel-fn-512</span> to tell you the smallest safe instance tier.
+                      <span className="mono">serverless-fn-512</span> to tell you the smallest safe instance tier.
                     </span>
                   </li>
                 </ul>
@@ -416,7 +416,7 @@ export function App() {
                 <span className="pill pill-info">AWS Aurora + OIDC</span>
                 <h3>Least-Privilege Fast Clones</h3>
                 <p>
-                  One command (<span className="mono">forgeway platform up --cloud aws --aurora-only</span>) generates GitHub
+                  One command (<span className="mono">forgeway platform up --cloud aws --aurora-only --aurora-cluster my-prod-aurora</span>) generates GitHub
                   OIDC OpenTofu IAM locked strictly to <span className="mono">forgeway-fork-*</span> clusters. Cannot
                   touch production.
                 </p>
@@ -435,7 +435,8 @@ export function App() {
                 <span className="pill pill-ok">Scale When Ready</span>
                 <h3>Laptop Binary → Private VPC Fleet</h3>
                 <p>
-                  Start with the zero-config offline SQLite binary + <span className="mono">forgeway ui</span>. Grow
+                  Start with the zero-config offline SQLite binary +{' '}
+                  <span className="mono">forgeway ui --insecure-no-auth</span> (or the native MCP App plugin). Grow
                   into <span className="mono">forgeway platform serve</span> and outbound-TLS{' '}
                   <span className="mono">forgeway platform worker</span> nodes with zero inbound firewall ports.
                 </p>

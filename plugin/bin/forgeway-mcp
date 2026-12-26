@@ -4,9 +4,15 @@ set -euo pipefail
 PHYSICAL_SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 PLUGIN_DIR="$(cd -P "$PHYSICAL_SCRIPT_DIR/.." && pwd -P)"
 REPO_CANDIDATE="$(cd -P "$PLUGIN_DIR/.." 2>/dev/null && pwd -P || true)"
+PHYSICAL_PWD="$(pwd -P 2>/dev/null || printf '%s' "${PWD:-}")"
 
 supports_ui_apps() {
-  "$1" mcp --help 2>&1 | grep -q -- '--ui-apps'
+  local help_out=""
+  help_out="$("$1" mcp --help 2>&1 || true)"
+  case "$help_out" in
+    *--ui-apps*) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 resolve_forgeway_bin() {
@@ -23,10 +29,12 @@ resolve_forgeway_bin() {
   if command -v forgeway >/dev/null 2>&1; then
     candidates+=("$(command -v forgeway)")
   fi
-  candidates+=(
-    "$HOME/.local/bin/forgeway"
-    "$HOME/.cargo/bin/forgeway"
-  )
+  if [ -n "${HOME:-}" ]; then
+    candidates+=(
+      "${HOME}/.local/bin/forgeway"
+      "${HOME}/.cargo/bin/forgeway"
+    )
+  fi
 
   # First pass: prefer a binary with MCP Apps (`--ui-apps`) support
   for candidate in "${candidates[@]}"; do
@@ -55,19 +63,25 @@ fi
 
 TARGET_ROOT="${FORGEWAY_ROOT:-}"
 if [ -z "$TARGET_ROOT" ]; then
-  if [ -f "$PWD/forgeway.toml" ] && [ "$PWD" != "$PLUGIN_DIR" ]; then
-    TARGET_ROOT="$PWD"
-  elif [ "$PWD" != "$PLUGIN_DIR" ] && GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
+  if [ -f "$PHYSICAL_PWD/forgeway.toml" ] && [ "$PHYSICAL_PWD" != "$PLUGIN_DIR" ]; then
+    TARGET_ROOT="$PHYSICAL_PWD"
+  elif [ "$PHYSICAL_PWD" != "$PLUGIN_DIR" ] && GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
     TARGET_ROOT="$GIT_TOP"
   elif [ -f "${REPO_CANDIDATE}/Cargo.toml" ] && [ -f "${REPO_CANDIDATE}/action.yml" ]; then
     TARGET_ROOT="${REPO_CANDIDATE}"
-  else
-    TARGET_ROOT="$PWD"
+  elif [ "$PHYSICAL_PWD" != "$PLUGIN_DIR" ]; then
+    TARGET_ROOT="$PHYSICAL_PWD"
   fi
 fi
 
-if [ ! -d "$TARGET_ROOT" ] || [ ! -w "$TARGET_ROOT" ]; then
-  TARGET_ROOT="${PLUGIN_DATA:-$HOME/.forgeway-workspace}"
+if [ -z "$TARGET_ROOT" ] || [ ! -d "$TARGET_ROOT" ] || [ ! -w "$TARGET_ROOT" ]; then
+  if [ -n "${PLUGIN_DATA:-}" ]; then
+    TARGET_ROOT="${PLUGIN_DATA}"
+  elif [ -n "${HOME:-}" ]; then
+    TARGET_ROOT="${HOME}/.forgeway-workspace"
+  else
+    TARGET_ROOT="${TMPDIR:-/tmp}/forgeway-workspace"
+  fi
   mkdir -p "$TARGET_ROOT"
 fi
 

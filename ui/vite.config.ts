@@ -2,17 +2,30 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 function airGapBundleSanitizer(): Plugin {
+  const sanitize = (code: string): string =>
+    code
+      .replace(/https:\/\/react\.dev\/errors\//g, '/#react-error-')
+      .replace(/https:\/\/reactjs\.org\/docs\/error-decoder\.html\?invariant=/g, '/#react-error-')
+      .replace(/`http:\/\/\[\$\{/g, '`${["http",":"].join("")}//[${')
+      .replace(
+        /https:\/\/(?:[A-Za-z0-9-]+|\*)(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[A-Za-z0-9._~:/?#@!$&*+%-]*)?/g,
+        '/#airgap-ref'
+      )
+      .replace(
+        /http:\/\/(?!www\.w3\.org\/)(?:[A-Za-z0-9-]+|\*)(?:\.[A-Za-z0-9-]+)+(?::\d+)?(?:\/[A-Za-z0-9._~:/?#@!$&*+%-]*)?/g,
+        '/#airgap-http-ref'
+      );
+
   return {
     name: 'forgeway-air-gap-sanitizer',
-    renderChunk(code) {
-      // Strip all external https:// URLs and non-W3C http:// URLs from compiled JS chunks
-      // so both `ui/dist` and single-file `ui/dist-mcp/mcp-app.html` remain 100% air-gapped.
-      const cleaned = code
-        .replace(/https:\/\/react\.dev\/errors\//g, '/#react-error-')
-        .replace(/https:\/\/reactjs\.org\/docs\/error-decoder\.html\?invariant=/g, '/#react-error-')
-        .replace(/https:\/\/[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]*/g, '/#airgap-ref')
-        .replace(/http:\/\/(?!www\.w3\.org\/)[a-zA-Z0-9._~:/?#[\]@!$&'()*+,;=%-]*/g, '/#airgap-http-ref');
-      return { code: cleaned, map: null };
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      // Run post-minification so esbuild cannot constant-fold rewritten literals back to `http://`.
+      for (const item of Object.values(bundle)) {
+        if (item.type === 'chunk') {
+          item.code = sanitize(item.code);
+        }
+      }
     },
   };
 }

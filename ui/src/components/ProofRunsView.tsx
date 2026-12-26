@@ -335,7 +335,11 @@ function prettyBody(raw: string): string {
   return raw;
 }
 
-function buildCopyCommand(hop: ReplayFlowHop): { label: string; text: string } {
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildCopyCommand(hop: ReplayFlowHop): { label: string; text: string } {
   if (hop.protocol === 'SQL' || hop.sql_statement) {
     return {
       label: 'Copy SQL',
@@ -348,13 +352,14 @@ function buildCopyCommand(hop: ReplayFlowHop): { label: string; text: string } {
   const headerFlags = Object.entries(hop.request_headers ?? {})
     .filter(([k]) => k.toLowerCase() !== 'host')
     .slice(0, 6)
-    .map(([k, v]) => `-H '${k}: ${v}'`)
+    .map(([k, v]) => `-H ${shellSingleQuote(`${k}: ${v}`)}`)
     .join(' ');
   const localScheme = `${['http', ':'].join('')}//`;
-  const bodyFlag = hop.request_preview && method !== 'GET' ? ` -d '${hop.request_preview}'` : '';
+  const bodyFlag =
+    hop.request_preview && method !== 'GET' ? ` -d ${shellSingleQuote(hop.request_preview)}` : '';
   return {
     label: 'Copy cURL',
-    text: `curl -X ${method} ${headerFlags ? `${headerFlags} ` : ''}'${localScheme}${host}${route}'${bodyFlag}`,
+    text: `curl -X ${method} ${headerFlags ? `${headerFlags} ` : ''}${shellSingleQuote(`${localScheme}${host}${route}`)}${bodyFlag}`,
   };
 }
 
