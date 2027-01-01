@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 404" width="960" height="404" role="img" aria-label="How Many Copies Fit on One Machine">
+  <defs>
+    <linearGradient id="bg3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#050506"/>
+      <stop offset="100%" stop-color="#090d10"/>
+    </linearGradient>
+    <linearGradient id="gMint" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#14b885"/>
+      <stop offset="100%" stop-color="#1ce8a9"/>
+    </linearGradient>
+    <linearGradient id="gGold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d4a710"/>
+      <stop offset="100%" stop-color="#f5c518"/>
+    </linearGradient>
+    <linearGradient id="gSlate" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4e5e68"/>
+      <stop offset="100%" stop-color="#8ea0ab"/>
+    </linearGradient>
+    <linearGradient id="gRose" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d9414c"/>
+      <stop offset="100%" stop-color="#ff5c66"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Obsidian Canvas -->
+  <rect x="1" y="1" width="958" height="402" rx="16" fill="url(#bg3)" stroke="#1b242a" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="40" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="19" font-weight="700" letter-spacing="-0.3">How Many Copies Fit on One Machine?</text>
+  <text x="32" y="61" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12.5">Measured disk, memory, and networking costs — separating microbenchmark VM density from full-app snapshots</text>
+
+  <!-- LEFT PANEL: Filesystems -->
+  <rect x="28" y="80" width="444" height="274" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="46" y="106" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="14.5" font-weight="700">Disk Type Speed (1 GB Database Copy)</text>
+  <text x="46" y="124" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">Extra disk used at copy time is ~1.1 MiB or less on every option</text>
+
+  <!-- btrfs_snap -->
+  <text x="46" y="156" fill="#1ce8a9" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12" font-weight="700">Btrfs snapshot</text>
+  <text x="454" y="156" text-anchor="end" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700">41 ms  (0.6 MiB)</text>
+  <rect x="46" y="163" width="408" height="13" rx="4" fill="#151e24"/>
+  <rect x="46" y="163" width="53" height="13" rx="4" fill="url(#gMint)"/>
+
+  <!-- zfs128k -->
+  <text x="46" y="199" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">ZFS clone (128 KB blocks)</text>
+  <text x="454" y="199" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">61 ms  (1.0 MiB)</text>
+  <rect x="46" y="206" width="408" height="13" rx="4" fill="#151e24"/>
+  <rect x="46" y="206" width="77" height="13" rx="4" fill="url(#gGold)"/>
+
+  <!-- zfs8k -->
+  <text x="46" y="242" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">ZFS clone (8 KB blocks)</text>
+  <text x="454" y="242" text-anchor="end" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">66 ms  (0.8 MiB)</text>
+  <rect x="46" y="249" width="408" height="13" rx="4" fill="#151e24"/>
+  <rect x="46" y="249" width="85" height="13" rx="4" fill="url(#gGold)"/>
+
+  <!-- xfs -->
+  <text x="46" y="285" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">XFS fast file copy</text>
+  <text x="454" y="285" text-anchor="end" fill="#eef4f6" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">83 ms  (1.1 MiB)</text>
+  <rect x="46" y="292" width="408" height="13" rx="4" fill="#151e24"/>
+  <rect x="46" y="292" width="106" height="13" rx="4" fill="url(#gSlate)"/>
+
+  <!-- btrfs_reflink -->
+  <text x="46" y="328" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">Btrfs fast file copy</text>
+  <text x="454" y="328" text-anchor="end" fill="#ff5c66" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="12">305 ms  (1.0 MiB)</text>
+  <rect x="46" y="335" width="408" height="13" rx="4" fill="#151e24"/>
+  <rect x="46" y="335" width="389" height="13" rx="4" fill="url(#gRose)"/>
+
+  <!-- RIGHT PANEL: 3 Metric Cards -->
+  <!-- Card 1: Microbenchmark Firecracker -->
+  <rect x="488" y="80" width="444" height="86" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="506" y="102" fill="#8ea0ab" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600">MICROBENCH · FIRECRACKER (200 MiB GO)</text>
+  <rect x="822" y="88" width="94" height="22" rx="11" fill="#091d17" stroke="#1ce8a9" stroke-width="0.8"/>
+  <text x="869" y="103" text-anchor="middle" fill="#1ce8a9" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">60× faster</text>
+  <text x="506" y="131" fill="#eef4f6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="21" font-weight="700">192 ms</text>
+  <text x="590" y="131" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="12">vs. 11.6 s boot · 4.3 MiB RO RAM</text>
+  <text x="506" y="152" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Nested KVM, 50 copies in 4 GiB VM (CRIU: 13–14); writes privatize pages</text>
+
+  <!-- Card 2: Real-App Stage B Firecracker vs CRIU -->
+  <rect x="488" y="176" width="444" height="86" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="506" y="198" fill="#8ea0ab" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600">REAL APP · NEXT.JS + POSTGRES (STAGE B)</text>
+  <rect x="814" y="184" width="102" height="22" rx="11" fill="#241e0c" stroke="#f5c518" stroke-width="0.8"/>
+  <text x="865" y="199" text-anchor="middle" fill="#f5c518" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">CRIU 214 ms</text>
+  <text x="506" y="227" fill="#f5c518" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="21" font-weight="700">803 ms</text>
+  <text x="590" y="227" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11.5">FC+snap · 387–408 MiB (592 pool) · 806–883 MB</text>
+  <text x="506" y="248" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="10.5">Range [649–1,106] ms · CRIU+snap: 214 ms, 0.4 MB disk, 201–262 MiB RAM</text>
+
+  <!-- Card 3: Ready Network Pool -->
+  <rect x="488" y="272" width="444" height="82" rx="12" fill="#090d10" stroke="#1b242a"/>
+  <text x="506" y="295" fill="#8ea0ab" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">PRIVATE NETWORK SETUP TIME</text>
+  <rect x="802" y="280" width="114" height="22" rx="11" fill="#18142b" stroke="#9b7bff" stroke-width="0.8"/>
+  <text x="859" y="295" text-anchor="middle" fill="#9b7bff" font-family="ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700">1,957× faster</text>
+  <text x="506" y="323" fill="#9b7bff" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif" font-size="22" font-weight="700">0.013 ms</text>
+  <text x="618" y="323" fill="#8ea0ab" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="13">ready pool vs. 24.8 ms from scratch</text>
+  <text x="506" y="343" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Keeps spare private networks ready so copies start immediately</text>
+
+  <!-- Footer -->
+  <text x="32" y="382" fill="#61737f" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif" font-size="11">Raw data: measurements/fork-filesystems, compute-fork, real-app Stage B, and restore-network (Apple M4 Max, Linux VM).</text>
+</svg>

@@ -1,0 +1,167 @@
+name: Publish Multi-Arch OCI Container & Official MCP Registry
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to package and publish (e.g. v1.2.0)"
+        required: true
+        default: "v1.2.0"
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  attestations: write
+
+jobs:
+  publish-oci:
+    name: Build & Push Multi-Arch GHCR Image (linux/amd64, linux/arm64)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - name: Checkout public distribution repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: ver
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${EVENT_TAG}"
+          if ! printf '%s\n' "${TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid release tag: ${TAG}"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Download and SHA-256 verify Linux amd64 & arm64 binaries
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p ctx/amd64 ctx/arm64 dl
+          BASE="https://github.com/${REPO}/releases/download/${TAG}"
+          curl -fsSL "${BASE}/SHA256SUMS" -o dl/SHA256SUMS
+          curl -fsSL "${BASE}/forgeway-x86_64-unknown-linux-gnu.tar.gz" -o dl/forgeway-x86_64-unknown-linux-gnu.tar.gz
+          curl -fsSL "${BASE}/forgeway-aarch64-unknown-linux-gnu.tar.gz" -o dl/forgeway-aarch64-unknown-linux-gnu.tar.gz
+
+          (
+            cd dl
+            grep -E 'forgeway-(x86_64|aarch64)-unknown-linux-gnu\.tar\.gz$' SHA256SUMS > linux.sha256
+            test "$(wc -l < linux.sha256 | tr -d '[:space:]')" -eq 2
+            sha256sum -c linux.sha256
+          )
+
+          tar -xzf dl/forgeway-x86_64-unknown-linux-gnu.tar.gz -C ctx/amd64 forgeway
+          tar -xzf dl/forgeway-aarch64-unknown-linux-gnu.tar.gz -C ctx/arm64 forgeway
+          chmod 0755 ctx/amd64/forgeway ctx/arm64/forgeway
+
+          cat > ctx/Dockerfile <<'DOCKER'
+          # syntax=docker/dockerfile:1
+          FROM debian:bookworm-slim
+
+          ARG TARGETARCH
+
+          LABEL org.opencontainers.image.title="Forgeway" \
+                org.opencontainers.image.description="Pre-merge runtime verifier and before-vs-after system telemetry X-ray on isolated copies of your app and database" \
+                org.opencontainers.image.source="https://github.com/DimitrijeDragasevic/forgeway" \
+                org.opencontainers.image.licenses="LicenseRef-Proprietary" \
+                io.modelcontextprotocol.server.name="io.github.DimitrijeDragasevic/forgeway"
+
+          RUN apt-get update \
+              && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                  ca-certificates \
+                  git \
+                  bubblewrap \
+                  iproute2 \
+                  nftables \
+                  curl \
+              && rm -rf /var/lib/apt/lists/*
+
+          RUN groupadd --system forgeway \
+              && useradd --system --gid forgeway --create-home --home-dir /home/forgeway --shell /usr/sbin/nologin forgeway \
+              && mkdir -p /workspace \
+              && chown forgeway:forgeway /workspace
+
+          COPY ${TARGETARCH}/forgeway /usr/local/bin/forgeway
+          RUN chmod 0755 /usr/local/bin/forgeway
+
+          USER forgeway
+          WORKDIR /workspace
+
+          EXPOSE 8789
+
+          ENTRYPOINT ["/usr/local/bin/forgeway"]
+          CMD ["--help"]
+          DOCKER
+
+      - name: Set up QEMU & Docker Buildx
+        uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push multi-arch OCI container image
+        id: build_push
+        uses: docker/build-push-action@v6
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          REPO_LOWER: ${{ github.repository }}
+        with:
+          context: ./ctx
+          file: ./ctx/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/dimitrijedragasevic/forgeway:${{ steps.ver.outputs.version }}
+            ghcr.io/dimitrijedragasevic/forgeway:1
+            ghcr.io/dimitrijedragasevic/forgeway:latest
+
+      - name: Attest OCI image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/dimitrijedragasevic/forgeway
+          subject-digest: ${{ steps.build_push.outputs.digest }}
+          push-to-registry: true
+
+  publish-mcp-registry:
+    name: Publish to Official MCP Registry (registry.modelcontextprotocol.io)
+    needs: [publish-oci]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout public distribution repository
+        uses: actions/checkout@v4
+
+      - name: Install official mcp-publisher CLI
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
+            -o mcp-publisher.tar.gz
+          tar -xzf mcp-publisher.tar.gz mcp-publisher
+          chmod +x mcp-publisher
+          ./mcp-publisher --version
+
+      - name: Validate server.json against live MCP Registry schema
+        run: ./mcp-publisher validate server.json
+
+      - name: Authenticate via GitHub OIDC and publish to registry.modelcontextprotocol.io
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json

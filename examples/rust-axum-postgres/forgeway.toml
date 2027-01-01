@@ -1,0 +1,35 @@
+[project]
+name = "rust-axum-postgres"
+default_branch = "main"
+
+[approval]
+mode = "ask"
+
+[[app.services]]
+name = "api"
+dockerfile = "Dockerfile"
+compose_file = "docker-compose.yml"
+compose_service = "api"
+
+[[app.databases]]
+name = "postgres"
+engine = "postgres"
+image = "postgres:16-alpine"
+compose_file = "docker-compose.yml"
+compose_service = "postgres"
+
+[fork]
+backend = "auto"
+compute = "auto"
+mask_pii = true
+max_lock_ms = 250
+
+[verify]
+post_state_db_diff = true
+sprt_confidence = 0.99
+sprt_max_rounds = 12
+
+[[invariants]]
+name = "items-price-positive"
+description = "Catalog item prices must always be strictly positive."
+sql = "SELECT COUNT(*) = 0 FROM items WHERE price_cents <= 0"

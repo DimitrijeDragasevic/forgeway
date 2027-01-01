@@ -1,0 +1,18 @@
+{
+  "name": "forgeway",
+  "displayName": "Forgeway",
+  "version": "1.2.0",
+  "description": "Pre-merge runtime verification and before-vs-after system telemetry X-ray on isolated copies of your app and database, with an interactive report built into your IDE.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Dimitrije Dragasevic",
+    "url": "https://dimitrije.sh"
+  },
+  "homepage": "https://github.com/DimitrijeDragasevic/forgeway",
+  "repository": "https://github.com/DimitrijeDragasevic/forgeway",
+  "suggestedPrompts": [
+    "Verify my current changes before merge and open the before-vs-after system report",
+    "Check our database migrations for table lock hazards before deploying",
+    "Open the Forgeway report to compare before-vs-after API latency, SQL call volume, and active sandboxes"
+  ]
+}

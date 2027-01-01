@@ -1,0 +1,28 @@
+[project]
+name = "node-http-sqlite"
+default_branch = "main"
+
+[approval]
+mode = "ask"
+
+[fork]
+backend = "auto"
+compute = "auto"
+mask_pii = true
+max_lock_ms = 250
+
+[verify]
+post_state_db_diff = true
+explore_properties = false
+explore_cases = 24
+prove_races = false
+race_concurrency = 2
+mutate_diff = false
+max_mutants = 12
+sprt_confidence = 0.99
+sprt_max_rounds = 12
+
+[[invariants]]
+name = "balances-never-negative"
+description = "No account balance may drop below zero after any request."
+sql = "SELECT COUNT(*) = 0 FROM accounts WHERE balance_cents < 0"

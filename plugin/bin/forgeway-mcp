@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [ -L "$SCRIPT_PATH" ]; do
+  SCRIPT_LINK_DIR="$(cd -P "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+  LINK_TARGET="$(readlink "$SCRIPT_PATH")"
+  case "$LINK_TARGET" in
+    /*) SCRIPT_PATH="$LINK_TARGET" ;;
+    *)  SCRIPT_PATH="$SCRIPT_LINK_DIR/$LINK_TARGET" ;;
+  esac
+done
+PHYSICAL_SCRIPT_DIR="$(cd -P "$(dirname "$SCRIPT_PATH")" && pwd -P)"
+PLUGIN_DIR="$(cd -P "$PHYSICAL_SCRIPT_DIR/.." && pwd -P)"
+REPO_CANDIDATE="$(cd -P "$PLUGIN_DIR/.." 2>/dev/null && pwd -P || true)"
+PHYSICAL_PWD="$(pwd -P 2>/dev/null || printf '%s' "${PWD:-}")"
+
+supports_ui_apps() {
+  local help_out=""
+  help_out="$("$1" mcp --help 2>&1 || true)"
+  case "$help_out" in
+    *--ui-apps*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+resolve_forgeway_bin() {
+  local target_dir="${CARGO_TARGET_DIR:-${REPO_CANDIDATE}/target}"
+  local rel_bin="${target_dir}/release/forgeway"
+  local dbg_bin="${target_dir}/debug/forgeway"
+
+  local candidates=("${PLUGIN_DIR}/bin/forgeway")
+  if [ -f "$rel_bin" ] && [ -x "$rel_bin" ] && [ -f "$dbg_bin" ] && [ -x "$dbg_bin" ]; then
+    if [ "$dbg_bin" -nt "$rel_bin" ]; then
+      candidates+=("$dbg_bin" "$rel_bin")
+    else
+      candidates+=("$rel_bin" "$dbg_bin")
+    fi
+  else
+    candidates+=("$rel_bin" "$dbg_bin")
+  fi
+
+  if command -v forgeway >/dev/null 2>&1; then
+    candidates+=("$(command -v forgeway)")
+  fi
+  if [ -n "${HOME:-}" ]; then
+    candidates+=(
+      "${HOME}/.local/bin/forgeway"
+      "${HOME}/.cargo/bin/forgeway"
+    )
+  fi
+  candidates+=(
+    "/opt/homebrew/bin/forgeway"
+    "/usr/local/bin/forgeway"
+  )
+
+  # First pass: prefer a binary with MCP Apps (`--ui-apps`) support
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ] && supports_ui_apps "$candidate"; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  # Fallback: any executable `forgeway` binary
+  for candidate in "${candidates[@]}"; do
+    if [ -n "$candidate" ] && [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+
+  return 1
+}
+
+if [ -n "${FORGEWAY_BIN:-}" ]; then
+  if [ ! -f "${FORGEWAY_BIN}" ] || [ ! -x "${FORGEWAY_BIN}" ]; then
+    echo "forgeway-mcp: FORGEWAY_BIN='${FORGEWAY_BIN}' does not exist or is not executable." >&2
+    exit 1
+  fi
+  BIN="${FORGEWAY_BIN}"
+else
+  BIN="$(resolve_forgeway_bin || true)"
+  if [ -z "$BIN" ]; then
+    echo "forgeway-mcp: could not find 'forgeway' binary (install via 'curl -fsSL https://raw.githubusercontent.com/DimitrijeDragasevic/forgeway/main/scripts/install.sh | sh' or set FORGEWAY_BIN)." >&2
+    exit 1
+  fi
+fi
+
+if [ -n "${FORGEWAY_ROOT:-}" ]; then
+  if [ ! -d "${FORGEWAY_ROOT}" ] || [ ! -w "${FORGEWAY_ROOT}" ]; then
+    echo "forgeway-mcp: FORGEWAY_ROOT='${FORGEWAY_ROOT}' does not exist, is not a directory, or is not writable." >&2
+    exit 1
+  fi
+  TARGET_ROOT="${FORGEWAY_ROOT}"
+else
+  TARGET_ROOT=""
+  case "$PHYSICAL_PWD" in
+    "$PLUGIN_DIR"|"$PLUGIN_DIR"/*) IN_PLUGIN_TREE=1 ;;
+    *) IN_PLUGIN_TREE=0 ;;
+  esac
+  if [ "$IN_PLUGIN_TREE" -eq 0 ]; then
+    if [ -f "$PHYSICAL_PWD/forgeway.toml" ]; then
+      TARGET_ROOT="$PHYSICAL_PWD"
+    elif GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" && [ -n "$GIT_TOP" ]; then
+      TARGET_ROOT="$GIT_TOP"
+    else
+      TARGET_ROOT="$PHYSICAL_PWD"
+    fi
+  elif [ -f "${REPO_CANDIDATE}/Cargo.toml" ] && [ -f "${REPO_CANDIDATE}/action.yml" ]; then
+    TARGET_ROOT="${REPO_CANDIDATE}"
+  fi
+
+  if [ -z "$TARGET_ROOT" ] || [ ! -d "$TARGET_ROOT" ] || [ ! -w "$TARGET_ROOT" ]; then
+    if [ -n "${PLUGIN_DATA:-}" ]; then
+      TARGET_ROOT="${PLUGIN_DATA}"
+      mkdir -p "$TARGET_ROOT"
+    elif [ -n "${HOME:-}" ]; then
+      TARGET_ROOT="${HOME}/.forgeway-workspace"
+      mkdir -p "$TARGET_ROOT"
+    else
+      FALLBACK_TMP="${TMPDIR:-/tmp}"
+      FALLBACK_TMP="${FALLBACK_TMP%/}"
+      TARGET_ROOT="${FALLBACK_TMP:-/tmp}/forgeway-workspace-$(id -u)"
+      (umask 077 && mkdir -p "$TARGET_ROOT")
+      if [ -L "$TARGET_ROOT" ] || [ ! -d "$TARGET_ROOT" ] || [ ! -O "$TARGET_ROOT" ] || [ ! -w "$TARGET_ROOT" ]; then
+        echo "forgeway-mcp: fallback workspace '${TARGET_ROOT}' is unsafe (must be an owned, writable, non-symlink directory)." >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
+
+HAS_UI_APPS=0
+if [ "$#" -gt 0 ]; then
+  for arg in "$@"; do
+    case "$arg" in
+      --ui-apps|--ui-apps=*)
+        HAS_UI_APPS=1
+        break
+        ;;
+    esac
+  done
+fi
+
+if [ "$HAS_UI_APPS" -eq 0 ] && supports_ui_apps "$BIN"; then
+  exec "$BIN" --root "$TARGET_ROOT" mcp --ui-apps "$@"
+else
+  exec "$BIN" --root "$TARGET_ROOT" mcp "$@"
+fi

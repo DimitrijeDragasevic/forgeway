@@ -1,0 +1,228 @@
+name: "Forgeway Pre-Merge Runtime Verification"
+description: "Fork your app and database privately, compare main vs. branch side-by-side, and catch regressions mocks miss."
+author: "Forgeway"
+
+branding:
+  icon: "shield"
+  color: "yellow"
+
+inputs:
+  root:
+    description: "Repository root directory (default: .)"
+    required: false
+    default: "."
+  base:
+    description: "Baseline git ref (auto-detected from PR base branch when omitted)"
+    required: false
+    default: ""
+  focus:
+    description: "Verification focus: auto, sql, races, mutations, ui, or telemetry"
+    required: false
+    default: "auto"
+  migrations:
+    description: "Optional SQL migrations directory override (auto-detected when omitted)"
+    required: false
+    default: ""
+  live-db:
+    description: "Optional SQLite path or postgres:// URI for live migration lock proof (pg_locks)"
+    required: false
+    default: ""
+  forgeway-version:
+    description: "Forgeway release tag to download when not pre-installed (e.g. v1.1.0 or latest)"
+    required: false
+    default: "latest"
+
+outputs:
+  profile-id:
+    description: "Generated FeatureComparisonProfile ID"
+    value: ${{ steps.verify.outputs.profile_id }}
+  verdict:
+    description: "Measured comparison verdict (ship_ready, review_perf, blocked_regression)"
+    value: ${{ steps.verify.outputs.verdict }}
+  passed:
+    description: "Whether all correctness, SQL lock, and performance gates passed"
+    value: ${{ steps.verify.outputs.passed }}
+  receipt-id:
+    description: "Ed25519 DSSE proof receipt identifier"
+    value: ${{ steps.verify.outputs.receipt_id }}
+  receipt-verified:
+    description: "Whether the Ed25519 DSSE proof receipt verified cleanly"
+    value: ${{ steps.verify.outputs.receipt_verified }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Resolve or Install Forgeway Binary
+      id: resolve_bin
+      shell: bash
+      env:
+        INPUT_BIN: ${{ env.FORGEWAY_BIN }}
+        INPUT_VERSION: ${{ inputs.forgeway-version }}
+        ACTION_PATH: ${{ github.action_path }}
+        GITHUB_ACTION_REPOSITORY: ${{ github.action_repository }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        RESOLVED=""
+
+        if [ -n "${INPUT_BIN:-}" ]; then
+          if [ -f "$INPUT_BIN" ] && [ -x "$INPUT_BIN" ]; then
+            RESOLVED="$INPUT_BIN"
+          elif [[ "$INPUT_BIN" != */* ]] && CMD_PATH="$(command -v "$INPUT_BIN" 2>/dev/null)" && [ -f "$CMD_PATH" ] && [ -x "$CMD_PATH" ]; then
+            RESOLVED="$CMD_PATH"
+          else
+            echo "::error::FORGEWAY_BIN '$INPUT_BIN' does not exist or is not an executable file."
+            exit 1
+          fi
+        elif [ "$INPUT_VERSION" = "latest" ] && command -v forgeway >/dev/null 2>&1; then
+          RESOLVED="$(command -v forgeway)"
+        else
+          INSTALL_DIR="${RUNNER_TEMP:-/tmp}/forgeway-bin"
+          mkdir -p "$INSTALL_DIR"
+          if [ -f "$ACTION_PATH/scripts/install.sh" ]; then
+            INSTALL_LOG="$(mktemp)"
+            if FORGEWAY_REPO="${GITHUB_ACTION_REPOSITORY:-DimitrijeDragasevic/forgeway}" \
+                 FORGEWAY_VERSION="$INPUT_VERSION" \
+                 FORGEWAY_INSTALL_DIR="$INSTALL_DIR" \
+                 sh "$ACTION_PATH/scripts/install.sh" >"$INSTALL_LOG" 2>&1 && \
+               [ -f "$INSTALL_DIR/forgeway" ] && [ -x "$INSTALL_DIR/forgeway" ]; then
+              RESOLVED="$INSTALL_DIR/forgeway"
+            else
+              if grep -Eqi 'SHA-256 mismatch|missing from SHA256SUMS|malformed SHA-256|invalid SHA-256' "$INSTALL_LOG"; then
+                cat "$INSTALL_LOG" >&2
+                rm -f "$INSTALL_LOG"
+                echo "::error::Aborting: SHA-256 verification failed while downloading Forgeway release '$INPUT_VERSION'."
+                exit 1
+              fi
+              echo "::warning::Could not download prebuilt Forgeway release '$INPUT_VERSION':"
+              cat "$INSTALL_LOG" >&2
+            fi
+            rm -f "$INSTALL_LOG"
+          fi
+          if [ -z "$RESOLVED" ]; then
+            REQUESTED_VERSION="${INPUT_VERSION#v}"
+            SOURCE_VERSION=""
+            if [ -f "$ACTION_PATH/Cargo.toml" ]; then
+              SOURCE_VERSION="$(awk '
+                /^[[:space:]]*\[workspace\.package\]([[:space:]]*(#.*)?)?$/ { in_sec = 1; next }
+                /^[[:space:]]*\[/ { in_sec = 0 }
+                in_sec && /^[[:space:]]*version[[:space:]]*=/ {
+                  line = $0
+                  sub(/^[^=]*=[[:space:]]*/, "", line)
+                  if (substr(line, 1, 1) == "\"") {
+                    sub(/^"/, "", line)
+                    sub(/".*$/, "", line)
+                    print line
+                    exit
+                  }
+                }
+              ' "$ACTION_PATH/Cargo.toml")"
+            fi
+            if [ "$INPUT_VERSION" = "latest" ] || { [ -n "$SOURCE_VERSION" ] && [ "$SOURCE_VERSION" = "$REQUESTED_VERSION" ]; }; then
+              if [ -f "$ACTION_PATH/Cargo.toml" ] && command -v cargo >/dev/null 2>&1; then
+                echo "Building forgeway from action source at $ACTION_PATH..." >&2
+                cargo build --release --locked --manifest-path "$ACTION_PATH/Cargo.toml" -p fw-cli >&2
+                TARGET_DIR="${CARGO_TARGET_DIR:-$ACTION_PATH/target}"
+                if [ -f "$TARGET_DIR/release/forgeway" ] && [ -x "$TARGET_DIR/release/forgeway" ]; then
+                  RESOLVED="$TARGET_DIR/release/forgeway"
+                fi
+              fi
+            else
+              echo "::error::Failed to download pinned Forgeway release '$INPUT_VERSION' and refusing source-build fallback because action source version ('${SOURCE_VERSION:-unknown}') does not match requested version '$REQUESTED_VERSION'."
+              exit 1
+            fi
+          fi
+        fi
+
+        if [ -z "$RESOLVED" ] || [ ! -f "$RESOLVED" ] || [ ! -x "$RESOLVED" ]; then
+          echo "::error::Could not locate, download, or build forgeway binary. Set FORGEWAY_BIN or publish a GitHub Release for version '$INPUT_VERSION'."
+          exit 1
+        fi
+
+        echo "bin=$RESOLVED" >> "$GITHUB_OUTPUT"
+
+    - name: Run Forgeway Verification
+      id: verify
+      shell: bash
+      env:
+        INPUT_ROOT: ${{ inputs.root }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_FOCUS: ${{ inputs.focus }}
+        INPUT_MIGRATIONS: ${{ inputs.migrations }}
+        INPUT_LIVE_DB: ${{ inputs.live-db }}
+        INPUT_BIN: ${{ steps.resolve_bin.outputs.bin }}
+      run: |
+        set -euo pipefail
+        ARGS=(--root "$INPUT_ROOT" --no-prompt --json verify --auto)
+
+        EFFECTIVE_BASE="${INPUT_BASE:-}"
+        if [ -z "$EFFECTIVE_BASE" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
+          if git -C "$INPUT_ROOT" rev-parse --verify --quiet "origin/${GITHUB_BASE_REF}^{commit}" >/dev/null 2>&1; then
+            EFFECTIVE_BASE="origin/${GITHUB_BASE_REF}"
+          elif git -C "$INPUT_ROOT" rev-parse --verify --quiet "${GITHUB_BASE_REF}^{commit}" >/dev/null 2>&1; then
+            EFFECTIVE_BASE="${GITHUB_BASE_REF}"
+          fi
+        fi
+        if [ -n "$EFFECTIVE_BASE" ]; then
+          ARGS+=(--base "$EFFECTIVE_BASE")
+        fi
+
+        if [ -n "${INPUT_FOCUS:-}" ] && [ "$INPUT_FOCUS" != "auto" ]; then
+          while IFS= read -r area; do
+            trimmed="$(printf '%s' "$area" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            if [ -n "$trimmed" ] && [ "$trimmed" != "auto" ]; then
+              ARGS+=(--focus "$trimmed")
+            fi
+          done < <(printf '%s\n' "$INPUT_FOCUS" | tr ',' '\n')
+        fi
+
+        if [ -n "${INPUT_MIGRATIONS:-}" ]; then
+          ARGS+=(--migrations "$INPUT_MIGRATIONS")
+        fi
+        if [ -n "${INPUT_LIVE_DB:-}" ]; then
+          ARGS+=(--live-db "$INPUT_LIVE_DB")
+        fi
+
+        OUT_JSON="$(mktemp)"
+        MD_OUT="$(mktemp)"
+        trap 'rm -f "$OUT_JSON" "$MD_OUT"' EXIT
+        ARGS+=(--markdown-out "$MD_OUT")
+
+        set +e
+        "$INPUT_BIN" "${ARGS[@]}" > "$OUT_JSON"
+        VERIFY_RC=$?
+        set -e
+
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -s "$MD_OUT" ]; then
+          cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        if ! command -v jq >/dev/null 2>&1; then
+          echo "::error::jq is required on PATH to parse forgeway verify JSON output"
+          exit 1
+        fi
+
+        if [ ! -s "$OUT_JSON" ] || ! jq -e . "$OUT_JSON" >/dev/null 2>&1; then
+          echo "::error::forgeway verify exited with code $VERIFY_RC and did not produce valid JSON"
+          cat "$OUT_JSON" >&2 || true
+          exit 1
+        fi
+
+        PROFILE_ID="$(jq -r '.profile.profile_id' "$OUT_JSON")"
+        VERDICT="$(jq -r '.verdict // .profile.delta.verdict' "$OUT_JSON")"
+        PASSED="$(jq -r '.passed' "$OUT_JSON")"
+        RECEIPT_ID="$(jq -r '.receipt_id // .profile.receipt_id // ""' "$OUT_JSON")"
+        VERIFIED="$(jq -r 'if has("receipt_verified") then .receipt_verified else .profile.receipt_verified end' "$OUT_JSON")"
+
+        {
+          echo "profile_id=$PROFILE_ID"
+          echo "verdict=$VERDICT"
+          echo "passed=$PASSED"
+          echo "receipt_id=$RECEIPT_ID"
+          echo "receipt_verified=$VERIFIED"
+        } >> "$GITHUB_OUTPUT"
+
+        if [ "$VERIFY_RC" -ne 0 ] || [ "$PASSED" != "true" ] || [ "$VERDICT" = "blocked_regression" ] || [ "$VERIFIED" != "true" ]; then
+          echo "::error::Forgeway blocked merge (profile=$PROFILE_ID verdict=$VERDICT passed=$PASSED receipt_verified=$VERIFIED)"
+          exit 1
+        fi

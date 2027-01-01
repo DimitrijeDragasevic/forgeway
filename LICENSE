@@ -1,0 +1,27 @@
+Forgeway — Proprietary Software License
+
+Copyright (c) 2026 Dimitrije Dragasevic. All rights reserved.
+
+1. Source Code
+All source code in this repository is proprietary and confidential. No license
+is granted to copy, modify, redistribute, sell, sublicense, or publish the
+source code, in whole or in part, without prior written permission from the
+copyright holder.
+
+2. Free Binary Distribution
+Official prebuilt Forgeway CLI binaries and IDE plugin bundles released by the
+copyright holder may be downloaded and used free of charge for local software
+development and continuous integration (CI) verification of your own projects,
+subject to the terms published with those releases.
+
+3. Commercial Restrictions
+You may not reverse-engineer, decompile, rebrand, resell, or offer Forgeway (or
+any derivative thereof) as a hosted service, verification platform, or competing
+developer product without a separate written commercial agreement.
+
+4. Disclaimer
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING
+FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OF THE SOFTWARE.

@@ -1,0 +1,14 @@
+{
+  "name": "forgeway-example-node-http-sqlite",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Node.js HTTP + SQLite starter project for Forgeway",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "forgeway": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/forgeway-mcp"
+      ]
+    }
+  }
+}

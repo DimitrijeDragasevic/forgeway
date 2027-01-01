@@ -1,0 +1,32 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.DimitrijeDragasevic/forgeway",
+  "title": "Forgeway",
+  "description": "Pre-merge runtime verifier & before-vs-after system telemetry X-ray on isolated app & DB copies.",
+  "version": "1.2.0",
+  "websiteUrl": "https://dimitrijedragasevic.github.io/forgeway/",
+  "repository": {
+    "url": "https://github.com/DimitrijeDragasevic/forgeway",
+    "source": "github",
+    "id": "1520666087"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/dimitrijedragasevic/forgeway:1.2.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "positional",
+          "value": "--ui-apps"
+        }
+      ]
+    }
+  ]
+}
